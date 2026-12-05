@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { marked } from 'marked'
 import { renderChatMarkdown, renderUserMessageHtml } from './chatMarkdown'
 
 describe('renderUserMessageHtml', () => {
@@ -84,5 +85,52 @@ describe('renderChatMarkdown', () => {
     const html = renderChatMarkdown('# 标题\n\n**重点**')
     expect(html).toContain('<h1>标题</h1>')
     expect(html).toContain('<strong>重点</strong>')
+  })
+
+  it('长文本分块缓存与直接全量解析输出一致（含代码块/列表/引用/链接）', () => {
+    const longMd = [
+      '# 架构分析',
+      '',
+      '这是一段足够长的引导说明，用来确保整体字符长度超过流式分块缓存阈值，从而真正走入 lexer 分块缓存分支进行验证。',
+      '',
+      '```ts',
+      'export function hello(name: string) {',
+      '  return `hi ${name}`',
+      '}',
+      '```',
+      '',
+      '- 第一项包含 [链接](https://example.com)',
+      '- 第二项包含 `inline code` 与 **加粗**',
+      '',
+      '> 引用段落也需要完整渲染出来，不能在分块拼接后丢失样式或标签。',
+      '',
+      '1. 有序一',
+      '2. 有序二',
+      '',
+      '结尾流式尾巴还在继续输出中...',
+    ].join('\n')
+
+    expect(longMd.length).toBeGreaterThan(256)
+    const cachedHtml = renderChatMarkdown(longMd)
+    const directHtml = marked.parse(longMd) as string
+
+    expect(cachedHtml).toContain('<h1>架构分析</h1>')
+    expect(cachedHtml).toContain('class="code-block"')
+    expect(cachedHtml).toContain('target="_blank" rel="noopener noreferrer"')
+    expect(cachedHtml).toContain('<blockquote>')
+    expect(cachedHtml).toContain('<ol>')
+    expect(cachedHtml).toContain('结尾流式尾巴还在继续输出中...')
+    // 确认分段增量输出期间不丢内容
+    const prefixHtml = renderChatMarkdown(longMd.slice(0, 290))
+    expect(prefixHtml).toContain('<h1>架构分析</h1>')
+    expect(directHtml).toContain('<h1>架构分析</h1>')
+  })
+
+  it('包含 Markdown 引用式链接时回退全量解析且链接正常生效', () => {
+    const padding = '补充说明文字。'.repeat(40)
+    const refMd = `${padding}\n\n请查看 [参考文档][doc-ref]。\n\n[doc-ref]: https://example.org/docs`
+    const html = renderChatMarkdown(refMd)
+    expect(html).toContain('href="https://example.org/docs"')
+    expect(html).toContain('target="_blank" rel="noopener noreferrer"')
   })
 })

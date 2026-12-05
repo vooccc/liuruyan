@@ -1,21 +1,28 @@
 import type { Message as MessageType, Session } from '../api/chat'
 import { parseStoredRuntimeMessageContent } from './runtimeMessageContent'
 
+function digestSignatureText(text?: string): string {
+  if (!text) return ''
+  if (text.length <= 1024) return text
+  const mid = Math.floor(text.length / 2)
+  return `len=${text.length}:${text.slice(0, 128)}:${text.slice(mid - 32, mid + 32)}:${text.slice(-128)}`
+}
+
 function buildMessageSignature(message: Pick<MessageType, 'role' | 'content' | 'segments'>) {
   // 对 tool_call/tool_result：只用 type + tool_name。不用 tool_use_id 因为
   // frontend 流式 cache 的 tool_use_id 来自 stream event，可能 fallback 成 `tcu_${idx}`，
   // 跟 backend 持久化（常为空或别的 id）天然不一致——用它做签名等于自找漂移。
   // 同 message 内多个同名 tool_call 仍能区分（segments 顺序保留拼到 segmentKinds 里）。
-  // 对其他 segment：仍用 type:kind:content（短内容稳定）。
+  // 对其他 segment：短内容直接比全文，长文本抽样+长度指纹（避免几百 KB 思考块每次构造巨串）。
   const segmentKinds = (message.segments || [])
     .map((segment) => {
       if (segment.type === 'tool_call' || segment.type === 'tool_result') {
         return `${segment.type}:${segment.tool_name || segment.name || ''}`
       }
-      return `${segment.type}:${segment.kind || ''}:${segment.content || ''}`
+      return `${segment.type}:${segment.kind || ''}:${digestSignatureText(segment.content)}`
     })
     .join('|')
-  return `${message.role}::${message.content || ''}::${segmentKinds}`
+  return `${message.role}::${digestSignatureText(message.content)}::${segmentKinds}`
 }
 
 function extractTextFromSegments(segments?: MessageType['segments']) {

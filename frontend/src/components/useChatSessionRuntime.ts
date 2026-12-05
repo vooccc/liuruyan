@@ -10,7 +10,7 @@ export type { ChatSessionMessageMeta }
 
 interface UseChatSessionRuntimeParams {
   onLoadingChange?: (sessionId: string | null, loading: boolean) => void
-  setTimelineItems: Dispatch<SetStateAction<ChatTimelineItem[]>>
+  setTimelineItems?: Dispatch<SetStateAction<ChatTimelineItem[]>>
 }
 
 export interface ChatSessionRuntime {
@@ -126,6 +126,7 @@ export function useChatSessionRuntime({
   }, [])
 
   const syncTimelineItems = useCallback((sid: string) => {
+    if (!setTimelineItems) return
     // P1.4b（架构重构 2026-05-23）：markers 改读 store，不再依赖组件内 ref。
     const nextMessages = readSessionChatMessages(sid)
     const nextMarkers = useAppStore.getState().sessions[sid]?.timelineMarkers || []

@@ -3,7 +3,7 @@
 """
 from fastapi import FastAPI, HTTPException, Body, Request, UploadFile, File, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from typing import Any, Optional, List, Dict
 from contextlib import asynccontextmanager
@@ -89,6 +89,7 @@ from backend.runtime_segments import (
     collect_runtime_event as _collect_runtime_event,
     extract_assistant_text as _extract_assistant_text,
     encode_sse as _encode_sse,
+    needs_empty_assistant_fallback as _needs_empty_assistant_fallback,
     normalize_session_segments as _normalize_session_segments,
 )
 from backend.transcript import TranscriptReader
@@ -943,7 +944,8 @@ async def _build_recall_context(session, message: str, agent) -> tuple[Optional[
     except Exception:  # noqa: BLE001
         _embed_budget = 0
 
-    combined_candidates = _collect_recall_candidates(
+    combined_candidates = await asyncio.to_thread(
+        _collect_recall_candidates,
         session,
         keywords=keywords,
         is_current=True,
@@ -978,7 +980,8 @@ async def _build_recall_context(session, message: str, agent) -> tuple[Optional[
             if not other_session:
                 continue
             combined_candidates.extend(
-                _collect_recall_candidates(
+                await asyncio.to_thread(
+                    _collect_recall_candidates,
                     other_session,
                     keywords=keywords,
                     is_current=False,
@@ -1717,16 +1720,20 @@ async def chat(request: ChatRequest, http_request: Request = None):
                         )
                         raise agent_error
 
-                    if not collected_segments and not (full_response or "").strip():
+                    if _needs_empty_assistant_fallback(collected_segments, full_response):
                         fallback_text = (
                             "本轮回复中断了，可能是网络异常 / 模型空返回 / 工具被拦。请重试。"
                         )
-                        yield _encode_sse({
+                        notice_ev = {
                             "type": "system_notice",
                             "kind": "empty_assistant_fallback",
                             "content": fallback_text,
-                        })
-                        yield _encode_sse({"type": "content", "text": fallback_text})
+                        }
+                        content_ev = {"type": "content", "text": fallback_text}
+                        full_response += _collect_runtime_event(collected_segments, notice_ev, agent_id=agent_id)
+                        full_response += _collect_runtime_event(collected_segments, content_ev, agent_id=agent_id)
+                        yield _encode_sse(notice_ev)
+                        yield _encode_sse(content_ev)
 
                     # ── Goal 模式单轮验收与状态驱动 ──
                     should_continue_goal = False
@@ -2137,25 +2144,9 @@ async def create_session(request: SessionCreate = None):
     }}
 
 
-@app.get("/sessions/{session_id}")
-async def get_session(session_id: str):
-    """获取指定会话详情"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    # 返回格式兼容旧版。client_id 仅当 transcript 持久化了的才带，老消息没有此字段。
-    #
-    # 新写盘格式（v3 Anthropic content blocks）下，每轮产出最多 2 条 entry：
-    #   - 1 条 role=assistant，content 是 list[ContentBlock]（thinking/text/tool_use 交错保序）
-    #   - 1 条 role=user，content 是 list[tool_result block]（多条 tool_result 合一条）
-    # 前端契约："一轮 = 一条 assistant message 含 segments 数组"——所以：
-    # - assistant entry 的 content blocks → 拆成 segments（含 tool_call segments）
-    # - 后跟的 user(tool_result) entry → 把 tool_result blocks 配对回前面的 tool_call segments
-    # - v2/v1 老 entry 走老路径
+def _build_session_response_messages(history: List[Dict], updated_at: str) -> List[Dict]:
+    """将 Session.conversation_history 组装为前端 get_session 所需的 messages payload（纯 CPU 转换，适合在线程中执行）。"""
     messages: List[Dict] = []
-    history = list(session.conversation_history)
     i = 0
     while i < len(history):
         msg = history[i]
@@ -2191,7 +2182,7 @@ async def get_session(session_id: str):
             message_dict = {
                 "role": "assistant",
                 "content": "",  # v3 前端不再读 content 字段；segments 才是渲染依据
-                "timestamp": msg.get("timestamp", session.updated_at),
+                "timestamp": msg.get("timestamp", updated_at),
                 "segments": segments,
             }
             client_id = msg.get("client_id")
@@ -2219,7 +2210,7 @@ async def get_session(session_id: str):
         message_dict = {
             "role": role,
             "content": content if isinstance(content, str) else "",
-            "timestamp": msg.get("timestamp", session.updated_at),
+            "timestamp": msg.get("timestamp", updated_at),
             "segments": _extract_message_segments(role, content if isinstance(content, str) else ""),
         }
         client_id = msg.get("client_id")
@@ -2233,8 +2224,37 @@ async def get_session(session_id: str):
             message_dict["history_revision"] = history_revision
         messages.append(message_dict)
         i += 1
+    return messages
 
-    return {"session": {
+
+def _build_session_response_payload(
+    history: List[Dict],
+    session_meta: Dict[str, Any],
+) -> bytes:
+    """在工作线程组装并序列化 /sessions/{id} 响应，释放主事件循环。"""
+    messages = _build_session_response_messages(history, session_meta.get("updatedAt", ""))
+    payload = {"session": {**session_meta, "messages": messages}}
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+@app.get("/sessions/{session_id}")
+async def get_session(session_id: str):
+    """获取指定会话详情"""
+    session_mgr = get_session_manager()
+    session = await session_mgr.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    # 返回格式兼容旧版。client_id 仅当 transcript 持久化了的才带，老消息没有此字段。
+    #
+    # 新写盘格式（v3 Anthropic content blocks）下，每轮产出最多 2 条 entry：
+    #   - 1 条 role=assistant，content 是 list[ContentBlock]（thinking/text/tool_use 交错保序）
+    #   - 1 条 role=user，content 是 list[tool_result block]（多条 tool_result 合一条）
+    # 前端契约："一轮 = 一条 assistant message 含 segments 数组"——所以：
+    # - assistant entry 的 content blocks → 拆成 segments（含 tool_call segments）
+    # - 后跟的 user(tool_result) entry → 把 tool_result blocks 配对回前面的 tool_call segments
+    # - v2/v1 老 entry 走老路径
+    session_meta = {
         "id": session.id,
         "title": session.title,
         "agent_id": session.agent_id,
@@ -2245,7 +2265,6 @@ async def get_session(session_id: str):
         "nextEventSeq": session.next_event_seq,
         "createdAt": session.created_at,
         "updatedAt": session.updated_at,
-        "messages": messages,
         "metadata": session.metadata or {},
         # per-session model override，见 session.list_sessions 同字段注释
         "model": session.model,
@@ -2254,7 +2273,13 @@ async def get_session(session_id: str):
         "provider": session.provider,
         # 项目命名空间绑定（v5 记忆分层）：null = 未绑定
         "project_namespace": session.project_namespace,
-    }}
+    }
+    payload_bytes = await asyncio.to_thread(
+        _build_session_response_payload,
+        list(session.conversation_history),
+        session_meta,
+    )
+    return Response(content=payload_bytes, media_type="application/json")
 
 
 @app.delete("/sessions/{session_id}")
@@ -3326,13 +3351,13 @@ def _anthropic_blocks_to_segments(
             tc_input = block.get("input", {}) or {}
             name = block.get("name", "") or ""
             tc_id = block.get("id", "") or ""
+            # 只保留单一 arguments 字段（避免与 input 重复序列化双倍体积）；前端读取优先 input ?? arguments。
             out.append({
                 "id": len(out),
                 "type": "tool_call",
                 "tool_name": name,
                 "name": name,
                 "tool_use_id": tc_id,
-                "input": tc_input,
                 "arguments": tc_input,
                 "agent_id": agent_id,
                 "block_index": src_idx,
@@ -3352,12 +3377,12 @@ def _anthropic_blocks_to_segments(
                     b.get("text", "") for b in tr_content
                     if isinstance(b, dict) and b.get("type") == "text"
                 )
+            # 只保留单一 content 字段（避免与 result 重复序列化双倍工具输出）；前端读取优先 result ?? content。
             out.append({
                 "id": len(out),
                 "type": "tool_result",
                 "tool_use_id": tcid,
                 "content": tr_content,
-                "result": tr_content,
                 "agent_id": agent_id,
                 "block_index": src_idx,
             })
@@ -3683,6 +3708,15 @@ async def ws_endpoint(ws: _WebSocket):
     """
     await ws.accept()
     await _serve_ws(ws)
+
+
+@app.websocket("/ws/events")
+async def ws_events_endpoint(ws: _WebSocket):
+    """前端全局与会话事件多路复用 WebSocket 入口（替代多条长连接 EventSource）。"""
+    from backend.ws_events import serve_events_websocket
+
+    await ws.accept()
+    await serve_events_websocket(ws, global_allowed_types=_GLOBAL_SSE_ALLOWED_TYPES)
 
 
 @app.post("/_dev/publish")

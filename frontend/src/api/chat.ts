@@ -843,11 +843,25 @@ export async function submitAskAnswer(payload: {
   }
 }
 
+const inFlightGetSession = new Map<string, Promise<Session>>()
+
 export async function getSession(sessionId: string): Promise<Session> {
-  const res = await noStoreFetch(`${API_BASE}/sessions/${sessionId}`)
-  if (!res.ok) throw new Error('Session not found')
-  const data = await res.json()
-  return data.session
+  const existing = inFlightGetSession.get(sessionId)
+  if (existing) return existing
+
+  const promise = (async () => {
+    const res = await noStoreFetch(`${API_BASE}/sessions/${sessionId}`)
+    if (!res.ok) throw new Error('Session not found')
+    const data = await res.json()
+    return data.session
+  })().finally(() => {
+    if (inFlightGetSession.get(sessionId) === promise) {
+      inFlightGetSession.delete(sessionId)
+    }
+  })
+
+  inFlightGetSession.set(sessionId, promise)
+  return promise
 }
 
 /** 列出指定 agent 名下的所有会话（轻量版，不 hydrate token_usage 到 store）。

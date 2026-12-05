@@ -83,25 +83,32 @@ class GetDiagnosticsTool:
                     "error": "Jedi library not installed. Run: pip install jedi"
                 }
 
-            # 读取文件内容
-            with open(full_path, "r", encoding="utf-8") as f:
-                content = f.read()
+            def _collect_syntax_errors_sync() -> List[Dict[str, Any]]:
+                with open(full_path, "r", encoding="utf-8") as f:
+                    content = f.read()
 
-            # 使用 Jedi 获取语法错误
-            script = jedi.Script(code=content, path=str(full_path))
-            syntax_errors = script.get_syntax_errors()
+                script = jedi.Script(code=content, path=str(full_path))
+                syntax_errors = script.get_syntax_errors()
+                items = []
+                for error in syntax_errors:
+                    items.append({
+                        "severity": 1,  # error
+                        "message": error.get_message(),
+                        "line": error.line,
+                        "column": error.column,
+                        "until_line": error.until_line if hasattr(error, 'until_line') else error.line,
+                        "until_column": error.until_column if hasattr(error, 'until_column') else error.column
+                    })
+                return items
 
-            # 转换为标准诊断格式
-            diagnostics = []
-            for error in syntax_errors:
-                diagnostics.append({
-                    "severity": 1,  # error
-                    "message": error.get_message(),
-                    "line": error.line,
-                    "column": error.column,
-                    "until_line": error.until_line if hasattr(error, 'until_line') else error.line,
-                    "until_column": error.until_column if hasattr(error, 'until_column') else error.column
-                })
+            loop = asyncio.get_running_loop()
+            pool = None
+            try:
+                from liuruyan.runtime.pools import get_io_pool
+                pool = get_io_pool()
+            except Exception:
+                pool = None
+            diagnostics = await loop.run_in_executor(pool, _collect_syntax_errors_sync)
 
             # 过滤严重程度
             if severity:

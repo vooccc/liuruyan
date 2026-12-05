@@ -68,6 +68,7 @@ from .registry_core import (
     _check_read_before_edit_gate,
     _update_read_cache_after_success,
     format_tool_result_for_display,
+    run_sync_in_io_pool,
 )
 # 全局注册表实例
 registry = CleanToolRegistry()
@@ -703,18 +704,21 @@ async def _handle_glob_search(
     full_path: bool = False,
     **_unused,
 ):
-    return _make_glob_tool().search(
-        pattern=pattern,
-        recursive=recursive,
-        include_dirs=include_dirs,
-        max_results=max_results,
-        path=path,
-        excludes=excludes,
-        extensions=extensions,
-        max_depth=max_depth,
-        file_type=file_type,
-        full_path=full_path,
-    )
+    def _run_search():
+        return _make_glob_tool().search(
+            pattern=pattern,
+            recursive=recursive,
+            include_dirs=include_dirs,
+            max_results=max_results,
+            path=path,
+            excludes=excludes,
+            extensions=extensions,
+            max_depth=max_depth,
+            file_type=file_type,
+            full_path=full_path,
+        )
+
+    return await run_sync_in_io_pool(_run_search)
 
 # glob_search
 registry.register(

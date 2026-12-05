@@ -50,7 +50,8 @@ def register(registry):
             },
             "required": ["title"]
         },
-        handler=_handle_task_create
+        handler=_handle_task_create,
+        run_inline=True,
     )
 
     # task_update
@@ -99,7 +100,8 @@ def register(registry):
             },
             "required": ["task_id"]
         },
-        handler=_handle_task_update
+        handler=_handle_task_update,
+        run_inline=True,
     )
 
     # task_get
@@ -124,7 +126,8 @@ def register(registry):
             },
             "required": ["task_id"]
         },
-        handler=_handle_task_get
+        handler=_handle_task_get,
+        run_inline=True,
     )
 
     # task_list
@@ -155,5 +158,6 @@ def register(registry):
                 }
             }
         },
-        handler=_handle_task_list
+        handler=_handle_task_list,
+        run_inline=True,
     )

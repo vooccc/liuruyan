@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { getSession, type Session } from '../api/chat'
 import { buildSessionMessages } from './chatSessionMessages'
 import type { ChatTimelineItem } from './chatExternalHandle'
@@ -9,8 +9,9 @@ interface UseChatSessionLoaderParams {
   currentSession?: Session | null
   sessionIdRef: MutableRefObject<string>
   setIsLoading: Dispatch<SetStateAction<boolean>>
-  setTimelineItems: Dispatch<SetStateAction<ChatTimelineItem[]>>
+  setTimelineItems?: Dispatch<SetStateAction<ChatTimelineItem[]>>
   syncTimelineItems: (sid: string) => void
+  hasCachedMessages?: boolean
 }
 
 export function useChatSessionLoader({
@@ -19,7 +20,29 @@ export function useChatSessionLoader({
   setIsLoading,
   setTimelineItems,
   syncTimelineItems,
+  hasCachedMessages = false,
 }: UseChatSessionLoaderParams) {
+  const [hydratingSessionId, setHydratingSessionId] = useState<string | null>(null)
+  const [settledSessionId, setSettledSessionId] = useState<string | null>(null)
+
+  const activeTargetId = currentSession?.id || ''
+  const hasInlineMessages = Boolean(
+    activeTargetId &&
+    Array.isArray(currentSession?.messages) &&
+    currentSession.messages.length > 0,
+  )
+  const expectsRemoteHistory = Boolean(
+    activeTargetId &&
+    !hasCachedMessages &&
+    !hasInlineMessages &&
+    (currentSession?.messageCount ?? 0) > 0,
+  )
+  const isSessionLoading = Boolean(
+    activeTargetId &&
+    !hasCachedMessages &&
+    (hydratingSessionId === activeTargetId || (expectsRemoteHistory && settledSessionId !== activeTargetId)),
+  )
+
   useEffect(() => {
     const targetSessionId = currentSession?.id || ''
     sessionIdRef.current = targetSessionId
@@ -29,7 +52,9 @@ export function useChatSessionLoader({
     setIsLoading(useAppStore.getState().sessions[targetSessionId]?.loading || false)
 
     if (!targetSessionId) {
-      setTimelineItems([])
+      setHydratingSessionId(null)
+      setSettledSessionId(null)
+      setTimelineItems?.([])
       return
     }
 
@@ -52,13 +77,15 @@ export function useChatSessionLoader({
       cachedMeta &&
       cachedMeta.updatedAt === currentSession?.updatedAt &&
       cachedMeta.messageCount === currentSession?.messageCount &&
-      cachedMeta.historyRevision === currentSession?.historyRevision &&
-      cachedMeta.nextMessageSeq === currentSession?.nextMessageSeq,
+      (currentSession?.historyRevision === undefined || cachedMeta.historyRevision === currentSession.historyRevision) &&
+      (currentSession?.nextMessageSeq === undefined || cachedMeta.nextMessageSeq === currentSession.nextMessageSeq),
     )
 
-    // 只在 cache 新鲜时立即渲染；否则等 syncSessionSnapshot 拉完再渲染（避免闪现空状态）
-    if (cacheIsFresh) {
+    // 只要 store 已有缓存（哪怕仍在 streaming 或服务端有更新），先 0ms 立即展示，再在后台静默对账。
+    if (cachedMessages.length > 0) {
       syncTimelineItems(targetSessionId)
+    } else if (!(currentSession?.id === targetSessionId && Array.isArray(currentSession.messages) && currentSession.messages.length > 0)) {
+      setTimelineItems?.([])
     }
 
     let cancelled = false
@@ -112,7 +139,11 @@ export function useChatSessionLoader({
     }
 
     async function loadMessages() {
-      if (cacheIsFresh) return
+      if (cacheIsFresh) {
+        setHydratingSessionId(null)
+        setSettledSessionId(targetSessionId)
+        return
+      }
 
       // 性能优化：如果 currentSession 已经带有完整 messages 数据（例如侧栏刚拉取的 liveSession），
       // 直接就地水合渲染，免去二次网络请求，实现 0ms 瞬间秒开！
@@ -122,10 +153,26 @@ export function useChatSessionLoader({
         currentSession.messages.length > 0
       ) {
         applySessionSnapshot(currentSession)
+        setHydratingSessionId(null)
+        setSettledSessionId(targetSessionId)
         return
       }
 
-      await syncSessionSnapshot()
+      const needsInitialVisibleFetch = cachedMessages.length === 0 && (currentSession?.messageCount ?? 0) > 0
+      if (needsInitialVisibleFetch) {
+        setHydratingSessionId(targetSessionId)
+      } else {
+        setHydratingSessionId(null)
+      }
+
+      try {
+        await syncSessionSnapshot()
+      } finally {
+        if (!cancelled) {
+          setHydratingSessionId((curr) => (curr === targetSessionId ? null : curr))
+          setSettledSessionId(targetSessionId)
+        }
+      }
     }
 
     loadMessages()
@@ -139,4 +186,6 @@ export function useChatSessionLoader({
     setTimelineItems,
     syncTimelineItems,
   ])
+
+  return { isSessionLoading }
 }

@@ -12,6 +12,7 @@
 import { useEffect } from 'react'
 import { useAppStore, type BackendToast, type TokenUsageState } from '../stores/useAppStore'
 import { API_BASE } from '../api/base'
+import { subscribeEventChannel } from '../lib/eventSocket'
 
 // EventSource 默认事件 type 是 'message'；sse_manager 用 encode_sse_event 给每个
 // 事件设 `event: <type>` 行，浏览器会按 type 路由到 addEventListener。
@@ -39,18 +40,22 @@ export interface ParsedEvent {
   raw: Record<string, unknown>
 }
 
+export function normalizeEventFrame(obj: Record<string, unknown> | null | undefined): ParsedEvent | null {
+  if (!obj || typeof obj !== 'object') return null
+  return {
+    type: String(obj.type || ''),
+    kind: typeof obj.kind === 'string' ? obj.kind : undefined,
+    payload: typeof obj.payload === 'object' && obj.payload !== null ? (obj.payload as Record<string, unknown>) : undefined,
+    event_id: typeof obj.event_id === 'number' ? obj.event_id : undefined,
+    raw: obj,
+  }
+}
+
 export function parseSseFrame(data: string): ParsedEvent | null {
   try {
     const parsed = JSON.parse(data)
     if (!parsed || typeof parsed !== 'object') return null
-    const obj = parsed as Record<string, unknown>
-    return {
-      type: String(obj.type || ''),
-      kind: typeof obj.kind === 'string' ? obj.kind : undefined,
-      payload: typeof obj.payload === 'object' && obj.payload !== null ? (obj.payload as Record<string, unknown>) : undefined,
-      event_id: typeof obj.event_id === 'number' ? obj.event_id : undefined,
-      raw: obj,
-    }
+    return normalizeEventFrame(parsed as Record<string, unknown>)
   } catch {
     return null
   }
@@ -184,66 +189,56 @@ export function useDispatchEventConsumer(
     const targetSid = (sid || '').trim()
     if (!targetSid) return
 
-    let eventSource: EventSource | null = null
     let cancelled = false
 
-    const open = () => {
+    const handler = async (rawObj: Record<string, unknown>) => {
       if (cancelled) return
-      // P1.7：从 store 读 lastEventId 作为 cursor 起点。
-      const cursor = useAppStore.getState().sessions[targetSid]?.lastEventId ?? 0
-      // 用 API_BASE 拼绝对 URL：dev 下后端是 127.0.0.1:8001，相对路径会
-      // 走到 vite dev server (1420) 拿 404。所有前端 API 都是这个套路。
-      const url = `${API_BASE}/sessions/${encodeURIComponent(targetSid)}/events?last_event_id=${cursor}`
-      eventSource = new EventSource(url)
-      const handler = async (e: MessageEvent) => {
-        const parsed = parseSseFrame(e.data)
-        if (!parsed) return
-        const currentCursor = useAppStore.getState().sessions[targetSid]?.lastEventId ?? 0
-        const cursorDecision = nextReplayCursor(currentCursor, parsed)
-        if (cursorDecision.fullSnapshot) {
-          try {
-            await options.onFullSnapshot?.(targetSid, parsed)
-            useAppStore.getState().resetSessionLastEventId(targetSid, cursorDecision.cursor)
-          } catch (err) {
-            console.warn('[SessionSSE] full snapshot recovery failed', err)
-          }
-        } else if (cursorDecision.cursor !== currentCursor) {
-          // P1.7：游标写回 store（持久化跨 Chat unmount）。
-          useAppStore.getState().setSessionLastEventId(targetSid, cursorDecision.cursor)
-        }
-        if (!cursorDecision.accept) return
+      const parsed = normalizeEventFrame(rawObj)
+      if (!parsed) return
+      const currentCursor = useAppStore.getState().sessions[targetSid]?.lastEventId ?? 0
+      const cursorDecision = nextReplayCursor(currentCursor, parsed)
+      if (cursorDecision.fullSnapshot) {
         try {
-          // 按事件 type 分发（一条连接、多种 reducer）
-          if (parsed.type === 'session_token_usage') {
-            reduceTokenUsageEvent(targetSid, parsed)
-          } else if (parsed.type === 'message_added') {
-            options.onMessageAdded?.(targetSid, parsed)
-          } else if (parsed.type === 'backend_modified') {
-            reduceBackendModifiedEvent(parsed)
-          } else if (parsed.type === 'session_title_updated') {
-            reduceSessionTitleUpdatedEvent(targetSid, parsed)
-          }
+          await options.onFullSnapshot?.(targetSid, parsed)
+          useAppStore.getState().resetSessionLastEventId(targetSid, cursorDecision.cursor)
         } catch (err) {
-          console.warn('[SessionSSE] reduce error', err)
+          console.warn('[SessionSSE] full snapshot recovery failed', err)
         }
+      } else if (cursorDecision.cursor !== currentCursor) {
+        // P1.7：游标写回 store（持久化跨 Chat unmount）。
+        useAppStore.getState().setSessionLastEventId(targetSid, cursorDecision.cursor)
       }
-      KNOWN_EVENT_TYPES.forEach((t) => eventSource!.addEventListener(t, handler))
-      eventSource.onerror = () => {
-        // EventSource 浏览器原生有自动重连；这里不主动 close（除非 cancelled）
-        if (cancelled && eventSource) {
-          eventSource.close()
+      if (!cursorDecision.accept) return
+      try {
+        // 按事件 type 分发（复用全局 WebSocket，单连接多路复用）
+        if (parsed.type === 'session_token_usage') {
+          reduceTokenUsageEvent(targetSid, parsed)
+        } else if (parsed.type === 'message_added') {
+          options.onMessageAdded?.(targetSid, parsed)
+        } else if (parsed.type === 'backend_modified') {
+          reduceBackendModifiedEvent(parsed)
+        } else if (parsed.type === 'session_title_updated') {
+          reduceSessionTitleUpdatedEvent(targetSid, parsed)
         }
+      } catch (err) {
+        console.warn('[SessionSSE] reduce error', err)
       }
     }
 
-    open()
+    const unsubscribe = subscribeEventChannel(`session:${targetSid}`, (ev) => {
+      void handler(ev)
+    }, {
+      getLastEventId: () => useAppStore.getState().sessions[targetSid]?.lastEventId ?? 0,
+      sseFallbackUrl: () => {
+        const cursor = useAppStore.getState().sessions[targetSid]?.lastEventId ?? 0
+        return `${API_BASE}/sessions/${encodeURIComponent(targetSid)}/events?last_event_id=${cursor}`
+      },
+      sseEventTypes: KNOWN_EVENT_TYPES,
+    })
 
     return () => {
       cancelled = true
-      if (eventSource) {
-        eventSource.close()
-        eventSource = null
-      }
+      unsubscribe()
     }
   }, [sid, options.onFullSnapshot, options.onMessageAdded])
 }

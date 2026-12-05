@@ -9,6 +9,8 @@
 与 clean_registry 原顶部 load_dotenv 意图一致）。
 """
 import asyncio
+import contextvars
+import functools
 import inspect
 import json
 import logging
@@ -29,6 +31,21 @@ from .registry_validation import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def run_sync_in_io_pool(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """在共享 IO 线程池执行同步阻塞函数，并完整保留 ContextVar 上下文。"""
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    call = functools.partial(ctx.run, fn, *args, **kwargs)
+    pool = None
+    try:
+        from liuruyan.runtime.pools import get_io_pool
+
+        pool = get_io_pool()
+    except Exception:
+        pool = None
+    return await loop.run_in_executor(pool, call)
 
 # ============================================================================
 # 并发类（concurrency class）—— 调度层判定一批 tool_calls 是否能并行
@@ -406,8 +423,10 @@ class CleanToolRegistry:
 
         if is_async:
             result = await handler(**all_args)
-        else:
+        elif tool.get("run_inline", False):
             result = handler(**all_args)
+        else:
+            result = await run_sync_in_io_pool(handler, **all_args)
 
         if isinstance(result, str):
             return result

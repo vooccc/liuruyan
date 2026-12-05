@@ -183,6 +183,7 @@ function StructuredKV({ data, className }: { data: Record<string, unknown>; clas
 function tryPrettyJSON(text: string): string {
   if (!text) return text
   const trimmed = text.trim()
+  if (trimmed.length > 65_536) return text
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return text
 
   // 剥离尾部 budget note（如果有），后面 pretty 完再贴回
@@ -486,6 +487,12 @@ export function RuntimeThinkingBlock({
   const [showTranslation, setShowTranslation] = useState(false)
   const [translateError, setTranslateError] = useState<string | null>(null)
   const [thinkingBodyMinHeight, setThinkingBodyMinHeight] = useState<number | null>(null)
+  // 懒渲染优化：历史会话默认折叠的思考块在首次展开前不构建 Markdown/大段文本 DOM。
+  // 一旦展开过即保留已挂载内容，再收起时仍平滑走 CSS max-height 过渡。
+  const [everExpanded, setEverExpanded] = useState(Boolean(expanded))
+  if (expanded && !everExpanded) {
+    setEverExpanded(true)
+  }
 
   if (!content.trim()) return null
 
@@ -515,7 +522,7 @@ export function RuntimeThinkingBlock({
           className={`collab-chain-thinking-body${expanded ? '' : ' is-collapsed'}`}
           aria-hidden={!expanded}
         >
-          {content}
+          {everExpanded ? content : null}
         </div>
       </div>
     )
@@ -584,8 +591,18 @@ export function RuntimeThinkingBlock({
     }
   }
 
-  // 决定 body 渲染的内容：翻译态 / 原文（markdown html 或纯文本）
+  // 决定 body 渲染的内容：未展开过的折叠块返回空壳，零 Markdown 解析/零 DOM 构建开销；
+  // 展开后再走翻译态 / 原文（markdown html 或纯文本）。
   const renderedBody = (() => {
+    if (!everExpanded) {
+      return (
+        <div
+          ref={thinkingBodyRef}
+          className={bodyClassName}
+          style={bodyStyle}
+        />
+      )
+    }
     if (isShowingTranslation && translation) {
       const html = renderMarkdown ? renderMarkdown(translation) : null
       if (html) {
@@ -612,15 +629,17 @@ export function RuntimeThinkingBlock({
         </div>
       )
     }
-    // 原文路径：流式阶段渲染纯文本节点避免 innerHTML 整块重建导致滚动位置闪跳，结束后切 Markdown HTML
-    if (!streaming && htmlContent) {
+    // 原文路径：流式阶段渲染纯文本节点避免 innerHTML 整块重建导致滚动位置闪跳，结束后切 Markdown HTML。
+    // 若外层未预计算 htmlContent（展开瞬间或再收起保留期），在此按需补算（受 BLOCK_HTML_CACHE 加速）。
+    const resolvedHtml = htmlContent ?? (!streaming && renderMarkdown ? renderMarkdown(content) : undefined)
+    if (!streaming && resolvedHtml) {
       return (
         <div
           ref={thinkingBodyRef}
           className={bodyClassName}
           onScroll={handleThinkingScroll}
           onWheel={handleThinkingScroll}
-          dangerouslySetInnerHTML={{ __html: htmlContent }}
+          dangerouslySetInnerHTML={{ __html: resolvedHtml }}
         />
       )
     }
@@ -767,6 +786,13 @@ export function RuntimeToolBlock({
    */
   customResult?: ReactNode
 }) {
+  // 懒渲染优化：钩子必须置于 variant === 'collab' 提前 return 之前。
+  // 历史默认折叠的工具卡在首次展开前跳过 JSON.stringify / tryPrettyJSON / JSON.parse 与大节点挂载。
+  const [everExpanded, setEverExpanded] = useState(Boolean(expanded))
+  if (expanded && !everExpanded) {
+    setEverExpanded(true)
+  }
+
   const toolName = segment.tool_name || segment.toolCall?.name || segment.name || '工具调用'
   const hasResult = Boolean(resultSegment)
   // Header 摘要：read_file → "backend/x.py:1-50"，让用户不展开 args 也知道在做什么。识别不出参数时返回 undefined。
@@ -782,27 +808,35 @@ export function RuntimeToolBlock({
     segment.arguments !== undefined ||
     segment.toolCall?.input !== undefined
   const toolArgs = segment.input ?? segment.arguments ?? segment.toolCall?.input ?? {}
-  const argsText = JSON.stringify(toolArgs, null, 2)
-  const resultContent = resultSegment?.result ?? resultSegment?.content ?? ''
+  const argsText = everExpanded ? JSON.stringify(toolArgs, null, 2) : ''
+  const resultContent = everExpanded ? (resultSegment?.result ?? resultSegment?.content ?? '') : ''
   // 工具结果若是 JSON 编码后的 string（grep / list_dir 等常见），
   // 尝试 parse + re-stringify pretty 后展示，避免"一行挤一坨"。非 JSON 文本原样保留。
-  const resultText = typeof resultContent === 'string'
-    ? tryPrettyJSON(resultContent)
-    : JSON.stringify(resultContent, null, 2)
+  const resultText = !everExpanded
+    ? ''
+    : (typeof resultContent === 'string'
+      ? tryPrettyJSON(resultContent)
+      : JSON.stringify(resultContent, null, 2))
   // 结构化路径（仅 chat 变体使用）：对象走键值对渲染；字符串先试 parse。
   // 注意：普通计算而非 hook——本组件在 worker/collab 分支有提前 return，
   // 在这之后加 hook 会破坏 hooks 顺序。
-  const argsObj = isPlainObject(toolArgs) && Object.keys(toolArgs).length > 0
+  const argsObj = everExpanded && isPlainObject(toolArgs) && Object.keys(toolArgs).length > 0
     ? (toolArgs as Record<string, unknown>)
     : null
   let resultObj: Record<string, unknown> | null = null
-  if (isPlainObject(resultContent)) {
-    resultObj = resultContent as Record<string, unknown>
-  } else if (typeof resultContent === 'string' && resultContent.trim().startsWith('{')) {
-    try {
-      const parsed = JSON.parse(resultContent.trim())
-      if (isPlainObject(parsed)) resultObj = parsed
-    } catch { /* 非 JSON，走文本 */ }
+  if (everExpanded) {
+    if (isPlainObject(resultContent)) {
+      resultObj = resultContent as Record<string, unknown>
+    } else if (
+      typeof resultContent === 'string' &&
+      resultContent.length <= 65_536 &&
+      resultContent.trim().startsWith('{')
+    ) {
+      try {
+        const parsed = JSON.parse(resultContent.trim())
+        if (isPlainObject(parsed)) resultObj = parsed
+      } catch { /* 非 JSON，走文本 */ }
+    }
   }
 
   if (variant === 'collab') {
@@ -843,29 +877,33 @@ export function RuntimeToolBlock({
           className={`collab-chain-tool-body${expanded ? '' : ' is-collapsed'}`}
           aria-hidden={!expanded}
         >
-          {/* 2026-09-29 P1 打磨：对象参数走键值行（path 显示真实路径，不再是一坨
-              带转义反斜杠的原始 JSON），与 chat 变体的 StructuredKV 同款 */}
-          {hasArgs && (argsObj ? (
-            <StructuredKV data={argsObj} className="collab-chain-args" />
-          ) : (
-            <pre className="collab-chain-pre">{argsText}</pre>
-          ))}
-          {/* 2026-05-22：collab 分支补 customResult slot，跟 chat 路径对齐。
-           *   execute_command / delegate_acp_agent 上层会传 CommandStreamCard / AcpDelegateCard
-           *   作为 customResult，让 stdout/stderr / chunk 实时流出来；不接的话工具卡只会
-           *   在 tool_result 到来后一次性显示文本结果，跟"等结果完了一下子出来"现象吻合。 */}
-          {customResult !== undefined ? (
-            <div className="collab-chain-result">
-              <div className="collab-chain-result-label">工具结果</div>
-              {customResult}
-            </div>
-          ) : (
-            hasResult && (
-              <div className="collab-chain-result">
-                <div className="collab-chain-result-label">工具结果</div>
-                <pre className="collab-chain-pre">{resultText}</pre>
-              </div>
-            )
+          {everExpanded && (
+            <>
+              {/* 2026-09-29 P1 打磨：对象参数走键值行（path 显示真实路径，不再是一坨
+                  带转义反斜杠的原始 JSON），与 chat 变体的 StructuredKV 同款 */}
+              {hasArgs && (argsObj ? (
+                <StructuredKV data={argsObj} className="collab-chain-args" />
+              ) : (
+                <pre className="collab-chain-pre">{argsText}</pre>
+              ))}
+              {/* 2026-05-22：collab 分支补 customResult slot，跟 chat 路径对齐。
+               *   execute_command / delegate_acp_agent 上层会传 CommandStreamCard / AcpDelegateCard
+               *   作为 customResult，让 stdout/stderr / chunk 实时流出来；不接的话工具卡只会
+               *   在 tool_result 到来后一次性显示文本结果，跟"等结果完了一下子出来"现象吻合。 */}
+              {customResult !== undefined ? (
+                <div className="collab-chain-result">
+                  <div className="collab-chain-result-label">工具结果</div>
+                  {customResult}
+                </div>
+              ) : (
+                hasResult && (
+                  <div className="collab-chain-result">
+                    <div className="collab-chain-result-label">工具结果</div>
+                    <pre className="collab-chain-pre">{resultText}</pre>
+                  </div>
+                )
+              )}
+            </>
           )}
         </div>
       </div>
@@ -884,7 +922,7 @@ export function RuntimeToolBlock({
     const el = rootRef.current
     if (!el) return
     requestAnimationFrame(() => {
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
     })
   }, [expanded])
 
@@ -916,20 +954,72 @@ export function RuntimeToolBlock({
           max-height transition（对齐 .chain-thinking .chain-segment-body 的渐进折叠）。
           原 `{expanded && ...}` 是 unmount/remount，瞬间消失没有过渡动画。 */}
       <div className={`chain-tool-body${expanded ? '' : ' collapsed'}`} aria-hidden={!expanded}>
-        {hasArgs && (argsObj ? (
-          <StructuredKV data={argsObj} className="chain-tool-args" />
-        ) : (
-          <pre className="chain-tool-args">{argsText}</pre>
-        ))}
-        {customResult !== undefined ? (
-          <div className="chain-tool-custom-result">{customResult}</div>
-        ) : (
-          hasResult && (resultObj ? (
-            <StructuredKV data={resultObj} className="chain-tool-result" />
-          ) : (
-            <pre className="chain-tool-result">{resultText}</pre>
-          ))
+        {everExpanded && (
+          <>
+            {hasArgs && (argsObj ? (
+              <StructuredKV data={argsObj} className="chain-tool-args" />
+            ) : (
+              <pre className="chain-tool-args">{argsText}</pre>
+            ))}
+            {customResult !== undefined ? (
+              <div className="chain-tool-custom-result">{customResult}</div>
+            ) : (
+              hasResult && (resultObj ? (
+                <StructuredKV data={resultObj} className="chain-tool-result" />
+              ) : (
+                <pre className="chain-tool-result">{resultText}</pre>
+              ))
+            )}
+          </>
         )}
+      </div>
+    </div>
+  )
+}
+
+function RuntimeToolGroupCard({
+  groupKey,
+  memberCount,
+  expanded,
+  onToggle,
+  renderBody,
+}: {
+  groupKey: string
+  memberCount: number
+  expanded: boolean
+  onToggle?: () => void
+  renderBody: () => ReactNode
+}) {
+  // 懒挂载优化：历史消息中默认折叠的整组工具卡，在首次展开前跳过挂载成员卡片，
+  // 避免一次性为数百条历史 tool_call 跑 payload 识别与 DOM 构建；展开过即保留支持 CSS 折叠过渡。
+  const [everExpanded, setEverExpanded] = useState(Boolean(expanded))
+  if (expanded && !everExpanded) {
+    setEverExpanded(true)
+  }
+
+  return (
+    <div
+      data-group-key={groupKey}
+      className={`chain-tool-group${expanded ? '' : ' collapsed'}`}
+    >
+      <button
+        type="button"
+        className="chain-tool-group-header"
+        onClick={onToggle}
+        aria-expanded={expanded}
+      >
+        <Wrench size={14} />
+        <span className="chain-tool-group-label">本轮调用</span>
+        <span className="chain-tool-group-count">{memberCount} 个工具</span>
+        <span className="chain-tool-group-chevron" aria-hidden>
+          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </span>
+      </button>
+      <div
+        className={`chain-tool-group-body${expanded ? '' : ' collapsed'}`}
+        aria-hidden={!expanded}
+      >
+        {everExpanded ? renderBody() : null}
       </div>
     </div>
   )
@@ -1011,6 +1101,45 @@ export function RuntimeChainSegments({
     return map
   }, [segments])
 
+  // O(N) 预建立 tool_call -> matched tool_result 索引，避免 200+ segments 消息内 O(N^2) find 扫描
+  const matchedResultByCallIndex = useMemo(() => {
+    const map = new Map<number, ContentSegment>()
+    const firstById = new Map<string, number>()
+    let firstUntagged: number | null = null
+    let firstAny: number | null = null
+
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const seg = segments[i]
+      if (!seg) continue
+      if (seg.type === 'tool_result') {
+        firstAny = i
+        if (!seg.tool_use_id) {
+          firstUntagged = i
+        } else {
+          firstById.set(seg.tool_use_id, i)
+        }
+      } else if (seg.type === 'tool_call') {
+        let matchIdx: number | null = null
+        if (!seg.tool_use_id) {
+          matchIdx = firstAny
+        } else {
+          const byIdIdx = firstById.get(seg.tool_use_id)
+          if (byIdIdx !== undefined && firstUntagged !== null) {
+            matchIdx = Math.min(byIdIdx, firstUntagged)
+          } else if (byIdIdx !== undefined) {
+            matchIdx = byIdIdx
+          } else if (firstUntagged !== null) {
+            matchIdx = firstUntagged
+          }
+        }
+        if (matchIdx !== null && segments[matchIdx]) {
+          map.set(i, segments[matchIdx])
+        }
+      }
+    }
+    return map
+  }, [segments])
+
   return (
     <>
       {segments.map((segment, segmentIndex) => {
@@ -1041,7 +1170,7 @@ export function RuntimeChainSegments({
                 expanded={isExpanded}
                 streaming={isThinkingStreaming}
                 onToggle={onToggleThinking ? () => onToggleThinking(thinkingKey) : undefined}
-                htmlContent={!isThinkingStreaming && renderMarkdown ? renderMarkdown(segment.content) : undefined}
+                htmlContent={!isThinkingStreaming && isExpanded && renderMarkdown ? renderMarkdown(segment.content) : undefined}
                 sessionId={sessionId}
                 agentId={sourceAgent?.id ?? null}
                 renderMarkdown={renderMarkdown}
@@ -1067,7 +1196,7 @@ export function RuntimeChainSegments({
         }
 
         if (segment.type === 'tool_call') {
-          const resultSegment = findMatchingToolResult(segments, segment, segmentIndex)
+          const resultSegment = matchedResultByCallIndex.get(segmentIndex)
 
           // ── 通用单条工具卡工厂（chat / collab 共用）──
           // 2026-09-29 规则08 Step 2 落地：原议事厅独立工厂与本工厂的特化识别有
@@ -1101,9 +1230,18 @@ export function RuntimeChainSegments({
               }
             }
 
+            const rawResultVal = memberResult?.result ?? memberResult?.content
+            const rawResultStr = typeof rawResultVal === 'string'
+              ? rawResultVal
+              : rawResultVal != null
+                ? (() => { try { return JSON.stringify(rawResultVal) } catch { return null } })()
+                : null
+
             // AskUserQuestion —— tool_result 里带 awaiting_user_choice（或
             // 阻塞等待终态 answered_user_choice，刷新后恢复"已回答"卡片）
-            const askPayload = tryParseAskPayload(memberResult)
+            const askPayload = rawResultStr && rawResultStr.includes('user_choice')
+              ? tryParseAskPayload(memberResult)
+              : null
             if (askPayload && (isChat || onSubmitAskAnswer)) {
               const askState = askStatesByAskId?.[askPayload.ask_id]
               const askExecutionState = askPayload.resolvedAnswers?.length
@@ -1122,14 +1260,7 @@ export function RuntimeChainSegments({
             }
 
             // BrowserPreview —— tool_result 里带 _runtime_block: 'browser_preview'
-            const browserPreviewRaw = memberResult?.result ?? memberResult?.content
-            const browserPreviewPayload = tryParseBrowserPreviewPayload(
-              typeof browserPreviewRaw === 'string'
-                ? browserPreviewRaw
-                : browserPreviewRaw != null
-                  ? (() => { try { return JSON.stringify(browserPreviewRaw) } catch { return null } })()
-                  : null,
-            )
+            const browserPreviewPayload = tryParseBrowserPreviewPayload(rawResultStr)
             if (browserPreviewPayload) {
               return (
                 <BrowserPreviewCard
@@ -1140,14 +1271,7 @@ export function RuntimeChainSegments({
             }
 
             // GeneratedImage —— tool_result 里带 _runtime_block: 'generated_image'
-            const genImageRawM = memberResult?.result ?? memberResult?.content
-            const genImagePayloadM = tryParseGeneratedImagePayload(
-              typeof genImageRawM === 'string'
-                ? genImageRawM
-                : genImageRawM != null
-                  ? (() => { try { return JSON.stringify(genImageRawM) } catch { return null } })()
-                  : null,
-            )
+            const genImagePayloadM = tryParseGeneratedImagePayload(rawResultStr)
             if (genImagePayloadM) {
               return (
                 <GeneratedImageCard
@@ -1159,14 +1283,7 @@ export function RuntimeChainSegments({
 
             // FileDiff —— tool_result 里带 _runtime_block: 'file_diff'
             // 对应 edit / multi_edit / write_to_file 三个工具
-            const fileDiffRawM = memberResult?.result ?? memberResult?.content
-            const fileDiffPayloadM = tryParseFileDiffPayload(
-              typeof fileDiffRawM === 'string'
-                ? fileDiffRawM
-                : fileDiffRawM != null
-                  ? (() => { try { return JSON.stringify(fileDiffRawM) } catch { return null } })()
-                  : null,
-            )
+            const fileDiffPayloadM = tryParseFileDiffPayload(rawResultStr)
             if (fileDiffPayloadM) {
               return (
                 <FileDiffCard
@@ -1177,13 +1294,8 @@ export function RuntimeChainSegments({
             }
 
             // ReadFile —— read_file 结构化 JSON → 行号 + 代码预览
-            const readFileRawM = memberResult?.result ?? memberResult?.content
             const readFilePayloadM = tryParseReadFilePayload(
-              typeof readFileRawM === 'string'
-                ? readFileRawM
-                : readFileRawM != null
-                  ? (() => { try { return JSON.stringify(readFileRawM) } catch { return null } })()
-                  : null,
+              rawResultStr,
               memberSeg.tool_name,
             )
             if (readFilePayloadM) {
@@ -1363,8 +1475,8 @@ export function RuntimeChainSegments({
               // 走 calling 锁（仅 100ms），按真实 result 到达节奏切换，不强行同步。
               const groupBlocksCollapse = groupInfo.members.some((idx) => {
                 const m = segments[idx]
-                if (!m || m.type !== 'tool_call') return false
-                const r = findMatchingToolResult(segments, m, idx)
+                if (!m || m.type !== 'tool_call' || typeof m.firstSeenAt !== 'number') return false
+                const r = matchedResultByCallIndex.get(idx)
                 return isToolCallBlockingAutoCollapse(m, Boolean(r), nowMsForGroup)
               })
               // 与单工具同款逻辑：流式中 collapse 锁过期就直接折叠，避免被 P4 smooth
@@ -1378,78 +1490,47 @@ export function RuntimeChainSegments({
               const handleGroupToggle = onToggleToolCall ? () => onToggleToolCall(groupKey) : undefined
 
               return (
-                <div
+                <RuntimeToolGroupCard
                   key={groupKey}
-                  className={`chain-tool-group${groupExpanded ? '' : ' collapsed'}`}
-                >
-                  <button
-                    type="button"
-                    className="chain-tool-group-header"
-                    onClick={handleGroupToggle}
-                    aria-expanded={groupExpanded}
-                  >
-                    <Wrench size={14} />
-                    <span className="chain-tool-group-label">本轮调用</span>
-                    <span className="chain-tool-group-count">{groupInfo.members.length} 个工具</span>
-                    <span className="chain-tool-group-chevron" aria-hidden>
-                      {groupExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    </span>
-                  </button>
-                  {/* 2026-05-16：从条件渲染改成始终 mount + className 切换。
-                      原 `{groupExpanded ? ... : null}` 是 unmount/remount，瞬间消失没有
-                      过渡动画。折叠走 CSS max-height transition（对齐思考块的渐进折叠），
-                      自然消除"完成后等一会儿突然收"的生硬感。 */}
-                  <div
-                    className={`chain-tool-group-body${groupExpanded ? '' : ' collapsed'}`}
-                    aria-hidden={!groupExpanded}
-                  >
-                    {/* 2026-05-17：按 stages 切段渲染——并行段（≥2 个 read 一起 gather）+
-                        串行段（write/exclusive 单独 await）之间插一行小标签，
-                        让用户看出"哪批同时跑、哪个卡着等"。单段（整组只有一段）时
-                        不插标签，避免视觉冗余。 */}
-                    {(() => {
-                      const stages = groupInfo.stages
-                      // 2026-07-26：标签只在"确有并发"时插入——至少一个并行段有
-                      // ≥2 个成员。否则（如 独占→单个read→独占）所有工具实际就是
-                      // 依次执行，插一排标签零信息量，还会出现"并行执行 · 1 个"
-                      // 这种自相矛盾的文案（跟谁并行？）。
-                      const hasRealConcurrency = stages.some(
-                        (s) => s.type === 'parallel' && s.indices.length >= 2,
-                      )
-                      const showStageLabels = stages.length >= 2 && hasRealConcurrency
-                      return stages.flatMap((stage, stageIdx) => {
-                        const stageNodes = stage.indices.map((memberIdxInGroup) => {
-                          const memberIdx = groupInfo.members[memberIdxInGroup]
-                          const memberSeg = segments[memberIdx]
-                          const memberResult = findMatchingToolResult(segments, memberSeg, memberIdx)
-                          // isInGroup=true：组内成员默认折叠成单行条，避免 args/result
-                          // 原始 JSON 同时全部摊开刷屏。
-                          return renderUniversalToolBlock(memberSeg, memberIdx, memberResult, true)
-                        })
-                        if (!showStageLabels) return stageNodes
-                        const labelKey = `${groupKey}-stage-${stageIdx}`
-                        // 落单在并行通道里的读工具：标"读取"而不是"并行执行 · 1 个"
-                        const stageLabel = stage.type === 'parallel'
-                          ? (stage.indices.length >= 2
-                              ? `并行执行 · ${stage.indices.length} 个`
-                              : '读取')
-                          : stage.klass === 'write'
-                            ? '串行写入'
-                            : '独占执行'
-                        return [
-                          <div
-                            key={labelKey}
-                            className={`chain-tool-stage-label chain-tool-stage-${stage.type}`}
-                          >
-                            <span className="chain-tool-stage-dot" aria-hidden />
-                            <span className="chain-tool-stage-text">{stageLabel}</span>
-                          </div>,
-                          ...stageNodes,
-                        ]
+                  groupKey={groupKey}
+                  memberCount={groupInfo.members.length}
+                  expanded={groupExpanded}
+                  onToggle={handleGroupToggle}
+                  renderBody={() => {
+                    const stages = groupInfo.stages
+                    const hasRealConcurrency = stages.some(
+                      (s) => s.type === 'parallel' && s.indices.length >= 2,
+                    )
+                    const showStageLabels = stages.length >= 2 && hasRealConcurrency
+                    return stages.flatMap((stage, stageIdx) => {
+                      const stageNodes = stage.indices.map((memberIdxInGroup) => {
+                        const memberIdx = groupInfo.members[memberIdxInGroup]
+                        const memberSeg = segments[memberIdx]
+                        const memberResult = matchedResultByCallIndex.get(memberIdx)
+                        return renderUniversalToolBlock(memberSeg, memberIdx, memberResult, true)
                       })
-                    })()}
-                  </div>
-                </div>
+                      if (!showStageLabels) return stageNodes
+                      const labelKey = `${groupKey}-stage-${stageIdx}`
+                      const stageLabel = stage.type === 'parallel'
+                        ? (stage.indices.length >= 2
+                            ? `并行执行 · ${stage.indices.length} 个`
+                            : '读取')
+                        : stage.klass === 'write'
+                          ? '串行写入'
+                          : '独占执行'
+                      return [
+                        <div
+                          key={labelKey}
+                          className={`chain-tool-stage-label chain-tool-stage-${stage.type}`}
+                        >
+                          <span className="chain-tool-stage-dot" aria-hidden />
+                          <span className="chain-tool-stage-text">{stageLabel}</span>
+                        </div>,
+                        ...stageNodes,
+                      ]
+                    })
+                  }}
+                />
               )
             }
 

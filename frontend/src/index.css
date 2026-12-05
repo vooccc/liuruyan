@@ -2094,11 +2094,7 @@ input[type="password"]::-ms-clear {
   align-items: center;
   justify-content: center;
   padding: 32px;
-  /* 更克制的毛玻璃幕，而不是生硬的黑遮罩 */
-  background: color-mix(in srgb, #0b0f14 45%, transparent);
-  backdrop-filter: blur(20px) saturate(130%);
-  -webkit-backdrop-filter: blur(20px) saturate(130%);
-  animation: collabOverlayFade 240ms ease-out;
+  background: rgba(11, 15, 20, 0.62);
 }
 @keyframes collabOverlayFade {
   from { opacity: 0; }
@@ -4199,7 +4195,6 @@ input[type="password"]::-ms-clear {
   width: 100%;
   margin: 0;
   padding: 6px 0;
-  animation: messageIn 0.25s ease;
 }
 /* 阅读列宽（此前注释宣称的"messages-container 内容上限"并不存在，宽屏正文
    铺到 890px+）。规则必须在 .message-row 的 margin:0 之后声明才能生效；
@@ -8699,9 +8694,8 @@ input[type="password"]::-ms-clear {
   padding: 8px;
   border-radius: 16px;
   border: 1px solid var(--toolbar-panel-border);
-  background: var(--toolbar-panel-bg);
+  background: var(--bg-card, var(--toolbar-panel-bg));
   box-shadow: var(--toolbar-panel-shadow);
-  backdrop-filter: blur(18px);
 }
 
 .mode-picker-item {
@@ -10880,8 +10874,6 @@ input[type="password"]::-ms-clear {
   color: var(--text-color);
   font-size: 12px;
   line-height: 1.5;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
   animation: browser-preview-hint-in 0.3s ease;
 }
 @keyframes browser-preview-hint-in {
@@ -15172,6 +15164,15 @@ input[type="password"]::-ms-clear {
   color: var(--text-primary, #f0f6fc);
   background: var(--bg-card-hover, rgba(255, 255, 255, 0.08));
   border-color: var(--border-color, rgba(255, 255, 255, 0.18));
+}
+
+.chat-session-loading-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  font-size: 13px;
+  color: var(--text-muted, #8b949e);
+  user-select: none;
 }
 
 .chat-ritual-marker-row {
@@ -20377,10 +20378,8 @@ body.lr-resizing .sidebar { transition: none !important; }
 
 /* 下拉面板（Portal 到 body） */
 .lr-model-panel {
-  background: color-mix(in srgb, var(--bg-card) 94%, transparent);
-  backdrop-filter: saturate(140%) blur(22px);
-  -webkit-backdrop-filter: saturate(140%) blur(22px);
-  border: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
   border-radius: 16px;
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.08),
@@ -20750,15 +20749,12 @@ body.lr-resizing .sidebar { transition: none !important; }
 .lr-mm-overlay {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, #000 45%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(0, 0, 0, 0.56);
   z-index: 10000;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 40px 24px;
-  animation: lrMMOverlayIn 0.16s ease-out;
 }
 @keyframes lrMMOverlayIn {
   from { opacity: 0; }
@@ -20771,8 +20767,6 @@ body.lr-resizing .sidebar { transition: none !important; }
   display: flex;
   flex-direction: column;
   background: var(--bg-card);
-  backdrop-filter: saturate(140%) blur(20px);
-  -webkit-backdrop-filter: saturate(140%) blur(20px);
   border: 1px solid var(--border-color);
   border-radius: 18px;
   box-shadow:
@@ -22983,8 +22977,6 @@ body.lr-ps-dragging, body.lr-ps-dragging * {
   color: var(--text-color);
   border: 1px solid var(--border-color, var(--border-subtle));
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
 }
 
 
@@ -25085,9 +25077,8 @@ body.lr-ps-dragging, body.lr-ps-dragging * {
   border-bottom: 1px solid var(--border-color);
   font-size: 13px;
   z-index: 20;
-  backdrop-filter: blur(12px);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
   user-select: none;
 }
 html:not(.dark) .goal-bar-header {

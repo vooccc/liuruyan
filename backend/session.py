@@ -21,6 +21,20 @@ from pathlib import Path
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
+_UNSET = object()
+
+
+async def _run_session_io(fn, *args):
+    """在共享 IO 线程池执行会话磁盘解析与元数据写盘，避免阻塞事件循环。"""
+    loop = asyncio.get_running_loop()
+    pool = None
+    try:
+        from liuruyan.runtime.pools import get_io_pool
+
+        pool = get_io_pool()
+    except Exception:
+        pool = None
+    return await loop.run_in_executor(pool, fn, *args)
 
 from .transcript import TranscriptWriter, TranscriptReader
 from .context_checkpoint import (
@@ -385,12 +399,11 @@ class Session:
 
         return session
 
-    def load_conversation_history(self) -> List[Dict]:
-        """从 transcript.jsonl 加载对话历史"""
-        reader = TranscriptReader(self.transcript_path)
-        reader.backfill_message_metadata()
-        messages = reader.read_messages()
-        self.conversation_history = reader.rebuild_conversation_history()
+    def load_conversation_history(self, bundle: Optional[Dict[str, Any]] = None) -> List[Dict]:
+        """从 transcript.jsonl 加载对话历史（默认单遍扫描读完 backfill + messages + history）。"""
+        loaded = bundle if bundle is not None else TranscriptReader(self.transcript_path).load_session_bundle()
+        messages = loaded["messages"]
+        self.conversation_history = loaded["conversation_history"]
         self.message_count = len(messages)
         max_message_seq = max(
             (entry.get("message_seq", 0) for entry in self.conversation_history),
@@ -413,12 +426,13 @@ class Session:
         return self.conversation_history
 
     def ensure_details_loaded(self) -> None:
-        """按需加载会话完整历史与状态（幂等）。启动期只恢复 meta，首次访问再读 transcript。"""
+        """按需加载会话完整历史与状态（幂等）。启动期只恢复 meta，首次访问单遍读 transcript。"""
         if self._details_loaded:
             return
-        self.load_conversation_history()
-        self.emotion_state = self.load_emotion()
-        self.mask_state = self.load_mask_state()
+        bundle = TranscriptReader(self.transcript_path).load_session_bundle()
+        self.load_conversation_history(bundle=bundle)
+        self.emotion_state = self.load_emotion(transcript_fallback=bundle["last_emotion"])
+        self.mask_state = self.load_mask_state(transcript_fallback=bundle["last_mask"])
         self._details_loaded = True
 
     def _allocate_message_seq(self) -> int:
@@ -429,7 +443,7 @@ class Session:
     def _next_history_revision(self) -> int:
         return max(0, self.history_revision) + 1
 
-    def load_emotion(self) -> Dict:
+    def load_emotion(self, transcript_fallback: Any = _UNSET) -> Dict:
         """加载情感状态（优先从 session 目录，回退到默认）"""
         if self.emotion_path.exists():
             try:
@@ -437,8 +451,11 @@ class Session:
             except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
         # 尝试从 transcript 恢复最后的情感状态
-        reader = TranscriptReader(self.transcript_path)
-        last_emotion = reader.get_last_emotion()
+        if transcript_fallback is _UNSET:
+            reader = TranscriptReader(self.transcript_path)
+            last_emotion = reader.get_last_emotion()
+        else:
+            last_emotion = transcript_fallback
         if last_emotion:
             return {**DEFAULT_EMOTION, **last_emotion}
         return DEFAULT_EMOTION.copy()
@@ -451,7 +468,7 @@ class Session:
             json.dumps(emotion, ensure_ascii=False, indent=2), encoding='utf-8'
         )
 
-    def load_mask_state(self) -> Optional[Dict]:
+    def load_mask_state(self, transcript_fallback: Any = _UNSET) -> Optional[Dict]:
         """加载面具状态"""
         if self.mask_state_path.exists():
             try:
@@ -459,8 +476,11 @@ class Session:
             except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
         # 尝试从 transcript 恢复
-        reader = TranscriptReader(self.transcript_path)
-        last_mask = reader.get_last_mask_state()
+        if transcript_fallback is _UNSET:
+            reader = TranscriptReader(self.transcript_path)
+            last_mask = reader.get_last_mask_state()
+        else:
+            last_mask = transcript_fallback
         if last_mask:
             return {**DEFAULT_MASK_STATE, **last_mask}
         return None
@@ -1407,7 +1427,7 @@ class SessionManager:
                 lock = self._get_session_lock(session_id)
                 async with lock:
                     if not session._details_loaded:
-                        session.ensure_details_loaded()
+                        await _run_session_io(session.ensure_details_loaded)
             return session
 
         # 尝试从磁盘恢复
@@ -1435,8 +1455,11 @@ class SessionManager:
                     return None
 
                 if load_details:
-                    session.ensure_details_loaded()
-                    session.save_meta()
+                    def _load_and_persist_details() -> None:
+                        session.ensure_details_loaded()
+                        session.save_meta()
+
+                    await _run_session_io(_load_and_persist_details)
                 self._clear_invalid_session(session_id)
 
                 # 注册到内存
@@ -1471,6 +1494,8 @@ class SessionManager:
                 # 前端 session.updatedAt / messageCount === undefined，
                 # RoundtableList 卡片"X 分钟前"显示空、排序退化为 0。
                 "messageCount": session.message_count,
+                "historyRevision": session.history_revision,
+                "nextMessageSeq": session.next_message_seq,
                 "createdAt": session.created_at,
                 "updatedAt": session.updated_at,
                 "metadata": session.metadata or {},

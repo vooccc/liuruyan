@@ -15,11 +15,16 @@
  * 本窗口范围：仅定义 schema + 基础 actions，给下窗口切 Chat.tsx 时填血肉。
  */
 
+import { setAutoFreeze } from 'immer';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import type { Message as ChatMessage } from '../api/chat';
 // P1.4b（架构重构 2026-05-23）：仅 type-only 引入；编译期被 erase，无运行时依赖循环。
 import type { RitualMarker } from '../components/chatExternalHandle';
+
+// 大会话 chatMessages / segments 动辄上千嵌套对象（数 MB）。关闭 dev 模式
+// recursive Object.freeze，避免每次水合或切 loading 状态深度遍历冻结整棵树。
+setAutoFreeze(false);
 
 // ─────── 通用类型 ─────────
 

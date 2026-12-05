@@ -17,6 +17,19 @@ from datetime import datetime
 logger = logging.getLogger(__name__)
 
 
+async def _run_transcript_io(fn, *args):
+    """在共享 IO 线程池执行同步磁盘读写，避免阻塞事件循环。"""
+    loop = asyncio.get_running_loop()
+    pool = None
+    try:
+        from liuruyan.runtime.pools import get_io_pool
+
+        pool = get_io_pool()
+    except Exception:
+        pool = None
+    return await loop.run_in_executor(pool, fn, *args)
+
+
 def extract_text_content(content: str) -> str:
     """提取消息中的可读文本，兼容 segments JSON。"""
     if not isinstance(content, str):
@@ -63,12 +76,17 @@ class TranscriptWriter:
             self._file = open(self._path, 'a', encoding='utf-8')
 
     async def append(self, entry: Dict) -> None:
-        """追加一条记录（线程安全）"""
+        """追加一条记录（线程安全，写入走 IO 线程池避免阻塞事件循环）"""
+        line = json.dumps(entry, ensure_ascii=False) + '\n'
         async with self._lock:
-            await self._ensure_open()
-            line = json.dumps(entry, ensure_ascii=False) + '\n'
-            self._file.write(line)
-            self._file.flush()
+            def _write_sync() -> None:
+                if self._file is None:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    self._file = open(self._path, 'a', encoding='utf-8')
+                self._file.write(line)
+                self._file.flush()
+
+            await _run_transcript_io(_write_sync)
 
     async def append_message(
         self,
@@ -241,9 +259,14 @@ class TranscriptWriter:
 
     async def close(self) -> None:
         """关闭文件句柄"""
-        if self._file:
-            self._file.close()
-            self._file = None
+        async with self._lock:
+            if self._file:
+                def _close_sync() -> None:
+                    if self._file:
+                        self._file.close()
+                        self._file = None
+
+                await _run_transcript_io(_close_sync)
 
     async def edit_message(
         self,
@@ -637,94 +660,147 @@ class TranscriptReader:
     def __init__(self, file_path: Path):
         self._path = file_path
 
-    def read_all(self) -> List[Dict]:
-        """读取所有记录，跳过损坏行"""
+    def _scan_and_backfill(self, apply_backfill: bool = True) -> Dict[str, Any]:
+        """单遍扫描 transcript.jsonl：收集 records/messages/emotion/mask，并在需要时回填序号。"""
         if not self._path.exists():
-            return []
-        records = []
-        with open(self._path, 'r', encoding='utf-8') as f:
-            for line_no, line in enumerate(f, 1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    # 跳过损坏行，记录日志
-                    logger.warning("[TRANSCRIPT] Skipped corrupted line %s in %s", line_no, self._path.name)
-        return records
+            return {
+                "records": [],
+                "messages": [],
+                "last_emotion": None,
+                "last_mask": None,
+                "backfill": {"changed": 0, "max_message_seq": 0, "max_history_revision": 0},
+            }
 
-    def read_messages(self) -> List[Dict]:
-        """只读取 type=message 的记录"""
-        return [r for r in self.read_all() if r.get("type") == "message"]
+        records: List[Dict] = []
+        messages: List[Dict] = []
+        last_emotion: Optional[Dict] = None
+        last_mask: Optional[Dict] = None
 
-    def backfill_message_metadata(self) -> Dict[str, int]:
-        if not self._path.exists():
-            return {"changed": 0, "max_message_seq": 0, "max_history_revision": 0}
-
-        raw_lines = self._path.read_text(encoding="utf-8").splitlines(keepends=True)
         running_message_seq = 0
         running_history_revision = 0
         previous_message_was_assistant = False
         changed = 0
-        rewritten_lines: List[str] = []
+        rewrite_items: List[Tuple[str, Optional[Dict]]] = []
 
-        for raw_line in raw_lines:
-            try:
-                entry = json.loads(raw_line.strip())
-            except json.JSONDecodeError:
-                rewritten_lines.append(raw_line)
-                continue
+        with open(self._path, "r", encoding="utf-8", newline="") as f:
+            for line_no, raw_line in enumerate(f, 1):
+                stripped = raw_line.strip()
+                if not stripped:
+                    if apply_backfill:
+                        rewrite_items.append((raw_line, None))
+                    continue
+                try:
+                    entry = json.loads(stripped)
+                except json.JSONDecodeError:
+                    # 跳过损坏行，记录日志
+                    logger.warning("[TRANSCRIPT] Skipped corrupted line %s in %s", line_no, self._path.name)
+                    if apply_backfill:
+                        rewrite_items.append((raw_line, None))
+                    continue
 
-            if not isinstance(entry, dict) or entry.get("type") != "message":
-                rewritten_lines.append(raw_line)
-                continue
+                records.append(entry)
+                if not isinstance(entry, dict):
+                    if apply_backfill:
+                        rewrite_items.append((raw_line, None))
+                    continue
 
-            raw_message_seq = entry.get("message_seq")
-            if (
-                isinstance(raw_message_seq, int)
-                and not isinstance(raw_message_seq, bool)
-                and raw_message_seq > running_message_seq
-            ):
-                running_message_seq = raw_message_seq
-            else:
-                running_message_seq += 1
-                entry["message_seq"] = running_message_seq
-                changed += 1
+                entry_type = entry.get("type")
+                if entry_type == "emotion":
+                    last_emotion = {"current": entry.get("current"), "intensity": entry.get("intensity")}
+                    if apply_backfill:
+                        rewrite_items.append((raw_line, None))
+                    continue
+                if entry_type == "mask":
+                    last_mask = {"active_mask": entry.get("mask"), "stage": entry.get("stage")}
+                    if apply_backfill:
+                        rewrite_items.append((raw_line, None))
+                    continue
+                if entry_type != "message":
+                    if apply_backfill:
+                        rewrite_items.append((raw_line, None))
+                    continue
 
-            role = entry.get("role")
-            content = entry.get("content")
-            is_artifact = role == "tool" or (role == "user" and isinstance(content, list))
-            raw_history_revision = entry.get("history_revision")
-            if (
-                isinstance(raw_history_revision, int)
-                and not isinstance(raw_history_revision, bool)
-                and raw_history_revision >= running_history_revision
-                and raw_history_revision > 0
-            ):
-                running_history_revision = raw_history_revision
-            else:
-                if not is_artifact or not previous_message_was_assistant:
-                    running_history_revision += 1
-                entry["history_revision"] = max(1, running_history_revision)
-                running_history_revision = entry["history_revision"]
-                changed += 1
+                if apply_backfill:
+                    raw_message_seq = entry.get("message_seq")
+                    if (
+                        isinstance(raw_message_seq, int)
+                        and not isinstance(raw_message_seq, bool)
+                        and raw_message_seq > running_message_seq
+                    ):
+                        running_message_seq = raw_message_seq
+                    else:
+                        running_message_seq += 1
+                        entry["message_seq"] = running_message_seq
+                        changed += 1
 
-            previous_message_was_assistant = role == "assistant" or (
-                is_artifact and previous_message_was_assistant
-            )
-            rewritten_lines.append(json.dumps(entry, ensure_ascii=False) + "\n")
+                    role = entry.get("role")
+                    content = entry.get("content")
+                    is_artifact = role == "tool" or (role == "user" and isinstance(content, list))
+                    raw_history_revision = entry.get("history_revision")
+                    if (
+                        isinstance(raw_history_revision, int)
+                        and not isinstance(raw_history_revision, bool)
+                        and raw_history_revision >= running_history_revision
+                        and raw_history_revision > 0
+                    ):
+                        running_history_revision = raw_history_revision
+                    else:
+                        if not is_artifact or not previous_message_was_assistant:
+                            running_history_revision += 1
+                        entry["history_revision"] = max(1, running_history_revision)
+                        running_history_revision = entry["history_revision"]
+                        changed += 1
 
-        if changed:
+                    previous_message_was_assistant = role == "assistant" or (
+                        is_artifact and previous_message_was_assistant
+                    )
+                    rewrite_items.append((raw_line, entry))
+
+                messages.append(entry)
+
+        if apply_backfill and changed:
             tmp_path = self._path.with_suffix(self._path.suffix + ".tmp")
             with open(tmp_path, "w", encoding="utf-8", newline="") as file_obj:
-                file_obj.writelines(rewritten_lines)
+                for raw_line, message_entry in rewrite_items:
+                    if message_entry is not None:
+                        file_obj.write(json.dumps(message_entry, ensure_ascii=False) + "\n")
+                    else:
+                        file_obj.write(raw_line)
             os.replace(tmp_path, self._path)
 
         return {
-            "changed": changed,
-            "max_message_seq": running_message_seq,
-            "max_history_revision": running_history_revision,
+            "records": records,
+            "messages": messages,
+            "last_emotion": last_emotion,
+            "last_mask": last_mask,
+            "backfill": {
+                "changed": changed,
+                "max_message_seq": running_message_seq,
+                "max_history_revision": running_history_revision,
+            },
+        }
+
+    def read_all(self) -> List[Dict]:
+        """读取所有记录，跳过损坏行"""
+        return self._scan_and_backfill(apply_backfill=False)["records"]
+
+    def read_messages(self) -> List[Dict]:
+        """只读取 type=message 的记录"""
+        return self._scan_and_backfill(apply_backfill=False)["messages"]
+
+    def backfill_message_metadata(self) -> Dict[str, int]:
+        return self._scan_and_backfill(apply_backfill=True)["backfill"]
+
+    def load_session_bundle(self) -> Dict[str, Any]:
+        """单遍加载会话所需的全部 transcript 数据（backfill + messages + history + emotion + mask）。"""
+        scanned = self._scan_and_backfill(apply_backfill=True)
+        conversation_history = self._build_conversation_from_messages(scanned["messages"])
+        return {
+            "messages": scanned["messages"],
+            "conversation_history": conversation_history,
+            "last_emotion": scanned["last_emotion"],
+            "last_mask": scanned["last_mask"],
+            "backfill": scanned["backfill"],
         }
 
     def read_recent_messages(self, n: int = 20) -> List[Dict]:
@@ -736,22 +812,8 @@ class TranscriptReader:
         """统计消息数量"""
         return len(self.read_messages())
 
-    def rebuild_conversation_history(self) -> List[Dict]:
-        """从 transcript 重建对话历史（v3 单格式）。
-
-        当前唯一合法格式（v3）：
-        - role=assistant: content=list[ContentBlock]（thinking/text/tool_use 交错）
-          或 content=str（纯文本轮次，无 tool）
-        - role=user: content=str 或 content=list[ContentBlock]（含 tool_result）
-        - role=tool: 独立 entry（早期 v2 残留，v3 已不产出但带勿击）
-
-        Phase E (2026-05-20) 后不再兑底老格式 —— 检测到 v1 segments JSON
-        string 格式 → fail-fast raise RuntimeError。出现则说明从 Phase E 之前
-        的备份恢复了老数据；需要补一个迁移脚本才能重入。
-
-        若记录带 client_id 字段，原样保留供前端 dedup 一对一匹配。
-        """
-        messages = self.read_messages()
+    def _build_conversation_from_messages(self, messages: List[Dict]) -> List[Dict]:
+        """从已读取的 message records 构建 conversation_history（v3 单格式）。"""
         rebuilt: List[Dict] = []
         running_message_seq = 0
         for idx, m in enumerate(messages):
@@ -806,6 +868,23 @@ class TranscriptReader:
                 entry["agent_id"] = agent_id
             rebuilt.append(entry)
         return rebuilt
+
+    def rebuild_conversation_history(self) -> List[Dict]:
+        """从 transcript 重建对话历史（v3 单格式）。
+
+        当前唯一合法格式（v3）：
+        - role=assistant: content=list[ContentBlock]（thinking/text/tool_use 交错）
+          或 content=str（纯文本轮次，无 tool）
+        - role=user: content=str 或 content=list[ContentBlock]（含 tool_result）
+        - role=tool: 独立 entry（早期 v2 残留，v3 已不产出但带勿击）
+
+        Phase E (2026-05-20) 后不再兑底老格式 —— 检测到 v1 segments JSON
+        string 格式 → fail-fast raise RuntimeError。出现则说明从 Phase E 之前
+        的备份恢复了老数据；需要补一个迁移脚本才能重入。
+
+        若记录带 client_id 字段，原样保留供前端 dedup 一对一匹配。
+        """
+        return self._build_conversation_from_messages(self.read_messages())
 
     def get_last_emotion(self) -> Optional[Dict]:
         """获取最后一条情感状态"""

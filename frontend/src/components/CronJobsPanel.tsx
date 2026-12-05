@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Clock, RefreshCw, Trash2, X, Play, Pause, Sparkles, Check } from 'lucide-react'
 import { API_BASE } from '../api/base'
 import { startPolling } from '../lib/pollingLoop'
+import { subscribeEventChannel } from '../lib/eventSocket'
 import { useConfirmDialog } from './ConfirmDialog'
 
 /**
@@ -133,23 +134,12 @@ export default function CronJobsPanel({ agentId, onClose }: CronJobsPanelProps) 
     return startPolling(fetchJobs, 30000)
   }, [agentId])
 
-  // SSE 增量：cron_fired 局部更新；cron_jobs_changed 触发整列表 refetch
-  // ⚠️ SSE 规范：后端推的事件带 `event: cron_fired` 字段时，浏览器 EventSource
-  // 只把它分发给 addEventListener(eventType, cb)，**不走 onmessage**。
-  // 必须按事件名分别订阅（曾经踩坑：onmessage 永远收不到事件，蓝光不闪 + toast 不弹）
+  // 复用共享 WebSocket 的 global 通道：cron_fired 局部更新；cron_jobs_changed 触发整列表 refetch
   useEffect(() => {
-    console.log('[CronJobsPanel] SSE subscribe agentId=', agentId)
-    const es = new EventSource(`${API_BASE}/events/global`)
-    es.onopen = () => console.log('[CronJobsPanel] SSE opened')
-    es.onerror = (e) => console.warn('[CronJobsPanel] SSE error', e)
-
-    const handle = (e: MessageEvent) => {
+    const handle = (event: Record<string, unknown>) => {
       try {
-        const event = JSON.parse(e.data)
         if (!event || !event.event_id) return
-        console.log('[CronJobsPanel] SSE event', event.type, 'agent_id=', event.agent_id, 'panelAgent=', agentId)
         if (event.agent_id && event.agent_id !== agentId) {
-          console.log('[CronJobsPanel] event filtered by agent_id mismatch')
           return
         }
 
@@ -167,15 +157,14 @@ export default function CronJobsPanel({ agentId, onClose }: CronJobsPanelProps) 
         }
 
         if (event.type === 'cron_fired') {
-          const p = event.payload || {}
-          const fired_job_id: string = p.job_id
+          const p = (event.payload || {}) as Record<string, unknown>
+          const fired_job_id = p.job_id as string | undefined
           if (!fired_job_id) return
-          console.log('[CronJobsPanel] cron_fired', fired_job_id, 'fire_count=', p.fire_count)
           setJobs(prev => prev.map(j => j.job_id === fired_job_id ? {
             ...j,
             fire_count: typeof p.fire_count === 'number' ? p.fire_count : j.fire_count + 1,
-            last_fired_at: event.ts ?? j.last_fired_at,
-            next_fire_at: p.next_fire_at ?? j.next_fire_at,
+            last_fired_at: typeof event.ts === 'number' ? event.ts : j.last_fired_at,
+            next_fire_at: typeof p.next_fire_at === 'string' ? p.next_fire_at : j.next_fire_at,
             enabled: p.mode === 'once' ? false : j.enabled,
           } : j))
           setHighlight(fired_job_id)
@@ -184,14 +173,10 @@ export default function CronJobsPanel({ agentId, onClose }: CronJobsPanelProps) 
       } catch (err) { console.warn('[CronJobsPanel] event parse failed', err) }
     }
 
-    es.addEventListener('cron_fired', handle)
-    es.addEventListener('cron_jobs_changed', handle)
-    es.onmessage = handle  // 兜底：默认 type=message 的事件也接（SSE 协议两条路径）
-
-    return () => {
-      console.log('[CronJobsPanel] SSE close')
-      es.close()
-    }
+    return subscribeEventChannel('global', handle, {
+      sseFallbackUrl: () => `${API_BASE}/events/global`,
+      sseEventTypes: ['cron_fired', 'cron_jobs_changed'],
+    })
   }, [agentId])
 
   return (

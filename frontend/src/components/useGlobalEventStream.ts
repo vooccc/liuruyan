@@ -21,6 +21,7 @@ import { API_BASE } from '../api/base'
 import type { Agent } from '../api/chat'
 import { useToast } from './ToastSystem'
 import { notifyTasksChanged } from '../stores/tasksStore'
+import { subscribeEventChannel } from '../lib/eventSocket'
 
 interface GlobalEvent {
   event_id: string | number
@@ -75,17 +76,8 @@ export function useGlobalEventStream(agents: Agent[] = []) {
   agentsRef.current = agents  // 保持最新引用，handler 闭包内拿得到当前值
 
   useEffect(() => {
-    const es = new EventSource(`${API_BASE}/events/global`)
-
-    // ⚠️ SSE 规范：后端推 `event: cron_fired` 字段时只触发 addEventListener，
-    // 不走 onmessage。必须按事件名分别订阅。
-    const handle = (e: MessageEvent) => {
-      let event: GlobalEvent
-      try {
-        event = JSON.parse(e.data)
-      } catch {
-        return
-      }
+    const handle = (rawEvent: Record<string, unknown>) => {
+      const event = rawEvent as unknown as GlobalEvent
       // hello / heartbeat / 缺 id 的事件不弹 toast
       if (!event || !event.event_id || event.type === 'hello') return
       const idStr = String(event.event_id)
@@ -185,14 +177,9 @@ export function useGlobalEventStream(agents: Agent[] = []) {
       }
     }
 
-    es.addEventListener('cron_fired', handle)
-    es.addEventListener('cron_completed', handle)
-    es.addEventListener('cron_failed', handle)
-    es.addEventListener('tasks_changed', handle)
-    es.onmessage = handle  // 兜底（默认 type=message 的事件）
-
-    return () => {
-      es.close()
-    }
+    return subscribeEventChannel('global', handle, {
+      sseFallbackUrl: () => `${API_BASE}/events/global`,
+      sseEventTypes: ['cron_fired', 'cron_completed', 'cron_failed', 'tasks_changed'],
+    })
   }, [addToast])
 }

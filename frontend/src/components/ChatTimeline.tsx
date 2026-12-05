@@ -39,6 +39,7 @@ interface ChatTimelineProps {
   onDeleteMessage?: (message: MessageType) => void
   /** 当前会话是否在 streaming / busy；为 true 时编辑/回滚按钮 disabled */
   isBusy?: boolean
+  isSessionLoading?: boolean
   sessionId?: string | null
 }
 
@@ -77,6 +78,7 @@ export default function ChatTimeline({
   onRollbackToMessage,
   onDeleteMessage,
   isBusy,
+  isSessionLoading = false,
   sessionId,
 }: ChatTimelineProps) {
   // 记上一次 onScroll 的 scrollTop，用于判定滚动方向（到底 → 不是用户上滑）。
@@ -84,28 +86,61 @@ export default function ChatTimeline({
   // （scrollTop 增加），用户上滑总是 scrollTop 减少，方向完美区分两者。
   const lastScrollTopRef = useRef(0)
 
-  // 微信级首屏性能优化：长会话默认只挂载最新 25 条，上滑按需平滑展开
-  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT)
+  // 微信级首屏性能优化：长会话默认只挂载最新 25 条，上滑按需平滑展开。
+  // 状态按 sessionId 绑定：切换会话时在渲染期同步落回 INITIAL_VISIBLE_COUNT，
+  // 彻底杜绝旧会话的 visibleCount 或 0 -> N 水合差值把 100+ 历史消息一次性全挂载。
+  const [windowState, setWindowState] = useState<{
+    sessionId: string | null | undefined
+    visibleCount: number
+    showScrollBottom: boolean
+  }>(() => ({
+    sessionId,
+    visibleCount: INITIAL_VISIBLE_COUNT,
+    showScrollBottom: false,
+  }))
   const isLoadingMoreRef = useRef(false)
 
-  // 仿 桌面客户端：当用户上滑离开底部时，右下角浮现「一键回到底部」悬浮圆钮
-  const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const isSameSessionWindow = windowState.sessionId === sessionId
+  const visibleCount = isSameSessionWindow ? windowState.visibleCount : INITIAL_VISIBLE_COUNT
+  const showScrollBottom = isSameSessionWindow ? windowState.showScrollBottom : false
 
-  // 当会话切换时，重置可见数量为初始值（25条），重置回到底部按钮状态
-  useEffect(() => {
-    setVisibleCount(INITIAL_VISIBLE_COUNT)
-    setShowScrollBottom(false)
+  const setShowScrollBottom = useCallback((show: boolean) => {
+    setWindowState((curr) => {
+      const baseCount = curr.sessionId === sessionId ? curr.visibleCount : INITIAL_VISIBLE_COUNT
+      const currShow = curr.sessionId === sessionId ? curr.showScrollBottom : false
+      if (curr.sessionId === sessionId && currShow === show) return curr
+      return {
+        sessionId,
+        visibleCount: baseCount,
+        showScrollBottom: show,
+      }
+    })
   }, [sessionId])
 
-  // 当新消息追加时（发送消息 / AI 流式响应），保持尾部增长自动可见
-  const prevLengthRef = useRef(timelineItems.length)
+  // 当同一会话内新消息追加时（发送消息 / AI 流式响应），保持尾部增长自动可见；
+  // 若是从空态/未水合态整段载入（prev.length === 0 或单次跳增 > 20），保持窗口上限不爆炸。
+  const prevWindowMetaRef = useRef<{ sessionId: string | null | undefined; length: number }>({
+    sessionId,
+    length: timelineItems.length,
+  })
   useEffect(() => {
-    if (timelineItems.length > prevLengthRef.current) {
-      const diff = timelineItems.length - prevLengthRef.current
-      setVisibleCount((prev) => prev + diff)
+    const prev = prevWindowMetaRef.current
+    const isSameSession = prev.sessionId === sessionId
+    const diff = timelineItems.length - prev.length
+    const growBy = isSameSession && prev.length > 0 && diff > 0 && diff <= 20 ? diff : 0
+    prevWindowMetaRef.current = { sessionId, length: timelineItems.length }
+
+    if (!isSameSession || growBy > 0) {
+      setWindowState((curr) => {
+        const baseCount = curr.sessionId === sessionId ? curr.visibleCount : INITIAL_VISIBLE_COUNT
+        return {
+          sessionId,
+          visibleCount: baseCount + growBy,
+          showScrollBottom: curr.sessionId === sessionId ? curr.showScrollBottom : false,
+        }
+      })
     }
-    prevLengthRef.current = timelineItems.length
-  }, [timelineItems.length])
+  }, [sessionId, timelineItems.length])
 
   const totalCount = timelineItems.length
   const hasMoreHistory = totalCount > visibleCount
@@ -126,7 +161,14 @@ export default function ChatTimeline({
     const prevScrollHeight = container?.scrollHeight || 0
     const prevScrollTop = container?.scrollTop || 0
 
-    setVisibleCount((prev) => Math.min(timelineItems.length, prev + LOAD_MORE_STEP))
+    setWindowState((curr) => {
+      const baseCount = curr.sessionId === sessionId ? curr.visibleCount : INITIAL_VISIBLE_COUNT
+      return {
+        sessionId,
+        visibleCount: Math.min(timelineItems.length, baseCount + LOAD_MORE_STEP),
+        showScrollBottom: curr.sessionId === sessionId ? curr.showScrollBottom : false,
+      }
+    })
 
     requestAnimationFrame(() => {
       if (container) {
@@ -137,7 +179,7 @@ export default function ChatTimeline({
         isLoadingMoreRef.current = false
       }, 100)
     })
-  }, [timelineItems.length, messagesContainerRef])
+  }, [timelineItems.length, messagesContainerRef, sessionId])
 
   const handleScrollToBottom = useCallback(() => {
     const container = messagesContainerRef.current
@@ -149,7 +191,7 @@ export default function ChatTimeline({
     }
     userScrolledUpRef.current = false
     setShowScrollBottom(false)
-  }, [messagesContainerRef, userScrolledUpRef])
+  }, [messagesContainerRef, userScrolledUpRef, setShowScrollBottom])
 
   return (
     <div className="chat-timeline-wrapper">
@@ -199,7 +241,13 @@ export default function ChatTimeline({
           }
         }}
       >
-        {timelineItems.length === 0 && (
+        {timelineItems.length === 0 && isSessionLoading && (
+          <div className="chat-history-load-more-row" role="status" aria-live="polite">
+            <span className="chat-session-loading-hint">正在加载会话记录…</span>
+          </div>
+        )}
+
+        {timelineItems.length === 0 && !isSessionLoading && (
           <ChatWelcomePanel
             currentAgent={currentAgent}
             avatarSrc={getAvatarSrc(currentAgent)}

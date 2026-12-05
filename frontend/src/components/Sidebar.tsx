@@ -10,6 +10,7 @@ import { API_BASE, waitForBackend } from '../api/base'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import AgentAvatar from './AgentAvatar'
 import { useResizableWidth, ResizeHandle } from './useResizableWidth'
+import { useAppStore } from '../stores/useAppStore'
 
 interface SidebarProps {
   currentSession: Session | null
@@ -71,6 +72,8 @@ export default function Sidebar({
   // agents 走 props（state 提升到 App.tsx，见 SidebarProps 注释）
   const setAgents = onAgentsChange
   const [sessions, setSessions] = useState<Session[]>([])
+  const sessionsRef = useRef<Session[]>(sessions)
+  sessionsRef.current = sessions
   const [searchQuery, setSearchQuery] = useState('')
   const [expandedAgents, setExpandedAgents] = useState<Set<string>>(new Set())
   const [showAllSessions, setShowAllSessions] = useState<Set<string>>(new Set())
@@ -94,6 +97,8 @@ export default function Sidebar({
   const pickerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const sidebarRef = useRef<HTMLDivElement>(null)
+  const activeSessionIdRef = useRef<string | null>(currentSession?.id ?? null)
+  activeSessionIdRef.current = currentSession?.id ?? null
   const { confirm: confirmAction, dialog: confirmDialog } = useConfirmDialog()
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
 
@@ -146,9 +151,10 @@ export default function Sidebar({
     for (const a of agents) seenAgentIdsRef.current.add(a.id)
   }, [agents])
 
-  // 当 currentSession 变化时刷新会话列表（新会话创建后会触发）
+  // 当 currentSession 变化时：仅当该会话尚不在本地列表（新建会话）才刷新 /sessions，
+  // 避免每次切已有会话都额外打一轮全量 list_sessions 请求。
   useEffect(() => {
-    if (currentSession?.id) {
+    if (currentSession?.id && !sessionsRef.current.some((s) => s.id === currentSession.id)) {
       loadSessions()
     }
   }, [currentSession?.id])
@@ -175,7 +181,7 @@ export default function Sidebar({
     } catch {}
   }
 
-  async function handleSessionSelect(session: Session) {
+  function handleSessionSelect(session: Session) {
     const collabType = session.metadata?.collab_type as string | undefined
     const isCollab = collabType === 'scene'
 
@@ -184,30 +190,48 @@ export default function Sidebar({
       return
     }
 
-    try {
-      const liveSession = await getSession(session.id)
-      setSessions((prev) => prev.map((item) => (
-        item.id === session.id
-          ? {
-              ...item,
-              updatedAt: liveSession.updatedAt,
-              messageCount: liveSession.messageCount,
-              title: liveSession.title,
-              agent_id: liveSession.agent_id,
-              metadata: liveSession.metadata,
-            }
-          : item
-      )))
-      onSelectSession(liveSession)
-    } catch (error) {
-      console.warn('[Sidebar] failed to open session:', session.id, error)
-      setSessions((prev) => prev.filter((item) => item.id !== session.id))
-      if (currentSession?.id === session.id) {
-        onSelectSession(null)
-      }
-      await alertAction('该会话已失效或无法打开，已从当前列表移除。')
-      void loadSessions()
+    // 0ms 乐观秒切：立刻把目标会话推给上层渲染，避免被 GET /sessions/{id} 阻塞切换动作。
+    activeSessionIdRef.current = session.id
+    onSelectSession(session)
+
+    const cachedSession = useAppStore.getState().sessions[session.id]
+    const hasFreshCache = Boolean(
+      cachedSession?.chatMessages?.length
+      && !cachedSession.chatMessages.some((m) => m.isStreaming)
+      && cachedSession.messageMeta?.updatedAt === session.updatedAt
+      && cachedSession.messageMeta?.messageCount === session.messageCount,
+    )
+    if (hasFreshCache) {
+      return
     }
+
+    // 后台静默拉取完整详情（与 useChatSessionLoader 共享 inFlightGetSession 请求，不重复打后端）。
+    void getSession(session.id)
+      .then((liveSession) => {
+        setSessions((prev) => prev.map((item) => (
+          item.id === session.id
+            ? {
+                ...item,
+                updatedAt: liveSession.updatedAt,
+                messageCount: liveSession.messageCount,
+                historyRevision: liveSession.historyRevision,
+                nextMessageSeq: liveSession.nextMessageSeq,
+                title: liveSession.title,
+                agent_id: liveSession.agent_id,
+                metadata: liveSession.metadata,
+              }
+            : item
+        )))
+      })
+      .catch(async (error) => {
+        console.warn('[Sidebar] failed to open session:', session.id, error)
+        setSessions((prev) => prev.filter((item) => item.id !== session.id))
+        if (activeSessionIdRef.current === session.id) {
+          onSelectSession(null)
+        }
+        await alertAction('该会话已失效或无法打开，已从当前列表移除。')
+        void loadSessions()
+      })
   }
 
   async function loadTemplates() {

@@ -20,8 +20,9 @@ import ChatTimeline from './ChatTimeline'
 import { getChatInputPlaceholder, type ChatInputMode } from './chatInputModes'
 import {
   createChatExternalHandle,
+  mergeTimelineItems,
   type ChatHandle,
-  type ChatTimelineItem,
+  type RitualMarker,
 } from './chatExternalHandle'
 import {
   CHAT_SLASH_COMMANDS,
@@ -51,6 +52,7 @@ export type {
 // 模块级稳定空数组：store selector 在 sessions[sid].chatMessages 缺失时 fallback；
 // 用同一引用避免每次渲染创建新空数组导致 zustand 误报变更。
 const EMPTY_MESSAGES: MessageType[] = []
+const EMPTY_MARKERS: RitualMarker[] = []
 
 /** cache 条目是否已与后端 transcript 对账（buildSessionMessages 合并时回填的
  *  message_seq）。乐观插入 / 幽灵条目没有。 */
@@ -84,11 +86,15 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   { currentSession, currentAgentId, backendOnline = true, agents: agentsProp, onSessionCreated, onLoadingChange }: ChatProps,
   ref,
 ) {
-  // Stage B-1 / C-2 / D：messages 走 store selector。store sessions[sid].chatMessages
-  // 是真值（ref 层已删）；写入由 setSessionChatMessages action 完成。
-  const messages = useAppStore((state) => state.sessions[currentSession?.id || '']?.chatMessages ?? EMPTY_MESSAGES)
-
-  const [timelineItems, setTimelineItems] = useState<ChatTimelineItem[]>([])
+  // Stage B-1 / C-2 / D：messages & timelineMarkers 均直连 store，timelineItems 用 useMemo
+  // 单次派生，避免写 store + setTimelineItems 造成流式每帧两次重渲染。
+  const activeSessionId = currentSession?.id || ''
+  const messages = useAppStore((state) => state.sessions[activeSessionId]?.chatMessages ?? EMPTY_MESSAGES)
+  const timelineMarkers = useAppStore((state) => state.sessions[activeSessionId]?.timelineMarkers ?? EMPTY_MARKERS)
+  const timelineItems = useMemo(
+    () => mergeTimelineItems(messages, timelineMarkers),
+    [messages, timelineMarkers],
+  )
   const [input, setInputState] = useState('')
   const inputValueRef = useRef('')
   const setInput = useCallback((value: React.SetStateAction<string>) => {
@@ -247,16 +253,15 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     updateSessionTimelineMarkers,
   } = useChatSessionRuntime({
     onLoadingChange,
-    setTimelineItems,
   })
 
   // P1.1（架构重构 2026-05-23）：消息加载逻辑
-  useChatSessionLoader({
+  const { isSessionLoading } = useChatSessionLoader({
     currentSession,
     sessionIdRef,
     setIsLoading,
-    setTimelineItems,
     syncTimelineItems,
+    hasCachedMessages: messages.length > 0,
   })
 
   const localAgents = useMemo(() => getAgents(), [])
@@ -312,14 +317,6 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     updateSessionTimelineMarkers,
   ])
 
-  useChatSessionLoader({
-    currentSession,
-    sessionIdRef,
-    setIsLoading,
-    setTimelineItems,
-    syncTimelineItems,
-  })
-
   // 记录上一次 timeline 的"签名"，用于判断是否 append
   const previousTimelineSignatureRef = useRef<{ count: number; tailId: string | number | null }>({
     count: 0,
@@ -345,34 +342,19 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     }
   }, [currentSession?.id, stripVoiceDraft])
 
-  // 切会话后 800ms 内持续 rAF 贴底：markdown / 代码高亮 / 图片是异步渲染，
-  // 单次贴底无法保证"最终高度"被覆盖。这个循环跟随异步内容增长保持锚定。
-  // 用户主动上滑后立刻停止，不打扰阅读历史。
-  useEffect(() => {
-    if (!currentSession?.id) return
-    const container = messagesContainerRef.current
-    if (!container) return
-    let cancelled = false
-    const start = performance.now()
-    const pin = () => {
-      if (cancelled) return
-      if (userScrolledUpRef.current) return
-      container.scrollTop = container.scrollHeight
-      if (performance.now() - start < 800) {
-        requestAnimationFrame(pin)
-      }
-    }
-    requestAnimationFrame(pin)
-    return () => { cancelled = true }
-  }, [currentSession?.id])
-
   useLayoutEffect(() => {
+    const nextSessionId = currentSession?.id || null
+    if (previousSessionIdRef.current !== nextSessionId) {
+      userScrolledUpRef.current = false
+      forceScrollToBottomRef.current = true
+      previousTimelineSignatureRef.current = { count: 0, tailId: null }
+    }
     if (!forceScrollToBottomRef.current) return
     if (timelineItems.length === 0) return
     const container = messagesContainerRef.current
     if (!container) return
     container.scrollTop = container.scrollHeight
-  }, [timelineItems])
+  }, [currentSession?.id, timelineItems])
 
   useEffect(() => {
     if (timelineItems.length === 0) return
@@ -408,7 +390,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         behavior: shouldForceScroll || hasStreaming ? 'instant' : 'smooth',
       })
     })
-  }, [timelineItems, messages])
+  }, [timelineItems])
 
   // 工具卡 expand 入视野改由 RuntimeToolBlock 自己用 scrollIntoView({block:'nearest'})
   // 处理（runtimeBlocks.tsx），直接定位"刚展开的卡"DOM 比 messagesEndRef 稳。
@@ -450,9 +432,12 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       subtree: true,
       characterData: true,
     })
+    // 异步图片 load 完成后高度撑开但不会触发 MutationObserver，补 capture 监听
+    container.addEventListener('load', schedule, true)
 
     return () => {
       mo.disconnect()
+      container.removeEventListener('load', schedule, true)
       if (rafId) cancelAnimationFrame(rafId)
     }
   }, [])
@@ -959,6 +944,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         onRollbackToMessage={handleRollbackToMessage}
         onDeleteMessage={handleDeleteMessage}
         isBusy={isLoading}
+        isSessionLoading={isSessionLoading}
         sessionId={currentSession?.id || null}
       />
 

@@ -1,4 +1,4 @@
-import { marked } from 'marked'
+import { marked, type TokensList } from 'marked'
 // 语法高亮（2026-07-26）：只引 core + 按需注册语言，全量 highlight.js 是
 // 190 种语言 300KB+ gzip，按需这套合计 ~40KB。不用 marked-highlight 接线包：
 // 它对 marked 主版本有 peer 范围风险，而 renderer 覆盖自己写只要十行。
@@ -195,6 +195,16 @@ function ensureLinksOpenInNewTab(html: string): string {
 
 const MD_CACHE = new Map<string, string>()
 const MAX_MD_CACHE_SIZE = 500
+const BLOCK_HTML_CACHE = new Map<string, string>()
+const MAX_BLOCK_CACHE_SIZE = 1000
+
+function setLru(cache: Map<string, string>, key: string, value: string, maxSize: number) {
+  if (cache.size >= maxSize) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey !== undefined) cache.delete(oldestKey)
+  }
+  cache.set(key, value)
+}
 
 const INJECTED_USER_DETAILS_PREFIX_RE =
   /^\s*(<details(?:\s+class="liuruyan-(?:lry-workflow|ide-ctx)")?>\s*<summary>(?:📎 参考工作流：|🪟 IDE 上下文)[\s\S]*?<\/details>)/
@@ -261,13 +271,44 @@ export function renderChatMarkdown(text: string): string {
   }
 
   if (!cleaned.trim()) return ''
-  const html = ensureLinksOpenInNewTab(marked.parse(cleaned) as string)
 
-  if (MD_CACHE.size >= MAX_MD_CACHE_SIZE) {
-    const oldestKey = MD_CACHE.keys().next().value
-    if (oldestKey !== undefined) MD_CACHE.delete(oldestKey)
+  let html: string
+  // 较长文本（常见于流式长回答）：按顶层已完成块做缓存，只重新编译尾部仍在增长的那一块
+  if (cleaned.length >= 256) {
+    const tokens = marked.lexer(cleaned)
+    const hasRefLinks = tokens.links && Object.keys(tokens.links).length > 0
+    if (tokens.length > 1 && !hasRefLinks) {
+      const parts: string[] = []
+      const lastIdx = tokens.length - 1
+      for (let i = 0; i < lastIdx; i += 1) {
+        const token = tokens[i]
+        if (token.type === 'space') continue
+        const key = token.raw
+        let blockHtml = BLOCK_HTML_CACHE.get(key)
+        if (blockHtml === undefined) {
+          const singleList = Object.assign([token], { links: {} }) as TokensList
+          blockHtml = ensureLinksOpenInNewTab(marked.parser(singleList))
+          setLru(BLOCK_HTML_CACHE, key, blockHtml, MAX_BLOCK_CACHE_SIZE)
+        } else {
+          BLOCK_HTML_CACHE.delete(key)
+          BLOCK_HTML_CACHE.set(key, blockHtml)
+        }
+        parts.push(blockHtml)
+      }
+      const tailToken = tokens[lastIdx]
+      if (tailToken.type !== 'space') {
+        const tailList = Object.assign([tailToken], { links: tokens.links || {} }) as TokensList
+        parts.push(ensureLinksOpenInNewTab(marked.parser(tailList)))
+      }
+      html = parts.join('')
+    } else {
+      html = ensureLinksOpenInNewTab(marked.parse(cleaned) as string)
+    }
+  } else {
+    html = ensureLinksOpenInNewTab(marked.parse(cleaned) as string)
   }
-  MD_CACHE.set(text, html)
+
+  setLru(MD_CACHE, text, html, MAX_MD_CACHE_SIZE)
 
   return html
 }
