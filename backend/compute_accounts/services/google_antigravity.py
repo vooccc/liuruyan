@@ -9,10 +9,13 @@ import hashlib
 import json
 import logging
 import os
+import platform as _py_platform
+import re
 import secrets
+import struct
 import time
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -56,11 +59,360 @@ _DEFAULT_COOLDOWN_SECONDS: float = 300.0     # 5 分钟常规网络/鉴权异常
 _QUOTA_429_COOLDOWN_SECONDS: float = 30.0    # 30 秒 429 配额限流避让期（短周期退避，避免瞬时并发限流导致节点被长期锁定）
 
 # Google Antigravity 官方 Hub 出站 User-Agent 基线（需匹配 Hub 指纹才能解锁 Gemini 4 系列正式目录与调用权限）
-ANTIGRAVITY_HUB_VERSION = "2.33.0"
+DEFAULT_ANTIGRAVITY_HUB_VERSION = "2.33.0"
+ANTIGRAVITY_CL = os.getenv("GOOGLE_ANTIGRAVITY_CL", "1023160026")
+_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?$")
+_PLACEHOLDER_PROJECT_IDS = frozenset({"", "aicode-consumers", "bamboo-precept-lgxtn"})
+_BANNED_REASONS = frozenset({
+    "ACCOUNT_DISABLED",
+    "ACCOUNT_SUSPENDED",
+    "ACCOUNT_BANNED",
+    "USER_SUSPENDED",
+    "ACCESS_REVOKED",
+    "TOS_VIOLATION",
+    "ABUSE_DETECTED",
+    "INELIGIBLE_ACCOUNT",
+})
+
+
+def _extract_antigravity_version_from_pkg(pkg_data: Any) -> Optional[str]:
+    """仅接受官方 Antigravity 本体 package.json 中的语义化版本号，避免误读 VS Code 内核版本。"""
+    if not isinstance(pkg_data, dict):
+        return None
+    if str(pkg_data.get("name", "")).strip().lower() != "antigravity":
+        return None
+    ver = str(pkg_data.get("version", "")).strip()
+    if ver and _SEMVER_RE.match(ver):
+        return ver
+    return None
+
+
+def _read_asar_package_json(asar_path: str) -> Optional[Dict[str, Any]]:
+    """按 Chromium Pickle 格式只读取 ASAR 头部索引和 package.json 字节切片，避免整包读入内存。"""
+    try:
+        with open(asar_path, "rb") as f:
+            head = f.read(16)
+            if len(head) < 16:
+                return None
+            _, header_pickle_size, _, header_json_len = struct.unpack("<4I", head)
+            if header_json_len <= 0 or header_json_len > 16 * 1024 * 1024:
+                return None
+            if header_pickle_size < header_json_len + 8:
+                return None
+            hdr_bytes = f.read(header_json_len)
+            if len(hdr_bytes) < header_json_len:
+                return None
+            hdr = json.loads(hdr_bytes.decode("utf-8"))
+            pkg_meta = (hdr.get("files") or {}).get("package.json") if isinstance(hdr, dict) else None
+            if not isinstance(pkg_meta, dict) or "offset" not in pkg_meta or "size" not in pkg_meta:
+                return None
+            offset = int(pkg_meta["offset"])
+            size = int(pkg_meta["size"])
+            if offset < 0 or size <= 0 or size > 1024 * 1024:
+                return None
+            # ASAR 数据区紧随 8 字节 Pickle 头部尺寸之后（已按 4 字节对齐）
+            f.seek(8 + header_pickle_size + offset)
+            pkg_bytes = f.read(size)
+            if len(pkg_bytes) < size:
+                return None
+            parsed = json.loads(pkg_bytes.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _default_antigravity_resource_roots() -> List[str]:
+    """返回各操作系统下官方 Antigravity Desktop/Hub 的常见 resources 目录。"""
+    sys_name = _py_platform.system().lower()
+    candidates: List[str] = []
+    if sys_name == "windows":
+        local_app = os.getenv("LOCALAPPDATA", "")
+        prog_files = os.getenv("ProgramFiles", "")
+        if local_app:
+            candidates.extend([
+                os.path.join(local_app, "Programs", "antigravity", "resources"),
+                os.path.join(local_app, "Programs", "Antigravity", "resources"),
+            ])
+        if prog_files:
+            candidates.append(os.path.join(prog_files, "Antigravity", "resources"))
+    elif sys_name == "darwin":
+        candidates.append("/Applications/Antigravity.app/Contents/Resources")
+    else:
+        candidates.extend([
+            "/usr/share/antigravity/resources",
+            "/opt/Antigravity/resources",
+            os.path.expanduser("~/.local/share/antigravity/resources"),
+        ])
+
+    deduped: List[str] = []
+    seen = set()
+    for p in candidates:
+        norm = os.path.normcase(os.path.normpath(p))
+        if norm not in seen:
+            seen.add(norm)
+            deduped.append(p)
+    return deduped
+
+
+def detect_local_antigravity_version(candidate_roots: Optional[Sequence[str]] = None) -> str:
+    """优先读取环境变量，其次探测本机官方 Antigravity 版本，最后安全回退默认 Hub 基线。"""
+    env_ver = os.getenv("GOOGLE_ANTIGRAVITY_VERSION", "").strip()
+    if env_ver and _SEMVER_RE.match(env_ver):
+        return env_ver
+
+    roots = list(candidate_roots) if candidate_roots is not None else _default_antigravity_resource_roots()
+    for root in roots:
+        if not root:
+            continue
+        unpacked_pkg = os.path.join(root, "app", "package.json")
+        if os.path.isfile(unpacked_pkg):
+            try:
+                with open(unpacked_pkg, "r", encoding="utf-8") as f:
+                    ver = _extract_antigravity_version_from_pkg(json.load(f))
+                if ver:
+                    return ver
+            except Exception:
+                pass
+
+        asar_path = os.path.join(root, "app.asar")
+        if os.path.isfile(asar_path):
+            ver = _extract_antigravity_version_from_pkg(_read_asar_package_json(asar_path))
+            if ver:
+                return ver
+
+    return DEFAULT_ANTIGRAVITY_HUB_VERSION
+
+
+def _detect_client_os_arch() -> Tuple[str, str, str]:
+    """动态识别当前宿主机 OS 与架构，避免跨平台场景下硬编码为 windows/amd64。"""
+    sys_name = _py_platform.system().lower()
+    machine = _py_platform.machine().lower()
+    if sys_name == "darwin":
+        ua_os = "darwin"
+    elif sys_name == "linux":
+        ua_os = "linux"
+    else:
+        ua_os = "windows"
+    ua_arch = "arm64" if machine in ("arm64", "aarch64") else "amd64"
+    platform_enum = {
+        ("darwin", "amd64"): "DARWIN_AMD64",
+        ("darwin", "arm64"): "DARWIN_ARM64",
+        ("linux", "amd64"): "LINUX_AMD64",
+        ("linux", "arm64"): "LINUX_ARM64",
+        ("windows", "amd64"): "WINDOWS_AMD64",
+        ("windows", "arm64"): "WINDOWS_AMD64",
+    }.get((ua_os, ua_arch), "WINDOWS_AMD64")
+    return ua_os, ua_arch, platform_enum
+
+
+ANTIGRAVITY_HUB_VERSION = detect_local_antigravity_version()
+_OS_TYPE, _OS_ARCH, _CLIENT_PLATFORM = _detect_client_os_arch()
 ANTIGRAVITY_USER_AGENT = (
     f"antigravity/hub/{ANTIGRAVITY_HUB_VERSION} "
-    "(aidev_client; os_type=windows; arch=amd64; cl=1023160026)"
+    f"(aidev_client; os_type={_OS_TYPE}; arch={_OS_ARCH}; cl={ANTIGRAVITY_CL})"
 )
+ANTIGRAVITY_LOAD_USER_AGENT = (
+    f"antigravity/{ANTIGRAVITY_HUB_VERSION} {_OS_TYPE}/{_OS_ARCH} google-api-nodejs-client/10.3.0"
+)
+ANTIGRAVITY_X_GOOG_API_CLIENT = "gl-node/22.21.1"
+
+
+def build_oauth_headers() -> Dict[str, str]:
+    """构造 Google OAuth2 /token 请求头，避免 httpx 暴露 python-httpx 默认 UA。"""
+    return {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        "User-Agent": ANTIGRAVITY_LOAD_USER_AGENT,
+    }
+
+
+def build_userinfo_headers(access_token: str) -> Dict[str, str]:
+    """构造 Google OAuth2 userinfo 请求头。"""
+    return {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/json",
+        "User-Agent": ANTIGRAVITY_LOAD_USER_AGENT,
+        "X-Goog-Api-Client": ANTIGRAVITY_X_GOOG_API_CLIENT,
+    }
+
+
+def build_load_code_assist_headers(access_token: str) -> Dict[str, str]:
+    """构造 v1internal:loadCodeAssist 请求头（对齐官方 Node client + X-Goog-Api-Client 指纹）。"""
+    return {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "Accept": "*/*",
+        "User-Agent": ANTIGRAVITY_LOAD_USER_AGENT,
+        "X-Goog-Api-Client": ANTIGRAVITY_X_GOOG_API_CLIENT,
+    }
+
+
+def build_cloudcode_headers(
+    access_token: str,
+    *,
+    accept: str = "*/*",
+    model_name: Optional[str] = None,
+) -> Dict[str, str]:
+    """构造 CloudCode Hub 请求头（fetchAvailableModels / retrieveUserQuotaSummary / streamGenerateContent）。"""
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "Accept": accept,
+        "User-Agent": ANTIGRAVITY_USER_AGENT,
+    }
+    if model_name and "claude" in model_name.lower():
+        headers["anthropic-beta"] = (
+            "claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14"
+        )
+    return headers
+
+
+def valid_cloudcode_project_id(raw: Any) -> str:
+    """校验并过滤掉历史占位/公共 project_id（如 bamboo-precept-lgxtn、aicode-consumers）。"""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip()
+    if not cleaned or cleaned in _PLACEHOLDER_PROJECT_IDS:
+        return ""
+    return cleaned
+
+
+def _extract_cloudcode_project_id(val: Any) -> str:
+    """兼容字符串或嵌套字典格式的 cloudaicompanionProject 字段提取。"""
+    if not val:
+        return ""
+    if isinstance(val, str):
+        return valid_cloudcode_project_id(val)
+    if isinstance(val, dict):
+        for key in ("cloudaicompanionProject", "projectId", "project", "id", "value"):
+            if key in val and val[key] is not None:
+                hit = _extract_cloudcode_project_id(val[key])
+                if hit:
+                    return hit
+    return ""
+
+
+def _sanitize_validation_url(raw_url: Any) -> str:
+    if not isinstance(raw_url, str):
+        return ""
+    url = raw_url.strip()
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return url
+
+
+def parse_cloudcode_error(status_code: int, raw_text: str = "") -> Dict[str, Any]:
+    """统一分类 Google CloudCode 异常（TOS_VIOLATION / VALIDATION_REQUIRED / 401 / 429）。"""
+    text = str(raw_text or "").strip()
+    message = text or f"HTTP {status_code}"
+    reason = ""
+    err_status = ""
+    validation_url = ""
+
+    try:
+        parsed = json.loads(text)
+        err_obj = parsed.get("error") if isinstance(parsed, dict) else None
+        if isinstance(err_obj, dict):
+            if err_obj.get("message"):
+                message = str(err_obj["message"])
+            if isinstance(err_obj.get("status"), str):
+                err_status = err_obj["status"].strip().upper()
+            for det in (err_obj.get("details") or []):
+                if not isinstance(det, dict):
+                    continue
+                if not reason and isinstance(det.get("reason"), str):
+                    reason = det["reason"].strip().upper()
+                if not validation_url:
+                    meta = det.get("metadata") if isinstance(det.get("metadata"), dict) else {}
+                    candidate = (
+                        meta.get("validation_url")
+                        or meta.get("appeal_url")
+                        or meta.get("verification_url")
+                        or ""
+                    )
+                    if not candidate and isinstance(det.get("links"), list):
+                        for link in det["links"]:
+                            if not isinstance(link, dict):
+                                continue
+                            u = str(link.get("url") or "")
+                            ul = u.lower()
+                            if (
+                                ("accounts.google.com" in ul or "myaccount.google.com" in ul or "verify" in ul or "appeal" in ul or "challenge" in ul)
+                                and "/docs/" not in ul
+                                and "request-license" not in ul
+                            ):
+                                candidate = u
+                                break
+                    if candidate:
+                        validation_url = _sanitize_validation_url(candidate)
+    except Exception:
+        pass
+
+    lower_msg = message.lower()
+    lower_raw = text.lower()
+    is_tos = (
+        reason in _BANNED_REASONS
+        or "tos_violation" in lower_raw
+        or "violation of terms of service" in lower_msg
+        or "terms of service" in lower_msg
+        or "account has been disabled" in lower_msg
+        or "account has been suspended" in lower_msg
+        or "account has been banned" in lower_msg
+    )
+    is_validation = (
+        reason == "VALIDATION_REQUIRED"
+        or bool(validation_url)
+        or "validation_required" in lower_raw
+        or "verify your account" in lower_msg
+        or "verification required" in lower_msg
+    )
+    is_subscription = (
+        reason == "SUBSCRIPTION_REQUIRED"
+        or "subscription required" in lower_msg
+        or "request-license" in lower_raw
+        or "not licensed" in lower_msg
+    )
+
+    if is_validation and not is_tos:
+        code = "VALIDATION_REQUIRED"
+        human_msg = "Google 要求验证该账号身份，请完成账号验证后再重试"
+        blocking = True
+    elif is_tos:
+        code = "TOS_VIOLATION"
+        human_msg = "该账号已被 Google 停用 Antigravity 服务 (TOS_VIOLATION)，已自动暂停调度与查询"
+        blocking = True
+    elif is_subscription:
+        code = "SUBSCRIPTION_REQUIRED"
+        human_msg = "该账号暂无有效的 Antigravity 订阅或使用资格"
+        blocking = True
+    elif status_code == 401 or err_status == "UNAUTHENTICATED":
+        code = "AT_EXPIRED"
+        human_msg = "Access Token 已过期或失效 (HTTP 401)，请刷新或重新授权"
+        blocking = False
+    elif status_code == 429:
+        code = "RATE_LIMITED"
+        human_msg = "配额查询遭遇 Google 限流 (HTTP 429)"
+        blocking = False
+    else:
+        code = "API_ERROR"
+        compact = " ".join(message.split())[:160]
+        human_msg = f"Google 配额接口返回错误 (HTTP {status_code}): {compact}"
+        blocking = False
+
+    return {
+        "status_code": status_code,
+        "error_code": code,
+        "blocking": blocking,
+        "error": human_msg,
+        "validation_url": validation_url,
+        "raw_reason": reason,
+    }
 
 # Google Antigravity 原生模型目录清单（严格与官方 Antigravity IDE 对齐）
 # 包含 Gemini 4 Hydrogen (XHigh/High/Medium/Low/Sonar)、Gemini 3.x、Claude 4.6 及 GPT-OSS
@@ -330,9 +682,7 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         if code_verifier:
             payload["code_verifier"] = code_verifier
 
-        headers = {
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
+        headers = build_oauth_headers()
         proxy = _detect_antigravity_proxy()
         async with httpx.AsyncClient(timeout=30.0, proxy=proxy, trust_env=True) as client:
             resp = await client.post(GOOGLE_TOKEN_URL, data=payload, headers=headers)
@@ -353,9 +703,10 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
             "refresh_token": refresh_token,
             "grant_type": "refresh_token",
         }
+        headers = build_oauth_headers()
         proxy = _detect_antigravity_proxy()
         async with httpx.AsyncClient(timeout=30.0, proxy=proxy, trust_env=True) as client:
-            resp = await client.post(GOOGLE_TOKEN_URL, data=payload)
+            resp = await client.post(GOOGLE_TOKEN_URL, data=payload, headers=headers)
             if resp.status_code != 200:
                 logger.error("[GoogleAntigravity] 刷新 Token 失败: %s - %s", resp.status_code, resp.text)
                 raise RuntimeError(f"Google Token 刷新失败 ({resp.status_code}): {resp.text}")
@@ -364,15 +715,58 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
             data["expires_at"] = time.time() + expires_in
             return data
 
+    async def resolve_project_id(
+        self,
+        access_token: str,
+        cached_project_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """仅在本地未缓存有效 project_id 时调用一次 loadCodeAssist，避免反复触发资格校验。"""
+        valid_cached = valid_cloudcode_project_id(cached_project_id)
+        if valid_cached:
+            return {"ok": True, "project_id": valid_cached, "from_cache": True}
+        if not access_token:
+            return {"ok": False, "project_id": "", "error_code": "AT_EXPIRED", "error": "缺少有效 access_token"}
+
+        cloudcode_headers = build_load_code_assist_headers(access_token)
+        assist_payload = {
+            "metadata": {
+                "ideType": "ANTIGRAVITY",
+                "ideVersion": ANTIGRAVITY_HUB_VERSION,
+                "platform": _CLIENT_PLATFORM,
+                "pluginType": "GEMINI",
+            },
+        }
+        proxy = _detect_antigravity_proxy()
+        async with httpx.AsyncClient(timeout=15.0, proxy=proxy, trust_env=True) as client:
+            try:
+                cresp = await client.post(
+                    "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+                    headers=cloudcode_headers,
+                    json=assist_payload,
+                )
+                if cresp.status_code == 200:
+                    cdata = cresp.json()
+                    proj = _extract_cloudcode_project_id(
+                        cdata.get("cloudaicompanionProject") if isinstance(cdata, dict) else None
+                    )
+                    return {"ok": True, "project_id": proj, "from_cache": False}
+                parsed_err = parse_cloudcode_error(cresp.status_code, cresp.text)
+                if parsed_err.get("blocking") or parsed_err.get("error_code") == "AT_EXPIRED":
+                    return {"ok": False, "project_id": "", **parsed_err}
+            except Exception as e:
+                logger.debug("[GoogleAntigravity] loadCodeAssist 异常: %s", e)
+
+        return {"ok": True, "project_id": "", "from_cache": False}
+
     async def fetch_user_info(self, access_token: str) -> Dict[str, Any]:
-        """拉取 Google 账号基本信息与关联 CloudCode Project ID"""
-        headers = {"Authorization": f"Bearer {access_token}"}
+        """拉取 Google 账号基本信息与关联 CloudCode Project ID（禁止硬编码假项目 ID 兜底）"""
+        headers = build_userinfo_headers(access_token)
         user_info = {
             "id": str(time.time()),
             "email": "google_user@gmail.com",
             "name": "Google User",
             "picture": "",
-            "project_id": "bamboo-precept-lgxtn",
+            "project_id": "",
         }
         proxy = _detect_antigravity_proxy()
         async with httpx.AsyncClient(timeout=15.0, proxy=proxy, trust_env=True) as client:
@@ -387,28 +781,13 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
             except Exception as e:
                 logger.warning("[GoogleAntigravity] 获取 Google userinfo 异常: %s", e)
 
-            # 获取 Antigravity CloudCode companion project
-            cloudcode_headers = {
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-                "User-Agent": ANTIGRAVITY_USER_AGENT,
-            }
-            assist_payload = {"metadata": {"ideType": "ANTIGRAVITY", "ideVersion": ANTIGRAVITY_HUB_VERSION}}
-            for ep in ("https://daily-cloudcode-pa.googleapis.com",):
-                try:
-                    cresp = await client.post(f"{ep}/v1internal:loadCodeAssist", headers=cloudcode_headers, json=assist_payload)
-                    if cresp.status_code == 200:
-                        cdata = cresp.json()
-                        proj = cdata.get("cloudaicompanionProject")
-                        if proj:
-                            user_info["project_id"] = proj
-                            break
-                except Exception:
-                    pass
+        resolved = await self.resolve_project_id(access_token)
+        if resolved.get("project_id"):
+            user_info["project_id"] = resolved["project_id"]
 
         return user_info
 
-    # 配额防风控安全缓存（内存级 TTL 缓存：60 秒自动失效；强刷设 5 秒冷却）
+    # 配额防风控安全缓存（按 account_id 索引；TTL 300 秒 / 5 分钟；强刷设 5 秒冷却）
     _quota_cache: Dict[str, Dict[str, Any]] = {}
 
     async def list_models(self, access_token: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -430,17 +809,13 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         if not access_token:
             return ANTIGRAVITY_MODELS
 
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-            "User-Agent": ANTIGRAVITY_USER_AGENT,
-        }
-        body = {"project": project_id or "aicode-consumers"}
+        headers = build_cloudcode_headers(access_token, accept="*/*")
+        valid_pid = valid_cloudcode_project_id(project_id)
+        body: Dict[str, Any] = {"project": valid_pid} if valid_pid else {}
         proxy = _detect_antigravity_proxy()
 
         endpoints = [
             "https://daily-cloudcode-pa.googleapis.com",
-            "https://cloudcode-pa.googleapis.com",
         ]
 
         raw_data = None
@@ -550,9 +925,16 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         access_token: str,
         project_id: Optional[str] = None,
         force_refresh: bool = False,
+        *,
+        account_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """获取 Google Antigravity 配额概览（严格带 60s 内存缓存与防风控限频机制）"""
-        cache_key = hashlib.md5(access_token.encode("utf-8")).hexdigest()
+        """获取 Google Antigravity 配额概览（按 account_id 缓存 300s、5s 强刷冷却、异常熔断分类）"""
+        clean_acct_id = str(account_id or "").strip()
+        cache_key = (
+            f"acct:{clean_acct_id}"
+            if clean_acct_id
+            else f"tok:{hashlib.md5(access_token.encode('utf-8')).hexdigest()}"
+        )
         now = time.time()
 
         # 1. 命中缓存直接返回，避免频繁调用 Google 造成账号风控
@@ -567,12 +949,9 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
             if now - last_fetch < 5.0:
                 return {**cached_entry["data"], "cached": True, "rate_limited": True}
 
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-            "User-Agent": ANTIGRAVITY_USER_AGENT,
-        }
-        body = {"project": project_id or "aicode-consumers"}
+        headers = build_cloudcode_headers(access_token, accept="*/*")
+        valid_pid = valid_cloudcode_project_id(project_id)
+        body: Dict[str, Any] = {"project": valid_pid} if valid_pid else {}
         proxy = _detect_antigravity_proxy()
 
         endpoints = (
@@ -580,6 +959,7 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         )
 
         quota_data = None
+        last_error_info: Optional[Dict[str, Any]] = None
         async with httpx.AsyncClient(timeout=15.0, proxy=proxy, trust_env=True) as client:
             for ep in endpoints:
                 try:
@@ -591,18 +971,45 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                     if resp.status_code == 200:
                         quota_data = resp.json()
                         break
-                    elif resp.status_code == 429:
-                        logger.warning("[GoogleAntigravity] 配额查询遭遇 429: %s", resp.text[:200])
+                    last_error_info = parse_cloudcode_error(resp.status_code, resp.text)
+                    logger.warning(
+                        "[GoogleAntigravity] 配额查询响应 %s (%s): %s",
+                        resp.status_code,
+                        last_error_info.get("error_code"),
+                        resp.text[:200],
+                    )
+                    if last_error_info.get("blocking") or last_error_info.get("error_code") == "AT_EXPIRED":
+                        # 遇到封禁 / 需验证 / Token 失效，清除该号本地缓存并立即透出给上层熔断
+                        self._quota_cache.pop(cache_key, None)
+                        return {"ok": False, **last_error_info, "groups": []}
+                    if resp.status_code == 429:
                         if cached_entry:
-                            return {**cached_entry["data"], "cached": True, "warning": "429 限流，已展示最近一次缓存配额"}
+                            return {
+                                **cached_entry["data"],
+                                "cached": True,
+                                "rate_limited": True,
+                                "status_code": 429,
+                                "error_code": "RATE_LIMITED",
+                                "warning": "429 限流，已展示最近一次缓存配额",
+                            }
+                        return {"ok": False, **last_error_info, "groups": []}
                 except Exception as e:
                     logger.debug("[GoogleAntigravity] 端点 %s 查询配额异常: %s", ep, e)
+                    last_error_info = {
+                        "status_code": 0,
+                        "error_code": "NETWORK_ERROR",
+                        "blocking": False,
+                        "error": f"连接 Google 配额服务失败: {e}",
+                    }
 
         if not quota_data:
+            if last_error_info:
+                return {"ok": False, **last_error_info, "groups": []}
             if cached_entry:
                 return {**cached_entry["data"], "cached": True}
             return {
                 "ok": False,
+                "error_code": "API_ERROR",
                 "error": "未能从 Google 接口拉取到最新配额数据",
                 "groups": [],
             }
@@ -803,8 +1210,18 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                         part_dict["functionCall"]["id"] = tc["id"]
                     parts.append(part_dict)
 
-                if not parts:
-                    parts = [{"text": " "}]
+                # 若本轮历史既无 functionCall / inlineData，又没有任何非空白文本（如旧版中断落盘的仅思考轮或 "\n"），
+                # 用明确中断占位替代空白，避免向 Gemini 注入“工具后只回复空白即可结束”的上下文示范。
+                has_structured_part = any(
+                    isinstance(p, dict) and ("functionCall" in p or "inlineData" in p)
+                    for p in parts
+                )
+                has_non_ws_text = any(
+                    isinstance(p, dict) and "text" in p and str(p["text"]).strip()
+                    for p in parts
+                )
+                if not parts or (not has_structured_part and not has_non_ws_text):
+                    parts = [{"text": "[上轮响应中断，未生成有效正文]"}]
                 contents.append({"role": "model", "parts": parts})
             elif role == "tool":
                 tid = msg.get("tool_call_id", "")
@@ -978,14 +1395,25 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         elif "argon" in target_model.lower() and not any(k in target_model.lower() for k in ("high", "medium", "low")):
             target_model = f"{target_model}-high"
 
-        # 动态获取账号关联的真实 Google Cloud Companion 项目 ID
+        # 动态获取当前调用账号关联的真实 Google Cloud Companion 项目 ID（过滤历史假占位值）
+        project_id = valid_cloudcode_project_id(project_id)
         if not project_id:
             try:
                 from backend.compute_accounts.manager import ComputeAccountsManager
                 mgr = ComputeAccountsManager.get_instance()
                 google_accs = mgr._accounts.get("google", [])
-                if google_accs and google_accs[0].get("project_id"):
-                    project_id = google_accs[0].get("project_id")
+                matched_acc = next(
+                    (a for a in google_accs if a.get("access_token") == access_token),
+                    None,
+                )
+                if matched_acc:
+                    project_id = valid_cloudcode_project_id(matched_acc.get("project_id"))
+                if not project_id:
+                    for acc in google_accs:
+                        candidate_pid = valid_cloudcode_project_id(acc.get("project_id"))
+                        if candidate_pid:
+                            project_id = candidate_pid
+                            break
             except Exception:
                 pass
         project_id = project_id or "aicode-consumers"
@@ -1096,14 +1524,11 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                     "includeThoughts": True,
                 }
 
-        cloudcode_headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-            "User-Agent": ANTIGRAVITY_USER_AGENT,
-        }
-        if "claude" in target_model.lower():
-            cloudcode_headers["anthropic-beta"] = "claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14"
+        cloudcode_headers = build_cloudcode_headers(
+            access_token,
+            accept="text/event-stream",
+            model_name=target_model,
+        )
 
         # 端点路由策略（严格与官方 Antigravity IDE 对齐）：
         # Antigravity 专享全系模型（Gemini 3.x、Claude 4.6 及 GPT-OSS）原生归属于 daily 预览集群
@@ -1117,9 +1542,10 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         cooling_endpoints = [ep for ep in endpoints_pool if ep not in healthy_endpoints]
         cloudcode_endpoints = healthy_endpoints + cooling_endpoints
 
-        streamed = False
+        has_effective_output = False
         last_status_code = None
         last_error_msg = ""
+        last_finish_reason = ""
         had_429 = False
         last_429_msg = ""
 
@@ -1136,6 +1562,9 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                     # 仅暂存紧邻 functionCall 之前、挂在非 functionCall part（如 thought/text）上的未消费签名；
                     # 一旦被首个 functionCall 消费即刻清零，绝不向同批或跨 chunk 后续工具复制扩散。
                     pending_thought_sig: Optional[str] = None
+                    attempt_had_thinking = False
+                    attempt_finish_reason = ""
+                    pending_whitespace_deltas: List[str] = []
                     try:
                         async with client.stream("POST", url, headers=cloudcode_headers, json=cloudcode_payload) as response:
                             if response.status_code == 200:
@@ -1145,16 +1574,33 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                 async for line in response.aiter_lines():
                                     if not line:
                                         continue
-                                    if line.startswith("data: "):
-                                        data_str = line[6:].strip()
+                                    if line.startswith("data:"):
+                                        data_str = line[5:].strip()
                                         if data_str == "[DONE]":
                                             break
                                         try:
                                             chunk_json = json.loads(data_str)
                                             resp_obj = chunk_json.get("response") or chunk_json
-                                            candidates = resp_obj.get("candidates", [])
+                                            err_obj = (
+                                                chunk_json.get("error")
+                                                or (resp_obj.get("error") if isinstance(resp_obj, dict) else None)
+                                            )
+                                            if isinstance(err_obj, dict) and err_obj:
+                                                err_code = err_obj.get("code")
+                                                err_message = str(err_obj.get("message") or err_obj)
+                                                if isinstance(err_code, int):
+                                                    last_status_code = err_code
+                                                last_error_msg = err_message[:300]
+                                                if err_code == 429 or "quota" in err_message.lower():
+                                                    had_429 = True
+                                                    last_429_msg = last_error_msg
+                                            candidates = resp_obj.get("candidates", []) if isinstance(resp_obj, dict) else []
                                             if candidates:
                                                 cand = candidates[0]
+                                                fr = cand.get("finishReason")
+                                                if fr:
+                                                    attempt_finish_reason = str(fr)
+                                                    last_finish_reason = attempt_finish_reason
                                                 parts = cand.get("content", {}).get("parts", [])
 
                                                 for part in parts:
@@ -1163,17 +1609,26 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                                     fc = part.get("functionCall")
                                                     text = part.get("text", "")
                                                     if text:
-                                                        streamed = True
                                                         if part.get("thought"):
+                                                            attempt_had_thinking = True
                                                             yield {"type": "thinking", "content": text}
-                                                        else:
+                                                        elif has_effective_output:
                                                             yield {"type": "delta", "content": text}
+                                                        elif text.strip():
+                                                            for ws in pending_whitespace_deltas:
+                                                                yield {"type": "delta", "content": ws}
+                                                            pending_whitespace_deltas.clear()
+                                                            has_effective_output = True
+                                                            yield {"type": "delta", "content": text}
+                                                        else:
+                                                            pending_whitespace_deltas.append(text)
                                                     if not fc:
                                                         part_sig = part.get("thoughtSignature")
                                                         if part_sig:
                                                             pending_thought_sig = part_sig
                                                         continue
-                                                    streamed = True
+                                                    pending_whitespace_deltas.clear()
+                                                    has_effective_output = True
                                                     fn_name = fc.get("name", "")
                                                     fn_args = fc.get("args", {})
                                                     fn_id = fc.get("id") or f"call_{uuid.uuid4().hex[:8]}"
@@ -1188,7 +1643,7 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                                     if thought_sig:
                                                         tc_chunk["thought_signature"] = thought_sig
                                                     yield tc_chunk
-                                            usage_meta = resp_obj.get("usageMetadata")
+                                            usage_meta = resp_obj.get("usageMetadata") if isinstance(resp_obj, dict) else None
                                             if usage_meta:
                                                 # Gemini 的 promptTokenCount 含 cached 部分，
                                                 # cachedContentTokenCount 单列 → 按 OpenAI 语义
@@ -1207,20 +1662,76 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                                 }
                                         except Exception as e:
                                             logger.debug("[GoogleAntigravity] 解析 chunk 异常: %s", e)
-                                if streamed:
+                                if has_effective_output:
                                     return
+                                logger.warning(
+                                    "[GoogleAntigravity] 端点 %s 返回 200 但未产出有效正文或工具调用 (attempt=%d/%d, had_thinking=%s, finishReason=%s)",
+                                    ep,
+                                    attempt + 1,
+                                    max_attempts,
+                                    attempt_had_thinking,
+                                    attempt_finish_reason or last_finish_reason or "NONE",
+                                )
+                                if not last_error_msg:
+                                    last_error_msg = (
+                                        f"上游返回空响应 (finishReason={attempt_finish_reason or last_finish_reason or 'NONE'})"
+                                    )
+                                if attempt < max_attempts - 1:
+                                    if attempt_had_thinking:
+                                        yield {"type": "thinking", "content": "\n\n"}
+                                    await asyncio.sleep(0.5)
+                                    continue
                                 break
                             elif response.status_code in (401, 403):
                                 err_text = (await response.aread()).decode("utf-8", "ignore")
                                 logger.warning("[GoogleAntigravity] 端点 %s 响应 %s: %s", ep, response.status_code, err_text[:300])
-                                _ENDPOINT_COOLDOWNS[ep] = time.time() + _DEFAULT_COOLDOWN_SECONDS
+                                parsed_err = parse_cloudcode_error(response.status_code, err_text)
+                                err_code = parsed_err.get("error_code") or "AUTH_FAILED"
+                                if err_code == "TOS_VIOLATION":
+                                    yield {
+                                        "type": "error",
+                                        "status_code": 403,
+                                        "error_code": "TOS_VIOLATION",
+                                        "error": (
+                                            "【Google 算力账号】该账号已被 Google 停用 Antigravity 服务 (HTTP 403 TOS_VIOLATION)，"
+                                            "已自动暂停调度该账号。请前往 [设置 → 算力账号] 移除或申诉。"
+                                        ),
+                                    }
+                                    return
+                                if err_code == "VALIDATION_REQUIRED":
+                                    vurl = parsed_err.get("validation_url") or ""
+                                    url_tip = f"\n验证链接：{vurl}" if vurl else "\n请前往 [设置 → 算力账号] 点击「查询配额 / 刷新」获取验证链接。"
+                                    yield {
+                                        "type": "error",
+                                        "status_code": 403,
+                                        "error_code": "VALIDATION_REQUIRED",
+                                        "validation_url": vurl,
+                                        "error": (
+                                            "【Google 算力账号】Google 要求验证该账号身份 (HTTP 403 VALIDATION_REQUIRED: Verify your account to continue.)，"
+                                            f"仅重新 OAuth 授权无法解除此验证，请在浏览器完成验证后重试。{url_tip}"
+                                        ),
+                                    }
+                                    return
+
+                                g_msg = ""
+                                g_reason = parsed_err.get("raw_reason") or ""
+                                try:
+                                    err_data = json.loads(err_text).get("error", {})
+                                    g_msg = str(err_data.get("message") or "")
+                                except Exception:
+                                    g_msg = err_text[:240].strip()
+
+                                # 401/403 属于单账号认证/权限故障，不污染公共端点的全局冷却状态
                                 if ep_idx < len(cloudcode_endpoints) - 1:
                                     next_ep = cloudcode_endpoints[ep_idx + 1]
-                                    logger.info("[GoogleAntigravity] 端点 %s 响应 %s，已进入 %.0f 秒避让，立即尝试备用端点: %s", ep, response.status_code, _DEFAULT_COOLDOWN_SECONDS, next_ep)
+                                    logger.info("[GoogleAntigravity] 端点 %s 响应 %s，尝试备用端点: %s", ep, response.status_code, next_ep)
                                     break
+                                detail_suffix = f": {g_msg[:180]}" if g_msg else ""
                                 yield {
                                     "type": "error",
-                                    "error": f"【Google 算力账号】账号认证失效或权限不足 (HTTP {response.status_code})。请前往 [设置 → 算力账号] 重新授权登录您的 Google 账号。",
+                                    "status_code": response.status_code,
+                                    "error_code": g_reason or "AUTH_FAILED",
+                                    "error": f"【Google 算力账号】账号认证失效或权限不足 (HTTP {response.status_code}{detail_suffix})。请前往 [设置 → 算力账号] 重新授权登录您的 Google 账号。",
                                 }
                                 return
                             else:
@@ -1251,8 +1762,8 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                     break
                     except Exception as e:
                         err_str = str(e).lower()
-                        is_transient = any(k in err_str for k in ("bad record mac", "forcibly closed", "connection reset", "remoteprotocolerror", "broken pipe"))
-                        if is_transient and attempt < max_attempts - 1 and not streamed:
+                        is_transient = any(k in err_str for k in ("bad record mac", "forcibly closed", "connection reset", "remoteprotocolerror", "broken pipe", "readtimeout", "readerror", "incomplete chunked read"))
+                        if is_transient and attempt < max_attempts - 1 and not has_effective_output:
                             logger.info("[GoogleAntigravity] 端点 %s 遭遇瞬时网络/TLS连接抖动 (%s)，1秒后自动就地重试 (第 %d/%d 次)...", ep, e, attempt + 2, max_attempts)
                             await asyncio.sleep(1.0)
                             continue
@@ -1264,7 +1775,7 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                             logger.info("[GoogleAntigravity] 端点 %s 连接异常 (%s)，临时避让并切换至下一端点: %s", ep, e, next_ep)
                         break
 
-        if not streamed:
+        if not has_effective_output:
             if last_status_code in (500, 502, 503, 504) or "capacity" in (last_error_msg or "").lower():
                 yield {
                     "type": "error",

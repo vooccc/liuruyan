@@ -426,7 +426,12 @@ async def sync_models_endpoint(provider_id: str):
         raise HTTPException(status_code=400, detail="无可用已登录账号，请先授权添加账号")
 
     if hasattr(adapter, "fetch_recommended_models"):
-        recommended_models = await adapter.fetch_recommended_models(access_token)
+        matched_pid = None
+        for a in mgr._accounts.get(provider_id, []):
+            if a.get("access_token") == access_token and a.get("project_id"):
+                matched_pid = a.get("project_id")
+                break
+        recommended_models = await adapter.fetch_recommended_models(access_token, project_id=matched_pid)
         if recommended_models:
             mgr.set_synced_models(provider_id, recommended_models)
             return {

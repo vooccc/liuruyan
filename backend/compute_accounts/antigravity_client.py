@@ -76,8 +76,13 @@ class AntigravityApiClient:
                 elif ctype == "error":
                     err_msg = chunk.get("error", "Google Antigravity error")
                     logger.error("[AntigravityApiClient] 上游错误: %s", err_msg)
-                    err_code = LLMErrorCode.RATE_LIMIT if ("429" in err_msg or "配额" in err_msg or "quota" in err_msg.lower()) else LLMErrorCode.UPSTREAM_ERROR
-                    raise LLMError(err_msg, err_code)
+                    lower_err = str(err_msg).lower()
+                    if "429" in str(err_msg) or "配额" in str(err_msg) or "quota" in lower_err:
+                        raise LLMError(err_msg, LLMErrorCode.RATE_LIMIT, retryable=False)
+                    is_retryable_upstream = any(
+                        k in lower_err for k in ("空响应", "capacity", "503", "502", "504", "500")
+                    )
+                    raise LLMError(err_msg, LLMErrorCode.UPSTREAM_ERROR, retryable=is_retryable_upstream)
 
         except LLMError:
             raise

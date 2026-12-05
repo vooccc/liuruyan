@@ -203,6 +203,36 @@ def collect_runtime_event(
     return text_delta or ""
 
 
+def needs_empty_assistant_fallback(
+    collected_segments: Optional[List[Dict[str, Any]]],
+    full_response: str,
+) -> bool:
+    """Determine whether a finished turn produced no visible reply or notice.
+
+    Previously main.py only triggered fallback when ``collected_segments`` was
+    completely empty, which silently skipped fallback when a turn emitted
+    thinking/tool segments and then stalled with zero reply text.
+    """
+    if (full_response or "").strip():
+        return False
+    segments = collected_segments or []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        stype = seg.get("type")
+        if stype == "text" and str(seg.get("content") or "").strip():
+            return False
+        if stype == "system_notice" and str(seg.get("content") or "").strip():
+            return False
+        if (
+            stype in ("tool_result", "tool_call_result")
+            and (seg.get("name") or seg.get("tool_name")) == "ask_user_question"
+            and "awaiting_user_choice" in str(seg.get("content") or "")
+        ):
+            return False
+    return True
+
+
 def encode_sse(payload: Dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 

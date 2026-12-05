@@ -255,8 +255,22 @@ async def forward_with_fallback_stream(
             err_status = _looks_like_error_chunk(first_chunk)
             if err_status is not None:
                 kind = classify_status(err_status)
-                # 抽 200 字 upstream body 预览：health 缓存和 audit 都用同一份（同非流式路径对称）
-                body_preview = first_chunk.decode("utf-8", errors="replace")[:200]
+                # 抽 200 字 upstream body 预览；若为 SSE JSON 错误，优先提取可读 message 便于向上透传
+                raw_preview = first_chunk.decode("utf-8", errors="replace")
+                body_preview = raw_preview[:200]
+                for line in raw_preview.splitlines():
+                    s_ln = line.strip()
+                    if s_ln.startswith("data:"):
+                        s_ln = s_ln[5:].strip()
+                    if s_ln.startswith("{"):
+                        try:
+                            obj = json.loads(s_ln)
+                            err_obj = obj.get("error") if isinstance(obj, dict) else None
+                            if isinstance(err_obj, dict) and err_obj.get("message"):
+                                body_preview = str(err_obj["message"])[:300]
+                                break
+                        except Exception:
+                            pass
                 health.record_failure(pid, kind, error_message=body_preview)
                 outcome.attempts.append(CandidateAttempt(
                     pid, vm,
@@ -290,10 +304,11 @@ async def forward_with_fallback_stream(
             yield chunk
         return
 
-    # 所有候选都失败 → yield 最终 error
-    err_msg = "all candidates exhausted"
+    # 所有候选都失败 → 优先透出最后一个候选的真实错误详情，避免被 "all candidates exhausted" 掩盖根因
+    last_err = next((a.error for a in reversed(outcome.attempts) if a.error), "")
+    err_msg = last_err or "all candidates exhausted"
     yield (
-        b"data: " + json.dumps({"error": {"code": "all_candidates_failed", "message": err_msg}}).encode("utf-8") + b"\n\n"
+        b"data: " + json.dumps({"error": {"code": "all_candidates_failed", "message": err_msg}}, ensure_ascii=False).encode("utf-8") + b"\n\n"
         + b"data: [DONE]\n\n"
     )
 

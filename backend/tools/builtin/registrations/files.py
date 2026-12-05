@@ -425,19 +425,12 @@ def register(registry):
     registry.register(
         name="create_memory",
         description=(
-            "Save important context relevant to the USER and their task to a memory database.\n"
-            "Examples of context to save:\n"
-            "- USER preferences (但跨会话仍成立的\"对人的核心认知\"——称呼/重要偏好/共同经历——应改 USER.md，不在这里)\n"
-            "- Explicit USER requests to remember something or otherwise alter your behavior\n"
-            "- Important code snippets / patterns\n"
-            "- Technical stacks and project structure\n"
-            "- Major milestones or features\n"
-            "- Hard-won bug fixes (symptom + root cause + fix)\n"
-            "- New design patterns and architectural decisions\n"
-            "- Any other information you think is important to remember.\n"
-            "Before creating a new memory, first call `recall_memory` to see if a related memory "
-            "already exists. If found, update it (action='update', id=<existing>) instead of creating a duplicate.\n"
-            "Use action='delete' to remove incorrect or stale memories."
+            "Save durable cross-session context (bug root-causes + verification evidence, reusable patterns, "
+            "explicit user rules, or shared conventions) to persistent memory.\n"
+            "Scope guide: core persona/user traits belong in USER.md; code-repo handover/ADR notes belong in "
+            "`.lry/memory/` (`save_project_memory`); avoid storing volatile per-turn state.\n"
+            "Call `recall_memory` first to avoid duplicates — use action='update' if a related entry exists, "
+            "or action='delete' for stale/incorrect ones."
         ),
         input_schema={
             "type": "object",
@@ -900,20 +893,10 @@ def register(registry):
     registry.register(
         name="save_project_memory",
         description=(
-            "Save a project-level memory entry to .lry/memory/<kind>_<topic>_<date>.md.\n\n"
-            "DIFFERENCES vs create_memory:\n"
-            "- create_memory → personal/role memory ('I helped user X with Y')\n"
-            "- save_project_memory → project-level history ('this project's OAuth was changed in May, root cause was Z')\n\n"
-            "WHEN TO USE:\n"
-            "✓ Handover note for next agent picking up this project\n"
-            "✓ Insight discovered while working (root cause analysis, decision rationale)\n"
-            "✓ ADR (architecture decision record)\n\n"
-            "Files are cumulative; same topic+date → auto-appended _002 _003 to avoid overwrite.\n\n"
-            "PRIVATE MODE (private=true):\n"
-            "Writes to .lry/private/memory/ instead, and auto-creates .lry/.gitignore with `private/` rule.\n"
-            "Use for sensitive content (API keys shouldn't be here in any case, but also: personal\n"
-            "user details, internal URLs, NDA'd decisions). Default stays false — do NOT flip private on\n"
-            "unless the content genuinely shouldn't be shared."
+            "Save a repo-scoped memory entry to `.lry/memory/<kind>_<topic>_<date>.md` "
+            "(handover notes, verified root-cause insights, or ADRs for this codebase).\n"
+            "Entries are cumulative (same topic+date auto-appends _002/_003).\n"
+            "Set `private=true` ONLY for genuinely sensitive content (writes to git-ignored `.lry/private/memory/`)."
         ),
         input_schema={
             "type": "object",
@@ -984,18 +967,9 @@ def register(registry):
     registry.register(
         name="recall_project_memory",
         description=(
-            "Search .lry/memory/*.md by free-text query. Returns ranked snippets.\n\n"
-            "WHEN TO USE:\n"
-            "✓ Starting a new task in a known project; check what was done before\n"
-            "✓ Encountered a familiar problem; look up past root-cause notes\n"
-            "✓ Need to understand a past decision (kind='adr')\n\n"
-            "DIFFERENCES vs recall_memory:\n"
-            "- recall_memory → your personal/role memory (across projects)\n"
-            "- recall_project_memory → this project's accumulated knowledge (across roles)\n\n"
-            "PRIVATE MODE (include_private=true):\n"
-            "Also scans .lry/private/memory/. Matched items are flagged `private: true` — when quoting,\n"
-            "summarize abstractly and do NOT dump raw content into user-facing replies unless the user\n"
-            "explicitly asked about their private context this turn."
+            "Search repo-scoped `.lry/memory/*.md` by free-text query and return ranked snippets.\n"
+            "With `include_private=true`, also scans `.lry/private/memory/`; summarize matched `private: true` "
+            "items abstractly unless the user explicitly asked for their raw private context."
         ),
         input_schema={
             "type": "object",

@@ -11,8 +11,14 @@ export interface ComputeAccountItem {
   picture?: string
   status: AccountStatus
   enabled?: boolean
+  disabled_reason?: string | null
+  auth_error?: string | null
+  auth_error_code?: string | null
+  auth_validation_url?: string | null
   created_at?: number
   has_refresh_token?: boolean
+  quota?: AccountQuotaResult | null
+  quota_fetched_at?: number | null
 }
 
 export interface ComputeProviderOverview {
@@ -70,10 +76,14 @@ export interface QuotaCategoryInfo {
 export interface AccountQuotaResult {
   ok: boolean
   cached?: boolean
+  skipped?: boolean
   fetched_at?: number
   rate_limited?: boolean
+  backoff_seconds?: number
   warning?: string
   error?: string
+  error_code?: string
+  validation_url?: string
   gemini?: QuotaCategoryInfo
   claude?: QuotaCategoryInfo
   groups?: Array<{

@@ -479,6 +479,18 @@ def _classify_llm_exception(err_type: str, err_str: str) -> tuple[str, str]:
     if "tool" in lowered and ("not support" in lowered or "unsupported" in lowered or "不支持" in err_str):
         return "llm_tool_unsupported", "该模型不支持工具调用功能。请切换到支持工具的模型（如 GPT-4、Claude 等）。"
 
+    if "上游返回空响应" in err_str:
+        return (
+            "llm_empty_response",
+            "模型上游本次仅返回了思考过程或空响应，未生成有效正文。请重试，或切换为其他可用模型。",
+        )
+
+    if "容量超载" in err_str or "model_capacity_exhausted" in lowered:
+        return (
+            "llm_upstream_busy",
+            "Google 上游模型节点当前算力容量超载，请稍后重试或切换其他模型。",
+        )
+
     if (
         err_type == "InternalServerError"
         or "engineinternalerror" in lowered
@@ -2114,7 +2126,7 @@ class LLMClient:
             return
 
         # 没 native 工具调用 → 让外层决定 text-fallback / 空响应 fallback
-        is_empty = not current_content
+        is_empty = not current_content.strip()
         yield {
             "type": "_round_done",
             "finish_reason": finish_reason,
@@ -2290,10 +2302,30 @@ class LLMClient:
             ctl["action"] = "continue"
             return
         else:
-            if stream:
+            if not content.strip():
+                finish_reason = message.get("finish_reason") or "unknown"
+                logger.warning(
+                    "[LLMClient] send_completion fallback 仍返回空响应 (finish_reason=%s)",
+                    finish_reason,
+                )
+                notice_text = (
+                    f"上游模型未返回有效回复内容（finish_reason={finish_reason}），"
+                    "可能因上下文过长或上游节点瞬时截断，请重试或新建精简会话。"
+                )
+                yield {
+                    "type": "system_notice",
+                    "kind": "empty_response",
+                    "content": notice_text,
+                    "payload": {"finish_reason": finish_reason},
+                }
+                yield {
+                    "type": "content",
+                    "text": f"⚠️ {notice_text}",
+                }
+            elif stream:
                 for i in range(0, len(content), 10):
                     yield {"type": "content", "text": content[i:i+10]}
-            elif content:
+            else:
                 yield {"type": "content", "text": content}
             ctl["action"] = "return"
             return
@@ -2514,7 +2546,7 @@ class LLMClient:
                 current_content = round_done["current_content"]
 
                 # 没有工具调用，检查正文是否包含文本形式的工具调用
-                if current_content:
+                if current_content and current_content.strip():
                     # strict_sigil_only：本轮已暴露 native FC tools 时仅识别 <tool_call>...<tool_sep>
                     # 显式 sigil 格式，避免模型在「总结」段落写 ```execute_command 演示
                     # 用法被柳如烟当真执行（事故根因：2026-05-16 session edd8839a）。
@@ -2693,18 +2725,28 @@ class LLMClient:
                     )
                     raise
 
-                # 如果 messages 中有 tool role 消息，说明之前走的是文本解析路径
-                # 这种情况下用纯文本格式回退（不带 tools 参数），避免 tool_calls 格式兼容性问题
+                # 仅当非原生工具通道且历史不含 native assistant.tool_calls 时剥离 tools；
+                # Google Antigravity 与多轮 native tool_calls 会话必须保留 tools 声明，
+                # 否则历史 functionCall/functionResponse 缺少 schema 定义且本轮无法再调工具。
                 has_tool_msgs = any(m.get("role") == "tool" for m in messages)
+                has_native_tool_calls = any(
+                    m.get("role") == "assistant" and m.get("tool_calls")
+                    for m in messages
+                )
                 try:
                     # v2 B 迁移：异常 fallback 用 ApiClient.send_completion
                     # （原直调 client.chat.completions.create(stream=False)）
                     api_client = self._get_api_client()
+                    strip_tools_on_fallback = (
+                        has_tool_msgs
+                        and getattr(api_client, "name", "") != "google_antigravity"
+                        and not has_native_tool_calls
+                    )
                     from liuruyan.llm import CoreRequest, RequestContext
                     fb_req = CoreRequest(
                         messages=messages,
                         system=None,
-                        tools=None if has_tool_msgs else (tools if tools else None),
+                        tools=None if strip_tools_on_fallback else (tools if tools else None),
                         model=self._resolve_active_model(),
                         # tool_choice=None（不传 → SDK 默认）
                     )

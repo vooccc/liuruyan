@@ -321,13 +321,19 @@ export default function AccountManageModal({
                           </div>
                         </div>
 
-                        {/* 实时配额余量展示卡片（与 Antigravity IDE 及 Cockpit Tools 严格对齐） */}
+                        {/* 实时配额余量展示卡片（仅手动点击查询，禁止打开弹窗自动全量并发探测） */}
                         {providerId === 'google' && (
                           <div style={{ marginTop: '10px' }}>
                             <AccountQuotaCard
                               providerId={providerId}
                               accountId={acc.id}
                               accountEmail={acc.email}
+                              initialQuota={acc.quota}
+                              disabled={acc.enabled === false}
+                              disabledReason={acc.disabled_reason}
+                              authError={acc.auth_error}
+                              authValidationUrl={acc.auth_validation_url}
+                              onAccountMutated={() => void loadData()}
                             />
                           </div>
                         )}

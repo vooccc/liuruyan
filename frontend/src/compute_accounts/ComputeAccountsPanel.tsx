@@ -118,6 +118,7 @@ interface AccountMasterCardItemProps {
   handleDeleteAccount: (channelId: string, accountId: string, email?: string) => Promise<void>
   expandedCardModels: Record<string, boolean>
   toggleCardModelsExpanded: (accountId: string) => void
+  onAccountsMutated: () => void
   enabledModelKeys: Set<string>
   googleModels: ModelCatalogItem[]
   modelsLoading: boolean
@@ -149,6 +150,7 @@ function AccountMasterCardItem({
   handleDeleteAccount,
   expandedCardModels,
   toggleCardModelsExpanded,
+  onAccountsMutated,
   enabledModelKeys,
   googleModels,
   modelsLoading,
@@ -173,10 +175,21 @@ function AccountMasterCardItem({
     loading: quotaLoading,
     refreshing: quotaRefreshing,
     error: quotaError,
+    validationUrl: quotaValidationUrl,
     cooldownSec,
     lastUpdatedText,
     loadQuota,
-  } = useAccountQuota(subTab === 'google' ? 'google' : subTab, acc.id)
+  } = useAccountQuota(subTab === 'google' ? 'google' : subTab, acc.id, {
+    initialQuota: acc.quota,
+    disabled: !isInPool,
+    onAccountMutated: onAccountsMutated,
+  })
+  const effectiveQuotaError = quotaError || acc.auth_error || null
+  const effectiveValidationUrl = quotaValidationUrl || acc.auth_validation_url || null
+  const quotaDisabledTip =
+    acc.disabled_reason === 'TOS_VIOLATION'
+      ? '该账号已因 TOS_VIOLATION 停用，禁止发起配额探测'
+      : '该账号已暂停调度，重新启用后可手动查询配额'
 
   return (
     <article
@@ -249,19 +262,21 @@ function AccountMasterCardItem({
             </span>
           )}
 
-          {/* 配额查询/刷新按钮 */}
+          {/* 配额查询/刷新按钮（仅点击单个健康账号时才发起请求，绝不自动并发探测） */}
           {subTab === 'google' && (
             <button
               type="button"
               onClick={() => loadQuota(Boolean(quota))}
-              disabled={quotaRefreshing || quotaLoading || cooldownSec > 0}
+              disabled={!isInPool || quotaRefreshing || quotaLoading || cooldownSec > 0}
               className="ca-btn ca-btn-secondary ca-btn-xs"
               title={
-                cooldownSec > 0
-                  ? `防频刷冷却中 (${cooldownSec}s)`
-                  : quota
-                    ? '点击手动拉取最新官方配额'
-                    : '拉取官方配额监控'
+                !isInPool
+                  ? quotaDisabledTip
+                  : cooldownSec > 0
+                    ? `防频刷冷却中 (${cooldownSec}s)`
+                    : quota
+                      ? '点击手动拉取最新官方配额'
+                      : '手动拉取官方配额'
               }
             >
               {quotaRefreshing || quotaLoading ? (
@@ -271,11 +286,13 @@ function AccountMasterCardItem({
               ) : (
                 <Zap size={11} style={{ color: 'var(--primary-color)' }} />
               )}
-              {cooldownSec > 0
-                ? `${cooldownSec}s`
-                : quota
-                  ? '刷新'
-                  : '查询配额'}
+              {!isInPool
+                ? '已跳过'
+                : cooldownSec > 0
+                  ? `${cooldownSec}s`
+                  : quota
+                    ? '刷新'
+                    : '查询配额'}
             </button>
           )}
 
@@ -319,10 +336,20 @@ function AccountMasterCardItem({
       {/* 2. 卡片中间：直接内嵌展示配额进度条（剥离内层卡片套嵌，零多余外边框与重复邮箱） */}
       {subTab === 'google' && (
         <div className="ca-account-card-quota-wrapper">
-          {quotaError && (
+          {effectiveQuotaError && (
             <div className="ca-quota-inline-error">
               <Info size={12} />
-              <span>{quotaError}</span>
+              <span>{effectiveQuotaError}</span>
+              {effectiveValidationUrl && (
+                <a
+                  href={effectiveValidationUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ marginLeft: 'auto', textDecoration: 'underline', flexShrink: 0 }}
+                >
+                  前往验证
+                </a>
+              )}
             </div>
           )}
 
@@ -634,22 +661,21 @@ export function ComputeAccountsPanel() {
     }
   }, [subTab, fetchCurrentTabAccounts, fetchGoogleModels])
 
-  // 授权状态轮询（当用户在系统浏览器中授权时自动检测并刷新）
+  // 授权状态轮询（仅在打开授权引导等待浏览器 OAuth 回调时启用，避免常态后台轮询）
   useEffect(() => {
+    if (!authGuidance?.open) return
     const timer = setInterval(async () => {
       const latest = await fetchOverview(true)
-      if (authGuidance) {
-        const currentChannel = latest.find((c: any) => c.id === authGuidance.providerId)
-        if (currentChannel && currentChannel.status === 'configured') {
-          setManualSuccess(true)
-          window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-          await fetchCurrentTabAccounts(authGuidance.providerId)
-          setTimeout(() => {
-            setAuthGuidance(null)
-            setManualSuccess(false)
-            setManualInput('')
-          }, 1200)
-        }
+      const currentChannel = latest.find((c: any) => c.id === authGuidance.providerId)
+      if (currentChannel && currentChannel.status === 'configured') {
+        setManualSuccess(true)
+        window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
+        await fetchCurrentTabAccounts(authGuidance.providerId)
+        setTimeout(() => {
+          setAuthGuidance(null)
+          setManualSuccess(false)
+          setManualInput('')
+        }, 1200)
       }
     }, 3000)
 
@@ -1135,6 +1161,7 @@ export function ComputeAccountsPanel() {
                 handleDeleteAccount={handleDeleteAccount}
                 expandedCardModels={expandedCardModels}
                 toggleCardModelsExpanded={toggleCardModelsExpanded}
+                onAccountsMutated={() => void fetchCurrentTabAccounts(subTab)}
                 enabledModelKeys={enabledModelKeys}
                 googleModels={googleModels}
                 modelsLoading={modelsLoading}

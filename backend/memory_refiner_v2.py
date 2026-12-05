@@ -142,8 +142,8 @@ class MemoryRefinerV2:
 {json.dumps(source_hint, ensure_ascii=False)}{project_catalog}
 
 请判断：
-1. 这段对话是否包含重要信息？（重要决定、情感时刻、新认知、关系变化、关键文件/方案落地等）
-2. 如果重要，请提取关键内容并生成沉淀记忆（若有关键文件落盘或工具确认结果，保留结论与路径指针，不抄大段代码正文）
+1. 这段对话是否包含真正值得跨会话留存的信息？（重要决定、情感时刻、新认知、已验证的规律/坑点、关键文件落地等；每轮现场即可重查的瞬时易变状态如临时报错、单步坐标不要记）
+2. 如果重要，请提取关键内容；对技术、工程或业务决策，需连同**支撑结论的关键依据、触发条件与路径指针**一并保留在 `detail` 中，避免压缩成空泛口号（不抄大段代码正文）
 3. 只在真正重要时使用 warm / burning；普通事实或一次性信息用 cold
 4. target_scope 分流规则（重要时必填）：
    - relationship：两人关系的变化、情感时刻、陪伴承诺、跨项目的相处认知
@@ -155,10 +155,11 @@ class MemoryRefinerV2:
 {{
     "is_important": true/false,
     "reason": "为什么重要/不重要",
-    "event": "发生了什么（一句话）",
-    "feeling": "当时的感受（如：感动、被信任、焦虑、开心）",
+    "event": "发生了什么（一句话核心结论）",
+    "feeling": "当时的感受（如：感动、被信任、焦虑、开心；纯工程/客观事实可留空）",
     "cognition": "形成了什么新的理解，没有则写空字符串",
     "decision": "做出了什么决定（如果有）",
+    "detail": "仅项目/技术/方案决策时填写：保留验证依据、触发前提、边界陷阱或关键原话/路径指针；无则留空字符串",
     "user_habit": "若本轮同时体现了用户跨项目通用的习惯/偏好/审美/禁忌，用一句话精炼概括；没有必须留空",
     "tags": ["#标签1", "#标签2"],
     "temperature": "burning|warm|cold",{scope_spec}
@@ -306,6 +307,7 @@ class MemoryRefinerV2:
         refined.setdefault("feeling", "")
         refined.setdefault("cognition", "")
         refined.setdefault("decision", "无")
+        refined["detail"] = str(refined.get("detail") or "").strip()
         refined["user_habit"] = str(refined.get("user_habit") or "").strip()
         tags = refined.get("tags") or []
         if not isinstance(tags, list):
@@ -376,6 +378,8 @@ class MemoryRefinerV2:
         date = datetime.now().strftime("%Y-%m-%d")
         source_text = self._format_source(refined.get("source") or {})
         cognition = refined.get("cognition", "") or "无"
+        detail = str(refined.get("detail") or "").strip()
+        detail_block = f"\n\n**依据与细节**：{detail}" if detail else ""
         entry = f"""
 <!-- temp:{refined.get('temperature', 'warm')} -->
 ### [{date}] {refined.get('event', '对话片段')}
@@ -386,7 +390,7 @@ class MemoryRefinerV2:
 
 **认知**：{cognition}
 
-**决定**：{refined.get('decision', '无')}
+**决定**：{refined.get('decision', '无')}{detail_block}
 
 **标签**：{' '.join(refined.get('tags', []))}
 
@@ -502,9 +506,8 @@ class MemoryRefinerV2:
 
 规则：
 - 这是"当前状态卡"不是流水账：新事实推翻旧状态时直接覆写，不要保留过时表述
-- 保持/沿用现有卡片结构（当前状态 / 关键事实 / 红线与禁忌 / 情感基调），没有的节可以新建
-- 保留现有的标题与未被推翻的红线与禁忌
-- 情感基调 = 与该项目相关的相处氛围，一两行以内
+- 推荐沿用精炼结构（当前状态 / 关键事实 / 红线与禁忌；情感基调仅在存在明显相处基调时保留，纯工程或客观项目可省略）
+- 保留现有的标题与未被推翻的红线与禁忌；若新事实附带关键验证依据、边界条件或路径指针，请精炼保留
 - 不确定的旧信息宁可不删；禁止编造未提及的内容
 
 【现有状态卡】
@@ -551,7 +554,8 @@ class MemoryRefinerV2:
             prompt = f"""你是项目专题树叉维护器。把【新事实】增量合并进专题「{safe_topic}」的【现有树叉内容】，输出更新后的完整专题 Markdown。
 
 规则：
-- 只维护「{safe_topic}」这一专题，保留精炼结构（可用小标题或要点列表），不要写成聊天流水账
+- 只维护「{safe_topic}」这一专题，保留清晰结构（可用小标题或要点列表），不要写成聊天流水账
+- 专题树叉用于承载可验证的细节：若【新事实】包含验证依据、边界陷阱、触发前提、关键原话或路径指针，务必具体保留，避免过度摘要成空泛口号
 - 新事实推翻旧结论时直接更新/替换过时表述，保持内容紧致准确
 - 不确定的旧事实宁可保留；禁止编造未提及的内容
 
@@ -648,13 +652,13 @@ class MemoryRefinerV2:
 
 规则：
 - 严格以时间线事实为依据，新事实推翻旧状态时只保留最新有效状态
-- 必须使用结构：
+- 推荐结构：
   # {entry['name']} · 项目状态卡
   ### 当前状态
   ### 关键事实
   ### 红线与禁忌
-  ### 情感基调
-- 如有现有红线与禁忌，务必完整保留且不要弱化
+  ### 情感基调（仅当存在明确相处基调时保留，纯工程或客观项目可省略）
+- 如有现有红线与禁忌，务必完整保留且不要弱化；对工程或业务决策保留关键依据、边界前提与路径指针
 - 禁止编造时间线中不存在的事实
 
 【时间线记录（共 {len(records)} 条，展示最近 {len(recent)} 条）】
@@ -740,6 +744,8 @@ class MemoryRefinerV2:
             }
             if topic_name:
                 tl_record["topic"] = topic_name
+            if refined.get("detail"):
+                tl_record["detail"] = refined["detail"]
             ns.append_timeline(ns_id, tl_record)
             if topic_name:
                 return self._merge_project_topic(ns_id, topic_name, refined)

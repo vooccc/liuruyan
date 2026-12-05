@@ -14,31 +14,69 @@ interface Props {
   accountId?: string
   accountEmail?: string
   compact?: boolean
+  initialQuota?: AccountQuotaResult | null
+  disabled?: boolean
+  disabledReason?: string | null
+  authError?: string | null
+  authValidationUrl?: string | null
+  onAccountMutated?: () => void
+}
+
+export interface UseAccountQuotaOptions {
+  initialQuota?: AccountQuotaResult | null
+  disabled?: boolean
+  onAccountMutated?: () => void
+}
+
+function readLocalQuotaCache(storageKey: string): AccountQuotaResult | null {
+  try {
+    const saved = localStorage.getItem(storageKey)
+    if (!saved) return null
+    const parsed = JSON.parse(saved)
+    return parsed && parsed.ok ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function resolveInitialQuotaSnapshot(
+  storageKey: string,
+  initialQuota?: AccountQuotaResult | null,
+): AccountQuotaResult | null {
+  const localSnap = readLocalQuotaCache(storageKey)
+  if (initialQuota && initialQuota.ok) {
+    const initTs = Number(initialQuota.fetched_at || 0)
+    const localTs = Number(localSnap?.fetched_at || 0)
+    if (!localSnap || initTs >= localTs) {
+      return initialQuota
+    }
+  }
+  return localSnap
 }
 
 /**
- * 专属自定义 Hook：管理账号配额查询、持久化缓存与 10 秒防频刷冷却
+ * 专属自定义 Hook：管理账号配额查询（纯按需点击触发，绝不自动并发探测）、持久化缓存与防频刷冷却
  */
-export function useAccountQuota(providerId: string, accountId?: string) {
+export function useAccountQuota(
+  providerId: string,
+  accountId?: string,
+  options: UseAccountQuotaOptions = {},
+) {
+  const { initialQuota = null, disabled = false, onAccountMutated } = options
   const storageKey = `lry_quota_${providerId}_${accountId || 'default'}`
 
-  // 初始化时优先读取持久化缓存快照，实现秒级即时展示、拒绝空白
-  const [quota, setQuota] = useState<AccountQuotaResult | null>(() => {
-    try {
-      const saved = localStorage.getItem(storageKey)
-      return saved ? JSON.parse(saved) : null
-    } catch {
-      return null
-    }
-  })
+  // 初始化时仅读取后端或本地持久化快照，绝对不在挂载时主动发起网络请求
+  const [quota, setQuota] = useState<AccountQuotaResult | null>(() =>
+    resolveInitialQuotaSnapshot(storageKey, initialQuota),
+  )
 
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [validationUrl, setValidationUrl] = useState<string | null>(null)
   const [cooldownSec, setCooldownSec] = useState(0)
   const [lastUpdatedText, setLastUpdatedText] = useState<string>('')
 
-  // 更新上次查询时间的展示
   const updateTimeText = (timestamp?: number) => {
     if (!timestamp) return
     const d = new Date(timestamp * 1000)
@@ -46,22 +84,25 @@ export function useAccountQuota(providerId: string, accountId?: string) {
     setLastUpdatedText(`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`)
   }
 
-  // 账号切换或初始化时，自动读取本地持久缓存并静默刷新一次
+  // 账号切换或服务端持久化快照更新时，仅同步本地展示状态，绝不发任何远程请求
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(storageKey)
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        setQuota(parsed)
-        updateTimeText(parsed.fetched_at)
-        setError(null)
-      }
-    } catch {
-      /* ignore */
+    const resolved = resolveInitialQuotaSnapshot(storageKey, initialQuota)
+    setQuota(resolved)
+    if (resolved?.fetched_at) {
+      updateTimeText(resolved.fetched_at)
+    } else {
+      setLastUpdatedText('')
     }
-    // 默认自动静默读取最新数据（利用后端内存缓存，无风控风险，保证每次打开即读即显）
-    loadQuota(false)
-  }, [storageKey])
+    if (initialQuota && initialQuota.ok) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(initialQuota))
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    setError(null)
+    setValidationUrl(null)
+  }, [storageKey, initialQuota?.fetched_at, initialQuota?.ok])
 
   useEffect(() => {
     if (quota?.fetched_at) {
@@ -70,13 +111,18 @@ export function useAccountQuota(providerId: string, accountId?: string) {
   }, [quota])
 
   const loadQuota = async (force = false) => {
+    if (disabled) {
+      setError('该账号已停用或暂停调度，已拦截配额查询')
+      return
+    }
+    if (loading || refreshing || cooldownSec > 0) return
     if (force) {
-      if (cooldownSec > 0) return
       setRefreshing(true)
     } else {
       setLoading(true)
     }
     setError(null)
+    setValidationUrl(null)
 
     try {
       const data = await getAccountQuota(providerId, accountId, force)
@@ -88,13 +134,26 @@ export function useAccountQuota(providerId: string, accountId?: string) {
         } catch {
           // ignore storage quota errors
         }
-        if (force) {
-          // 强刷后启用 10 秒防抖倒计时，防止频繁向 Google 发送请求造成账号风控
+        if (data.warning) {
+          setError(data.warning)
+        }
+        if (data.backoff_seconds && data.backoff_seconds > 0) {
+          setCooldownSec(Math.min(300, data.backoff_seconds))
+        } else if (force || !data.cached) {
+          // 手动拉取后启用 10 秒防抖倒计时，防止频繁向 Google 发送请求造成账号风控
           setCooldownSec(10)
         }
       } else {
-        // 如果拉取失败但本地有缓存，不冲掉本地已有配额显示
         setError(data.error || '获取配额数据异常')
+        if (data.validation_url) {
+          setValidationUrl(data.validation_url)
+        }
+        if (data.backoff_seconds && data.backoff_seconds > 0) {
+          setCooldownSec(Math.min(300, data.backoff_seconds))
+        }
+        if (data.error_code === 'TOS_VIOLATION' || data.error_code === 'VALIDATION_REQUIRED' || data.skipped) {
+          onAccountMutated?.()
+        }
       }
     } catch (e: any) {
       setError(e.message || '网络连接超时')
@@ -118,6 +177,7 @@ export function useAccountQuota(providerId: string, accountId?: string) {
     loading,
     refreshing,
     error,
+    validationUrl,
     cooldownSec,
     lastUpdatedText,
     loadQuota,
@@ -234,16 +294,34 @@ export default function AccountQuotaCard({
   accountId,
   accountEmail,
   compact = false,
+  initialQuota = null,
+  disabled = false,
+  disabledReason = null,
+  authError = null,
+  authValidationUrl = null,
+  onAccountMutated,
 }: Props) {
   const {
     quota,
     loading,
     refreshing,
     error,
+    validationUrl,
     cooldownSec,
     lastUpdatedText,
     loadQuota,
-  } = useAccountQuota(providerId, accountId)
+  } = useAccountQuota(providerId, accountId, {
+    initialQuota,
+    disabled,
+    onAccountMutated,
+  })
+
+  const effectiveError = error || authError
+  const effectiveValidationUrl = validationUrl || authValidationUrl
+  const disabledTip =
+    disabledReason === 'TOS_VIOLATION'
+      ? '该账号已因 TOS_VIOLATION 停用，禁止发起配额查询'
+      : '该账号已暂停调度，重新启用后可手动查询配额'
 
   // 若尚未手动查询过，渲染低侵入、100% 零网络请求的“按需查询”占位栏
   if (!quota && !loading) {
@@ -257,12 +335,14 @@ export default function AccountQuotaCard({
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-color)' }}>
-                  配额监控（安全防风控模式）
+                  配额监控（纯按需防风控模式）
                 </span>
-                <span className="ca-quota-safe-badge">零后台轮询</span>
+                <span className="ca-quota-safe-badge">零自动探测</span>
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                不打开不查、不点不刷，杜绝后台频繁打请求给账号造成风控风险。
+                {disabled
+                  ? disabledTip
+                  : '打开面板仅读取本地缓存快照；仅在您主动点击时查询单个健康账号。'}
               </div>
             </div>
           </div>
@@ -270,18 +350,30 @@ export default function AccountQuotaCard({
           <button
             type="button"
             onClick={() => loadQuota(false)}
+            disabled={disabled || cooldownSec > 0}
+            title={disabled ? disabledTip : cooldownSec > 0 ? `冷却避让中 (${cooldownSec}s)` : '手动查询该账号官方配额'}
             className="ca-btn ca-btn-primary ca-btn-sm"
             style={{ flexShrink: 0, fontSize: '11px', padding: '5px 12px', gap: '5px' }}
           >
             <Zap size={12} />
-            查询配额
+            {disabled ? '已跳过' : cooldownSec > 0 ? `${cooldownSec}s` : '查询配额'}
           </button>
         </div>
 
-        {error && (
+        {effectiveError && (
           <div className="ca-quota-error" style={{ marginTop: '8px' }}>
             <Info size={13} />
-            <span>{error}</span>
+            <span>{effectiveError}</span>
+            {effectiveValidationUrl && (
+              <a
+                href={effectiveValidationUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ marginLeft: 'auto', textDecoration: 'underline', flexShrink: 0 }}
+              >
+                前往验证
+              </a>
+            )}
           </div>
         )}
       </div>
@@ -299,7 +391,7 @@ export default function AccountQuotaCard({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <span className="ca-quota-title">实时配额余量</span>
-              <span className="ca-quota-safe-badge" title="服务端已内置 5 分钟安全防风控静默缓存，防止频繁请求触发 Google 风险拦截">
+              <span className="ca-quota-safe-badge" title="仅在手动点击时查询，内置 5 分钟磁盘持久化缓存与异常指数退避">
                 <ShieldCheck size={11} />
                 安全防风控
               </span>
@@ -312,31 +404,47 @@ export default function AccountQuotaCard({
 
         <div className="ca-quota-actions">
           {lastUpdatedText && (
-            <span className="ca-quota-cached-tag" title="本次会话中的更新时间">
+            <span className="ca-quota-cached-tag" title="上次同步快照时间">
               更新于 {lastUpdatedText}
             </span>
           )}
           <button
             type="button"
             onClick={() => loadQuota(true)}
-            disabled={refreshing || loading || cooldownSec > 0}
+            disabled={disabled || refreshing || loading || cooldownSec > 0}
             className="ca-quota-refresh-btn"
-            title={cooldownSec > 0 ? `防频繁刷新冷却中 (${cooldownSec}s)` : '点击手动拉取最新官方配额'}
+            title={
+              disabled
+                ? disabledTip
+                : cooldownSec > 0
+                  ? `防频繁刷新冷却中 (${cooldownSec}s)`
+                  : '点击手动拉取最新官方配额'
+            }
           >
             <RefreshCw
               size={12}
               className={refreshing || loading ? 'animate-spin' : ''}
             />
-            {cooldownSec > 0 ? `${cooldownSec}s` : '刷新'}
+            {disabled ? '已跳过' : cooldownSec > 0 ? `${cooldownSec}s` : '刷新'}
           </button>
         </div>
       </div>
 
       {/* 错误提示 */}
-      {error && (
+      {effectiveError && (
         <div className="ca-quota-error">
           <Info size={13} />
-          <span>{error}</span>
+          <span>{effectiveError}</span>
+          {effectiveValidationUrl && (
+            <a
+              href={effectiveValidationUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ marginLeft: 'auto', textDecoration: 'underline', flexShrink: 0 }}
+            >
+              前往验证
+            </a>
+          )}
         </div>
       )}
 

@@ -90,7 +90,9 @@ async def stream_pro_chat(
     messages: List[Dict[str, Any]],
     **kwargs: Any,
 ) -> AsyncGenerator[Dict[str, Any], None]:
-    """向 Pro 账号池发起流式调用，自动处理 Token 与 429 故障转移"""
+    """向 Pro 账号池发起流式调用，自动处理 Token 与 429 / 401 / 403 有限故障转移"""
+    import asyncio
+
     mgr = ComputeAccountsManager.get_instance()
     target_provider = "google" if "google" in provider_id.lower() else provider_id
 
@@ -99,35 +101,97 @@ async def stream_pro_chat(
         yield {"type": "error", "error": f"未找到提供商适配器: {provider_id}"}
         return
 
-    access_token = await mgr.get_valid_access_token(target_provider)
-    if not access_token:
-        yield {"type": "error", "error": f"【Pro 算力账号】{adapter.display_name} 无可用已登录账号，请前往 [设置 → 算力账号] 添加账号。"}
-        return
+    tried_tokens: set[str] = set()
+    total_accounts = len(mgr._accounts.get(target_provider, []))
+    max_account_hops = max(1, total_accounts)
+    last_error_chunk: Optional[Dict[str, Any]] = None
 
-    try:
-        async for chunk in adapter.stream_chat(model_id, messages, access_token=access_token, **kwargs):
-            if chunk.get("type") == "error" and "429" in str(chunk.get("error")):
-                # 限流处理并尝试轮询下一账号
-                mgr.mark_cooling(target_provider, cooldown_seconds=300)
-                next_token = await mgr.get_valid_access_token(target_provider)
-                if next_token and next_token != access_token:
-                    logger.info("[ComputeAccounts] 429 触发自动故障转移，正在使用新账号重试...")
-                    async for retry_chunk in adapter.stream_chat(model_id, messages, access_token=next_token, **kwargs):
-                        yield retry_chunk
+    for _hop in range(max_account_hops):
+        access_token = await mgr.get_valid_access_token(target_provider, exclude_tokens=tried_tokens)
+        if not access_token:
+            break
+        tried_tokens.add(access_token)
+
+        emitted_output = False
+        failover_triggered = False
+        try:
+            async for chunk in adapter.stream_chat(model_id, messages, access_token=access_token, **kwargs):
+                if chunk.get("type") == "error":
+                    err_txt = str(chunk.get("error") or "")
+                    status_code = chunk.get("status_code")
+                    err_code = str(chunk.get("error_code") or "")
+                    is_tos = (
+                        err_code == "TOS_VIOLATION"
+                        or "TOS_VIOLATION" in err_txt
+                        or "terms of service" in err_txt.lower()
+                    )
+                    is_auth = (
+                        status_code in (401, 403)
+                        or "HTTP 401" in err_txt
+                        or "HTTP 403" in err_txt
+                        or "认证失效" in err_txt
+                        or "权限不足" in err_txt
+                    )
+                    is_429 = status_code == 429 or "429" in err_txt
+
+                    if not emitted_output:
+                        if is_tos:
+                            # 平台已停用该账号：立刻写盘禁用，后续绝不再拿此号撞风控，仅切未试过的健康账号
+                            mgr.disable_account_by_token(target_provider, access_token, reason="TOS_VIOLATION")
+                            last_error_chunk = chunk
+                            failover_triggered = True
+                            break
+                        if is_auth:
+                            if err_code == "VALIDATION_REQUIRED" and hasattr(mgr, "record_auth_error_by_token"):
+                                mgr.record_auth_error_by_token(
+                                    target_provider,
+                                    access_token,
+                                    error_code="VALIDATION_REQUIRED",
+                                    error_message="Google 要求验证该账号身份，请完成账号验证后再重试",
+                                    validation_url=str(chunk.get("validation_url") or ""),
+                                )
+                            # 单账号鉴权失败：冷却并切到下一个未试过的健康账号（不在同号重试）
+                            mgr.mark_cooling(target_provider, cooldown_seconds=1800, failed_token=access_token)
+                            last_error_chunk = chunk
+                            failover_triggered = True
+                            break
+                        if is_429:
+                            mgr.mark_cooling(target_provider, cooldown_seconds=300, failed_token=access_token)
+                            next_token = await mgr.get_valid_access_token(target_provider, exclude_tokens=tried_tokens)
+                            if next_token:
+                                logger.info("[ComputeAccounts] 429 触发自动故障转移，切换下一账号...")
+                                last_error_chunk = chunk
+                                failover_triggered = True
+                                break
+                            # 唯一可用账号遇到 429：等 2.5s 原地退避试 1 次（仅此 1 次，绝不循环）
+                            logger.info("[ComputeAccounts] 单账号遭遇 429，等待 2.5s 原地退避重试一次...")
+                            await asyncio.sleep(2.5)
+                            success = False
+                            async for retry_chunk in adapter.stream_chat(model_id, messages, access_token=access_token, **kwargs):
+                                if retry_chunk.get("type") != "error":
+                                    success = True
+                                    emitted_output = True
+                                    yield retry_chunk
+                                else:
+                                    last_error_chunk = retry_chunk
+                            if success:
+                                return
+                            yield last_error_chunk or chunk
+                            return
+
+                if chunk.get("type") in ("content", "thinking", "tool_call", "tool_calls"):
+                    emitted_output = True
+                yield chunk
+                if chunk.get("type") == "error":
                     return
-                else:
-                    # 单账号场景：等 2.5 秒后原地退避重试一次（Google 429 往往是短周期窗口限流）
-                    logger.info("[ComputeAccounts] 单账号遭遇 429，等待 2.5s 原地退避重试...")
-                    import asyncio
-                    await asyncio.sleep(2.5)
-                    success = False
-                    async for retry_chunk in adapter.stream_chat(model_id, messages, access_token=access_token, **kwargs):
-                        if retry_chunk.get("type") != "error":
-                            success = True
-                        yield retry_chunk
-                    if success:
-                        return
-            yield chunk
-    except Exception as e:
-        logger.error("[ComputeAccounts] 流式调用异常: %s", e, exc_info=True)
-        yield {"type": "error", "error": f"Pro 算力调用异常: {str(e)}"}
+            if not failover_triggered:
+                return
+        except Exception as e:
+            logger.error("[ComputeAccounts] 流式调用异常: %s", e, exc_info=True)
+            yield {"type": "error", "error": f"Pro 算力调用异常: {str(e)}"}
+            return
+
+    if last_error_chunk is not None:
+        yield last_error_chunk
+    else:
+        yield {"type": "error", "error": f"【Pro 算力账号】{adapter.display_name} 无可用已启用账号，请前往 [设置 → 算力账号] 添加或启用账号。"}
