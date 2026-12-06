@@ -28,7 +28,6 @@ from .config import VoiceStreamConfig, load_voice_stream_config, resolve_api_key
 from .polish import apply_rules, local_filler_cleanup, polish_available, polish_via_llm
 from .providers.base import ProviderEvent, RealtimeProvider
 from .providers.dashscope import DashScopeRealtimeProvider
-from .providers.local import LocalSenseVoiceProvider, resolve_local_model_paths
 from .providers.mock import MockRealtimeProvider
 
 # task-started 前缓存音频的硬上限（防恶意灌内存；600s * 32KB/s ≈ 19MB，给一半）
@@ -44,6 +43,7 @@ def build_provider(cfg: VoiceStreamConfig) -> RealtimeProvider:
     if cfg.provider_id == "mock":
         return MockRealtimeProvider(cfg)
     if cfg.provider_id == "local":
+        from .providers.local import LocalSenseVoiceProvider
         return LocalSenseVoiceProvider(cfg)
     key = resolve_api_key(cfg.provider_id)
     if not key:
@@ -100,6 +100,7 @@ class VoiceStreamSession:
             return
         if self._cfg.provider_id == "local":
             # 本地档免 key，但模型文件必须就绪
+            from .providers.local import resolve_local_model_paths
             if resolve_local_model_paths(self._cfg) is None:
                 await self._ws.send_json(
                     ProviderEvent.failed(

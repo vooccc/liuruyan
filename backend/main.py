@@ -2660,7 +2660,8 @@ async def match_context_scope(body: dict):
     limit = max(1, min(limit, 100))
 
     project_root = paths_mod.legacy_project_root()
-    items = match_scope_items(
+    items = await asyncio.to_thread(
+        match_scope_items,
         query,
         project_root=project_root,
         types=types,
@@ -3809,17 +3810,18 @@ def run_server() -> None:
         )
     else:
         logger.info("[uvicorn] dev reload DISABLED；改 backend/*.py 后请 Ctrl+C 重启此窗口（LIURUYAN_DEV_RELOAD=1 可临时启用）")
-        # 注意：这里**也**用字符串形式，不能传 app 对象——因为 main.py 在 dev 模式
-        # 是被启动.bat 用 `python main.py` 直接执行（顶层脚本，__package__ 为空），
-        # 此时已经构造好的 app 对象 lifespan 里的 `from .guardian import ...` 相对
-        # import 会在 startup 时炸 ImportError。让 uvicorn 用字符串重新 import，
-        # 它会把 backend 当 package 处理，相对 import 才 resolve。
-        uvicorn.run(
-            "backend.main:app",
-            host=args.host,
-            port=actual_port,
-            reload=False,
-        )
+        if __package__ == "backend":
+            # 以 `python -m backend.main` 启动时已是 package 模式，直接传 app 对象，
+            # 避免 uvicorn 二次 import backend.main 造成 3s+ 双重冷启动开销。
+            uvicorn.run(app, host=args.host, port=actual_port, reload=False)
+        else:
+            # 兼容直接 `python main.py` 运行（__package__ 为空，需字符串导入让相对 import 生效）
+            uvicorn.run(
+                "backend.main:app",
+                host=args.host,
+                port=actual_port,
+                reload=False,
+            )
 
 
 # ============================================================================

@@ -27,7 +27,7 @@ from typing import List, Dict, Any, Optional, Sequence
 _DEFAULT_EXCLUDE_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "__pycache__",
     ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache",
-    "dist", "build", ".next", ".turbo", ".cache",
+    "dist", "build", "target", ".next", ".turbo", ".cache",
 }
 
 
@@ -86,6 +86,13 @@ def _match_excludes(rel_path: str, excludes: Sequence[str]) -> bool:
 
 
 def _which_rg() -> Optional[str]:
+    try:
+        from .file_tools import _find_rg
+        found = _find_rg()
+        if found:
+            return found
+    except Exception:
+        pass
     return shutil.which("rg")
 
 
@@ -160,20 +167,50 @@ class GlobTool:
 
             exts = _normalize_extensions(extensions)
             excludes_list = list(excludes or [])
+
+            # 首选常驻 Rust 侧车（lry-fast）：多线程并发 .gitignore 遍历 + 边扫边取 mtime 排序，
+            # 覆盖 file / directory / any 全部形态，无子进程冷启动与 Python getmtime 循环瓶颈。
+            try:
+                from .rust_sidecar import call_rust_op
+                rust_res = call_rust_op("glob", {
+                    "root": str(root),
+                    "pattern": pattern,
+                    "recursive": bool(recursive),
+                    "max_results": int(max_results) if isinstance(max_results, int) and max_results > 0 else 1000,
+                    "excludes": [e for e in excludes_list if isinstance(e, str) and e],
+                    "extensions": sorted(exts) if exts else [],
+                    "max_depth": max_depth if (isinstance(max_depth, int) and max_depth >= 0) else None,
+                    "file_type": ft,
+                    "full_path": bool(full_path),
+                })
+                if isinstance(rust_res, dict) and "matches" in rust_res:
+                    return {
+                        "pattern": pattern,
+                        "matches": rust_res["matches"],
+                        "count": int(rust_res.get("count", len(rust_res["matches"]))),
+                        "truncated": bool(rust_res.get("truncated", False)),
+                        "engine": "rust",
+                        "root": str(root),
+                    }
+            except Exception:
+                pass
+
             engine = "stdlib"
 
             # 候选路径列表（相对 root 的相对路径）
             candidates: List[str] = []
 
             # 优先 ripgrep：尊重 .gitignore + 跳隐藏目录 + 并行遍历
-            # 注意 rg --files 只列文件，directory 模式必须用 fallback
-            use_rg = _which_rg() is not None and ft != "directory" and recursive
+            # 注意 rg --files 只列文件，需要目录时走 walk
+            rg_bin = _which_rg()
+            use_rg = rg_bin is not None and ft == "file" and recursive
 
             if use_rg:
                 engine = "rg"
-                argv = ["rg", "--files", "--hidden", "--no-ignore-vcs"] if False else ["rg", "--files"]
-                # 上面留作备忘：默认我们要 .gitignore 感知（rg 默认就感知），
-                # 不传 --hidden（避免扫 .git/）
+                argv = [rg_bin, "--files"]
+                for exc in _DEFAULT_EXCLUDE_DIRS:
+                    argv.extend(["--glob", f"!**/{exc}/**"])
+                # 默认 .gitignore 感知，不传 --hidden（避免扫 .git/）
                 if max_depth is not None and isinstance(max_depth, int) and max_depth >= 0:
                     argv.extend(["--max-depth", str(max_depth + 1)])
                 argv.append(str(root))
@@ -262,7 +299,14 @@ class GlobTool:
                 if len(matches) >= max_results:
                     break
 
-            matches.sort()
+            # 按最近修改时间降序排序（对标 Claude Code / Codex，优先浮出最近活跃代码文件）
+            def _mtime_sort_key(rel_path: str) -> tuple[float, str]:
+                try:
+                    return (-os.path.getmtime(os.path.join(str(root), rel_path)), rel_path)
+                except OSError:
+                    return (0.0, rel_path)
+
+            matches.sort(key=_mtime_sort_key)
             return {
                 "pattern": pattern,
                 "matches": matches,

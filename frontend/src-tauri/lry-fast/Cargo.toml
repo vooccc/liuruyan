@@ -1,0 +1,26 @@
+[package]
+name = "lry-fast"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight parallel filesystem & code search accelerator for LiuRuYan"
+
+[lib]
+name = "lry_fast"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lry-fast"
+path = "src/main.rs"
+
+[dependencies]
+globset = "0.4"
+ignore = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

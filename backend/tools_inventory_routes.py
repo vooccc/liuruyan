@@ -82,6 +82,13 @@ async def get_tools_inventory():
         agent_allow_map[aid] = mgr.get_allowed_tools(aid)
         agent_meta_map[aid] = a
 
+    from backend.tools.builtin.tool_search_tool import (
+        CORE_TOOL_NAMES,
+        get_deferred_tools_threshold,
+        is_deferred_tools_enabled,
+        parse_mcp_server,
+    )
+
     tools_payload: List[Dict[str, Any]] = []
     # 每工具 token 估算（含 schema），agent / 档位估算都从它累加，保证口径一致
     per_tool_tokens: Dict[str, int] = {}
@@ -97,6 +104,8 @@ async def get_tools_inventory():
             "description": desc,
             "input_schema": schema,
             "source": source,
+            "mcp_server": parse_mcp_server(name) if source == "mcp" else None,
+            "is_core": name in CORE_TOOL_NAMES,
             "concurrency_class": tool.get("concurrency_class") or "exclusive",
             "description_chars": len(desc),
             "approx_tokens": approx,
@@ -127,20 +136,28 @@ async def get_tools_inventory():
             "approx_tokens": sum(per_tool_tokens.get(n, 0) for n in ptools),
         })
 
-    # 每 agent 的预算估算
+    # 每 agent 的预算估算（含首轮实际延迟加载估算）
     agents_payload: List[Dict[str, Any]] = []
     for aid, meta in agent_meta_map.items():
         allow = agent_allow_map.get(aid)
         preset_id = mgr.get_tool_preset(aid)
+        deferred_mode = mgr.get_deferred_tools_mode(aid)
         if preset_id and preset_id in PRESETS:
             tools_for_agent = [n for n in expand_preset(preset_id) if n in registry.tools]
             scope = "preset"
+            effective_allow: Optional[List[str]] = tools_for_agent
         elif allow is None:
             tools_for_agent = list(registry.tools.keys())
             scope = "all"
+            effective_allow = None
         else:
             tools_for_agent = [n for n in allow if n in registry.tools]
             scope = "whitelist"
+            effective_allow = tools_for_agent
+        budget = registry.describe_session_tool_budget(
+            allowed_tools=effective_allow,
+            deferred_policy=deferred_mode,
+        )
         agents_payload.append({
             "id": aid,
             "name": meta.get("name") or aid,
@@ -155,6 +172,11 @@ async def get_tools_inventory():
                 for n in tools_for_agent
             ),
             "approx_tokens": sum(per_tool_tokens.get(n, 0) for n in tools_for_agent),
+            "deferred_tools_mode": budget["deferred_tools_mode"],
+            "deferred_active": budget["deferred_active"],
+            "initial_tool_count": budget["initial_tool_count"],
+            "deferred_count": budget["deferred_count"],
+            "initial_approx_tokens": budget["initial_approx_tokens"],
         })
     agents_payload.sort(key=lambda a: a.get("name") or "")
 
@@ -163,6 +185,8 @@ async def get_tools_inventory():
         "agents": agents_payload,
         "presets": presets_payload,
         "totals": totals,
+        "deferred_tools_enabled": is_deferred_tools_enabled(),
+        "deferred_tools_threshold": get_deferred_tools_threshold(),
         "dev_mode": is_dev_mode_enabled(),
         "dev_mode_state": get_dev_mode_state(),
     }
@@ -264,10 +288,38 @@ async def update_agent_allowed_tools(agent_id: str, body: Dict[str, Any] = Body(
     if config is None:
         raise HTTPException(status_code=404, detail=f"agent '{agent_id}' not found")
 
-    if "tools" not in body and "preset" not in body:
-        raise HTTPException(status_code=400, detail="body must contain 'tools' or 'preset'")
+    if "tools" not in body and "preset" not in body and "deferred_tools" not in body:
+        raise HTTPException(
+            status_code=400,
+            detail="body must contain 'tools', 'preset', or 'deferred_tools'",
+        )
 
     meta = config.load_meta()
+
+    # ---- 可选：更新角色级延迟加载策略（auto / on / off）----
+    if "deferred_tools" in body:
+        raw_deferred = body["deferred_tools"]
+        if raw_deferred is None:
+            meta.pop("deferred_tools", None)
+            deferred_val = "auto"
+        else:
+            deferred_val = str(raw_deferred).strip().lower()
+            if deferred_val not in ("auto", "on", "off"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="deferred_tools must be one of 'auto', 'on', 'off'",
+                )
+            if deferred_val == "auto":
+                meta.pop("deferred_tools", None)
+            else:
+                meta["deferred_tools"] = deferred_val
+        if "tools" not in body and "preset" not in body:
+            config.save_meta(meta)
+            return {
+                "status": "success",
+                "agent_id": agent_id,
+                "deferred_tools": deferred_val,
+            }
 
     # ---- 档位预设路径 ----
     if "preset" in body:

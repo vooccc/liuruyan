@@ -215,8 +215,12 @@ function wrapFetch(): void {
         : input instanceof URL
           ? input.toString()
           : input.url
-    // 反馈环防护：上报自身请求不计入 telemetry
-    if (url.endsWith('/debug/frontend_events')) {
+    // 反馈环与噪音防护：跳过自身上报端点及 Tauri 内部 ipc.localhost 窗口调用
+    if (
+      url.endsWith('/debug/frontend_events') ||
+      url.startsWith('http://ipc.localhost/') ||
+      url.startsWith('ipc://')
+    ) {
       return _origFetch(input, init)
     }
     const method = (init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')) || 'GET'
@@ -224,20 +228,23 @@ function wrapFetch(): void {
     try {
       const res = await _origFetch(input, init)
       const dur = Math.round(performance.now() - start)
-      const lvl: TelemetryEvent['level'] = res.status >= 500 ? 'ERROR' : res.status >= 400 ? 'WARN' : 'INFO'
-      try {
-        record({
-          type: 'network',
-          level: lvl,
-          ts: Date.now(),
-          method: method.toUpperCase(),
-          url: truncate(url, 1500),
-          status: res.status,
-          duration_ms: dur,
-          page: nowPage(),
-        })
-      } catch {
-        /* ignore */
+      // 只记录异常（>=400）或慢请求（>=3000ms），彻底杜绝正常 200 OK 轮询灌爆 50MB 日志
+      if (res.status >= 400 || dur >= 3000) {
+        const lvl: TelemetryEvent['level'] = res.status >= 500 ? 'ERROR' : 'WARN'
+        try {
+          record({
+            type: 'network',
+            level: lvl,
+            ts: Date.now(),
+            method: method.toUpperCase(),
+            url: truncate(url, 1500),
+            status: res.status,
+            duration_ms: dur,
+            page: nowPage(),
+          })
+        } catch {
+          /* ignore */
+        }
       }
       return res
     } catch (err) {
@@ -299,24 +306,30 @@ function wrapXHR(): void {
     if (meta) {
       meta.start = performance.now()
       // 反馈环：自家上报走 fetch 不走 XHR，但留个保险
-      if (!meta.url.endsWith('/debug/frontend_events')) {
+      if (
+        !meta.url.endsWith('/debug/frontend_events') &&
+        !meta.url.startsWith('http://ipc.localhost/') &&
+        !meta.url.startsWith('ipc://')
+      ) {
         const onDone = () => {
           try {
             const dur = Math.round(performance.now() - meta.start)
             const status = this.status || 0
-            const lvl: TelemetryEvent['level'] =
-              status >= 500 || status === 0 ? 'ERROR' : status >= 400 ? 'WARN' : 'INFO'
-            record({
-              type: 'network',
-              level: lvl,
-              ts: Date.now(),
-              method: meta.method,
-              url: truncate(meta.url, 1500),
-              status,
-              duration_ms: dur,
-              source: 'xhr',
-              page: nowPage(),
-            })
+            if (status >= 400 || status === 0 || dur >= 3000) {
+              const lvl: TelemetryEvent['level'] =
+                status >= 500 || status === 0 ? 'ERROR' : 'WARN'
+              record({
+                type: 'network',
+                level: lvl,
+                ts: Date.now(),
+                method: meta.method,
+                url: truncate(meta.url, 1500),
+                status,
+                duration_ms: dur,
+                source: 'xhr',
+                page: nowPage(),
+              })
+            }
           } catch {
             /* ignore */
           }

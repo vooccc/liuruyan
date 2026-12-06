@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -264,7 +265,7 @@ async def post_frontend_events(payload: _EventsBatch, request: Request):
         else:
             sanitized.append(ev)
 
-    written = _append_events(sanitized)
+    written = await asyncio.to_thread(_append_events, sanitized)
     return {
         "accepted": written,
         "dropped": dropped + (len(sanitized) - written),

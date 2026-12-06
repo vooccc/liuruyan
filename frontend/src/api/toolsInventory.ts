@@ -7,12 +7,17 @@
 import { API_BASE } from './base'
 
 export type ToolSource = 'builtin' | 'mcp' | 'ide'
+export type DeferredToolsMode = 'auto' | 'on' | 'off'
 
 export interface ToolInventoryItem {
   name: string
   description: string
   input_schema: Record<string, unknown>
   source: ToolSource
+  /** MCP 工具归属的 server 名（mcp__<server>__<tool>）；非 MCP 工具为 null */
+  mcp_server?: string | null
+  /** 是否属于首轮核心工具（延迟加载开启时常驻） */
+  is_core?: boolean
   concurrency_class: string
   description_chars: number
   approx_tokens: number
@@ -49,6 +54,16 @@ export interface AgentInventoryItem {
   tool_count: number
   description_chars: number
   approx_tokens: number
+  /** 角色级延迟加载策略：auto / on / off */
+  deferred_tools_mode?: DeferredToolsMode
+  /** 当前配置下运行时是否实际触发延迟加载 */
+  deferred_active?: boolean
+  /** 首轮实际下发工具数（含 tool_search） */
+  initial_tool_count?: number
+  /** 首轮被延迟折叠的工具数（按需通过 tool_search 加载） */
+  deferred_count?: number
+  /** 首轮实际发送的 prompt token 估算 */
+  initial_approx_tokens?: number
 }
 
 export interface DevModeState {
@@ -63,6 +78,8 @@ export interface ToolsInventoryResponse {
   agents: AgentInventoryItem[]
   presets: ToolPreset[]
   totals: { builtin: number; ide: number; mcp: number; total: number }
+  deferred_tools_enabled?: boolean
+  deferred_tools_threshold?: number
   dev_mode: boolean
   dev_mode_state: DevModeState
 }
@@ -111,6 +128,25 @@ export async function setAgentToolPreset(
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`PATCH preset failed: ${res.status} ${text}`)
+  }
+  return await res.json()
+}
+
+/**
+ * 更新 agent 的延迟工具加载策略（'auto' / 'on' / 'off'）。
+ */
+export async function setAgentDeferredTools(
+  agentId: string,
+  deferredTools: DeferredToolsMode,
+): Promise<{ status: string; agent_id: string; deferred_tools: DeferredToolsMode }> {
+  const res = await fetch(`${API_BASE}/agents/${encodeURIComponent(agentId)}/allowed_tools`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deferred_tools: deferredTools }),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`PATCH deferred_tools failed: ${res.status} ${text}`)
   }
   return await res.json()
 }

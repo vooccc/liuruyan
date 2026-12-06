@@ -13,7 +13,7 @@ harness.* → backend.* 才禁止。
 
 from __future__ import annotations
 
-from backend.packages.harness.liuruyan.guardrails._internal.dangerous_patterns import (  # noqa: E501
+from liuruyan.guardrails._internal.dangerous_patterns import (  # noqa: E501
     DANGEROUS_PATTERNS,
     detect_dangerous_command,
 )

@@ -32,7 +32,7 @@ import re
 import uuid
 from typing import Callable
 
-from backend.packages.harness.liuruyan.llm.events import ContentDelta, ParsedEvent, ToolCallDelta
+from ...events import ContentDelta, ParsedEvent, ToolCallDelta
 
 
 # 匹配 `<identifier>(...)` 起始位置：

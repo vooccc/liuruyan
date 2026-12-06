@@ -556,7 +556,7 @@ class SubAgentEngine:
                 agent_id=self.agent_id,
                 session_id=self.session_id,
                 prompt_cache_info={
-                    "enable_caching": False,
+                    "enable_caching": True,
                     "static": template["system_prompt"],
                     "dynamic": "",
                 },
@@ -676,7 +676,7 @@ class SubAgentEngine:
                     agent_id=self.agent_id,
                     session_id=self.session_id,
                     prompt_cache_info={
-                        "enable_caching": False,
+                        "enable_caching": True,
                         "static": template["system_prompt"],
                         "dynamic": "",
                     },
@@ -780,7 +780,7 @@ class SubAgentEngine:
                         agent_id=self.agent_id,
                         session_id=self.session_id,
                         prompt_cache_info={
-                            "enable_caching": False,
+                            "enable_caching": True,
                             "static": template["system_prompt"],
                             "dynamic": "",
                         },

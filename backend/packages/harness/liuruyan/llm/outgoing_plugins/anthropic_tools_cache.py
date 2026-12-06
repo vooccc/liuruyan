@@ -61,8 +61,8 @@ class AnthropicToolsCachePlugin:
         if not isinstance(extras_system, list) or not extras_system:
             return req
 
-        # 深拷一份 tools，避免共享引用污染上游
-        new_tools = copy.deepcopy(list(req.tools))
+        # O(1) 浅拷贝 list，只复制最后一个 tool dict，避免每轮 deepcopy 60+ 嵌套 JSON schema
+        new_tools = list(req.tools)
         # 只在最后一个工具顶层加 cache_control；converter 会透传到 Anthropic
         # 风格 tool dict 的 cache_control 字段
         new_tools[-1] = {**new_tools[-1], "cache_control": {"type": "ephemeral"}}

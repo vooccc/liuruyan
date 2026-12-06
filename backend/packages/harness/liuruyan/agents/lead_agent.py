@@ -18,6 +18,8 @@ feature flag 在 Agent 层面（LIURUYAN_USE_V2_CHAIN，默认 ON）。
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import inspect
 import logging
 from dataclasses import replace as _dc_replace
@@ -170,12 +172,20 @@ class LeadAgent:
         except Exception:
             log.exception("LeadAgent._build_state: get_active_context_length failed")
             context_length = None
+        # 若 agent.get_system_prompt() 已在主 system 消息中注入过技能目录，
+        # 不再交由 mw 04 SkillsInjectMiddleware 二次重复注入（避免双份 skills 浪费 token）
+        already_has_skills = False
+        if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
+            sys0 = str(messages[0].get("content") or "")
+            if "load_skill" in sys0 or "<skills>" in sys0 or "可用技能" in sys0:
+                already_has_skills = True
         return {
             "messages": messages,
             "should_end": False,
             "clarification": None,
             # 真数据
-            "enabled_skills": equipped,            # list[str]，mw 自己 normalize
+            "enabled_skills": [] if already_has_skills else equipped,  # list[str]，防与 v1 重复注入
+            "skills_injected": already_has_skills,
             "memory_text": memory_text,            # str，mw 03 UserMemoryInject 注入用
             "context_length": context_length,      # mw 09 动态摘要阈值
             # mw 02 ThreadData 会 before_agent 阶段整体替换 thread_data；
@@ -191,6 +201,15 @@ class LeadAgent:
             # None 时 mw 09 退回 plan-only 模式
             "summarizer": self.summarizer,
         }
+
+    async def _build_state_async(
+        self,
+        messages: list[dict[str, Any]],
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """在工作线程组装 state（保留 ContextVar），避免同步读记忆/技能盘阻塞事件循环。"""
+        ctx_copy = contextvars.copy_context()
+        return await asyncio.to_thread(ctx_copy.run, self._build_state, messages, session_id)
 
     @staticmethod
     def _short_circuit_event(state: dict[str, Any]) -> dict[str, Any]:
@@ -409,7 +428,7 @@ class LeadAgent:
     ) -> AsyncIterator[dict[str, Any]]:
         """流式：跑 chain 钩子 + 透传 v1 llm_client.chat 事件。"""
         ctx = self._ensure_trace_id(ctx)
-        state = self._build_state(messages, session_id=ctx.session_id or session_id or None)
+        state = await self._build_state_async(messages, session_id=ctx.session_id or session_id or None)
         bus = get_event_bus()  # 进程级单例；未装配时 None → emit 自动跳过
         # F-2c：顶层 CancelEvent。subagent / worker runtime 从 ContextVar
         # 拿到后调 .child(...) 派子 event 透给 v1 scheduler.submit；外部（chain
@@ -489,7 +508,7 @@ class LeadAgent:
         {text, notice_events, events, trace_events}。
         """
         ctx = self._ensure_trace_id(ctx)
-        state = self._build_state(messages, session_id=ctx.session_id or session_id or None)
+        state = await self._build_state_async(messages, session_id=ctx.session_id or session_id or None)
         bus = get_event_bus()
         # F-2c：顶层 CancelEvent — 跟 run_streaming 同模式
         cancel_event = CancelEvent(trace_id=ctx.trace_id or "")

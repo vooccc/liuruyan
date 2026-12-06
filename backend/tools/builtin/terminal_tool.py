@@ -115,16 +115,51 @@ class TerminalTool:
     """Execute shell commands in a bash environment."""
 
     def __init__(self):
-        # 会话状态
+        # 默认与 per-session 隔离 CWD，杜绝多会话并发串台
         self.cwd = os.getcwd()
+        self._session_cwds: Dict[str, str] = {}
         self.env = _sanitize_env()
 
-        # 临时文件用于持久化 CWD
-        temp_dir = tempfile.gettempdir()
-        self.cwd_file = os.path.join(temp_dir, f"terminal_cwd_{os.getpid()}.txt")
+        # 临时文件目录用于持久化 CWD（按 session_id 隔离）
+        self._temp_dir = tempfile.gettempdir()
+        self.cwd_file = os.path.join(self._temp_dir, f"terminal_cwd_{os.getpid()}.txt")
 
         # 后台进程跟踪
         self.background_procs: Dict[int, subprocess.Popen] = {}
+
+    @staticmethod
+    def _current_session_key() -> str:
+        try:
+            from backend.llm_client import _current_session_id_var
+            sid = _current_session_id_var.get()
+            if sid:
+                return str(sid)
+        except Exception:
+            pass
+        try:
+            from liuruyan.runtime.context import get_session_id
+            sid = get_session_id()
+            if sid:
+                return str(sid)
+        except Exception:
+            pass
+        return "_default"
+
+    def _get_session_cwd(self, session_key: str) -> str:
+        return self._session_cwds.get(session_key, self.cwd)
+
+    def _set_session_cwd(self, session_key: str, path: str) -> None:
+        if len(self._session_cwds) > 256 and session_key not in self._session_cwds:
+            self._session_cwds.pop(next(iter(self._session_cwds)), None)
+        self._session_cwds[session_key] = path
+        if session_key == "_default":
+            self.cwd = path
+
+    def _get_session_cwd_file(self, session_key: str) -> str:
+        if session_key == "_default":
+            return self.cwd_file
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_key)[:48]
+        return os.path.join(self._temp_dir, f"terminal_cwd_{os.getpid()}_{safe}.txt")
 
     def _resolve_effective_workdir(self, workdir: Optional[str]) -> Optional[str]:
         if workdir:
@@ -139,22 +174,19 @@ class TerminalTool:
         return None
 
     def prepare_async_command(self, command: str, workdir: Optional[str] = None) -> dict:
-        """为 BackgroundCommandManager.start 准备 argv / env / cwd 三元组。
-
-        和 execute() 共享 cwd / env 状态：用户 cd 到某目录后用 blocking=False 跑，
-        子进程仍然在该目录开始；后台命令也会更新 self.cwd_file 让后续前台命令接续。
-        """
+        """为 BackgroundCommandManager.start 准备 argv / env / cwd 三元组。"""
+        session_key = self._current_session_key()
         workdir = self._resolve_effective_workdir(workdir)
         if workdir:
             workdir_abs = os.path.abspath(os.path.expanduser(workdir))
             if not os.path.isdir(workdir_abs):
                 raise ValueError(f"Working directory does not exist: {workdir_abs}")
-            self.cwd = workdir_abs
+            self._set_session_cwd(session_key, workdir_abs)
+        effective_cwd = self._get_session_cwd(session_key)
         argv = build_bash_argv(command)
-        # cwd_file 通过 env var 传递，避免脚本拼接问题
         env = dict(self.env)
-        env["LIURUYAN_CWD_FILE"] = self.cwd_file
-        return {"argv": argv, "env": env, "cwd": self.cwd}
+        env["LIURUYAN_CWD_FILE"] = self._get_session_cwd_file(session_key)
+        return {"argv": argv, "env": env, "cwd": effective_cwd}
 
     async def execute(self, command: str, workdir: Optional[str] = None,
                      timeout: int = 60, background: bool = False,
@@ -165,6 +197,7 @@ class TerminalTool:
         stream_callback: 可选 async callable（kind: 'stdout'|'stderr', text: str）——
             增量推送给 SSE 之类。返回值仍是全量拼接后的 stdout/stderr。
         """
+        session_key = self._current_session_key()
         # 验证工作目录
         workdir = self._resolve_effective_workdir(workdir)
         if workdir:
@@ -177,12 +210,15 @@ class TerminalTool:
                     "stderr": "",
                     "error": f"Working directory does not exist: {workdir}"
                 }
-            self.cwd = workdir
+            self._set_session_cwd(session_key, workdir)
+
+        effective_cwd = self._get_session_cwd(session_key)
+        cwd_file = self._get_session_cwd_file(session_key)
 
         # 脚本不再拼接 cwd / cwd_file；cwd 走 subprocess cwd=，cwd_file 走 env var
         bash_script = build_bash_script(command)
         env = dict(self.env)
-        env["LIURUYAN_CWD_FILE"] = self.cwd_file
+        env["LIURUYAN_CWD_FILE"] = cwd_file
 
         try:
             bash = _find_bash()
@@ -195,7 +231,7 @@ class TerminalTool:
                     "stderr": subprocess.STDOUT,
                     "stdin": subprocess.DEVNULL,
                     "env": env,
-                    "cwd": self.cwd,
+                    "cwd": effective_cwd,
                     "preexec_fn": None if _IS_WINDOWS else os.setsid,
                 }
                 if _IS_WINDOWS:
@@ -214,7 +250,7 @@ class TerminalTool:
                 "stdout": _asyncio.subprocess.PIPE,
                 "stderr": _asyncio.subprocess.PIPE,
                 "stdin": _asyncio.subprocess.DEVNULL,
-                "cwd": self.cwd,
+                "cwd": effective_cwd,
                 "env": env,
             }
             if not _IS_WINDOWS:
@@ -253,7 +289,7 @@ class TerminalTool:
                 except _asyncio.TimeoutError:
                     pass
             except _asyncio.TimeoutError:
-                self._kill_proc_tree_async(proc)
+                await _asyncio.to_thread(self._kill_proc_tree_async, proc)
                 pump_out.cancel()
                 pump_err.cancel()
                 return {
@@ -279,7 +315,7 @@ class TerminalTool:
             if stderr:
                 combined = (stdout + ("\n" if stdout else "") + stderr) if stdout else stderr
 
-            self._update_cwd()
+            self._update_cwd(session_key, cwd_file)
             exit_msg = _interpret_exit_code(exit_code, command)
             success = exit_code == 0
             if not success and exit_code == 1 and "grep" in command:
@@ -339,13 +375,14 @@ class TerminalTool:
             except Exception:
                 pass
 
-    def _update_cwd(self):
-        """Read CWD from temp file."""
+    def _update_cwd(self, session_key: str = "_default", cwd_file: Optional[str] = None):
+        """Read CWD from temp file (per-session isolated)."""
+        target_file = cwd_file or self._get_session_cwd_file(session_key)
         try:
-            with open(self.cwd_file, 'r', encoding='utf-8', errors='replace') as f:
+            with open(target_file, 'r', encoding='utf-8', errors='replace') as f:
                 cwd_path = f.read().strip()
                 if cwd_path and os.path.isdir(cwd_path):
-                    self.cwd = cwd_path
+                    self._set_session_cwd(session_key, cwd_path)
         except (OSError, FileNotFoundError):
             pass
 

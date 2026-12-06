@@ -144,6 +144,7 @@ class ProviderRegistry:
             provider_def.id,
             model,
             _hash_key(resolved_key),
+            _hash_key(str(factory_kwargs.get("auth_token") or "")),
             resolved_base_url or "",
             _hash_headers(factory_kwargs.get("default_headers")),
         )

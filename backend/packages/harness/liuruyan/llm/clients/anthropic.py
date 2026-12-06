@@ -101,19 +101,19 @@ class AnthropicApiClient:
         self.default_model = model
         # 对齐 Cherry：尾部版本号 /v1 /v2beta /v3alpha 等自动剥（SDK 自加 /v1/messages）；
         # # 后缀是 escape hatch（保留路径，仅剥 #）。完整规则见 backend.utils.api_host。
-        from backend.utils.api_host import normalize_anthropic_base_url
+        from ..http_helpers.api_host import normalize_anthropic_base_url
         normalized_base_url = normalize_anthropic_base_url(base_url)
         self.base_url = normalized_base_url
 
         # 注入项目级默认 headers（标准兼容 User-Agent 及来源标识）
         # 防聚合 router 反爬。caller 传的 default_headers 会 override 同 key 项。
-        from backend.utils.llm_headers import merge_default_llm_headers
+        from ..http_helpers.llm_headers import merge_default_llm_headers
         self.default_headers = merge_default_llm_headers(default_headers, transport="anthropic_messages")
         # 标准兼容 anthropic-beta：按 default_model 嗅探 interleaved-thinking /
         # output-128k 等 flag 注入。caller 显式设了 anthropic-beta 时不覆盖。
         # 注：v2 client 是 per-model 缓存（registry.get_client 用 model 作 key），
         # 同 client 实例 model 不变，构造期注入即可，无需 _build_client 重算。
-        from backend.utils.anthropic_beta import merge_anthropic_beta_into_headers
+        from ..http_helpers.anthropic_beta import merge_anthropic_beta_into_headers
         merge_anthropic_beta_into_headers(
             self.default_headers,
             self.default_model,
@@ -216,7 +216,7 @@ class AnthropicApiClient:
         - headers 包含 claude-code-20250219
         - headers 的 User-Agent 包含 claude-cli
         """
-        headers = self.default_headers or {}
+        headers = getattr(self, "default_headers", None) or {}
         if headers.get("X-App") == "cli":
             return True
         beta = headers.get("anthropic-beta", "")
@@ -227,17 +227,24 @@ class AnthropicApiClient:
             return True
         return False
 
-    def _apply_claude_code_disguise(self, sdk_params: Dict[str, Any]) -> Dict[str, Any]:
+    def _apply_claude_code_disguise(
+        self,
+        sdk_params: Dict[str, Any],
+        *,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """注入 Claude Code CLI 计费归因头与合规 metadata.user_id。
 
         规则：
         1. 仅当显式启用 Claude Code 客户端伪装（如预设请求头包含 X-App: cli / claude-code-20250219）时注入；
         2. 默认纯净标准原生请求下：不向 system 插入 billing 块，也不注入伪造 metadata.user_id，
-           保持原生零污染，兼容 AWS Bedrock / 自建反代。
+           保持原生零污染，兼容 AWS Bedrock / 自建反代；
+        3. user_id 按 (base_url, session_id) 确定性派生，保持同一会话跨轮粘性，不破坏服务端缓存路由。
         """
         if not self._is_claude_code_disguise_enabled():
             return sdk_params
 
+        import hashlib
         import uuid
 
         params = dict(sdk_params)
@@ -260,15 +267,21 @@ class AnthropicApiClient:
         else:
             params["system"] = [CLAUDE_CODE_BILLING_BLOCK]
 
-        # metadata.user_id 注入
+        # metadata.user_id 注入：按会话确定性派生，避免每次请求生成随机 UUID 破坏粘性缓存路由
         meta = params.get("metadata")
         if not meta or not isinstance(meta, dict) or "user_id" not in meta:
             meta_dict = dict(meta) if isinstance(meta, dict) else {}
-            u1 = uuid.uuid4().hex
-            u2 = uuid.uuid4().hex
-            account_hash = (u1 + u2)[:64]
-            session_id = uuid.uuid4()
-            meta_dict["user_id"] = f"user_{account_hash}_account__session_{session_id}"
+            acct_seed = f"liuruyan-acct:{getattr(self, 'base_url', None) or 'default'}"
+            account_hash = hashlib.sha256(acct_seed.encode("utf-8")).hexdigest()
+            sid_uuid = (
+                uuid.uuid5(uuid.NAMESPACE_URL, f"liuruyan-session:{session_id}")
+                if session_id
+                else uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"liuruyan-default:{getattr(self, 'default_model', '')}",
+                )
+            )
+            meta_dict["user_id"] = f"user_{account_hash}_account__session_{sid_uuid}"
             params["metadata"] = meta_dict
 
         return params
@@ -361,7 +374,7 @@ class AnthropicApiClient:
             req = plugin.transform_request(req, ctx)
 
         sdk_params = self._build_sdk_params(req)
-        sdk_params = self._apply_claude_code_disguise(sdk_params)
+        sdk_params = self._apply_claude_code_disguise(sdk_params, session_id=ctx.session_id)
 
         async with self.client.messages.stream(**sdk_params) as s:
             parser, parse_ctx = get_parser(

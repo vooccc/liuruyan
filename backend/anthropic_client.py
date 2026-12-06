@@ -265,41 +265,39 @@ class AnthropicClient:
         return "apikey not found" in error_text or "hmac signature cannot be verified" in error_text
 
     def _get_api_client(self):
-        """拿 ApiClient（auth_token 模式直构 bypass cache，api_key 模式走 registry LRU）。
+        """拿 ApiClient（api_key 与 auth_token 统一走 registry LRU，复用底层 httpx 连接池）。
 
-        共用给 _chat_one_round / _chat_stream / _chat_complete 三个调用点。
-
-        cache key 不区分 auth_mode：同 (provider, model, key, base_url) 在
-        api_key 与 auth_token 模式之间共用 cache 会让 _switch_auth_mode 后
-        下次 get_client 命中老 api_key 模式实例继续 401 死锁。所以 auth_token
-        模式直构 AnthropicApiClient(auth_token=...) 跨过 cache。
+        ProviderRegistry cache key 已纳入 auth_token hash，api_key 与 auth_token 模式
+        严格隔离不会互相串台，同时彻底修复旧版 auth_token 模式每轮直构新连接导致的
+        TCP/TLS 重握手开销与 socket 泄漏。
 
         Returns:
             ApiClient 实例（满足 ApiClient Protocol）
         Raises:
             LLMError: registry provider lookup 失败（fail-fast）
         """
-        if self.auth_mode == "auth_token":
-            from liuruyan.llm.clients.anthropic import AnthropicApiClient
-            return AnthropicApiClient(
-                api_key="",
-                model=self.model,
-                base_url=self.base_url,
-                auth_token=self.api_key,
-                timeout=self.timeout,
-                default_headers=self.default_headers,
-            )
         from liuruyan.llm import (
             ProviderNotFoundError,
             get_default_registry,
         )
+        default_headers = getattr(self, "default_headers", None)
         try:
+            if self.auth_mode == "auth_token":
+                return get_default_registry().get_client(
+                    "anthropic",
+                    self.model,
+                    api_key="",
+                    auth_token=self.api_key,
+                    base_url_override=self.base_url,
+                    timeout=self.timeout,
+                    default_headers=default_headers,
+                )
             return get_default_registry().get_client(
                 "anthropic",
                 self.model,
                 api_key=self.api_key,
                 base_url_override=self.base_url,
-                default_headers=self.default_headers,
+                default_headers=default_headers,
             )
         except ProviderNotFoundError as exc:
             raise LLMError(
@@ -1000,198 +998,73 @@ class AnthropicClient:
         chain_hook: Optional[Callable[[Dict[str, Any]], Awaitable[bool]]] = None,
         allowed_tools_override: Optional[List[str]] = None,
     ) -> AsyncIterator[Dict]:
-        """带工具调用的聊天（多轮工具循环）
+        """带工具调用的聊天（多轮工具循环），复用 `run_tool_loop` 共享编排。"""
+        from backend.tool_loop_runner import loop_control, run_tool_loop
 
-        v2 C2-c 改造（2026-04-30）：可选 ``chain_hook`` —— 每轮 _chat_one_round
-        完成后调一次，签名 ``async (round_done: dict) -> bool``。返 True 时
-        v1 立即终止本次工具循环（chain 决定 should_end，比 v1 自己的 stop 决策
-        优先级高）。这让 v2 chain 的 mw 08 LoopDetection / mw 16 SubagentLimit /
-        mw 17 Clarification 等 after_model 钩子真生效——通过反向注入而非 chain
-        接管循环；老管家仍在跑循环但已经听 chain 指挥。
-
-        v2 C2-b 改造（2026-04-30）：循环主体已抽到 ``_chat_one_round``；本方法
-        保留循环外决策（budget / guard / spawn / convergence / max_rounds）+
-        外层异常处理（auth retry / classify error）。事件流时序对外完全等价。
-
-        Phase B/C 改造：兼容 list[ContentBlock] 形式的 content（v2 路径输出）。
-        - system 消息：list content 时合并 text block；str content 时按原逻辑拼接
-        - 非 system 消息：直接透传给 SDK（Anthropic 原生支持 list[ContentBlock]）
-        - v2=0 时旧行为完全等价（content 永远是 str，走第一个分支）
-        """
-        # 分离 system 消息（详见 _split_system_and_chat_messages）
         system_prompt, chat_messages = _split_system_and_chat_messages(messages)
 
-        # P2-C: prompt cache 由 AnthropicCachePlugin 接管。caller 直接透传
-        # plain str + prompt_cache_info，plugin 在 ApiClient.send_stream 时
-        # 把 system 转 list[block] + cache_control 结构。
-        system_param = system_prompt
+        async def _run_one_round(round_num: int, tools: List[Dict[str, Any]]):
+            async for ev in self._chat_one_round(
+                chat_messages, system_prompt, tools or None,
+                agent_id=agent_id, session_id=session_id,
+                stream=stream, round_num=round_num,
+                prompt_cache_info=prompt_cache_info,
+            ):
+                yield ev
 
-        # P1#4：按当前 agent_id 查白名单，未配置时返回 None → 不过滤（向后兼容全工具）
-        # anthropic 路径直接拿 _chat_with_tools 的 agent_id 参数（不像 openai 走 ContextVar）
-        # ── allowed_tools_override 优先级 ──
-        # subagent engine 传了精确白名单时旁路 agent_manager。语义与 OpenAI 路径一致。
-        if allowed_tools_override is not None:
-            _allowed = list(allowed_tools_override)
-        else:
-            _allowed = None
-            try:
-                from backend.agent_config import get_agent_manager
-                _allowed = get_agent_manager().get_allowed_tools(agent_id)
-            except Exception as e:
-                logger.warning("[anthropic_client] tool whitelist lookup failed, fallthrough: %s", e)
+        def _append_msgs(rd: Dict[str, Any]) -> None:
+            if rd.get("assistant_msg") is not None:
+                chat_messages.append(rd["assistant_msg"])
+            if rd.get("tool_result_msg") is not None:
+                chat_messages.append(rd["tool_result_msg"])
 
-        # 获取工具定义
-        tools = self.tool_registry.get_tool_definitions(allowed_tools=_allowed)
-        anthropic_tools = None
-        if tools:
-            # Tool registry already returns Anthropic-native format
-            anthropic_tools = tools
+        def _after_continued(rd: Dict[str, Any]) -> None:
+            # 多模态延迟图像分块投递机制
+            if rd.get("tool_image_user_msg") is not None:
+                chat_messages.append(rd["tool_image_user_msg"])
 
-        guard = ToolLoopGuard.from_env("anthropic")
-        round_num = -1
-        while True:
-            round_num += 1
-            if guard.max_rounds is not None and round_num >= guard.max_rounds:
-                break
-            try:
-                from .memory_manager import maybe_microcompact_mid_turn, resolve_active_context_length
-
-                _sys_txt = system_param if isinstance(system_param, str) else ""
-                _mc = maybe_microcompact_mid_turn(
-                    chat_messages,
-                    system_text=_sys_txt,
-                    context_length=resolve_active_context_length(self.model),
-                )
-                if _mc is not None:
-                    logger.info(
-                        "[anthropic_client] mid-turn microcompact applied (round=%s level=%s pre=%s post=%s saved=%s)",
-                        round_num,
-                        _mc.level,
-                        _mc.pre_tokens,
-                        _mc.post_tokens,
-                        _mc.tokens_saved,
-                    )
-                    chat_messages = _mc.messages
-
-                # v2 C2-b：调 _chat_one_round 跑单轮（_chat_one_round 内部含
-                # inner retry / stream 累积 / token usage / 工具 dispatch）
-                # _chat_one_round 不修改 chat_messages — 通过末尾 _round_done 事件
-                # 回传 assistant_msg / tool_result_msg / executed_tool_calls 等
-                round_done: Optional[Dict[str, Any]] = None
-                async for event in self._chat_one_round(
-                    chat_messages,
-                    system_param,
-                    anthropic_tools,
-                    agent_id=agent_id,
-                    session_id=session_id,
-                    stream=stream,
-                    round_num=round_num,
-                    prompt_cache_info=prompt_cache_info,
+        async def _handle_exc(exc: Exception, _tools: List[Dict[str, Any]]):
+            if allow_auth_retry and self._should_retry_with_auth_token(exc):
+                self._switch_auth_mode("auth_token")
+                async for retry_ev in self._chat_with_tools(
+                    messages, stream, agent_id=agent_id, session_id=session_id,
+                    prompt_cache_info=prompt_cache_info, allow_auth_retry=False,
+                    chain_hook=chain_hook, allowed_tools_override=allowed_tools_override,
                 ):
-                    if event.get("type") == "_round_done":
-                        round_done = event
-                        continue
-                    yield event
+                    yield retry_ev
+                yield loop_control("return")
+                return
+            if isinstance(exc, LLMError):
+                raise exc
+            if isinstance(exc, json.JSONDecodeError):
+                raise LLMError(f"Anthropic tool-call JSON parse failed: {exc}", LLMErrorCode.RESPONSE_FORMAT, retryable=False) from exc
+            if hasattr(exc, "status_code"):
+                raise classify_anthropic_error(exc.status_code, str(exc))
+            if _is_anthropic_connect_error(exc):
+                raise LLMError(
+                    f"上游连接失败（可能是代理 / 反代 / 网络抖动）。请检查 HTTP_PROXY/HTTPS_PROXY、代理是否在线，或先关闭代理重试。原始错误：{type(exc).__name__}: {exc}",
+                    LLMErrorCode.NETWORK_ERROR, retryable=True,
+                ) from exc
+            raise LLMError(str(exc), LLMErrorCode.NETWORK_ERROR, retryable=True)
 
-                if round_done is None:
-                    # _chat_one_round 应该总是 yield _round_done — 防御性兜底
-                    return
-
-                # === C2-c 反向注入：chain hook（after_model 钩子真生效）===
-                # mw 08 LoopDetection / mw 14 TitleGen / mw 15 MemoryQueue /
-                # mw 16 SubagentLimit / mw 17 Clarification 等 after_model 钩子
-                # 都通过 chain_hook 在每轮跑；返 True 时 chain 决定 should_end，
-                # v1 立即终止循环（优先级高于 v1 自己的 budget / guard 决策）。
-                if chain_hook is not None:
-                    try:
-                        if await chain_hook(round_done):
-                            return
-                    except Exception:
-                        # chain hook 异常不影响 v1 主路径；记日志（hook 内部
-                        # 也应该 swallow，这里再保险一层）
-                        import traceback
-                        logger.error(
-                            "[anthropic_client] chain_hook failed: %s",
-                            traceback.format_exc(),
-                        )
-                # =============================================================
-
-                # ── ask_user_question 阻塞等待（交互式规范语义，2026-09-29）──
-                # 与 llm_client._chat_with_tools 同款：交互会话挂起等作答，答案
-                # 就地改写进 tool_result 同轮继续；超时/取消/非交互 → append 本轮
-                # messages 后结束本轮，不把 awaiting_user_choice 喂回模型。
-                if round_done.get("has_tool_calls"):
-                    from backend.tools.builtin.ask_user_question_tool import (
-                        pause_for_ask_user_answers,
-                    )
-                    ask_updates, ask_action = await pause_for_ask_user_answers(round_done)
-                    for _ask_upd in ask_updates:
-                        if stream:
-                            yield {
-                                "type": "tool_result_update",
-                                "name": "ask_user_question",
-                                "tool_use_id": _ask_upd["tool_use_id"],
-                                "result": _ask_upd["result"],
-                            }
-                    if ask_action == "append_then_stop":
-                        chat_messages.append(round_done["assistant_msg"])
-                        chat_messages.append(round_done["tool_result_msg"])
-                        return
-
-                if not round_done["has_tool_calls"]:
-                    # 没工具，正常结束
-                    return
-
-                # 把 round 产出的 messages 加进对话上下文
-                chat_messages.append(round_done["assistant_msg"])
-                chat_messages.append(round_done["tool_result_msg"])
-                # 多模态延迟图像分块投递机制
-                # tool_results 之后（如果存在）。convergence prompt 注入逻辑下面
-                # 找的是 chat_messages[-1]，先 stop / spawn 决策结束、convergence
-                # 注入完再 append image_msg，保持既有 chat_messages[-1] 语义不被
-                # image_msg 干扰。
-                _pending_image_user_msg = round_done.get("tool_image_user_msg")
-
-                stop = guard.observe_round(
-                    round_done["executed_tool_calls"],
-                    round_done["executed_tool_results"],
-                )
-                if stop:
-                    final_response = await self._finalize_after_tool_loop(system_prompt, chat_messages, stop)
-                    yield build_tool_loop_notice_event(stop)
-                    yield {"type": "content", "text": final_response}
-                    return
-
-                # 多模态延迟图像分块投递机制
-                # 让模型在新一轮看到 image-in-user-message 合法位置（避免被反代
-                # tool_result 路径吃图）。messages 末尾顺序：[..., assistant,
-                # tool_result_user, image_user]。
-                if _pending_image_user_msg is not None:
-                    chat_messages.append(_pending_image_user_msg)
-                continue  # 继续下一轮
-
-            except Exception as e:
-                if allow_auth_retry and self._should_retry_with_auth_token(e):
-                    self._switch_auth_mode("auth_token")
-                    async for event in self._chat_with_tools(messages, stream, agent_id=agent_id, session_id=session_id, prompt_cache_info=prompt_cache_info, allow_auth_retry=False):
-                        yield event
-                    return
-                if isinstance(e, LLMError):
-                    raise
-                if isinstance(e, json.JSONDecodeError):
-                    raise LLMError(f"Anthropic tool-call JSON parse failed: {e}", LLMErrorCode.RESPONSE_FORMAT, retryable=False) from e
-                if hasattr(e, "status_code"):
-                    raise classify_anthropic_error(e.status_code, str(e))
-                if _is_anthropic_connect_error(e):
-                    raise LLMError(
-                        f"上游连接失败（可能是代理 / 反代 / 网络抖动）。请检查 HTTP_PROXY/HTTPS_PROXY、代理是否在线，或先关闭代理重试。原始错误：{type(e).__name__}: {e}",
-                        LLMErrorCode.NETWORK_ERROR,
-                        retryable=True,
-                    ) from e
-                raise LLMError(str(e), LLMErrorCode.NETWORK_ERROR, retryable=True)
-
-        # 超过最大轮数
-        stop = guard.max_rounds_stop()
-        final_response = await self._finalize_after_tool_loop(system_prompt, chat_messages, stop)
-        yield build_tool_loop_notice_event(stop)
-        yield {"type": "content", "text": final_response}
+        async for event in run_tool_loop(
+            log_tag="anthropic_client",
+            tool_format="anthropic",
+            model_name=self.model,
+            messages=chat_messages,
+            system_text=system_prompt if isinstance(system_prompt, str) else "",
+            tool_registry=self.tool_registry,
+            guard=ToolLoopGuard.from_env("anthropic"),
+            build_notice_event=build_tool_loop_notice_event,
+            agent_id=agent_id,
+            session_id=session_id,
+            stream=stream,
+            run_one_round=_run_one_round,
+            append_round_messages=_append_msgs,
+            finalize=lambda stop: self._finalize_after_tool_loop(system_prompt, chat_messages, stop),
+            chain_hook=chain_hook,
+            allowed_tools_override=allowed_tools_override,
+            after_round_continued=_after_continued,
+            handle_exception=_handle_exc,
+        ):
+            yield event

@@ -27,13 +27,13 @@ from pathlib import Path
 # D-4 shim：数据 + 工具函数都走 v2 单源；v1 算法（AgentCapability / Guardian.intercept）
 # 不动，仅"清单 + 工具"反向 import。允许方向 backend → harness（boundary CI 红线
 # 反向方向 harness → backend 才禁）。
-from backend.packages.harness.liuruyan.guardrails._internal.path_utils import (
+from liuruyan.guardrails._internal.path_utils import (
     matches_backend_path as _matches_backend_path,
     normalize_path as _normalize_path,
     segment_contains as _segment_contains,
     segment_endswith as _segment_endswith,
 )
-from backend.packages.harness.liuruyan.guardrails._internal.redzone_data import (
+from liuruyan.guardrails._internal.redzone_data import (
     RED_ZONE_STATIC as _V2_RED_ZONE_STATIC,
     SENSITIVE_FILES_STATIC as _V2_SENSITIVE_FILES_STATIC,
     SENSITIVE_PREFIXES_STATIC as _V2_SENSITIVE_PREFIXES_STATIC,

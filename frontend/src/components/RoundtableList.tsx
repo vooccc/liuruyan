@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Edit3, Search, Trash2, UsersRound } from 'lucide-react'
 import {
   listSessions,
@@ -58,6 +58,7 @@ export default function RoundtableList({
 }: RoundtableListProps) {
   const [sessions, setSessions] = useState<Session[]>([])
   const [search, setSearch] = useState('')
+  const panelRef = useRef<HTMLDivElement>(null)
   const { confirm: confirmAction, dialog: confirmDialog } = useConfirmDialog()
 
   // 议事厅侧栏宽度可拖拽调整
@@ -68,15 +69,19 @@ export default function RoundtableList({
     max: 480,
   })
 
-  // 初次 + 定时拉取
-  const refreshSessions = async () => {
+  // 初次 + 定时拉取（面板隐藏 display:none 或标签页后台时跳过，杜绝无意义的 10s 轮询风暴）
+  const refreshSessions = async (force = false) => {
+    if (!force && typeof document !== 'undefined') {
+      if (document.hidden) return
+      if (panelRef.current && panelRef.current.offsetParent === null) return
+    }
     try {
       const resp = await listSessions()
       setSessions(resp.sessions)
     } catch { /* silent */ }
   }
   useEffect(() => {
-    return startPolling(refreshSessions, refreshIntervalMs)
+    return startPolling(() => refreshSessions(false), refreshIntervalMs)
   }, [refreshIntervalMs])
 
   const items: CollabItem[] = useMemo(() => {
@@ -148,6 +153,7 @@ export default function RoundtableList({
 
   return (
     <div
+      ref={panelRef}
       className="roundtable-panel"
       aria-label="议事厅会话列表"
       style={{ ['--roundtable-panel-width' as string]: `${panelWidth}px` } as React.CSSProperties}

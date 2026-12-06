@@ -161,6 +161,39 @@ export interface RuntimeIde {
   }>
 }
 
+/** Tauri 原生 Rust 加速能力（与后端 lry-fast 侧车共用同一份 Rust 核心库） */
+export interface RuntimeFast {
+  glob(req: {
+    root: string
+    pattern?: string
+    recursive?: boolean
+    max_results?: number
+    excludes?: string[]
+    extensions?: string[]
+    max_depth?: number
+    file_type?: 'file' | 'directory' | 'any'
+    full_path?: boolean
+  }): Promise<{ matches: string[]; count: number; truncated: boolean; engine: string }>
+  grep(req: {
+    root: string
+    pattern: string
+    target?: 'content' | 'filename'
+    includes?: string[]
+    case_sensitive?: boolean
+    fixed_strings?: boolean
+    output_mode?: 'content' | 'files' | 'count'
+    context_lines?: number
+    search_ignored?: boolean
+    max_results?: number
+  }): Promise<{ results: Record<string, unknown>[]; capped: boolean; engine: string }>
+  tree(req: {
+    root: string
+    target_depth?: number
+    max_bytes?: number
+    excludes?: string[]
+  }): Promise<{ tree: string; engine: string }>
+}
+
 export interface Runtime {
   kind: RuntimeKind
   window: RuntimeWindow
@@ -169,4 +202,6 @@ export interface Runtime {
   shell: RuntimeShell
   /** 仅 VSCode runtime 提供；其他运行时为 null */
   ide: RuntimeIde | null
+  /** 仅 Tauri 桌面端提供原生 Rust 加速，其他环境为 undefined */
+  fast?: RuntimeFast
 }

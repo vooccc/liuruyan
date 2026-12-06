@@ -244,6 +244,8 @@ interface AppStoreActions {
   hydrateSessionChatMessages: (key: string, messages: ChatMessage[], meta: ChatSessionMessageMeta) => void;
   /** Token usage：覆盖式写入（payload 是累加后的总值） */
   setSessionTokenUsage: (key: string, usage: TokenUsageState | null) => void;
+  /** 批量同步 listSessions 返回的 tokenUsage（浅比较跳过无变化项，合并成单次 Immer set） */
+  hydrateSessionsTokenUsage: (entries: Array<{ key: string; usage: TokenUsageState }>) => void;
   /**
    * P1.1（架构重构 2026-05-23）：写入 per-sid loading。
    * 入参 `key` 是 session id；前端 sendMessage 起设 true，[DONE] / abort / error 设 false。
@@ -310,8 +312,40 @@ const initialState: AppStoreState = {
 
 // ─────── Store ─────────
 
+const _MAX_CACHED_CHAT_SESSIONS = 12;
+const _sessionTouchOrder: string[] = [];
+
+function _touchAndPruneChatMessages(
+  sessions: Record<string, SessionState>,
+  activeKey: string,
+): void {
+  const idx = _sessionTouchOrder.indexOf(activeKey);
+  if (idx !== -1) _sessionTouchOrder.splice(idx, 1);
+  _sessionTouchOrder.push(activeKey);
+
+  if (_sessionTouchOrder.length <= _MAX_CACHED_CHAT_SESSIONS) return;
+  for (let i = 0; i < _sessionTouchOrder.length && _sessionTouchOrder.length > _MAX_CACHED_CHAT_SESSIONS; ) {
+    const candidate = _sessionTouchOrder[i];
+    if (candidate === activeKey) {
+      i += 1;
+      continue;
+    }
+    const s = sessions[candidate];
+    if (s?.loading) {
+      // 正在流式生成的会话绝不驱逐消息
+      i += 1;
+      continue;
+    }
+    if (s && s.chatMessages && s.chatMessages.length > 0) {
+      s.chatMessages = undefined;
+      s.messageMeta = undefined;
+    }
+    _sessionTouchOrder.splice(i, 1);
+  }
+}
+
 export const useAppStore = create<AppStore>()(
-  immer((set) => ({
+  immer((set, get) => ({
     ...initialState,
 
     // ───── session ─────
@@ -397,6 +431,7 @@ export const useAppStore = create<AppStore>()(
           return;
         }
         s.chatMessages = [...messages];
+        _touchAndPruneChatMessages(state.sessions, key);
       }),
 
 
@@ -411,6 +446,7 @@ export const useAppStore = create<AppStore>()(
             messageMeta: { ...meta },
             status: 'idle',
           };
+          _touchAndPruneChatMessages(state.sessions, key);
           return;
         }
         const currentRevision = s.messageMeta?.historyRevision;
@@ -426,6 +462,7 @@ export const useAppStore = create<AppStore>()(
         }
         s.chatMessages = [...messages];
         s.messageMeta = { ...meta };
+        _touchAndPruneChatMessages(state.sessions, key);
       }),
 
     setSessionLoading: (key, loading) =>
@@ -515,9 +552,54 @@ export const useAppStore = create<AppStore>()(
         s.tokenUsage = usage ? { ...usage } : null;
       }),
 
+    hydrateSessionsTokenUsage: (entries) => {
+      if (!entries.length) return;
+      const curSessions = get().sessions;
+      const changed: Array<{ key: string; usage: TokenUsageState }> = [];
+      for (const item of entries) {
+        const prev = curSessions[item.key]?.tokenUsage;
+        const next = item.usage;
+        const prevCb = prev?.contextBreakdown;
+        const nextCb = next.contextBreakdown;
+        const same =
+          prev != null &&
+          prev.input === next.input &&
+          prev.output === next.output &&
+          prev.cacheRead === next.cacheRead &&
+          prev.cacheCreate === next.cacheCreate &&
+          prev.total === next.total &&
+          prev.calls === next.calls &&
+          prev.lastCallAt === next.lastCallAt &&
+          (prevCb?.total ?? 0) === (nextCb?.total ?? 0) &&
+          (prevCb?.model ?? '') === (nextCb?.model ?? '') &&
+          (prevCb?.contextLength ?? 0) === (nextCb?.contextLength ?? 0);
+        if (!same) {
+          changed.push(item);
+        }
+      }
+      if (!changed.length) return;
+      set((state) => {
+        for (const { key, usage } of changed) {
+          const s = state.sessions[key];
+          if (!s) {
+            state.sessions[key] = {
+              key,
+              messages: [],
+              tokenUsage: { ...usage },
+              status: 'idle',
+            };
+          } else {
+            s.tokenUsage = { ...usage };
+          }
+        }
+      });
+    },
+
     clearSession: (key) =>
       set((state) => {
         delete state.sessions[key];
+        const idx = _sessionTouchOrder.indexOf(key);
+        if (idx !== -1) _sessionTouchOrder.splice(idx, 1);
       }),
 
     // ───── room ─────

@@ -20,10 +20,15 @@ import { registerPWA } from './remote/pwa'
 import { applyTheme, getStoredTheme } from './theme'
 import { Agent, ensureDefaultAgent } from './api/chat'
 
-// 路径 A：开机即起前端遥测，让 AI 用 read_frontend_events 看 console/网络/异常。
-// 关闭：localStorage.setItem('LIURUYAN_DISABLE_TELEMETRY', '1') + 刷新。
-// 设计文档：./frontend\src\lib\devTelemetry.ts
-initDevTelemetry()
+// 路径 A：仅在开发环境或显式开启时启用前端遥测，避免生产包捕获全部 200 OK 轮询造成 50MB+ 磁盘风暴。
+// 手动开启（生产排查）：localStorage.setItem('LIURUYAN_ENABLE_TELEMETRY', '1') + 刷新。
+// 手动关闭（开发环境）：localStorage.setItem('LIURUYAN_DISABLE_TELEMETRY', '1') + 刷新。
+const _telemetryAllowed =
+  import.meta.env.DEV ||
+  (typeof localStorage !== 'undefined' && localStorage.getItem('LIURUYAN_ENABLE_TELEMETRY') === '1')
+if (_telemetryAllowed) {
+  initDevTelemetry()
+}
 
 // 2026-05-18：拦截所有外部链接 click，避免 Tauri/VSCode webview 单 frame 直接导航
 // 把柳如烟整个界面替换掉。chatMarkdown 的 target=_blank 在某些 webview 里被吞 → 没反应，

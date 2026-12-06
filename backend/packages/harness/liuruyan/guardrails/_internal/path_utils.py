@@ -24,7 +24,13 @@ def normalize_path(path: str) -> str:
 
 
 def segment_endswith(haystack: str, needle: str) -> bool:
-    """段对齐 endswith：haystack 以 needle 结尾，且 needle 前一字符是 / 或 string start。"""
+    """段对齐 endswith：haystack 以 needle 结尾，且 needle 前一字符是 / 或 string start。
+
+    Windows NTFS 路径大小写不敏感，统一 casefold 比较防止 `Backend/Tools/...` 绕过红区。
+    """
+    if os.name == "nt":
+        haystack = haystack.lower()
+        needle = needle.lower()
     if not haystack.endswith(needle):
         return False
     head_idx = len(haystack) - len(needle)
@@ -33,6 +39,9 @@ def segment_endswith(haystack: str, needle: str) -> bool:
 
 def segment_contains(haystack: str, needle: str) -> bool:
     """段对齐 contains：needle 出现在 haystack 中，且后面紧跟 / 或 string end。"""
+    if os.name == "nt":
+        haystack = haystack.lower()
+        needle = needle.lower()
     idx = haystack.find(needle)
     while idx != -1:
         end = idx + len(needle)
@@ -52,10 +61,11 @@ def matches_backend_path(normalized: str) -> bool:
 
     用 fnmatch 匹配 `*backend*` 后再用绝对的 sep 测试，避免 `homebackend` 误判。
     """
-    if not fnmatch.fnmatch(normalized, "*backend*"):
+    cmp = normalized.lower() if os.name == "nt" else normalized
+    if not fnmatch.fnmatch(cmp, "*backend*"):
         return False
     sep_b = os.sep + "backend"
-    return sep_b + os.sep in normalized or normalized.endswith(sep_b)
+    return sep_b + os.sep in cmp or cmp.endswith(sep_b)
 
 
 __all__ = [

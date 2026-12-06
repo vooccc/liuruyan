@@ -32,8 +32,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import re
 import time
 from datetime import datetime
@@ -164,40 +166,39 @@ def _enumerate_session_dirs(
     if scope in ("self", "all"):
         agents_root = paths.agents_dir()
         if agents_root.exists():
-            target_agents: List[Path]
             if scope == "self" and agent_id:
-                # 只扫该 agent 的目录
                 aroot = agents_root / agent_id
                 target_agents = [aroot] if aroot.exists() else []
             else:
-                # all 或 self 没指定 agent_id（兜底也只扫所有 agent main，不含 room）
-                target_agents = [d for d in agents_root.iterdir() if d.is_dir()]
+                target_agents = []
+                with os.scandir(agents_root) as it:
+                    for entry in it:
+                        if entry.is_dir():
+                            target_agents.append(Path(entry.path))
 
             for agent_dir in target_agents:
                 sessions_dir = agent_dir / "sessions"
                 if not sessions_dir.exists():
                     continue
-                for sdir in sessions_dir.iterdir():
-                    if not sdir.is_dir():
-                        continue
-                    # main session（直系子目录），不下钻 workers/
-                    if (sdir / "session.json").exists():
-                        dirs.append((sdir, "agent_main"))
+                with os.scandir(sessions_dir) as it:
+                    for entry in it:
+                        if entry.is_dir() and os.path.exists(os.path.join(entry.path, "session.json")):
+                            dirs.append((Path(entry.path), "agent_main"))
 
     if scope in ("rooms", "all"):
         rooms_root = paths.council_rooms_dir()
         if rooms_root.exists():
-            for room_dir in rooms_root.iterdir():
-                if not room_dir.is_dir():
-                    continue
-                sessions_dir = room_dir / "sessions"
-                if not sessions_dir.exists():
-                    continue
-                for sdir in sessions_dir.iterdir():
-                    if not sdir.is_dir():
+            with os.scandir(rooms_root) as rit:
+                for rentry in rit:
+                    if not rentry.is_dir():
                         continue
-                    if (sdir / "session.json").exists():
-                        dirs.append((sdir, "room"))
+                    sessions_dir = os.path.join(rentry.path, "sessions")
+                    if not os.path.isdir(sessions_dir):
+                        continue
+                    with os.scandir(sessions_dir) as sit:
+                        for entry in sit:
+                            if entry.is_dir() and os.path.exists(os.path.join(entry.path, "session.json")):
+                                dirs.append((Path(entry.path), "room"))
 
     return dirs
 
@@ -325,72 +326,155 @@ async def _bm25_only(
     now_ts = time.time()
     cutoff_ts: Optional[float] = (now_ts - days_back * 86400) if days_back else None
 
-    session_dirs = _enumerate_session_dirs(scope, agent_id)
-    total_sessions = len(session_dirs)
+    return await asyncio.to_thread(
+        _bm25_search_sync,
+        query,
+        keywords,
+        scope,
+        agent_id,
+        max_results,
+        max_per_session,
+        recency_days,
+        cutoff_ts,
+        role,
+        now_ts,
+    )
 
-    # session_id → {meta, scored_messages}
+
+def _bm25_search_sync(
+    query: str,
+    keywords: List[str],
+    scope: str,
+    agent_id: Optional[str],
+    max_results: int,
+    max_per_session: int,
+    recency_days: int,
+    cutoff_ts: Optional[float],
+    role: Optional[str],
+    now_ts: float,
+) -> str:
+    """同步执行跨会话词法检索（在 worker 线程运行）：优先走 SQLite FTS5 增量索引，异常自动回退扫盘。"""
+    session_dirs = _enumerate_session_dirs(scope, agent_id)
     per_session_hits: List[Dict[str, Any]] = []
 
-    for session_dir, kind in session_dirs:
-        meta = _read_session_meta(session_dir)
-        if meta is None:
-            continue
+    used_fts5 = False
+    try:
+        from backend.search_index import get_search_index, is_fts5_enabled
 
-        # session_type 过滤：跳过 worker
-        if meta.get("session_type") == "worker":
-            continue
+        if is_fts5_enabled() and session_dirs:
+            idx = get_search_index()
+            rows = idx.sync_and_search_sessions(
+                session_dirs,
+                keywords,
+                read_meta_fn=_read_session_meta,
+                read_messages_fn=_read_session_messages,
+                extract_text_fn=_safe_extract_text,
+                ts_to_epoch_fn=_ts_to_epoch,
+                valid_roles=_VALID_ROLES,
+                role=role,
+                cutoff_ts=cutoff_ts,
+            )
+            grouped: Dict[str, Dict[str, Any]] = {}
+            for r in rows:
+                text = r["content"]
+                score = _score_message(text, keywords, r["ts_epoch"], now_ts, recency_days)
+                if score <= 0:
+                    continue
+                snippet = {
+                    "role": r["role"],
+                    "content": _smart_truncate(text, keywords),
+                    "timestamp": r["ts_raw"],
+                    "__score": score,
+                }
+                skey = r["session_dir"]
+                bucket = grouped.get(skey)
+                if bucket is None:
+                    bucket = {
+                        "session_id": r["session_id"],
+                        "title": r["title"],
+                        "source": r["source"],
+                        "last_active_at": r["last_active_at"],
+                        "snippets": [],
+                    }
+                    grouped[skey] = bucket
+                bucket["snippets"].append(snippet)
 
-        # days_back 过滤：用 last_active_at 或 updated_at
-        if cutoff_ts is not None:
-            last_active = _ts_to_epoch(meta.get("last_active_at") or meta.get("updated_at"))
-            if last_active is not None and last_active < cutoff_ts:
+            for bucket in grouped.values():
+                snips = bucket["snippets"]
+                snips.sort(key=lambda s: s["__score"], reverse=True)
+                top_snippets = snips[:max_per_session]
+                per_session_hits.append({
+                    "session_id": bucket["session_id"],
+                    "title": bucket["title"],
+                    "source": bucket["source"],
+                    "last_active_at": bucket["last_active_at"],
+                    "__session_score": top_snippets[0]["__score"],
+                    "snippets": top_snippets,
+                })
+            used_fts5 = True
+    except Exception as exc:
+        logger.warning("session_search FTS5 fallback to disk scan: %s", exc)
+        per_session_hits = []
+        used_fts5 = False
+
+    if not used_fts5:
+        for session_dir, kind in session_dirs:
+            meta = _read_session_meta(session_dir)
+            if meta is None:
                 continue
 
-        msgs = _read_session_messages(session_dir / "transcript.jsonl")
-        if not msgs:
-            continue
-
-        scored_in_session: List[Dict[str, Any]] = []
-        for m in msgs:
-            mrole = m.get("role")
-            if mrole not in _VALID_ROLES:
+            # session_type 过滤：跳过 worker
+            if meta.get("session_type") == "worker":
                 continue
-            if role and mrole != role:
+
+            # days_back 过滤：用 last_active_at 或 updated_at
+            if cutoff_ts is not None:
+                last_active = _ts_to_epoch(meta.get("last_active_at") or meta.get("updated_at"))
+                if last_active is not None and last_active < cutoff_ts:
+                    continue
+
+            msgs = _read_session_messages(session_dir / "transcript.jsonl")
+            if not msgs:
                 continue
-            text = _safe_extract_text(m.get("content"))
-            ts_epoch = _ts_to_epoch(m.get("timestamp"))
-            score = _score_message(text, keywords, ts_epoch, now_ts, recency_days)
-            if score <= 0:
+
+            scored_in_session: List[Dict[str, Any]] = []
+            for m in msgs:
+                mrole = m.get("role")
+                if mrole not in _VALID_ROLES:
+                    continue
+                if role and mrole != role:
+                    continue
+                text = _safe_extract_text(m.get("content"))
+                ts_epoch = _ts_to_epoch(m.get("timestamp"))
+                score = _score_message(text, keywords, ts_epoch, now_ts, recency_days)
+                if score <= 0:
+                    continue
+                snippet = _format_snippet(m, score, keywords)
+                if snippet is None:
+                    continue
+                snippet["__score"] = score
+                scored_in_session.append(snippet)
+
+            if not scored_in_session:
                 continue
-            snippet = _format_snippet(m, score, keywords)
-            if snippet is None:
-                continue
-            # 临时携带 score 用于排序，输出前在 _strip_internal 里去掉
-            snippet["__score"] = score
-            scored_in_session.append(snippet)
 
-        if not scored_in_session:
-            continue
+            scored_in_session.sort(key=lambda s: s["__score"], reverse=True)
+            top_snippets = scored_in_session[:max_per_session]
+            session_top_score = top_snippets[0]["__score"]
 
-        # 取 session 内 top N（默认 1）
-        scored_in_session.sort(key=lambda s: s["__score"], reverse=True)
-        top_snippets = scored_in_session[:max_per_session]
-        session_top_score = top_snippets[0]["__score"]
+            if kind == "room":
+                source = f"room:{session_dir.parent.parent.name}"
+            else:
+                source = f"agent:{meta.get('agent_id') or session_dir.parent.parent.name}"
 
-        # 合并 source 字段："agent:liuruyan" / "room:tech_review"
-        if kind == "room":
-            source = f"room:{session_dir.parent.parent.name}"
-        else:
-            source = f"agent:{meta.get('agent_id') or session_dir.parent.parent.name}"
-
-        per_session_hits.append({
-            "session_id": meta.get("id") or session_dir.name,
-            "title": meta.get("title") or "未命名会话",
-            "source": source,
-            "last_active_at": meta.get("last_active_at"),
-            "__session_score": session_top_score,
-            "snippets": top_snippets,
-        })
+            per_session_hits.append({
+                "session_id": meta.get("id") or session_dir.name,
+                "title": meta.get("title") or "未命名会话",
+                "source": source,
+                "last_active_at": meta.get("last_active_at"),
+                "__session_score": session_top_score,
+                "snippets": top_snippets,
+            })
 
     # 跨 session 排序（按 __session_score 降序，tie-break 用 last_active_at 较新优先）
     per_session_hits.sort(
@@ -402,15 +486,11 @@ async def _bm25_only(
 
     results = per_session_hits[:max_results]
 
-    # 去掉内部排序字段，输出给 LLM 的东西越精越好
     for r in results:
         r.pop("__session_score", None)
         for s in r.get("snippets", []):
             s.pop("__score", None)
 
-    # 输出顶层字段瘦身：只留 returned/results + 空结果时的 advice。
-    # 省掉 query/scope/keywords/total_sessions_searched/total_sessions_with_hits
-    # （LLM 看不到上下文本身反而加噪音）
     payload: Dict[str, Any] = {
         "returned": len(results),
         "results": results,

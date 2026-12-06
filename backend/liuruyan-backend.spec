@@ -82,9 +82,17 @@ if os.path.isdir(_rg_src_dir):
 else:
     print(f"[spec] WARN: ripgrep not found at {_rg_src_dir} — backend will fall back to Python search. "
           f"Run `python scripts/bootstrap_ripgrep.py` first to bundle rg.")
+
+_lry_fast_src_dir = os.path.join('..', 'vendor', 'lry-fast', _rg_arch_tag)
+if os.path.isdir(_lry_fast_src_dir):
+    datas += [(_lry_fast_src_dir, f'vendor/lry-fast/{_rg_arch_tag}')]
 hiddenimports += collect_submodules(
     'backend',
-    filter=lambda name: not any(p in name.split('.') for p in ['venv', 'build', 'dist', 'dist_nuitka', 'tests_core', 'test_*', '__pycache__'])
+    filter=lambda name: not any(
+        seg in ('venv', 'build', 'dist', 'dist_nuitka', 'tests_core', '__pycache__', 'WindsurfAPI')
+        or seg.startswith('test_')
+        for seg in name.split('.')
+    )
 )
 # ddgs 是 web_search 的免费兜底；web_tools.py 里 try/except import，静态分析抓不到
 hiddenimports += collect_submodules('ddgs')
@@ -114,6 +122,13 @@ hiddenimports += collect_submodules('sherpa_onnx')
 hiddenimports += ['sherpa_onnx._sherpa_onnx']
 binaries = []
 binaries += collect_dynamic_libs('sherpa_onnx')
+# tree-sitter 轻量 C 语法解析器（outline_file / read_file(symbol) / 写盘后即时语法自检；总计 ~650KB）
+for _ts_pkg in ('tree_sitter', 'tree_sitter_typescript', 'tree_sitter_javascript', 'tree_sitter_rust', 'tree_sitter_go'):
+    try:
+        hiddenimports += collect_submodules(_ts_pkg)
+        binaries += collect_dynamic_libs(_ts_pkg)
+    except Exception:
+        pass
 
 # 将 packages/harness 完整目录打入 backend/packages/harness，保障资源与动态加载
 if os.path.isdir(_harness_path):

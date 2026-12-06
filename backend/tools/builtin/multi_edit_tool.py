@@ -15,10 +15,13 @@ from typing import Any, Dict, List
 
 from .file_diff import build_file_diff_payload
 from .file_tools import (
+    _attach_syntax_warning,
+    _atomic_write_text_preserving_eol,
     _check_sensitive_path,
     _is_blocked_device,
     _is_expected_write_exception,
     _resolve_path,
+    apply_edit_replacement,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,8 +63,8 @@ def multi_edit_tool(
         if not resolved.is_file():
             return json.dumps({"error": f"Not a file: {path}"})
 
-        with open(resolved, 'r', encoding='utf-8', errors='replace') as f:
-            original = f.read()
+        raw_before = resolved.read_bytes()
+        original = raw_before.decode('utf-8', errors='replace').replace('\r\n', '\n')
 
         # 在内存里串行 apply 所有 edit；任一失败整批 abort
         current = original
@@ -91,51 +94,38 @@ def multi_edit_tool(
                     "applied_before_failure": idx,
                 })
 
-            if old_string not in current:
+            updated, applied, match_strategy, err = apply_edit_replacement(
+                current, old_string, new_string, replace_all=replace_all
+            )
+            if err is not None or updated is None:
                 return json.dumps({
-                    "error": (
-                        f"edits[{idx}].old_string not found in file "
-                        f"(after applying previous {idx} edits). "
-                        f"old_string preview: {old_string[:80]!r}"
-                    ),
+                    "error": f"edits[{idx}]: {err} (after applying previous {idx} edits)",
                     "failed_at": idx,
                     "applied_before_failure": idx,
                 })
 
-            occurrences = current.count(old_string)
-            if occurrences > 1 and not replace_all:
-                return json.dumps({
-                    "error": (
-                        f"edits[{idx}].old_string appears {occurrences} times. "
-                        "Add more context to make it unique, or pass replace_all=true."
-                    ),
-                    "failed_at": idx,
-                    "applied_before_failure": idx,
-                })
+            current = updated
+            item: Dict[str, Any] = {"index": idx, "applied": applied, "replace_all": replace_all}
+            if match_strategy != "exact":
+                item["match_strategy"] = match_strategy
+            details.append(item)
 
-            if replace_all:
-                current = current.replace(old_string, new_string)
-                applied = occurrences
-            else:
-                current = current.replace(old_string, new_string, 1)
-                applied = 1
+        # 全部 apply 成功 → 一次性原子写回并保留原 EOL
+        _atomic_write_text_preserving_eol(resolved, current, preserve_crlf_from=raw_before)
 
-            details.append({"index": idx, "applied": applied, "replace_all": replace_all})
-
-        # 全部 apply 成功 → 一次性写回（原子写）
-        with open(resolved, 'w', encoding='utf-8') as f:
-            f.write(current)
+        extra: Dict[str, Any] = {
+            "success": True,
+            "applied": len(edits),
+            "details": details,
+        }
+        _attach_syntax_warning(extra, resolved, current)
 
         # 注入 sentinel diff 载荷给前端 FileDiffCard 渲染。original=before / current=after。
         diff_payload = build_file_diff_payload(
             path=str(resolved),
             before=original,
             after=current,
-            extra={
-                "success": True,
-                "applied": len(edits),
-                "details": details,
-            },
+            extra=extra,
         )
         return json.dumps(diff_payload, ensure_ascii=False)
 

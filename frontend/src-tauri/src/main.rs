@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use lry_fast::{
+    compact_tree, glob_search, grep_search, GlobRequest, GlobResult, GrepRequest, GrepResult,
+    TreeRequest, TreeResult,
+};
 use tauri::AppHandle;
 use tauri_plugin_shell::ShellExt;
 
@@ -39,6 +43,30 @@ async fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     app.shell()
         .open(&url, None)
         .map_err(|e| format!("shell.open failed: {}", e))
+}
+
+/// 原生 Rust 并发文件 glob 搜索（与 Python 侧车共用 lry-fast 核心库，零 IPC 跳数）。
+#[tauri::command]
+async fn fast_glob(req: GlobRequest) -> Result<GlobResult, String> {
+    tauri::async_runtime::spawn_blocking(move || glob_search(req))
+        .await
+        .map_err(|e| format!("fast_glob join error: {}", e))?
+}
+
+/// 原生 Rust 并发内容/文件名检索（与 Python 侧车共用 lry-fast 核心库）。
+#[tauri::command]
+async fn fast_grep(req: GrepRequest) -> Result<GrepResult, String> {
+    tauri::async_runtime::spawn_blocking(move || grep_search(req))
+        .await
+        .map_err(|e| format!("fast_grep join error: {}", e))?
+}
+
+/// 原生 Rust 紧凑目录树构建（与 Python 侧车共用 lry-fast 核心库）。
+#[tauri::command]
+async fn fast_tree(req: TreeRequest) -> Result<TreeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || compact_tree(req))
+        .await
+        .map_err(|e| format!("fast_tree join error: {}", e))?
 }
 
 /// 用全局 OnceLock 保存 Python 后端进程句柄，app 退出时 kill。
@@ -155,7 +183,12 @@ fn main() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![open_external])
+        .invoke_handler(tauri::generate_handler![
+            open_external,
+            fast_glob,
+            fast_grep,
+            fast_tree
+        ])
         .setup(|_app| {
             // Dev 模式不 spawn 后端进程：dev 时开发者靠 启动.bat 拉起 venv Python backend，
             // 走打包产物会和 venv 抢 127.0.0.1:8001 端口（10048）。

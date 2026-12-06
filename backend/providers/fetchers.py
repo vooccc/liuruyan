@@ -240,15 +240,31 @@ async def _fetch_openai_compat(
             mid = m
             name = m
             owned_by = ""
+            declared_ctx = None
+            input_mods = None
         else:
             mid = m.get("id") or m.get("model") or ""
             # Anthropic 用 display_name，OpenAI 用 name；都没有就用 id
             name = m.get("name") or m.get("display_name") or mid
             owned_by = m.get("owned_by") or ""
+            # 上游显式声明的上下文窗口：DeepSeek 用 context_window，OpenRouter 用 context_length
+            declared_ctx = m.get("context_window") or m.get("context_length")
+            input_mods = m.get("input_modalities")
         if not mid or mid in seen:
             continue
         seen.add(mid)
         meta = _enrich(mid, name)
+        tags = list(meta["tags"])
+        # 上游声明了输入模态就以声明为准，压过按名字猜。
+        # DeepSeek V4.1 Flash 的 id 是 deepseek-flash，名字里没有 vl/vision 之类的
+        # 关键词，infer_capabilities 永远猜不出它支持图像；而它的 /models 明确返回
+        # input_modalities: ["text", "image"]。
+        if isinstance(input_mods, list) and input_mods:
+            has_image = any(str(x).lower() == "image" for x in input_mods)
+            if has_image and "vision" not in tags:
+                tags.append("vision")
+            elif not has_image and "vision" in tags:
+                tags = [t for t in tags if t != "vision"]
         out.append(
             DiscoveredModel(
                 id=mid,
@@ -256,8 +272,8 @@ async def _fetch_openai_compat(
                 owned_by=owned_by,
                 is_free=meta["is_free"],
                 free_reason=meta["free_reason"],
-                tags=meta["tags"],
-                context_length=meta["context_length"],
+                tags=tags,
+                context_length=declared_ctx or meta["context_length"],
             )
         )
     out.sort(key=lambda x: x.id)

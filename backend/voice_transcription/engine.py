@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-import numpy as np
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import numpy as np
 
 from backend.utils.llm_headers import merge_default_llm_headers
 
@@ -168,6 +170,7 @@ def _split_long_pcm_segment(
     sr: int = TARGET_SAMPLE_RATE,
 ) -> List[Tuple[int, np.ndarray]]:
     """将超长语音段在局部低能量停顿点切分为多段（每段 <= max_samples）。"""
+    import numpy as np
     n = samples.shape[0]
     if n <= max_samples:
         return [(start_sample, samples)]
@@ -240,6 +243,7 @@ def _recognize_local_sync(
 
     vad_path = model_paths.get("vad")
     if cfg.local_use_vad and vad_path is not None:
+        import numpy as np
         import sherpa_onnx
 
         vad_config = sherpa_onnx.VadModelConfig()

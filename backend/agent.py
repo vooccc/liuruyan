@@ -24,7 +24,10 @@ from .memory_manager import (
     estimate_tokens,
     estimate_history_tokens,
     slim_history_tool_results,
+    slim_history_epoch_pinned,
+    resolve_conversation_thresholds,
     resolve_keep_recent_token_budget,
+    HISTORY_SLIM_PROTECT_RECENT,
     CONVERSATION_KEEP_RECENT_MIN,
     CONVERSATION_KEEP_RECENT_TOKEN_BUDGET,
     CONVERSATION_KEEP_RECENT_WARNING,
@@ -64,6 +67,33 @@ def _advance_history_index_by_non_system(
 
 
 _PROMPT_SECTION_SEPARATOR = "\n\n---\n\n"
+
+# 每个 session 独立的 Epoch-Pinned 微压缩截断点：(covered_message_count, pinned_cutoff)。
+# 有界 dict（最多 512 个活跃 session），不挂在 Agent 单例上以遵循并发隔离红线。
+_SESSION_SLIM_EPOCHS: Dict[str, tuple[int, int]] = {}
+_MAX_SLIM_EPOCHS = 512
+
+
+def _get_session_slim_cutoff(session_id: Optional[str], covered_count: int, tail_len: int) -> int:
+    if not session_id:
+        return 0
+    entry = _SESSION_SLIM_EPOCHS.get(session_id)
+    if entry is None:
+        return 0
+    saved_covered, saved_cutoff = entry
+    if saved_covered != covered_count or saved_cutoff > tail_len:
+        _SESSION_SLIM_EPOCHS.pop(session_id, None)
+        return 0
+    return saved_cutoff
+
+
+def _set_session_slim_cutoff(session_id: Optional[str], covered_count: int, cutoff: int) -> None:
+    if not session_id:
+        return
+    if len(_SESSION_SLIM_EPOCHS) >= _MAX_SLIM_EPOCHS and session_id not in _SESSION_SLIM_EPOCHS:
+        # 弹出最早插入的 key（Python 3.7+ dict 保序）
+        _SESSION_SLIM_EPOCHS.pop(next(iter(_SESSION_SLIM_EPOCHS)), None)
+    _SESSION_SLIM_EPOCHS[session_id] = (covered_count, max(0, int(cutoff)))
 
 
 def _compose_system_prompt_with_checkpoint(
@@ -489,8 +519,14 @@ class Agent:
         except Exception as _exc:
             logger.warning("[LRY_WORKSPACE] load_project_static failed: %s", _exc)
 
-        base_prompt = prompt_data["full"]
         enable_caching = prompt_data["enable_caching"]
+        # 按变化频率升序收集附加上下文，并同步合并进 prompt_data["dynamic"] 和
+        # prompt_data["full"] —— 彻底修复两处问题：
+        # 1) 旧版仅拼到 base_prompt 而不入 dynamic，触发 checkpoint 压缩后这 7 段全部静默丢失；
+        # 2) 准静态段（社交关系 / 技能清单 / MCP 路由）排在易变段（情绪 / 面具 / 跨会话 / 收件箱）之前，
+        #    最大化 OpenAI / DeepSeek / Gemini 的前缀缓存命中长度。
+        semi_stable_extras: list[str] = []
+        volatile_extras: list[str] = []
 
         # 添加社交关系信息（让角色知道自己认识谁）
         try:
@@ -509,15 +545,17 @@ class Agent:
                 sg.initialize(agent_ids)
             relation_prompt = sg.build_relation_prompt(self.agent_id)
             if relation_prompt:
-                base_prompt += "\n\n" + relation_prompt
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            pass  # 社交图谱不是必需的
+                semi_stable_extras.append(relation_prompt.strip())
+        except Exception:
+            logger.debug("[PROMPT] build_relation_prompt skipped", exc_info=True)
+
+        # 添加技能提示（基于角色装备槽，无装备则注入全局技能池）
+        skills_prompt = self.skill_loader.get_skills_prompt(agent_id=self.agent_id)
+        if skills_prompt:
+            semi_stable_extras.append(skills_prompt.strip())
 
         # 工具路由提示：根据 MCP server 当前 running 状态动态注入。
         # 关掉某 server，对应 hint 自动消失；不改角色 .md 任何文件，零污染。
-        # 放 dynamic 末尾（跟 emotion / mask / skills 同级），不进 prompt cache 静态段。
         try:
             from .mcp.controller import get_controller
             from .mcp.types import MCPServerState
@@ -537,39 +575,33 @@ class Agent:
                 )
             if hints:
                 routing_block = (
-                    "\n\n## 代码分析工具路由\n\n"
+                    "## 代码分析工具路由\n\n"
                     + "\n\n".join(f"- {h}" for h in hints)
                     + "\n\n（这些工具关闭时此清单会自动消失，不必特别声明。）"
                 )
-                base_prompt += routing_block
+                semi_stable_extras.append(routing_block)
         except Exception:
             pass  # 工具路由提示不是必需的
 
         # 添加情感上下文
         emotion_prompt = self.config_loader.get_emotion_prompt(self.agent_id)
-        if emotion_prompt:
-            base_prompt += emotion_prompt
+        if emotion_prompt and emotion_prompt.strip():
+            volatile_extras.append(emotion_prompt.strip())
 
         # 添加面具状态提示（仅对有mask系统的智能体生效）
         try:
             from .mask_system import get_mask_system
             mask_sys = get_mask_system()
             mask_prompt = mask_sys.get_mask_prompt(self.agent_id)
-            if mask_prompt:
-                base_prompt += mask_prompt
+            if mask_prompt and mask_prompt.strip():
+                volatile_extras.append(mask_prompt.strip())
         except Exception:
             pass  # 面具系统不是必需的
-
-        # 添加技能提示（基于角色装备槽，无装备则注入全局技能池）
-        skills_prompt = self.skill_loader.get_skills_prompt(agent_id=self.agent_id)
-        if skills_prompt:
-            base_prompt += "\n\n" + skills_prompt
 
         # 添加跨会话感知提示（Phase 1）
         if session_id:
             try:
                 from .session import get_session_manager
-                import asyncio
                 session_mgr = get_session_manager()
                 # 尝试获取同步版本的感知信息（SessionManager 内存中直接可读）
                 profile = session_mgr._profiles.get(self.agent_id)
@@ -582,7 +614,9 @@ class Agent:
                             emotion_text = p.get("emotion_label", "")
                             peer_lines.append(f'- "{p["title"]}" — {status_text}，情感：{emotion_text}')
                         awareness_text = "\n".join(peer_lines)
-                        base_prompt += f"\n\n## 跨会话感知\n\n【当前你还有其他对话正在进行】\n{awareness_text}\n\n你可以感知这些对话的存在，但不应提及它们的具体内容。"
+                        volatile_extras.append(
+                            f"## 跨会话感知\n\n【当前你还有其他对话正在进行】\n{awareness_text}\n\n你可以感知这些对话的存在，但不应提及它们的具体内容。"
+                        )
             except Exception:
                 pass  # 跨会话感知不是必需的
 
@@ -591,15 +625,31 @@ class Agent:
             from .social_bus import get_message_bus
             bus = get_message_bus()
             inbox_prompt = bus.get_inbox_prompt(self.agent_id)
-            if inbox_prompt:
-                base_prompt += f"\n\n{inbox_prompt}"
+            if inbox_prompt and inbox_prompt.strip():
+                volatile_extras.append(inbox_prompt.strip())
         except Exception:
             pass  # 消息总线不是必需的
 
+        dynamic_parts = [
+            *semi_stable_extras,
+            *(
+                [prompt_data["dynamic"].strip()]
+                if (prompt_data.get("dynamic") or "").strip()
+                else []
+            ),
+            *volatile_extras,
+        ]
+        combined_dynamic = "\n\n".join(p for p in dynamic_parts if p)
+        static_part = (prompt_data.get("static") or "").strip()
+        if static_part and combined_dynamic:
+            full_prompt = static_part + _PROMPT_SECTION_SEPARATOR + combined_dynamic
+        else:
+            full_prompt = static_part or combined_dynamic
+
         return {
-            "full": base_prompt,
+            "full": full_prompt,
             "static": prompt_data["static"],
-            "dynamic": prompt_data["dynamic"],
+            "dynamic": combined_dynamic,
             "enable_caching": enable_caching
         }
 
@@ -681,11 +731,14 @@ class Agent:
         """返回本次调用实际模型的上下文窗口，供 v1/v2 压缩链共同使用。"""
         call_config = _active_call_config_var.get()
         if call_config is not None:
-            if call_config.context_length:
-                return call_config.context_length
-            if call_config.model:
-                return infer_context_length(call_config.model)
-        return infer_context_length(getattr(self.llm_client, "model", "") or "")
+            ctx_len = getattr(call_config, "context_length", None)
+            if isinstance(ctx_len, int) and ctx_len > 0:
+                return ctx_len
+            cfg_model = getattr(call_config, "model", None)
+            if isinstance(cfg_model, str) and cfg_model:
+                return infer_context_length(cfg_model)
+        model = getattr(self.llm_client, "model", "")
+        return infer_context_length(model if isinstance(model, str) else "")
 
 
     async def build_messages(
@@ -827,7 +880,7 @@ class Agent:
                 except Exception:
                     _scope_items = []
                 if _scope_items:
-                    rendered = render_pinned_scope(_scope_items)
+                    rendered = await asyncio.to_thread(render_pinned_scope, _scope_items)
                     if rendered.strip():
                         pinned_blocks.append(f"[Pinned Context]\n{rendered}")
                 if pinned_blocks:
@@ -841,7 +894,7 @@ class Agent:
 
             _wd_root = resolve_workspace_root()
             if _wd_root is not None:
-                _notes_text = load_project_notes(_wd_root)
+                _notes_text = await asyncio.to_thread(load_project_notes, _wd_root)
                 if _notes_text:
                     system_extra = (system_extra or "") + "\n\n" + _notes_text
         except Exception as _exc:
@@ -924,17 +977,29 @@ class Agent:
         # checkpoint 只替代已覆盖前缀进入模型，不修改 raw_history / transcript。
         history_tail = raw_history[covered_message_count:]
 
-        # 历史工具结果瘦身（2026-06-09 fix①）—— fix②（同日）把它从 overflow 检测
-        # 之后提到了**之前**。原因：溢出判定/压缩若看的是未瘦身的原始 history，
-        # 单条 7.8 万 token 的 tool_result 就能误触发 overflow、白调一次昂贵 LLM 摘要，
-        # 而其实 slim 一刀（每条旧 tool_result 截到 HISTORY_TOOL_RESULT_MAX_TOKENS）就够。
-        # 先瘦身 → 后面的 check_overflow / compress 都基于"模型真正会收到的" token 量，
-        # 与 compress 的 token 维度 keep_recent（resolve_keep_recent_by_tokens）一致。
-        # 只动发给模型的副本，不碰盘上 transcript / 前端卡片 / 最近 protect_recent 条原文。
-        slimmed_tail = slim_history_tool_results(history_tail)
+        # 缓存友好的 Epoch-Pinned 微压缩（Append-Only Prefix Preserving）：
+        # 旧版每轮无条件跑基于 dist=n-1-idx 的滑动 slim_history_tool_results()，
+        # 导致每发一句话就改写中间历史字节，直接打穿 10万~25万 tokens 的前缀 KV-Cache。
+        # 新策略：
+        # 1) 先按当前已钉死的 pinned_cutoff 做确定性瘦身（[0:cutoff] 永远恒定，[cutoff:] 纯追加）；
+        # 2) 仅当总 token 逼近 warning 阈值时，才一次性把 pinned_cutoff 推进到 n - protect_recent
+        #    并重算——既防单条/多轮爆窗误触 LLM 压缩，又让两次水位之间连续 20-50 轮保持 95%+ 缓存命中。
+        context_length = self.get_active_context_length()
+        warning_threshold, _ = resolve_conversation_thresholds(context_length)
+        pinned_cutoff = _get_session_slim_cutoff(session_id, covered_message_count, len(history_tail))
+        slimmed_tail = slim_history_epoch_pinned(history_tail, pinned_cutoff=pinned_cutoff)
+
+        candidate_tokens = estimate_history_tokens(slimmed_tail)
+        if active_checkpoint_summary:
+            candidate_tokens += estimate_tokens(active_checkpoint_summary)
+        if candidate_tokens >= warning_threshold and len(history_tail) > HISTORY_SLIM_PROTECT_RECENT:
+            new_cutoff = max(pinned_cutoff, len(history_tail) - HISTORY_SLIM_PROTECT_RECENT)
+            if new_cutoff > pinned_cutoff:
+                slimmed_tail = slim_history_epoch_pinned(history_tail, pinned_cutoff=new_cutoff)
+                _set_session_slim_cutoff(session_id, covered_message_count, new_cutoff)
         history = list(slimmed_tail)
 
-        # 溢出检测（与 v1 相同逻辑，但现在基于已瘦身的 history）
+        # 溢出检测（基于已瘦身的 history）
         # checkpoint 虽然位于主 system 中，仍必须计入预算。
         budget_history = list(history)
         if active_checkpoint_summary:
@@ -942,7 +1007,6 @@ class Agent:
                 "role": "system",
                 "content": active_checkpoint_summary,
             })
-        context_length = self.get_active_context_length()
         overflow = self.memory_manager.check_conversation_overflow(
             budget_history,
             context_length=context_length,

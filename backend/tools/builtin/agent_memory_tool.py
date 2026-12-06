@@ -178,9 +178,23 @@ def _resolve_embedding_bucket(agent_id: Optional[str], scope: str) -> tuple:
     return "private:_global", base
 
 
+_KV_RECORDS_CACHE: Dict[str, tuple[int, int, List[Dict[str, Any]]]] = {}
+_KV_CACHE_MAX_ENTRIES = 64
+
+
 def _load_records(p: Path) -> List[Dict[str, Any]]:
     if not p.exists():
         return []
+    try:
+        st = p.stat()
+        cache_key = str(p.resolve())
+        cached = _KV_RECORDS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return [dict(r) for r in cached[2]]
+    except OSError:
+        st = None
+        cache_key = ""
+
     out: List[Dict[str, Any]] = []
     try:
         with p.open("r", encoding="utf-8") as f:
@@ -196,16 +210,41 @@ def _load_records(p: Path) -> List[Dict[str, Any]]:
                     continue
     except Exception as exc:
         logger.warning(f"load kv memories failed: {exc}")
+        return out
+
+    if st is not None and cache_key:
+        if len(_KV_RECORDS_CACHE) >= _KV_CACHE_MAX_ENTRIES:
+            _KV_RECORDS_CACHE.clear()
+        _KV_RECORDS_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, [dict(r) for r in out])
     return out
 
 
+import threading as _threading
+
+_KV_FILE_LOCKS: Dict[str, _threading.RLock] = {}
+_KV_LOCKS_GUARD = _threading.Lock()
+
+
+def _get_kv_lock(p: Path) -> _threading.RLock:
+    key = str(p.resolve())
+    with _KV_LOCKS_GUARD:
+        lk = _KV_FILE_LOCKS.get(key)
+        if lk is None:
+            lk = _threading.RLock()
+            _KV_FILE_LOCKS[key] = lk
+        return lk
+
+
 def _save_records(p: Path, records: List[Dict[str, Any]]) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        for rec in records:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    tmp.replace(p)
+    from liuruyan.persistence.atomic import atomic_write_text
+
+    with _get_kv_lock(p):
+        content = "".join(
+            json.dumps(rec, ensure_ascii=False) + "\n"
+            for rec in records
+        )
+        atomic_write_text(p, content, encoding="utf-8")
+        _KV_RECORDS_CACHE.pop(str(p.resolve()), None)
 
 
 # ============================================================================
@@ -565,11 +604,10 @@ def recall_memory_tool(
         })
 
     p = _resolve_kv_path(agent_id, scope=scope)
-    records = _load_records(p)
-    if not records:
-        return json.dumps({"results": [], "total": 0, "returned": 0, "store": str(p), "scope": scope})
-
     if list_mode:
+        records = _load_records(p)
+        if not records:
+            return json.dumps({"results": [], "total": 0, "returned": 0, "store": str(p), "scope": scope})
         # 无过滤 → 按时间倒序列出 (替代旧 list_memories)
         records.sort(key=lambda r: r.get("ts", 0), reverse=True)
         top = records[:top_k]
@@ -581,6 +619,26 @@ def recall_memory_tool(
             "store": str(p),
             "scope": scope,
         }, ensure_ascii=False)
+
+    # 非 list 模式：优先用 SQLite FTS5 增量索引做候选预筛（包含 query 与 tags，确保仅按 tag 命中不漏召），再走精确 _score 排序
+    records: Optional[List[Dict[str, Any]]] = None
+    fts_terms = list(query_tokens) + list(required_tags)
+    if fts_terms and p.exists():
+        try:
+            from backend.search_index import get_search_index, is_fts5_enabled
+            if is_fts5_enabled():
+                idx = get_search_index(hint_dir=p.parent)
+                records = idx.sync_and_search_memory_file(
+                    p, fts_terms, load_records_fn=_load_records
+                )
+        except Exception as exc:
+            logger.warning("recall_memory FTS5 fallback: %s", exc)
+            records = None
+
+    if records is None:
+        records = _load_records(p)
+        if not records:
+            return json.dumps({"results": [], "total": 0, "returned": 0, "store": str(p), "scope": scope})
 
     scored: List[tuple[float, Dict[str, Any]]] = []
     for rec in records:

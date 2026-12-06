@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-from backend.packages.harness.liuruyan.llm.clients.anthropic_message_converter import (
+from liuruyan.llm.clients.anthropic_message_converter import (
     convert_tools_to_anthropic,
     to_anthropic_messages,
 )
@@ -128,7 +128,7 @@ def anthropic_request_to_openai(body: Dict[str, Any]) -> Dict[str, Any]:
         messages.extend(translated)
 
     # 净化（孤儿剥离 / 角色合并）—— 复用 harness 的 to_openai_messages
-    from backend.packages.harness.liuruyan.llm.clients.openai_message_converter import (
+    from liuruyan.llm.clients.openai_message_converter import (
         to_openai_messages,
     )
     out["messages"] = to_openai_messages(messages)

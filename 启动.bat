@@ -91,8 +91,8 @@ if errorlevel 1 (
 )
 
 echo [2/3] 正在启动后端服务 (FastAPI / Port %LIURUYAN_DEV_PORT%)...
-cd /d "%~dp0backend"
-start "柳如烟-后端服务-Dev-%LIURUYAN_DEV_PORT%" cmd /k "set "LIURUYAN_DATA_DIR=%LIURUYAN_DATA_DIR%" && set "LIURUYAN_V2_CHANNELS=%LIURUYAN_V2_CHANNELS%" && set "LIURUYAN_MCP=%LIURUYAN_MCP%" && venv\Scripts\python.exe main.py --host 127.0.0.1 --port %LIURUYAN_DEV_PORT%"
+cd /d "%~dp0"
+start "柳如烟-后端服务-Dev-%LIURUYAN_DEV_PORT%" cmd /k "set "LIURUYAN_DATA_DIR=%LIURUYAN_DATA_DIR%" && set "LIURUYAN_V2_CHANNELS=%LIURUYAN_V2_CHANNELS%" && set "LIURUYAN_MCP=%LIURUYAN_MCP%" && backend\venv\Scripts\python.exe -m backend.main --host 127.0.0.1 --port %LIURUYAN_DEV_PORT%"
 
 echo [3/3] 正在启动桌面端界面 (Tauri Dev)...
 rem Frontend waitForBackend() polls /health until the new backend is ready.

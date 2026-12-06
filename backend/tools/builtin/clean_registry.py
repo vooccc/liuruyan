@@ -239,7 +239,7 @@ async def _handle_execute_command(command: str, workdir: str = None,
             session_id = None
     if not session_id:
         try:
-            from backend.packages.harness.liuruyan.runtime.context import get_session_id
+            from liuruyan.runtime.context import get_session_id
             session_id = get_session_id()
         except Exception:
             session_id = None
@@ -534,12 +534,22 @@ registry.register(
 # 注册 LSP 工具（Python 代码智能）
 # ============================================================================
 
-try:
-    from .jedi_lsp_tool import LSPTool
-    import os
+import importlib.util as _importlib_util
 
-    _lsp_tool = LSPTool(project_path=os.getcwd())
+_LSP_AVAILABLE = _importlib_util.find_spec("jedi") is not None
+_lsp_tool_cache = None
 
+
+def _get_lsp_tool():
+    global _lsp_tool_cache
+    if _lsp_tool_cache is None:
+        from .jedi_lsp_tool import LSPTool
+        import os
+        _lsp_tool_cache = LSPTool(project_path=os.getcwd())
+    return _lsp_tool_cache
+
+
+if _LSP_AVAILABLE:
     async def _handle_lsp_operation(
         operation: str,
         path: str = None,
@@ -556,7 +566,7 @@ try:
         对外参数名是 path（跟 read_file / edit / grep 保持一致）；LSPTool 内部 API
         仍叫 file_path，只在这里转一次。
         """
-        result = await _lsp_tool.execute(
+        result = await _get_lsp_tool().execute(
             operation=operation,
             file_path=path,
             line=line,
@@ -642,13 +652,10 @@ try:
         arg_aliases=_PATH_ALIAS_MAP,
     )
 
-    logger.info(
-        "code_intelligence registered (backends: %s)",
-        ", ".join(getattr(b, "name", "?") for b in _lsp_tool._all_backends),
-    )
+    logger.info("code_intelligence registered (lazy backends)")
 
-except ImportError as e:
-    logger.warning(f"LSP tool not available: {e}. Install jedi: pip install jedi")
+else:
+    logger.warning("LSP tool not available: jedi not installed. Install jedi: pip install jedi")
 
 
 # 任务管理类工具注册 → backend/tools/builtin/registrations/tasks.py
@@ -679,12 +686,18 @@ def _make_glob_tool() -> GlobTool:
     return GlobTool(str(wd)) if wd is not None else GlobTool()
 
 # ============================================================================
-# 注册 Diagnostics 工具
+# 注册 Diagnostics 工具（惰性加载 jedi，避免拖慢冷启动）
 # ============================================================================
 
-from .diagnostics_tool import get_diagnostics_tool
+_diagnostics_tool_cache = None
 
-_diagnostics_tool = get_diagnostics_tool()
+
+def _get_diagnostics_tool():
+    global _diagnostics_tool_cache
+    if _diagnostics_tool_cache is None:
+        from .diagnostics_tool import get_diagnostics_tool
+        _diagnostics_tool_cache = get_diagnostics_tool()
+    return _diagnostics_tool_cache
 
 # 所有 handler 都用 **_unused 兜底：
 # - registry 会按签名匹配把 context (agent_id/session_id/llm_client) 塞进来，**_unused 吞掉
@@ -1037,9 +1050,10 @@ async def _handle_get_diagnostics(
         paths = [paths]
     if not paths or not isinstance(paths, list):
         return json.dumps({"success": False, "error": "paths is required (array of file paths)"}, ensure_ascii=False)
+    diag_tool = _get_diagnostics_tool()
     if len(paths) == 1:
-        return await _diagnostics_tool.get_diagnostics(paths[0], severity)
-    return await _diagnostics_tool.check_multiple_files(paths, severity)
+        return await diag_tool.get_diagnostics(paths[0], severity)
+    return await diag_tool.check_multiple_files(paths, severity)
 
 
 # get_diagnostics —— 合并自 get_diagnostics + check_syntax + check_multiple_files
@@ -1085,12 +1099,12 @@ registry.register(
 # 条件注册：仅当 nbformat 可用时注册；未装不影响其他工具
 # ============================================================================
 
-try:
-    import nbformat as _nbformat_probe  # noqa: F401
-    from .notebook_tool import notebook_edit as _handle_notebook_edit
-    _NOTEBOOK_EDIT_AVAILABLE = True
-except ImportError:
-    _NOTEBOOK_EDIT_AVAILABLE = False
+_NOTEBOOK_EDIT_AVAILABLE = _importlib_util.find_spec("nbformat") is not None
+if _NOTEBOOK_EDIT_AVAILABLE:
+    def _handle_notebook_edit(*args, **kwargs):
+        from .notebook_tool import notebook_edit
+        return notebook_edit(*args, **kwargs)
+else:
     logger.warning(
         "nbformat not installed, notebook_edit tool disabled. "
         "To enable: pip install nbformat"
@@ -2253,6 +2267,47 @@ registry.register(
     handler=_handle_ide_apply_edit,
     is_async=True,
     arg_aliases=_FSPATH_ALIAS_MAP,
+)
+
+
+# ============================================================================
+# Deferred Tool Loading: tool_search（按需激活扩展工具完整 schema）
+# ============================================================================
+from .tool_search_tool import TOOL_SEARCH_NAME, handle_tool_search
+
+registry.register(
+    name=TOOL_SEARCH_NAME,
+    description=(
+        "Search and load full JSON schemas for deferred tools (git, IDE, diagnostics, cron, "
+        "skill packs, project rules/workflows, session_search, computer_use, audio, MCP, etc.) "
+        "into the current session.\n\n"
+        "Usage:\n"
+        "- Keyword search: query=\"git diff\" or query=\"+diagnostics typescript\"\n"
+        "- Direct selection: query=\"select:git_status,git_diff\"\n\n"
+        "Call this once before using a deferred tool whose parameters you need to verify; "
+        "loaded tools stay active for the rest of this session."
+    ),
+    input_schema={
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": (
+                    "Search keywords (prefix with + for required terms) or "
+                    "'select:tool1,tool2' for exact loading."
+                ),
+            },
+            "max_results": {
+                "type": "integer",
+                "description": "Maximum number of tools to return and activate (default 8, max 20).",
+                "default": 8,
+            },
+        },
+    },
+    handler=handle_tool_search,
+    concurrency_class=CONCURRENCY_READ,
+    run_inline=True,
 )
 
 

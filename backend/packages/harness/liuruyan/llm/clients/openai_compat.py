@@ -95,7 +95,7 @@ class OpenAICompatibleApiClient:
 
         self.default_model = model
         if base_url:
-            from backend.utils.api_host import format_api_host
+            from ..http_helpers.api_host import format_api_host
             self.base_url = format_api_host(base_url, support_api_version=True)
         else:
             self.base_url = base_url
@@ -104,7 +104,7 @@ class OpenAICompatibleApiClient:
         # 注入项目级默认 headers（标准兼容 User-Agent 及来源标识）
         # 防聚合 router 反爬。caller 传的 default_headers 会 override 同 key 项。
         # self.default_headers 保留合并后的最终值，便于测试断言 / cache key 计算。
-        from backend.utils.llm_headers import merge_default_llm_headers
+        from ..http_helpers.llm_headers import merge_default_llm_headers
         self.default_headers = merge_default_llm_headers(default_headers, transport="openai_chat")
 
         client_kwargs: Dict[str, Any] = {

@@ -78,7 +78,7 @@ def _resolve_session_id(injected: Optional[str]) -> Optional[str]:
     except Exception:
         pass
     try:
-        from backend.packages.harness.liuruyan.runtime.context import get_session_id
+        from liuruyan.runtime.context import get_session_id
         return get_session_id()
     except Exception:
         return None

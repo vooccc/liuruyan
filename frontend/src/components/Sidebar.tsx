@@ -534,6 +534,7 @@ export default function Sidebar({
     if (!ok) return
     try {
       await deleteSession(id)
+      useAppStore.getState().clearSession(id)
       setSessions(prev => prev.filter(s => s.id !== id))
       if (currentSession?.id === id) onSelectSession(null)
     } catch (err: any) {

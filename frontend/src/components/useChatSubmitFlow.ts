@@ -29,6 +29,7 @@ import {
   flushTtsStreaming,
   resetTtsStreaming,
   ensureTtsStreamingConfig,
+  isTtsStreamingActive,
 } from './ttsStreamingSpeaker'
 import { getRuntime } from '../runtime'
 import { buildIdeContextBlock } from '../utils/ideContext'
@@ -676,10 +677,8 @@ export function useChatSubmitFlow({
         return next
       }))
       syncTimelineItems(sid)
-      // M2-Streaming：每帧把"当前消息累积的可朗读文本"喂给流式 speaker，
-      // 完整句子立刻被切出去合成，无需等整段完成。
-      // 仅当 sessionIdRef 仍是 sid 时才 feed——切走会话不该继续给老消息合成。
-      if (updatedMessage && sessionIdRef.current === sid) {
+      // 仅当 TTS 真正启用且仍在当前会话时才扫描提取朗读文本，避免每帧白扫整条长消息
+      if (updatedMessage && sessionIdRef.current === sid && isTtsStreamingActive()) {
         try {
           const fullText = extractSpeakableText(updatedMessage)
           if (fullText) {
@@ -757,24 +756,22 @@ export function useChatSubmitFlow({
 
           syncTimelineItems(sid)
           if (sessionIdRef.current === sid) {
-            syncTimelineItems(sid)
             setIsLoading(false)
-            setExpandedThinking((prev) => {
-              const next = new Set(prev)
-              next.add(`${assistantMessageId}-think`)
-              return next
-            })
+            // 已移除旧版死 key `${assistantMessageId}-think` 写入（实际 thinking key 为
+            // `${messageId}-think-${segmentIndex}`，写死 key 会无意义 new Set 触发全时间线重渲）
 
             // M2-Streaming：流式 speaker 在 applyEventsToMessage 里逐句已喂出去合成；
             // 这里只 flush 尾巴（最后一句没标点收尾时）。
-            try {
-              flushTtsStreaming({
-                sessionId: sid,
-                messageId: assistantMessageId,
-                agentId: effectiveAgentId || undefined,
-              })
-            } catch (e) {
-              console.warn('[chat] TTS flush failed:', e)
+            if (isTtsStreamingActive()) {
+              try {
+                flushTtsStreaming({
+                  sessionId: sid,
+                  messageId: assistantMessageId,
+                  agentId: effectiveAgentId || undefined,
+                })
+              } catch (e) {
+                console.warn('[chat] TTS flush failed:', e)
+              }
             }
           }
 

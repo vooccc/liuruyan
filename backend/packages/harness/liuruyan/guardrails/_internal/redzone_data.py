@@ -23,6 +23,7 @@ RED_ZONE_STATIC: tuple[str, ...] = (
     "backend/guardian_config.py",              # 配置 IO 模块
     "backend/guardian_routes.py",              # HTTP 路由
     "backend/tools/builtin/clean_registry.py", # ToolRegistry 拦截调用点
+    "backend/tools/builtin/registry_core.py",  # ToolRegistry 实际 Guardian 拦截内核
     "backend/paths.py",                        # 路径模块（被改可换 data_dir）
     # v2 新增红区——自进化"内核层"扩张
     "backend/packages/harness/liuruyan/guardrails/protocol.py",

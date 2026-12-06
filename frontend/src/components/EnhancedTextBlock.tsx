@@ -2,7 +2,7 @@
  * 增强文本块 - 支持打字机效果的文本渲染
  */
 
-import { useState, useEffect } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { TypewriterText } from './TypewriterText'
 import { animationSystem } from '../lib/animationSystem'
 
@@ -14,7 +14,7 @@ interface EnhancedTextBlockProps {
   onComplete?: () => void
 }
 
-export function EnhancedTextBlock({
+function EnhancedTextBlockInner({
   content,
   enableTypewriter = false,
   className = '',
@@ -29,6 +29,11 @@ export function EnhancedTextBlock({
       setShowTypewriter(true)
     }
   }, [enableTypewriter, content])
+
+  const renderedHtml = useMemo(() => {
+    if (!renderMarkdown || !content.trim()) return ''
+    return renderMarkdown(content)
+  }, [renderMarkdown, content])
 
   const handleTypewriterComplete = async () => {
     setIsComplete(true)
@@ -57,7 +62,7 @@ export function EnhancedTextBlock({
           <div
             className="message-content typewriter-content"
             dangerouslySetInnerHTML={{
-              __html: renderMarkdown(content),
+              __html: renderedHtml,
             }}
           />
         ) : (
@@ -87,7 +92,7 @@ export function EnhancedTextBlock({
         <div
           className="message-content"
           dangerouslySetInnerHTML={{
-            __html: renderMarkdown(content),
+            __html: renderedHtml,
           }}
         />
       ) : (
@@ -96,3 +101,5 @@ export function EnhancedTextBlock({
     </div>
   )
 }
+
+export const EnhancedTextBlock = memo(EnhancedTextBlockInner)

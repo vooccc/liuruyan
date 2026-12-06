@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 import type { Agent, EditMessagePayload, Message as MessageType } from '../api/chat'
 import ChatMessageItem from './ChatMessageItem'
@@ -55,7 +55,7 @@ function formatTime(timestamp?: string) {
 const INITIAL_VISIBLE_COUNT = 25
 const LOAD_MORE_STEP = 25
 
-export default function ChatTimeline({
+function ChatTimeline({
   timelineItems,
   currentAgent,
   copiedId,
@@ -347,3 +347,5 @@ export default function ChatTimeline({
     </div>
   )
 }
+
+export default memo(ChatTimeline)

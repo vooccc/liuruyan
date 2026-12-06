@@ -105,7 +105,7 @@ class SkillsInjectMiddleware(AgentMiddleware):
         body = "\n".join(lines)
         return (
             "<skills>\n"
-            "你可以使用以下技能（通过 SkillTool 调用）：\n"
+            "你可以使用以下技能（通过 load_skill 调用）：\n"
             f"{body}\n"
             "</skills>"
         )

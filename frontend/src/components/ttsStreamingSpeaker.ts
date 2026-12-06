@@ -306,6 +306,12 @@ export interface FeedOptions {
   modeOverride?: TTSSpeakMode
 }
 
+/** 快速判断当前是否启用了 TTS（供流式热路径跳过 extractSpeakableText 全文扫描）。 */
+export function isTtsStreamingActive(): boolean {
+  const config = cachedConfig || DEFAULT_CONFIG
+  return Boolean(config.enabled) && config.mode !== 'off'
+}
+
 /** 喂入最新累积文本，自动切句 + 提交合成。同步返回（不 await 合成）。 */
 export function feedTtsStreaming(opts: FeedOptions): void {
   const { sessionId, messageId, fullText, agentId, modeOverride } = opts
@@ -313,17 +319,7 @@ export function feedTtsStreaming(opts: FeedOptions): void {
 
   const activeMode = modeOverride || config.mode
 
-  console.debug('[TTSStreaming] feed incoming:', {
-    sessionId,
-    messageId,
-    fullTextLen: fullText.length,
-    configEnabled: config.enabled,
-    configMode: activeMode,
-    streamingEnabled: config.streaming_enabled,
-    cachedConfigLoaded: !!cachedConfig,
-  })
-
-  // 1. 如果全局 TTS 没启用且没有强制模式，或者朗读模式为 off，直接 return
+  // 1. 如果全局 TTS 没启用且没有强制模式，或者朗读模式为 off，零日志零分配快速返回
   if ((!config.enabled && !modeOverride) || activeMode === 'off') {
     return
   }

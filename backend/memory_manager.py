@@ -304,6 +304,9 @@ def apply_temp_decay(content: str) -> Tuple[str, int]:
     return "\n".join(lines), changed
 
 
+_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
 def estimate_tokens(text: str) -> int:
     """估算文本的 token 数（中英文混合）
 
@@ -313,8 +316,11 @@ def estimate_tokens(text: str) -> int:
     """
     if not text:
         return 0
-    chinese_chars = len([c for c in text if '\u4e00' <= c <= '\u9fff'])
-    other_chars = len(text) - chinese_chars
+    total = len(text)
+    if text.isascii():
+        return int((total / 4) * 4 / 3)
+    chinese_chars = len(_HAN_RE.findall(text))
+    other_chars = total - chinese_chars
     raw = chinese_chars / 1.5 + other_chars / 4
     return int(raw * 4 / 3)
 
@@ -791,6 +797,82 @@ def slim_history_tool_results(
 
         # 2. 兼容 Anthropic v3 格式：{"role": "user", "content": [{"type": "tool_result", ...}]}
         out.append(_slim_user_tool_result_entry(entry, tier, max_result_tokens, max_tier2_message_tokens))
+    return out
+
+
+def slim_history_epoch_pinned(
+    history: List[Dict[str, Any]],
+    *,
+    pinned_cutoff: int = 0,
+    max_result_tokens: int = HISTORY_TOOL_RESULT_MAX_TOKENS,
+    max_tier2_message_tokens: int = HISTORY_TIER2_MESSAGE_MAX_TOKENS,
+    max_tier1_giant_message_tokens: int = HISTORY_TIER1_GIANT_MESSAGE_MAX_TOKENS,
+) -> List[Dict[str, Any]]:
+    """缓存友好的 Epoch-Pinned 历史微压缩（Append-Only Prefix Preserving）。
+
+    与逐轮滑动的 ``slim_history_tool_results`` 不同：
+    - ``idx < pinned_cutoff``：固定按 Tier 3 脱水/清空（结果完全不依赖 ``len(history)``），
+      保证随着新轮次追加，已冻结前缀的每个字节 100% 稳定。
+    - ``idx >= pinned_cutoff``：纯追加原文保留（仅当非末尾单条超过 40K 超巨型安全限时做一次性护栏），
+      避免每发一条新消息就推动 ``dist=4/10`` 边界改写历史前缀、击穿 KV-Cache。
+    """
+    if not history or max_result_tokens <= 0:
+        return history
+
+    n = len(history)
+    cutoff = max(0, min(int(pinned_cutoff or 0), n))
+    out: List[Dict[str, Any]] = []
+    for idx, entry in enumerate(history):
+        role = entry.get("role")
+        if role == "system":
+            out.append(entry)
+            continue
+
+        if idx < cutoff:
+            if role == "assistant":
+                out.append(_slim_assistant_tool_use_entry(entry))
+                continue
+            if role == "tool":
+                tr = entry.get("content", "")
+                if isinstance(tr, str):
+                    slimmed = _microcompact_tool_result_text(tr, 3, max_result_tokens)
+                    if slimmed != tr:
+                        out.append({**entry, "content": slimmed})
+                        continue
+                out.append(entry)
+                continue
+            out.append(_slim_user_tool_result_entry(entry, 3, max_result_tokens, max_tier2_message_tokens))
+            continue
+
+        # Append-only 区域：最新一条无条件原样保留；非末条仅防御 >40K 单条巨型载荷
+        if idx == n - 1 or max_tier1_giant_message_tokens <= 0:
+            out.append(entry)
+            continue
+        if role == "assistant":
+            if _estimate_tool_use_payload_tokens(entry) > max_tier1_giant_message_tokens:
+                out.append(_slim_assistant_tool_use_entry(entry))
+            else:
+                out.append(entry)
+            continue
+        if role == "tool":
+            tr = entry.get("content", "")
+            if isinstance(tr, str) and estimate_tokens(tr) > max_tier1_giant_message_tokens:
+                slimmed = _microcompact_tool_result_text(
+                    tr, 2, max(max_result_tokens, max_tier1_giant_message_tokens // 2)
+                )
+                out.append({**entry, "content": slimmed} if slimmed != tr else entry)
+            else:
+                out.append(entry)
+            continue
+        if _estimate_user_tool_result_tokens(entry) > max_tier1_giant_message_tokens:
+            out.append(_slim_user_tool_result_entry(
+                entry,
+                2,
+                max(max_result_tokens, 4_000),
+                max(max_tier2_message_tokens, max_tier1_giant_message_tokens // 2),
+            ))
+        else:
+            out.append(entry)
     return out
 
 
@@ -1916,6 +1998,7 @@ class MemoryManager:
 # ===== 兼容旧版的全局单例 API =====
 
 _memory_manager: Optional[MemoryManager] = None
+_agent_memory_managers: Dict[str, MemoryManager] = {}
 
 
 def get_memory_manager(
@@ -1923,17 +2006,15 @@ def get_memory_manager(
     agent_id: str = None,
     provider: Optional[BaseMemoryProvider] = None,
 ) -> MemoryManager:
-    """获取记忆管理器
-
-    Args:
-        base_dir: 基础目录（旧版兼容）
-        agent_id: 智能体 ID（新版多智能体模式）
-
-    注意：多智能体模式下不使用单例，每次调用返回新实例
-    """
+    """获取记忆管理器（按 agent_id 复用实例以保持 RLock 与衰减节流生效）。"""
     if agent_id:
-        # 多智能体模式：每次创建新实例（每个 agent 有独立路径）
-        return MemoryManager(agent_id=agent_id, provider=provider)
+        if provider is not None:
+            return MemoryManager(agent_id=agent_id, provider=provider)
+        cached = _agent_memory_managers.get(agent_id)
+        if cached is None:
+            cached = MemoryManager(agent_id=agent_id)
+            _agent_memory_managers[agent_id] = cached
+        return cached
 
     # 兼容旧版：全局单例
     global _memory_manager

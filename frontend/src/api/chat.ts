@@ -754,36 +754,40 @@ export async function listSessions(): Promise<ListSessionsResponse> {
   // setSessionTokenUsage 在 session 不存在时会自动创建最小 SessionState，所以
   // 不需要先 ensureSession。
   try {
-    const setUsage = useAppStore.getState().setSessionTokenUsage
+    const entries: Array<{ key: string; usage: import('../stores/useAppStore').TokenUsageState }> = []
     for (const s of sessions) {
       const tu = s.token_usage
       if (!tu || typeof tu !== 'object') continue
-      // context_breakdown：随 token_usage 持久化的上下文构成估算（可缺——
-      // 旧会话/旧后端没有）。缺失时 undefined，徽章只渲染账单区。
       const cb = (tu as Record<string, unknown>).context_breakdown as
         | Record<string, unknown>
         | undefined
-      setUsage(s.id, {
-        input: Number(tu.input) || 0,
-        output: Number(tu.output) || 0,
-        cacheRead: Number(tu.cache_read) || 0,
-        cacheCreate: Number(tu.cache_create) || 0,
-        total: Number(tu.total) || 0,
-        calls: Number(tu.calls) || 0,
-        lastCallAt: typeof tu.last_call_at === 'string' ? tu.last_call_at : undefined,
-        contextBreakdown: cb && typeof cb === 'object'
-          ? {
-              system: Number(cb.system) || 0,
-              extra: Number(cb.extra) || 0,
-              messages: Number(cb.messages) || 0,
-              tools: Number(cb.tools) || 0,
-              total: Number(cb.total) || 0,
-              model: typeof cb.model === 'string' && cb.model ? cb.model : undefined,
-              contextLength: Number(cb.context_length) || undefined,
-              compactThreshold: Number(cb.compact_threshold) || undefined,
-            }
-          : undefined,
+      entries.push({
+        key: s.id,
+        usage: {
+          input: Number(tu.input) || 0,
+          output: Number(tu.output) || 0,
+          cacheRead: Number(tu.cache_read) || 0,
+          cacheCreate: Number(tu.cache_create) || 0,
+          total: Number(tu.total) || 0,
+          calls: Number(tu.calls) || 0,
+          lastCallAt: typeof tu.last_call_at === 'string' ? tu.last_call_at : undefined,
+          contextBreakdown: cb && typeof cb === 'object'
+            ? {
+                system: Number(cb.system) || 0,
+                extra: Number(cb.extra) || 0,
+                messages: Number(cb.messages) || 0,
+                tools: Number(cb.tools) || 0,
+                total: Number(cb.total) || 0,
+                model: typeof cb.model === 'string' && cb.model ? cb.model : undefined,
+                contextLength: Number(cb.context_length) || undefined,
+                compactThreshold: Number(cb.compact_threshold) || undefined,
+              }
+            : undefined,
+        },
       })
+    }
+    if (entries.length > 0) {
+      useAppStore.getState().hydrateSessionsTokenUsage(entries)
     }
   } catch {
     // store hydrate 失败不影响列表返回

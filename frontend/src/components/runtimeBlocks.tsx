@@ -773,6 +773,7 @@ export function RuntimeToolBlock({
   expanded = true,
   onToggle,
   customResult,
+  renderCustomResult,
 }: {
   blockKey: string | number
   segment: ContentSegment
@@ -785,6 +786,8 @@ export function RuntimeToolBlock({
    * 把 CommandStreamCard 嵌进 chain-tool 双栏的 result slot，外层依然是工具卡，内层是终端流）。
    */
   customResult?: ReactNode
+  /** 懒渲染版本：仅在 everExpanded=true 时才调用，彻底避免折叠工具卡每帧做 JSON.parse / chunk 扫描。 */
+  renderCustomResult?: () => ReactNode
 }) {
   // 懒渲染优化：钩子必须置于 variant === 'collab' 提前 return 之前。
   // 历史默认折叠的工具卡在首次展开前跳过 JSON.stringify / tryPrettyJSON / JSON.parse 与大节点挂载。
@@ -890,19 +893,25 @@ export function RuntimeToolBlock({
                *   execute_command / delegate_acp_agent 上层会传 CommandStreamCard / AcpDelegateCard
                *   作为 customResult，让 stdout/stderr / chunk 实时流出来；不接的话工具卡只会
                *   在 tool_result 到来后一次性显示文本结果，跟"等结果完了一下子出来"现象吻合。 */}
-              {customResult !== undefined ? (
-                <div className="collab-chain-result">
-                  <div className="collab-chain-result-label">工具结果</div>
-                  {customResult}
-                </div>
-              ) : (
-                hasResult && (
+              {(() => {
+                const resolvedCustom = customResult !== undefined
+                  ? customResult
+                  : renderCustomResult?.()
+                if (resolvedCustom !== undefined) {
+                  return (
+                    <div className="collab-chain-result">
+                      <div className="collab-chain-result-label">工具结果</div>
+                      {resolvedCustom}
+                    </div>
+                  )
+                }
+                return hasResult ? (
                   <div className="collab-chain-result">
                     <div className="collab-chain-result-label">工具结果</div>
                     <pre className="collab-chain-pre">{resultText}</pre>
                   </div>
-                )
-              )}
+                ) : null
+              })()}
             </>
           )}
         </div>
@@ -961,15 +970,21 @@ export function RuntimeToolBlock({
             ) : (
               <pre className="chain-tool-args">{argsText}</pre>
             ))}
-            {customResult !== undefined ? (
-              <div className="chain-tool-custom-result">{customResult}</div>
-            ) : (
-              hasResult && (resultObj ? (
-                <StructuredKV data={resultObj} className="chain-tool-result" />
-              ) : (
-                <pre className="chain-tool-result">{resultText}</pre>
-              ))
-            )}
+            {(() => {
+              const resolvedCustom = customResult !== undefined
+                ? customResult
+                : renderCustomResult?.()
+              if (resolvedCustom !== undefined) {
+                return <div className="chain-tool-custom-result">{resolvedCustom}</div>
+              }
+              return hasResult ? (
+                resultObj ? (
+                  <StructuredKV data={resultObj} className="chain-tool-result" />
+                ) : (
+                  <pre className="chain-tool-result">{resultText}</pre>
+                )
+              ) : null
+            })()}
           </>
         )}
       </div>
@@ -1293,12 +1308,8 @@ export function RuntimeChainSegments({
               )
             }
 
-            // ReadFile —— read_file 结构化 JSON → 行号 + 代码预览
-            const readFilePayloadM = tryParseReadFilePayload(
-              rawResultStr,
-              memberSeg.tool_name,
-            )
-            if (readFilePayloadM) {
+            // ReadFile —— 折叠态跳过 JSON.parse + parseCatNContent，仅在用户首次展开时解析渲染
+            if (memberSeg.tool_name === 'read_file' && rawResultStr) {
               const { expanded: readFileExpanded, onToggle: readFileOnToggle } = expandWithUserToggle(!memberResult)
               return (
                 <RuntimeToolBlock
@@ -1309,26 +1320,17 @@ export function RuntimeChainSegments({
                   variant={variant}
                   expanded={readFileExpanded}
                   onToggle={readFileOnToggle}
-                  customResult={(<ReadFileCard payload={readFilePayloadM} />)}
+                  renderCustomResult={() => {
+                    const parsed = tryParseReadFilePayload(rawResultStr, memberSeg.tool_name)
+                    return parsed ? <ReadFileCard payload={parsed} /> : undefined
+                  }}
                 />
               )
             }
 
-            // delegate_acp_agent —— 外层 chain-tool（显示 prompt/agent 参数），
-            // result slot 嵌 AcpDelegateCard（跑完自动折叠，跟命令卡一致）。
-            // 持久化策略：先用 live chunks；live 没了（SSE 重连/刷新页面）就从
-            // tool_result JSON 合成 start/text/end 三条假 chunks 喂卡片。
+            // delegate_acp_agent —— 折叠态跳过 O(N) live chunk 扫描与合成，首次展开时再计算
             if (memberSeg.tool_name === 'delegate_acp_agent') {
               const syntheticDid = `${messageId}-acp-${memberIdx}`
-              const liveChunks = findChunksForAcpDelegate(segments, memberSeg, memberResult)
-              const chunks = liveChunks.length > 0
-                ? liveChunks
-                : buildSyntheticChunksFromAcpResult(memberSeg, memberResult, syntheticDid)
-              const did = (chunks.length > 0
-                ? (chunks[0].payload as { delegate_id?: string } | undefined)?.delegate_id
-                : undefined)
-                || memberSeg.tool_use_id
-                || syntheticDid
               const { expanded: acpExpanded, onToggle: acpOnToggle } = expandWithUserToggle(!memberResult)
               return (
                 <RuntimeToolBlock
@@ -1339,25 +1341,25 @@ export function RuntimeChainSegments({
                   variant={variant}
                   expanded={acpExpanded}
                   onToggle={acpOnToggle}
-                  customResult={(
-                    // 即使 chunks=[]（跑中 SSE 还没到）也渲染卡片，让占位"等首批响应…"可见，
-                    // 不要退化成 undefined→外层 <pre> JSON / 空 body
-                    <AcpDelegateCard delegateId={did} chunks={chunks} />
-                  )}
+                  renderCustomResult={() => {
+                    const liveChunks = findChunksForAcpDelegate(segments, memberSeg, memberResult)
+                    const chunks = liveChunks.length > 0
+                      ? liveChunks
+                      : buildSyntheticChunksFromAcpResult(memberSeg, memberResult, syntheticDid)
+                    const did = (chunks.length > 0
+                      ? (chunks[0].payload as { delegate_id?: string } | undefined)?.delegate_id
+                      : undefined)
+                      || memberSeg.tool_use_id
+                      || syntheticDid
+                    return <AcpDelegateCard delegateId={did} chunks={chunks} />
+                  }}
                 />
               )
             }
 
-            // execute_command —— 外层 chain-tool 保留命令参数，result slot 嵌 CommandStreamCard
+            // execute_command —— 折叠态跳过 O(N) live chunk 扫描与合成，首次展开时再计算
             if (memberSeg.tool_name === 'execute_command') {
-              const liveChunks = findLiveChunksForToolCall(segments, memberSeg)
               const syntheticId = `${messageId}-cmd-${memberIdx}`
-              const chunks = liveChunks.length > 0
-                ? liveChunks
-                : buildSyntheticChunksFromToolResult(memberSeg, memberResult, syntheticId)
-              const cid = (liveChunks[0]?.payload as { command_id?: string } | undefined)?.command_id
-                || memberSeg.tool_use_id
-                || syntheticId
               const { expanded: cmdExpanded, onToggle: cmdOnToggle } = expandWithUserToggle(!memberResult)
               return (
                 <RuntimeToolBlock
@@ -1368,12 +1370,16 @@ export function RuntimeChainSegments({
                   variant={variant}
                   expanded={cmdExpanded}
                   onToggle={cmdOnToggle}
-                  customResult={(
-                    <CommandStreamCard
-                      commandId={cid}
-                      chunks={chunks}
-                    />
-                  )}
+                  renderCustomResult={() => {
+                    const liveChunks = findLiveChunksForToolCall(segments, memberSeg)
+                    const chunks = liveChunks.length > 0
+                      ? liveChunks
+                      : buildSyntheticChunksFromToolResult(memberSeg, memberResult, syntheticId)
+                    const cid = (liveChunks[0]?.payload as { command_id?: string } | undefined)?.command_id
+                      || memberSeg.tool_use_id
+                      || syntheticId
+                    return <CommandStreamCard commandId={cid} chunks={chunks} />
+                  }}
                 />
               )
             }

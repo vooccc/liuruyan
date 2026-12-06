@@ -739,12 +739,14 @@ class LLMClient:
             base_url = self.base_url
             default_headers = self.default_headers
 
-        if provider_id == "google-antigravity" or provider in ("google-antigravity", "google"):
-            try:
+        try:
+            from backend.compute_accounts.models_provider import is_pro_provider
+            if is_pro_provider(provider_id) or is_pro_provider(provider):
                 from backend.compute_accounts.antigravity_client import AntigravityApiClient
-                return AntigravityApiClient(model)
-            except ImportError:
-                pass
+                effective_pid = provider_id if is_pro_provider(provider_id) else provider
+                return AntigravityApiClient(model, provider_id=effective_pid)
+        except ImportError:
+            pass
 
         try:
             return get_default_registry().get_client(
@@ -2338,528 +2340,215 @@ class LLMClient:
         chain_hook=None,
         allowed_tools_override: Optional[List[str]] = None,
     ) -> AsyncIterator[Dict]:
-        """带工具调用的聊天（流式，返回结构化事件）
+        """带工具调用的聊天（流式），复用 `run_tool_loop` 共享编排。"""
+        from backend.tool_loop_runner import loop_control, run_tool_loop
 
-        事件类型：
-        - {"type": "thinking", "text": "..."}        - 模型思考内容（reasoning）
-        - {"type": "content", "text": "..."}          - 模型正文回复
-        - {"type": "tool_call", "name": "xxx", "args": {...}}  - 即将调用工具
-        - {"type": "tool_result", "name": "xxx", "result": "..."}  - 工具执行结果
-
-        v2 C2-d-3：可选 ``chain_hook`` —— 每轮 _chat_one_round 完成后调一次，
-        签名 ``async (round_done: dict) -> bool``。返 True 时立即终止本次工具
-        循环（chain 决定 should_end，比 v1 自己的 stop 决策优先级高）。这让
-        v2 chain 的 mw 08 LoopDetection / mw 14 TitleGen / mw 15 MemoryQueue /
-        mw 16 SubagentLimit / mw 17 Clarification 等 after_model 钩子在 OpenAI
-        路径上真生效——通过反向注入而非 chain 接管循环；老管家仍在跑循环但
-        已经听 chain 指挥。
-
-        chain_hook 覆盖 native 主路径，以及 text-fallback / send_completion
-        fallback 中实际执行了工具的一轮；这样 subagent maxTurns 不会被兼容路径绕过。
-        """
-        # 入口自愈：历史 messages 里 assistant.tool_calls 缺对应 tool message 的（前一次 run 被中断
-        # 或 execute 抛异常时残缺）补占位 tool message，避免 gpt-5 严格校验直接 400。
         recovered = self._sanitize_tool_call_pairing(messages)
         if recovered:
             logger.warning("[llm_client] sanitized %s unpaired tool_call(s) from history", recovered)
 
-        # P1#4：按当前 agent_id 查白名单，未配置时返回 None → 不过滤（向后兼容全工具）
-        # 失败静默降级到全工具：白名单读不到不能阻断对话
-        # ── allowed_tools_override 优先 ──
-        # caller（subagent engine）传了精确白名单时直接用，不再查 agent_manager。
-        # 设计：subagent 继承父 agent_id 但工具集应受模板约束（非父 agent 的全集），
-        # 这里给 caller 一个旁路。None=老行为；[]=合法的"零工具"语义。
-        if allowed_tools_override is not None:
-            _allowed = list(allowed_tools_override)
-        else:
-            _allowed = None
-            try:
-                from backend.agent_config import get_agent_manager
-                _allowed = get_agent_manager().get_allowed_tools(_current_agent_id_var.get())
-            except Exception as e:
-                logger.warning(f"agent tool whitelist lookup failed, fallthrough to all tools: {e}")
-
-        # OpenAI 兼容模式使用 OpenAI 格式的工具定义
-        tools = self.tool_registry.get_tool_definitions(format="openai", allowed_tools=_allowed)
-        # v2 B 迁移：不再需要 SDK client（_chat_one_round / _chat_stream /
-        # _chat_complete / fallback 全走 ApiClient）。删 client = self._ensure_openai_client()
         guard = ToolLoopGuard.from_env("openai")
-        invalid_tool_retry_limit = max(
+        invalid_retry_limit = max(
             0,
-            int(
-                os.getenv("OPENAI_MAX_INVALID_TOOL_ARGUMENT_RETRIES")
-                or os.getenv("LLM_MAX_INVALID_TOOL_ARGUMENT_RETRIES")
-                or "3"
-            ),
+            int(os.getenv("OPENAI_MAX_INVALID_TOOL_ARGUMENT_RETRIES") or os.getenv("LLM_MAX_INVALID_TOOL_ARGUMENT_RETRIES") or "3"),
         )
-        invalid_tool_retry_count = 0
+        invalid_retry = [0]
 
-        round_num = -1
-        while True:
-            round_num += 1
-            if guard.max_rounds is not None and round_num >= guard.max_rounds:
-                break
-            try:
-                from .memory_manager import maybe_microcompact_mid_turn, resolve_active_context_length
+        async def _run_one_round(round_num: int, tools: List[Dict[str, Any]]):
+            async for ev in self._chat_one_round(messages, tools=tools, stream=stream, round_num=round_num):
+                yield ev
 
-                _mc = maybe_microcompact_mid_turn(
+        def _append_msgs(rd: Dict[str, Any]) -> None:
+            if rd.get("assistant_msg") is not None:
+                messages.append(rd["assistant_msg"])
+            messages.extend(rd.get("tool_result_msgs") or ())
+
+        async def _send_completion_raw(tools_arg: Any, *, extras: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            from liuruyan.llm import CoreRequest, RequestContext
+
+            api_client = self._get_api_client()
+            req = CoreRequest(
+                messages=messages, system=None, tools=tools_arg,
+                model=self._resolve_active_model(), extras=extras or {},
+            )
+            ctx = RequestContext(agent_id=_current_agent_id_var.get(), session_id=_current_session_id_var.get())
+            msg = await api_client.send_completion(req, ctx)
+            if not isinstance(msg, dict):
+                raise LLMError(f"send_completion returned invalid result: {type(msg).__name__}", LLMErrorCode.RESPONSE_FORMAT, retryable=False)
+            await self._record_openai_usage(msg.get("usage"))
+            return msg
+
+        async def _handle_invalid(rd: Dict[str, Any]):
+            messages.append(rd["assistant_msg"])
+            invalid_tool_calls = rd["invalid_tool_calls"]
+            if invalid_tool_calls:
+                self._pad_tool_messages_for_invalid_batch(
                     messages,
-                    context_length=resolve_active_context_length(self.model),
+                    all_tool_call_ids=rd["all_tool_call_ids"],
+                    invalid_id_to_error={ic["id"]: ic["error"] for ic in invalid_tool_calls if ic.get("id")},
                 )
-                if _mc is not None:
-                    logger.info(
-                        "[llm_client] mid-turn microcompact applied (round=%s level=%s pre=%s post=%s saved=%s)",
-                        round_num,
-                        _mc.level,
-                        _mc.pre_tokens,
-                        _mc.post_tokens,
-                        _mc.tokens_saved,
+                notice = self._build_invalid_tool_call_notice(invalid_tool_calls)
+                if stream:
+                    yield {"type": "system_notice", "kind": "invalid_tool_arguments", "content": notice}
+                invalid_retry[0] += 1
+                if invalid_retry[0] > invalid_retry_limit:
+                    stop = self._build_invalid_tool_arguments_stop(
+                        invalid_tool_calls, retry_count=invalid_retry[0], retry_limit=invalid_retry_limit
                     )
-                    messages[:] = _mc.messages
-
-                # v2 C2-d-2：调 _chat_one_round 跑单轮（_chat_one_round 内部含
-                # stream 累积 / token usage / native 工具 dispatch / invalid 检测）。
-                # _chat_one_round 不修改 messages — 通过末尾 _round_done 事件
-                # 回传 assistant_msg / tool_result_msgs / invalid_tool_calls 等。
-                round_done: Optional[Dict[str, Any]] = None
-                async for event in self._chat_one_round(
-                    messages,
-                    tools=tools,
-                    stream=stream,
-                    round_num=round_num,
-                ):
-                    if event.get("type") == "_round_done":
-                        round_done = event
-                        continue
-                    yield event
-
-                if round_done is None:
-                    # _chat_one_round 应该总是 yield _round_done — 防御性兜底
+                    yield build_tool_loop_notice_event(stop)
+                    yield {"type": "content", "text": await self._finalize_after_tool_loop(messages, stop)}
+                    yield loop_control("return")
                     return
+                messages.append({"role": "user", "content": self._build_tool_retry_message(invalid_tool_calls)})
+                yield loop_control("continue")
+                return
+            yield loop_control("return")
 
-                # === C2-d-3 反向注入：chain hook（after_model 钩子真生效）===
-                # mw 08 LoopDetection / mw 14 TitleGen / mw 15 MemoryQueue /
-                # mw 16 SubagentLimit / mw 17 Clarification 等 after_model 钩子
-                # 都通过 chain_hook 在每轮跑；返 True 时 chain 决定 should_end，
-                # v1 立即终止循环（优先级高于 v1 自己的 budget / guard 决策）。
-                # 钩子位置：每轮 _chat_one_round 完成后（已 yield 工具事件 + dispatch 完成），
-                # 跟 anthropic_client 的钩子点保持对称。
-                if chain_hook is not None:
-                    should_stop_by_hook = False
-                    try:
-                        should_stop_by_hook = await chain_hook(round_done)
-                    except Exception:
-                        # chain hook 异常不影响 v1 主路径；记日志（hook 内部
-                        # 也应该 swallow，这里再保险一层）
-                        import traceback
-                        logger.error(
-                            "[llm_client] chain_hook failed: %s",
-                            traceback.format_exc(),
-                        )
-                    if should_stop_by_hook:
-                        if round_done.get("has_tool_calls"):
-                            messages.append(round_done["assistant_msg"])
-                            for tool_msg in round_done["tool_result_msgs"]:
-                                messages.append(tool_msg)
-                            stop = guard.max_rounds_stop()
-                            final_response = await self._finalize_after_tool_loop(messages, stop)
-                            yield build_tool_loop_notice_event(stop)
-                            yield {"type": "content", "text": final_response}
-                        return
-                # =============================================================
-
-                # ── ask_user_question 阻塞等待（交互式问答等待语义）──
-                # 本轮若发出了 ask_user_question：交互会话在此挂起等用户作答，
-                # 答案就地改写进 tool_result（模型同轮拿到答案继续）；超时/取消/
-                # 非交互场景 → append 本轮 messages 后立即结束本轮，绝不把
-                # awaiting_user_choice 喂回模型（否则模型不守"立即结束"约定
-                # 就会出现"提问完自己继续思考"的事故，2026-09-29 用户报告）。
-                if round_done.get("has_tool_calls"):
-                    from backend.tools.builtin.ask_user_question_tool import (
-                        pause_for_ask_user_answers,
-                    )
-                    ask_updates, ask_action = await pause_for_ask_user_answers(round_done)
-                    for _ask_upd in ask_updates:
-                        if stream:
-                            yield {
-                                "type": "tool_result_update",
-                                "name": "ask_user_question",
-                                "tool_use_id": _ask_upd["tool_use_id"],
-                                "result": _ask_upd["result"],
-                            }
-                    if ask_action == "append_then_stop":
-                        messages.append(round_done["assistant_msg"])
-                        for tool_msg in round_done["tool_result_msgs"]:
-                            messages.append(tool_msg)
-                        return
-
-                if round_done["has_invalid_tool_calls"]:
-                    # invalid 路径：_chat_one_round 已校验 args 解析失败但**不进 dispatch**；
-                    # 外层 append assistant_msg + 调 pad helper 补齐 messages 配对 +
-                    # 决定 retry / 失败终止。
-                    messages.append(round_done["assistant_msg"])
-                    invalid_tool_calls = round_done["invalid_tool_calls"]
-                    if invalid_tool_calls:
-                        # 先补齐 messages 配对，避免 gpt-5 严格校验 400（assistant.tool_calls 必须每个都有匹配 tool message）
-                        self._pad_tool_messages_for_invalid_batch(
-                            messages,
-                            all_tool_call_ids=round_done["all_tool_call_ids"],
-                            invalid_id_to_error={ic["id"]: ic["error"] for ic in invalid_tool_calls if ic.get("id")},
-                        )
-                        notice = self._build_invalid_tool_call_notice(invalid_tool_calls)
-                        if stream:
-                            yield {"type": "system_notice", "kind": "invalid_tool_arguments", "content": notice}
-                        invalid_tool_retry_count += 1
-                        if invalid_tool_retry_count > invalid_tool_retry_limit:
-                            stop = self._build_invalid_tool_arguments_stop(
-                                invalid_tool_calls,
-                                retry_count=invalid_tool_retry_count,
-                                retry_limit=invalid_tool_retry_limit,
-                            )
-                            final_response = await self._finalize_after_tool_loop(messages, stop)
-                            yield build_tool_loop_notice_event(stop)
-                            yield {"type": "content", "text": final_response}
-                            return
-                        messages.append({"role": "user", "content": self._build_tool_retry_message(invalid_tool_calls)})
-                        continue
-
-                if round_done["has_tool_calls"]:
-                    # valid 工具调用：_chat_one_round 已 dispatch + yield 完事件；
-                    # 外层 append assistant_msg + tool_result_msgs，跑 5 个 stop 决策。
-                    messages.append(round_done["assistant_msg"])
-                    for tool_msg in round_done["tool_result_msgs"]:
-                        messages.append(tool_msg)
-                    invalid_tool_retry_count = 0
-
-                    executed_tool_calls = round_done["executed_tool_calls"]
-                    executed_tool_results = round_done["executed_tool_results"]
-                    stop = guard.observe_round(executed_tool_calls, executed_tool_results)
-                    if stop:
-                        final_response = await self._finalize_after_tool_loop(messages, stop)
-                        yield build_tool_loop_notice_event(stop)
-                        yield {"type": "content", "text": final_response}
-                        return
-                    continue  # 继续下一轮对话
-
-                # 没 native 工具调用 → text-fallback / 空响应 fallback
-                # current_content 从 round_done 取出（_chat_one_round 内部累积）
-                current_content = round_done["current_content"]
-
-                # 没有工具调用，检查正文是否包含文本形式的工具调用
-                if current_content and current_content.strip():
-                    # strict_sigil_only：本轮已暴露 native FC tools 时仅识别 <tool_call>...<tool_sep>
-                    # 显式 sigil 格式，避免模型在「总结」段落写 ```execute_command 演示
-                    # 用法被柳如烟当真执行（事故根因：2026-05-16 session edd8839a）。
-                    # 弱模型（混元3/ChatGLM3）的 sigil 救场仍生效；普通 markdown 代码块不再误触发。
-                    # 可用 env LIURUYAN_TEXT_FALLBACK_LOOSE=1 临时回到老行为。
-                    _force_loose = os.getenv("LIURUYAN_TEXT_FALLBACK_LOOSE", "").strip() in ("1", "true", "True")
-                    try:
-                        parsed_tools = self._parse_tool_call_from_text(
-                            current_content,
-                            strict_sigil_only=bool(tools) and not _force_loose,
-                        )
-                    except TypeError:
-                        parsed_tools = self._parse_tool_call_from_text(current_content)
-                    if parsed_tools:
-                        # 找到了文本形式的工具调用
-                        # 先执行所有工具调用，收集结果
-                        # P0 并发改造：text-fallback 路径同样并发预取（GLM 等不走 native tool_calls 协议的 model）
-                        # 注意：parsed_tools 元素没有 "id" 字段（文本解析出来的）；dispatch_batch 用 tc.get("id") or "" 处理，
-                        # 同名 tool_call 多个时 results_by_id 用空字符串 key 会冲突。这里临时给每个 tc 注入一个稳定 id。
-                        for _idx, _tc in enumerate(parsed_tools):
-                            if not _tc.get("id"):
-                                _tc["id"] = f"text-fallback-{_idx}"
-                        if stream:
-                            for tc in parsed_tools:
-                                yield {"type": "tool_call", "name": tc["name"], "input": tc["arguments"], "tool_use_id": tc.get("id")}
-                        results_by_id = await self.tool_registry.dispatch_batch(
-                            parsed_tools,
-                            agent_id=_current_agent_id_var.get(),
-                            session_id=_current_session_id_var.get(),
-                            llm_client=self,
-                        )
-                        raw_tool_results = []
-                        structured_tool_results = []
-                        for tc in parsed_tools:
-                            fn_name = tc["name"]
-                            fn_args = tc["arguments"]
-                            res_entry = results_by_id.get(tc["id"]) or {}
-                            if "exception" in res_entry:
-                                tool_exc = res_entry["exception"]
-                                result = f"Error: {type(tool_exc).__name__}: {tool_exc}"
-                            else:
-                                result = res_entry.get("result", "")
-                            # vision: text-fallback 路径只能传文字（模型不原生支持 tools，
-                            # 自然也基本不支持 vision），把 _content_blocks 降级成纯文本提示。
-                            content_blocks = _extract_content_blocks_from_tool_result(result)
-                            if content_blocks is not None:
-                                display_result = _display_text_for_blocks(content_blocks, result)
-                                effective_result: Any = (
-                                    display_result + " [note: image not visible in text-fallback mode]"
-                                )
-                            else:
-                                display_result = format_tool_result_for_display(fn_name, result)
-                                effective_result = result
-                            if stream:
-                                yield {"type": "tool_result", "name": fn_name, "result": display_result, "tool_use_id": tc.get("id")}
-                            structured_tool_results.append({
-                                "name": fn_name,
-                                "arguments": fn_args,
-                                "result": effective_result,
-                            })
-                            raw_tool_results.append(str(effective_result))
-                        stop = guard.observe_round(parsed_tools, raw_tool_results)
-                        if stop:
-                            final_response = await self._finalize_after_tool_loop(messages, stop)
-                            yield build_tool_loop_notice_event(stop)
-                            yield {"type": "content", "text": final_response}
-                            return
-
-                        # 用纯文本 assistant + user 消息传递工具结果（避免 tool_calls 格式兼容性问题）
-                        # 很多模型（如 GLM）对 tool_calls 消息格式支持不完善
-                        messages.append({"role": "assistant", "content": current_content})
-                        messages.append({
-                            "role": "user",
-                            "content": (
-                                "[系统] 已执行上述工具调用，结果如下。结果已用 JSON 序列化，避免因为换行或引号导致后续解析异常。\n\n"
-                                "```json\n"
-                                + json.dumps(structured_tool_results, ensure_ascii=False)
-                                + "\n```\n\n请根据工具结果继续回复，不要再重复工具调用。"
-                            )
-                        })
-                        if chain_hook is not None:
-                            should_stop_by_hook = False
-                            try:
-                                should_stop_by_hook = await chain_hook({
-                                    "type": "_round_done",
-                                    "finish_reason": "text_tool_call",
-                                    "has_tool_calls": True,
-                                    "has_invalid_tool_calls": False,
-                                    "executed_tool_calls": parsed_tools,
-                                    "executed_tool_results": raw_tool_results,
-                                })
-                            except Exception:
-                                import traceback
-                                logger.error(
-                                    "[llm_client] chain_hook failed: %s",
-                                    traceback.format_exc(),
-                                )
-                            if should_stop_by_hook:
-                                stop = guard.max_rounds_stop()
-                                final_response = await self._finalize_after_tool_loop(messages, stop)
-                                yield build_tool_loop_notice_event(stop)
-                                yield {"type": "content", "text": final_response}
-                                return
-                        continue  # 继续下一轮
-                    if not stream:
-                        yield {"type": "content", "text": current_content}
-                    return
-                else:
-                    # v2 B 迁移：空响应非流式回退用 ApiClient.send_completion
-                    # （原直调 client.chat.completions.create(stream=False)）
-                    api_client = self._get_api_client()
-                    from liuruyan.llm import CoreRequest, RequestContext
-                    fb_req = CoreRequest(
-                        messages=messages,
-                        system=None,
-                        tools=tools,
-                        model=self._resolve_active_model(),
-                        extras={"tool_choice": "auto"},
-                    )
-                    fb_ctx = RequestContext(
-                        agent_id=_current_agent_id_var.get(),
-                        session_id=_current_session_id_var.get(),
-                    )
-                    fb_message = await api_client.send_completion(fb_req, fb_ctx)
-                    if not isinstance(fb_message, dict):
-                        raise LLMError(
-                            f"send_completion returned invalid result: {type(fb_message).__name__}",
-                            LLMErrorCode.RESPONSE_FORMAT,
-                            retryable=False,
-                        )
-                    # fb_message 是 dict: {content, tool_calls, finish_reason, usage}
-                    await self._record_openai_usage(fb_message.get("usage"))
-
-                    ctl = {
-                        "action": None,
-                        "retry_count": invalid_tool_retry_count,
-                        "retry_limit": invalid_tool_retry_limit,
-                    }
-                    async for _ev in self._dispatch_completion_fallback(
-                        messages, fb_message,
-                        guard=guard, chain_hook=chain_hook,
-                        stream=stream, ctl=ctl,
-                    ):
-                        yield _ev
-                    invalid_tool_retry_count = ctl["retry_count"]
-                    if ctl["action"] == "return":
-                        return
-                    continue
-
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-
-                # ── 短路：rate-limit / 配额耗尽类异常不走非流式 fallback ──
-                # 流式失败 → 非流式 fallback 是为了应对"格式不兼容"的代理网关。
-                # 但 429 / FreeUsageLimitError / quota exhausted 是配额问题，
-                # 重试必然继续失败，每次浪费 5-30s + 给上游再加压。
-                # 直接抛进外层 except 让用户立刻看到错误，比假装"在重试"好得多。
-                # （subagent 场景尤其明显：3 个并行专家各等 60s 才报错，前端
-                #  60s 内看不到任何事件——线上事故 2026-05-06。）
-                _err_str_lower = str(e).lower()
-                _err_type_name = type(e).__name__
-                _is_rate_limit = (
-                    "ratelimit" in _err_type_name.lower()
-                    or "429" in _err_str_lower
-                    or "rate limit" in _err_str_lower
-                    or "freeusagelimit" in _err_str_lower
-                    or "quota" in _err_str_lower
-                    or "insufficient_quota" in _err_str_lower
-                )
-                if _is_rate_limit:
-                    logger.warning(
-                        "[LLMClient] rate-limit 类异常跳过 send_completion fallback "
-                        "(类型=%s)——避免浪费时间继续撞配额墙",
-                        _err_type_name,
-                    )
-                    raise
-
-                # 仅当非原生工具通道且历史不含 native assistant.tool_calls 时剥离 tools；
-                # Google Antigravity 与多轮 native tool_calls 会话必须保留 tools 声明，
-                # 否则历史 functionCall/functionResponse 缺少 schema 定义且本轮无法再调工具。
-                has_tool_msgs = any(m.get("role") == "tool" for m in messages)
-                has_native_tool_calls = any(
-                    m.get("role") == "assistant" and m.get("tool_calls")
-                    for m in messages
-                )
+        async def _handle_no_tools(rd: Dict[str, Any], tools: List[Dict[str, Any]]):
+            current_content = rd["current_content"]
+            if current_content and current_content.strip():
+                _force_loose = os.getenv("LIURUYAN_TEXT_FALLBACK_LOOSE", "").strip() in ("1", "true", "True")
                 try:
-                    # v2 B 迁移：异常 fallback 用 ApiClient.send_completion
-                    # （原直调 client.chat.completions.create(stream=False)）
-                    api_client = self._get_api_client()
-                    strip_tools_on_fallback = (
-                        has_tool_msgs
-                        and getattr(api_client, "name", "") != "google_antigravity"
-                        and not has_native_tool_calls
+                    parsed_tools = self._parse_tool_call_from_text(current_content, strict_sigil_only=bool(tools) and not _force_loose)
+                except TypeError:
+                    parsed_tools = self._parse_tool_call_from_text(current_content)
+                if parsed_tools:
+                    for idx, tc in enumerate(parsed_tools):
+                        if not tc.get("id"):
+                            tc["id"] = f"text-fallback-{idx}"
+                    if stream:
+                        for tc in parsed_tools:
+                            yield {"type": "tool_call", "name": tc["name"], "input": tc["arguments"], "tool_use_id": tc.get("id")}
+                    results_by_id = await self.tool_registry.dispatch_batch(
+                        parsed_tools, agent_id=_current_agent_id_var.get(),
+                        session_id=_current_session_id_var.get(), llm_client=self,
                     )
-                    from liuruyan.llm import CoreRequest, RequestContext
-                    fb_req = CoreRequest(
-                        messages=messages,
-                        system=None,
-                        tools=None if strip_tools_on_fallback else (tools if tools else None),
-                        model=self._resolve_active_model(),
-                        # tool_choice=None（不传 → SDK 默认）
-                    )
-                    fb_ctx = RequestContext(
-                        agent_id=_current_agent_id_var.get(),
-                        session_id=_current_session_id_var.get(),
-                    )
-                    message = await api_client.send_completion(fb_req, fb_ctx)
-                    if not isinstance(message, dict):
-                        raise LLMError(
-                            f"send_completion returned invalid result: {type(message).__name__}",
-                            LLMErrorCode.RESPONSE_FORMAT,
-                            retryable=False,
-                        )
-                    # message 是 dict: {content, tool_calls, finish_reason, usage}
-                    await self._record_openai_usage(message.get("usage"))
-                    ctl = {
-                        "action": None,
-                        "retry_count": invalid_tool_retry_count,
-                        "retry_limit": invalid_tool_retry_limit,
-                    }
-                    async for _ev in self._dispatch_completion_fallback(
-                        messages, message,
-                        guard=guard, chain_hook=chain_hook,
-                        stream=stream, ctl=ctl,
-                    ):
-                        yield _ev
-                    invalid_tool_retry_count = ctl["retry_count"]
-                    if ctl["action"] == "return":
+                    raw_results, structured_results = [], []
+                    for tc in parsed_tools:
+                        fn_name = tc["name"]
+                        entry = results_by_id.get(tc["id"]) or {}
+                        result = f"Error: {type(entry['exception']).__name__}: {entry['exception']}" if "exception" in entry else entry.get("result", "")
+                        blocks = _extract_content_blocks_from_tool_result(result)
+                        if blocks is not None:
+                            disp = _display_text_for_blocks(blocks, result)
+                            eff: Any = disp + " [note: image not visible in text-fallback mode]"
+                        else:
+                            disp = format_tool_result_for_display(fn_name, result)
+                            eff = result
+                        if stream:
+                            yield {"type": "tool_result", "name": fn_name, "result": disp, "tool_use_id": tc.get("id")}
+                        structured_results.append({"name": fn_name, "arguments": tc["arguments"], "result": eff})
+                        raw_results.append(str(eff))
+                    stop = guard.observe_round(parsed_tools, raw_results)
+                    if stop:
+                        yield build_tool_loop_notice_event(stop)
+                        yield {"type": "content", "text": await self._finalize_after_tool_loop(messages, stop)}
+                        yield loop_control("return")
                         return
-                    continue
-
-                except Exception as exc:
-                    import traceback
-                    tb_text = traceback.format_exc()
-                    logger.error("[LLMClient] 工具循环异常: %s: %s\n%s", type(exc).__name__, exc, tb_text)
-                    err_str = str(exc)
-                    err_type = type(exc).__name__
-
-                    # 调试：打印原始错误信息
-                    logger.debug("[DEBUG] err_type=%s, err_str=%s", err_type, err_str)
-                    logger.debug("[DEBUG] err_str.lower()=%s", err_str.lower())
-                    logger.debug("[DEBUG] 'one_api_error' in err_str.lower() = %s", 'one_api_error' in err_str.lower())
-
-                    # 友好化常见错误
-                    kind, friendly = _classify_llm_exception(err_type, err_str)
-
-                    yield {
-                        "type": "system_notice",
-                        "kind": kind,
-                        "content": friendly,
-                        "payload": {
-                            "error_type": err_type,
-                            "error_message": err_str,
-                        },
-                    }
-                    # 同时把原始 err_type/err_str 拼进 content 暴露给 UI（派发卡展开 / worker 工作台），
-                    # 友好文案只够定性，排查兼容性问题（如 OpenAI 兼容代理网关 BadRequestError）
-                    # 必须看 raw message：unknown model / unsupported tools / context overflow 等都在这里
-                    yield {
-                        "type": "content",
-                        "text": (
-                            f"⚠️ {friendly}\n\n"
-                            f"**原始错误**：`{err_type}`\n\n"
-                            f"```\n{err_str}\n```"
+                    messages.append({"role": "assistant", "content": current_content})
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "[系统] 已执行上述工具调用，结果如下。结果已用 JSON 序列化，避免因为换行或引号导致后续解析异常。\n\n"
+                            "```json\n" + json.dumps(structured_results, ensure_ascii=False)
+                            + "\n```\n\n请根据工具结果继续回复，不要再重复工具调用。"
                         ),
-                    }
-                    # === C4-c：v1 异常路径调 chain_hook（mw 06 LLMErrorHandling 真生效）===
-                    # 让 chain 看到本轮 LLM 抛出的可归一化错误，state["last_llm_error"]
-                    # 由 LeadAgent chain_hook 写入；mw 06 after_model 看到后 emit
-                    # llm_error_observed 事件到 EventBus + TraceJournal 落盘。
-                    # 注意：v1 异常归一化（_classify_llm_exception + yield system_notice）
-                    # 仍真执行——mw 06 当前是 metric-only，不重复决策。真接管错误归一化
-                    # （决定 swallow / retry / abort）留 C4-b 升级（要扩展 chain_hook 协议）。
+                    })
                     if chain_hook is not None:
                         try:
-                            error_round_done = {
-                                "type": "_round_done",
-                                "finish_reason": None,
-                                "has_tool_calls": False,
-                                "has_invalid_tool_calls": False,
-                                "empty_response": False,
-                                "text_only": False,
-                                "current_content": "",
-                                "assistant_msg": None,
-                                "all_tool_call_ids": [],
-                                "tool_result_msgs": [],
-                                "executed_tool_calls": [],
-                                "executed_tool_results": [],
-                                "spawn_dispatched": False,
-                                "invalid_tool_calls": [],
-                                "llm_error": {
-                                    "kind": kind,
-                                    "friendly": friendly,
-                                    "err_type": err_type,
-                                    "err_str": err_str,
-                                },
-                            }
-                            await chain_hook(error_round_done)
+                            if await chain_hook({
+                                "type": "_round_done", "finish_reason": "text_tool_call",
+                                "has_tool_calls": True, "has_invalid_tool_calls": False,
+                                "executed_tool_calls": parsed_tools, "executed_tool_results": raw_results,
+                            }):
+                                stop = guard.max_rounds_stop()
+                                yield build_tool_loop_notice_event(stop)
+                                yield {"type": "content", "text": await self._finalize_after_tool_loop(messages, stop)}
+                                yield loop_control("return")
+                                return
                         except Exception:
                             import traceback
-                            logger.error(
-                                "[llm_client] chain_hook (error path) failed: %s",
-                                traceback.format_exc(),
-                            )
-                    # =============================================================
+                            logger.error("[llm_client] chain_hook failed: %s", traceback.format_exc())
+                    yield loop_control("continue")
                     return
+                if not stream:
+                    yield {"type": "content", "text": current_content}
+                yield loop_control("return")
+                return
 
-        # 超过最大轮数
-        stop = guard.max_rounds_stop()
-        final_response = await self._finalize_after_tool_loop(messages, stop)
-        yield build_tool_loop_notice_event(stop)
-        yield {"type": "content", "text": final_response}
+            # 空响应非流式回退
+            fb_msg = await _send_completion_raw(tools, extras={"tool_choice": "auto"})
+            ctl = {"action": None, "retry_count": invalid_retry[0], "retry_limit": invalid_retry_limit}
+            async for ev in self._dispatch_completion_fallback(messages, fb_msg, guard=guard, chain_hook=chain_hook, stream=stream, ctl=ctl):
+                yield ev
+            invalid_retry[0] = ctl["retry_count"]
+            yield loop_control("return" if ctl["action"] == "return" else "continue")
+
+        async def _handle_exc(exc: Exception, tools: List[Dict[str, Any]]):
+            import traceback
+            traceback.print_exc()
+            err_low, err_cls, status = str(exc).lower(), type(exc).__name__, getattr(exc, "status_code", None)
+            if (
+                status in (400, 401, 403, 404, 413, 422, 429)
+                or isinstance(exc, (asyncio.TimeoutError, TimeoutError))
+                or any(k in err_cls.lower() for k in ("ratelimit", "timeout", "authentication", "permission"))
+                or any(k in err_low for k in ("429", "rate limit", "freeusagelimit", "quota", "insufficient_quota", "context_length_exceeded", "maximum context length", "prompt is too long", "invalid_api_key"))
+            ):
+                logger.warning("[LLMClient] 不可回退异常跳过 send_completion fallback (类型=%s, status=%s)", err_cls, status)
+                raise exc
+            has_tool_msgs = any(m.get("role") == "tool" for m in messages)
+            has_native_tcs = any(m.get("role") == "assistant" and m.get("tool_calls") for m in messages)
+            try:
+                strip_tools = has_tool_msgs and getattr(self._get_api_client(), "name", "") != "google_antigravity" and not has_native_tcs
+                fb_msg = await _send_completion_raw(None if strip_tools else (tools or None))
+                ctl = {"action": None, "retry_count": invalid_retry[0], "retry_limit": invalid_retry_limit}
+                async for ev in self._dispatch_completion_fallback(messages, fb_msg, guard=guard, chain_hook=chain_hook, stream=stream, ctl=ctl):
+                    yield ev
+                invalid_retry[0] = ctl["retry_count"]
+                yield loop_control("return" if ctl["action"] == "return" else "continue")
+            except Exception as fb_exc:
+                logger.error("[LLMClient] 工具循环异常: %s: %s\n%s", type(fb_exc).__name__, fb_exc, traceback.format_exc())
+                err_str, err_type = str(fb_exc), type(fb_exc).__name__
+                kind, friendly = _classify_llm_exception(err_type, err_str)
+                yield {"type": "system_notice", "kind": kind, "content": friendly, "payload": {"error_type": err_type, "error_message": err_str}}
+                yield {"type": "content", "text": f"⚠️ {friendly}\n\n**原始错误**：`{err_type}`\n\n```\n{err_str}\n```"}
+                if chain_hook is not None:
+                    try:
+                        await chain_hook({
+                            "type": "_round_done", "finish_reason": None,
+                            "has_tool_calls": False, "has_invalid_tool_calls": False,
+                            "empty_response": False, "text_only": False, "current_content": "",
+                            "assistant_msg": None, "all_tool_call_ids": [], "tool_result_msgs": [],
+                            "executed_tool_calls": [], "executed_tool_results": [],
+                            "spawn_dispatched": False, "invalid_tool_calls": [],
+                            "llm_error": {"kind": kind, "friendly": friendly, "err_type": err_type, "err_str": err_str},
+                        })
+                    except Exception:
+                        logger.error("[llm_client] chain_hook (error path) failed: %s", traceback.format_exc())
+                yield loop_control("return")
+
+        async for event in run_tool_loop(
+            log_tag="llm_client",
+            tool_format="openai",
+            model_name=self.model,
+            messages=messages,
+            tool_registry=self.tool_registry,
+            guard=guard,
+            build_notice_event=build_tool_loop_notice_event,
+            agent_id=_current_agent_id_var.get(),
+            session_id=_current_session_id_var.get(),
+            stream=stream,
+            run_one_round=_run_one_round,
+            append_round_messages=_append_msgs,
+            finalize=lambda stop: self._finalize_after_tool_loop(messages, stop),
+            chain_hook=chain_hook,
+            allowed_tools_override=allowed_tools_override,
+            on_valid_tool_round=lambda: invalid_retry.__setitem__(0, 0),
+            handle_invalid_tool_calls=_handle_invalid,
+            handle_no_tool_calls=_handle_no_tools,
+            handle_exception=_handle_exc,
+        ):
+            yield event
 
 
 # 全局客户端实例

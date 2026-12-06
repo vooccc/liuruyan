@@ -759,6 +759,23 @@ class AgentManager:
         except Exception:
             return None
 
+    def get_deferred_tools_mode(self, agent_id: Optional[str]) -> str:
+        """读 agent meta.json 里的 'deferred_tools' 延迟加载模式（'auto' / 'on' / 'off'，默认 'auto'）。"""
+        if not agent_id:
+            return "auto"
+        try:
+            config = self._get_config(agent_id)
+            if not config.meta_file.exists():
+                return "auto"
+            raw = config.load_meta().get("deferred_tools")
+            if isinstance(raw, str):
+                mode = raw.strip().lower()
+                if mode in ("auto", "on", "off"):
+                    return mode
+            return "auto"
+        except Exception:
+            return "auto"
+
     def get_allowed_tools(self, agent_id: str) -> Optional[list]:
         """读 agent meta.json 的工具配置，返回生效白名单。
 

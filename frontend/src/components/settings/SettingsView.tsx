@@ -17,19 +17,19 @@ import {
 } from 'lucide-react'
 import CloudKey from '../icons/CloudKeyIcon'
 import ToolInspectIcon from '../icons/ToolInspectIcon'
-import ProviderSettings from './ProviderSettings'
-import ChannelsSettings from './ChannelsSettings'
-import PermissionsSettings from './PermissionsSettings'
-import MCPSettings from './mcp/MCPSettings'
-import VoiceSettings from './VoiceSettings'
-import EmbeddingSettings from './EmbeddingSettings'
-import ToolsInventory from './ToolsInventory'
-import AcpSettings from './AcpSettings'
-import GatewaySettings from './GatewaySettings'
-import RemoteAccessPanel from './RemoteAccessPanel'
-import LryWorkspacePanel from './LryWorkspacePanel'
-import ComputerUseSettings from './ComputerUseSettings'
-import UpdateSettings from './UpdateSettings'
+const ProviderSettings = lazy(() => import('./ProviderSettings'))
+const ChannelsSettings = lazy(() => import('./ChannelsSettings'))
+const PermissionsSettings = lazy(() => import('./PermissionsSettings'))
+const MCPSettings = lazy(() => import('./mcp/MCPSettings'))
+const VoiceSettings = lazy(() => import('./VoiceSettings'))
+const EmbeddingSettings = lazy(() => import('./EmbeddingSettings'))
+const ToolsInventory = lazy(() => import('./ToolsInventory'))
+const AcpSettings = lazy(() => import('./AcpSettings'))
+const GatewaySettings = lazy(() => import('./GatewaySettings'))
+const RemoteAccessPanel = lazy(() => import('./RemoteAccessPanel'))
+const LryWorkspacePanel = lazy(() => import('./LryWorkspacePanel'))
+const ComputerUseSettings = lazy(() => import('./ComputerUseSettings'))
+const UpdateSettings = lazy(() => import('./UpdateSettings'))
 import { useResizableWidth, ResizeHandle } from '../useResizableWidth'
 
 const SkillPanel = lazy(() => import('../SkillPanel'))
@@ -234,34 +234,28 @@ export default function SettingsView({ initialTab, focusAgentId, onCloseSettings
         <ResizeHandle {...tabsResizeProps} />
       </aside>
 
-      {/* ======= 右侧：当前 tab 内容 ======= */}
+      {/* ======= 右侧：当前 tab 内容（按 tab 懒加载，拆分原 457KB 单块） ======= */}
       <section
         className={`settings-tab-content ${tab === 'compute_accounts' ? 'tab-compute-accounts' : ''}`}
         aria-label="设置内容"
       >
-        {tab === 'providers' && <ProviderSettings />}
-        {tab === 'compute_accounts' && (
-          <Suspense fallback={<div className="empty-state">算力账号面板载入中…</div>}>
-            <ComputeAccountsPanel />
-          </Suspense>
-        )}
-        {tab === 'channels' && <ChannelsSettings />}
-        {tab === 'permissions' && <PermissionsSettings focusAgentId={focusAgentId} />}
-        {tab === 'mcp' && <MCPSettings />}
-        {tab === 'acp' && <AcpSettings onJumpToProviders={() => setTab('providers')} />}
-        {tab === 'gateway' && <GatewaySettings />}
-        {tab === 'remote' && <RemoteAccessPanel />}
-        {tab === 'aux' && <VoiceSettings />}
-        {tab === 'embedding' && <EmbeddingSettings />}
-        {tab === 'tools' && <ToolsInventory />}
-        {tab === 'computer_use' && <ComputerUseSettings />}
-        {tab === 'skills' && (
-          <Suspense fallback={<div className="empty-state">技能面板载入中…</div>}>
-            <SkillPanel currentAgentId={focusAgentId ?? undefined} />
-          </Suspense>
-        )}
-        {tab === 'lry' && <LryWorkspacePanel />}
-        {tab === 'updates' && <UpdateSettings />}
+        <Suspense fallback={<div className="empty-state">面板载入中…</div>}>
+          {tab === 'providers' && <ProviderSettings />}
+          {tab === 'compute_accounts' && <ComputeAccountsPanel />}
+          {tab === 'channels' && <ChannelsSettings />}
+          {tab === 'permissions' && <PermissionsSettings focusAgentId={focusAgentId} />}
+          {tab === 'mcp' && <MCPSettings />}
+          {tab === 'acp' && <AcpSettings onJumpToProviders={() => setTab('providers')} />}
+          {tab === 'gateway' && <GatewaySettings />}
+          {tab === 'remote' && <RemoteAccessPanel />}
+          {tab === 'aux' && <VoiceSettings />}
+          {tab === 'embedding' && <EmbeddingSettings />}
+          {tab === 'tools' && <ToolsInventory />}
+          {tab === 'computer_use' && <ComputerUseSettings />}
+          {tab === 'skills' && <SkillPanel currentAgentId={focusAgentId ?? undefined} />}
+          {tab === 'lry' && <LryWorkspacePanel />}
+          {tab === 'updates' && <UpdateSettings />}
+        </Suspense>
       </section>
     </div>
   )

@@ -3,6 +3,8 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Edit3,
   Loader2,
   Lock,
@@ -14,15 +16,18 @@ import {
   Users,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react'
 import ToolInspectIcon from '../icons/ToolInspectIcon'
 import {
   getToolsInventory,
   setAgentAllowedTools,
+  setAgentDeferredTools,
   setAgentToolPreset,
   setToolDescription,
   toggleDevMode,
   type AgentInventoryItem,
+  type DeferredToolsMode,
   type ToolInventoryItem,
   type ToolPreset,
   type ToolSource,
@@ -33,6 +38,23 @@ import { useConfirmDialog } from '../ConfirmDialog'
 
 /** 工具来源的中文显示名（分组标题 / 过滤 pill / 详情页共用） */
 const SOURCE_LABEL: Record<ToolSource, string> = { builtin: '内置', ide: 'IDE', mcp: 'MCP' }
+
+/** 角色实际首轮发送的 token 估算（延迟加载生效时按首轮实际值计，避免把 200+ 已折叠 MCP 误报成超标） */
+function getEffectiveTokens(a: AgentInventoryItem): number {
+  if (a.deferred_active && typeof a.initial_approx_tokens === 'number') {
+    return a.initial_approx_tokens
+  }
+  return a.approx_tokens
+}
+
+function getMcpServerName(tool: ToolInventoryItem): string {
+  if (tool.mcp_server) return tool.mcp_server
+  if (tool.name.startsWith('mcp__')) {
+    const parts = tool.name.split('__')
+    return parts[1] || 'unknown'
+  }
+  return 'unknown'
+}
 
 /** Token 预算警戒线（粗估）。超过 → hero 显示警告 */
 const TOKEN_WARN = 8000
@@ -157,9 +179,9 @@ export default function ToolsInventory() {
 
   if (!data) return null
 
-  // 全局预算警告：找出超过阈值的 agent
-  const overBudgetAgents = data.agents.filter((a) => a.approx_tokens > TOKEN_WARN)
-  const dangerAgents = data.agents.filter((a) => a.approx_tokens > TOKEN_DANGER)
+  // 全局预算警告：按实际首轮发送估算判定（已开启延迟加载的角色不再误报 10万+ 红警）
+  const overBudgetAgents = data.agents.filter((a) => getEffectiveTokens(a) > TOKEN_WARN)
+  const dangerAgents = data.agents.filter((a) => getEffectiveTokens(a) > TOKEN_DANGER)
 
   const devState = data.dev_mode_state
 
@@ -1007,15 +1029,15 @@ function AgentsView({
     return data.agents[0]?.id ?? null
   })
 
-  const dangerCount = data.agents.filter((a) => a.approx_tokens > TOKEN_DANGER).length
+  const dangerCount = data.agents.filter((a) => getEffectiveTokens(a) > TOKEN_DANGER).length
   const warnCount = data.agents.filter(
-    (a) => a.approx_tokens > TOKEN_WARN && a.approx_tokens <= TOKEN_DANGER,
+    (a) => getEffectiveTokens(a) > TOKEN_WARN && getEffectiveTokens(a) <= TOKEN_DANGER,
   ).length
   const visibleAgents = data.agents.filter(
     (a) =>
       filter === 'all' ||
-      (filter === 'danger' && a.approx_tokens > TOKEN_DANGER) ||
-      (filter === 'warn' && a.approx_tokens > TOKEN_WARN && a.approx_tokens <= TOKEN_DANGER),
+      (filter === 'danger' && getEffectiveTokens(a) > TOKEN_DANGER) ||
+      (filter === 'warn' && getEffectiveTokens(a) > TOKEN_WARN && getEffectiveTokens(a) <= TOKEN_DANGER),
   )
 
   // 选中项持久化；选中角色消失（被删除）→ 回退第一个
@@ -1077,8 +1099,9 @@ function AgentsView({
         </div>
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {visibleAgents.map((a) => {
-            const danger = a.approx_tokens > TOKEN_DANGER
-            const warn = !danger && a.approx_tokens > TOKEN_WARN
+            const effTokens = getEffectiveTokens(a)
+            const danger = effTokens > TOKEN_DANGER
+            const warn = !danger && effTokens > TOKEN_WARN
             const presetName = a.tool_preset
               ? data.presets.find((p) => p.id === a.tool_preset)?.name ?? a.tool_preset
               : null
@@ -1087,6 +1110,9 @@ function AgentsView({
               : presetName
                 ? `${presetName} · ${a.tool_count}`
                 : `白名单 · ${a.tool_count}`
+            const savedPct = a.deferred_active && a.approx_tokens > 0
+              ? Math.max(0, Math.round((1 - effTokens / a.approx_tokens) * 100))
+              : 0
             return (
               <button
                 key={a.id}
@@ -1118,8 +1144,16 @@ function AgentsView({
                 <span style={{ fontSize: 11.5, color: 'var(--text-tertiary, #888)' }}>
                   {modeLabel} ·{' '}
                   <span style={{ color: danger ? '#e5484d' : warn ? '#d99e2b' : 'inherit' }}>
-                    ~{a.approx_tokens}t
+                    ~{effTokens}t
                   </span>
+                  {a.deferred_active && (
+                    <span
+                      title={`延迟加载生效：首轮仅发 ${a.initial_tool_count ?? 0} 工具（~${effTokens}t），其余 ${a.deferred_count ?? 0} 个按需加载（原全量 ~${a.approx_tokens}t）`}
+                      style={{ marginLeft: 5, color: '#2e9e5f', fontSize: 10.5 }}
+                    >
+                      按需{savedPct > 0 ? ` -${savedPct}%` : ''}
+                    </span>
+                  )}
                 </span>
               </button>
             )
@@ -1144,6 +1178,8 @@ function AgentsView({
             agent={selectedAgent}
             tools={data.tools}
             presets={data.presets}
+            deferredGlobalEnabled={data.deferred_tools_enabled ?? true}
+            deferredThreshold={data.deferred_tools_threshold ?? 32}
             onMutated={onMutated}
           />
         ) : (
@@ -1166,17 +1202,26 @@ function AgentToolsPanel({
   agent,
   tools,
   presets,
+  deferredGlobalEnabled,
+  deferredThreshold,
   onMutated,
 }: {
   agent: AgentInventoryItem
   tools: ToolInventoryItem[]
   presets: ToolPreset[]
+  deferredGlobalEnabled: boolean
+  deferredThreshold: number
   onMutated: () => Promise<void> | void
 }) {
   const [saving, setSaving] = useState(false)
+  const [savingDeferred, setSavingDeferred] = useState(false)
   const [opErr, setOpErr] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  const [sourceTab, setSourceTab] = useState<'builtin' | 'ide' | 'mcp' | 'all'>('builtin')
+  const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({})
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog()
+
+  const deferredMode: DeferredToolsMode = agent.deferred_tools_mode ?? 'auto'
 
   // 展示级档位映射：显式 tool_preset 优先；旧数据（无 preset 字段）白名单
   // 恰好等于某预设展开时也按该预设展示，保存时自然迁移成 preset 字段
@@ -1223,11 +1268,30 @@ function AgentToolsPanel({
     return new Set(draft.tools)
   }, [draft, presets])
 
+  // 各来源分类总数与当前已选数（用于分类 Tab 徽标）
+  const sourceCounts = useMemo(() => {
+    const counts: Record<ToolSource, { total: number; selected: number }> = {
+      builtin: { total: 0, selected: 0 },
+      ide: { total: 0, selected: 0 },
+      mcp: { total: 0, selected: 0 },
+    }
+    for (const t of tools) {
+      counts[t.source].total += 1
+      if (!isWhitelistMode || draftSet?.has(t.name)) {
+        counts[t.source].selected += 1
+      }
+    }
+    return counts
+  }, [tools, isWhitelistMode, draftSet])
+
   const filteredTools = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return tools
     return tools.filter(
-      (t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q),
+      (t) =>
+        t.name.toLowerCase().includes(q)
+        || t.description.toLowerCase().includes(q)
+        || (t.mcp_server && t.mcp_server.toLowerCase().includes(q)),
     )
   }, [tools, query])
 
@@ -1237,12 +1301,67 @@ function AgentToolsPanel({
     return g
   }, [filteredTools])
 
-  // token 估算直接累加后端按"描述+schema"算好的单工具值，前端不再自算口径
-  const draftTokenEstimate = useMemo(() => {
+  const mcpByServer = useMemo(() => {
+    const map = new Map<string, ToolInventoryItem[]>()
+    for (const t of grouped.mcp) {
+      const srv = getMcpServerName(t)
+      const list = map.get(srv)
+      if (list) list.push(t)
+      else map.set(srv, [t])
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+  }, [grouped.mcp])
+
+  // 静态全量 token 估算（未扣延迟加载）
+  const draftFullTokenEstimate = useMemo(() => {
     if (draft.mode === 'all') return tools.reduce((s, t) => s + t.approx_tokens, 0)
     const names = draftSet ?? new Set<string>()
     return tools.reduce((s, t) => s + (names.has(t.name) ? t.approx_tokens : 0), 0)
   }, [draft, draftSet, tools])
+
+  // 首轮实际下发估算（与后端 registry_core.describe_session_tool_budget 同口径）
+  const draftBudget = useMemo(() => {
+    const candidates = draft.mode === 'all'
+      ? tools
+      : tools.filter((t) => draftSet?.has(t.name))
+    const useDeferred = deferredMode === 'off'
+      ? false
+      : deferredMode === 'on'
+        ? true
+        : deferredGlobalEnabled
+    const forceDeferred = deferredMode === 'on'
+    const deferredActive = useDeferred && (forceDeferred || candidates.length > deferredThreshold)
+    if (!deferredActive) {
+      const direct = candidates.filter((t) => t.name !== 'tool_search' || !useDeferred)
+      return {
+        deferredActive: false,
+        initialCount: direct.length,
+        deferredCount: 0,
+        initialTokens: direct.reduce((s, t) => s + t.approx_tokens, 0),
+      }
+    }
+    const coreTools = candidates.filter((t) => t.is_core && t.name !== 'tool_search')
+    const deferredTools = candidates.filter((t) => !t.is_core && t.name !== 'tool_search')
+    if (deferredTools.length === 0) {
+      return {
+        deferredActive: false,
+        initialCount: coreTools.length,
+        deferredCount: 0,
+        initialTokens: coreTools.reduce((s, t) => s + t.approx_tokens, 0),
+      }
+    }
+    const searchTool = tools.find((t) => t.name === 'tool_search')
+    const catalogExtraTokens = Math.min(450, Math.round(deferredTools.length * 4 + 60))
+    const initialTokens =
+      coreTools.reduce((s, t) => s + t.approx_tokens, 0)
+      + (searchTool ? searchTool.approx_tokens + catalogExtraTokens : 0)
+    return {
+      deferredActive: true,
+      initialCount: coreTools.length + (searchTool ? 1 : 0),
+      deferredCount: deferredTools.length,
+      initialTokens,
+    }
+  }, [draft, draftSet, tools, deferredMode, deferredGlobalEnabled, deferredThreshold])
 
   const dirty = useMemo(() => {
     if (draft.mode === 'all') return agent.allowed_tools !== null || agent.tool_preset !== null
@@ -1253,13 +1372,27 @@ function AgentToolsPanel({
     return draft.tools.some((n) => !sa.has(n))
   }, [draft, agent.allowed_tools, agent.tool_preset, effectivePresetId])
 
+  // 未修改草稿时直接采用后端精确值（含真实目录 token），编辑草稿时显示实时估算
+  const effectiveInitialTokens = !dirty && typeof agent.initial_approx_tokens === 'number'
+    ? agent.initial_approx_tokens
+    : draftBudget.initialTokens
+  const effectiveDeferredActive = !dirty && typeof agent.deferred_active === 'boolean'
+    ? agent.deferred_active
+    : draftBudget.deferredActive
+  const effectiveInitialCount = !dirty && typeof agent.initial_tool_count === 'number'
+    ? agent.initial_tool_count
+    : draftBudget.initialCount
+  const effectiveDeferredCount = !dirty && typeof agent.deferred_count === 'number'
+    ? agent.deferred_count
+    : draftBudget.deferredCount
+
   const applyPreset = (id: string) => setDraft({ mode: 'preset', id })
 
   const switchToAll = async () => {
     if (draft.mode === 'all') return
     const ok = await askConfirm(
       '切换全开模式',
-      '切换到全开模式后，该角色 prompt 会包含全部工具描述（token 占用大）。继续？',
+      '切换到全开模式后，该角色将拥有全部已注册工具的权限（默认自动启用延迟加载，首轮仅发核心工具，其余按需激活）。继续？',
       'warning',
       '继续全开',
     )
@@ -1277,6 +1410,20 @@ function AgentToolsPanel({
       return
     }
     setDraft({ mode: 'custom', tools: tools.map((t) => t.name) })
+  }
+
+  const handleDeferredModeChange = async (mode: DeferredToolsMode) => {
+    if (mode === deferredMode || savingDeferred) return
+    setSavingDeferred(true)
+    setOpErr(null)
+    try {
+      await setAgentDeferredTools(agent.id, mode)
+      await onMutated()
+    } catch (exc) {
+      setOpErr(exc instanceof Error ? exc.message : String(exc))
+    } finally {
+      setSavingDeferred(false)
+    }
   }
 
   // 一批工具并入/移出 draft；档位 draft 先降级成自定义再改（改了就不再是纯档位）
@@ -1330,8 +1477,12 @@ function AgentToolsPanel({
     setOpErr(null)
   }
 
-  const danger = draftTokenEstimate > TOKEN_DANGER
-  const warn = !danger && draftTokenEstimate > TOKEN_WARN
+  const displayTokens = effectiveDeferredActive ? effectiveInitialTokens : draftFullTokenEstimate
+  const danger = displayTokens > TOKEN_DANGER
+  const warn = !danger && displayTokens > TOKEN_WARN
+  const savedPct = effectiveDeferredActive && draftFullTokenEstimate > 0
+    ? Math.max(0, Math.round((1 - effectiveInitialTokens / draftFullTokenEstimate) * 100))
+    : 0
 
   const activePreset = draft.mode === 'preset' ? presets.find((p) => p.id === draft.id) : null
   const modeLabel = draft.mode === 'all'
@@ -1340,11 +1491,63 @@ function AgentToolsPanel({
       ? `${activePreset?.name ?? draft.id}（${activePreset?.tool_count ?? draftSet?.size ?? 0} 个工具）`
       : `自定义白名单（${draft.tools.length} 个工具）`
 
+  const visibleSources: ToolSource[] = query.trim()
+    ? (['builtin', 'ide', 'mcp'] as ToolSource[])
+    : sourceTab === 'all'
+      ? (['builtin', 'ide', 'mcp'] as ToolSource[])
+      : [sourceTab]
+
+  const renderToolCard = (t: ToolInventoryItem) => {
+    const checked = !isWhitelistMode || draftSet?.has(t.name) === true
+    const displayName = t.source === 'mcp' && t.name.startsWith('mcp__')
+      ? t.name.split('__').slice(2).join('__') || t.name
+      : t.name
+    return (
+      <label
+        key={t.name}
+        title={`${t.name}\n${t.description.slice(0, 220)}`}
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: 6,
+          padding: '6px 8px',
+          fontSize: 12,
+          border: '1px solid var(--border-color)',
+          borderRadius: 6,
+          background: checked ? 'var(--primary-color-soft, rgba(0,120,212,0.10))' : 'transparent',
+          cursor: isWhitelistMode ? 'pointer' : 'not-allowed',
+          opacity: isWhitelistMode ? 1 : 0.6,
+        }}
+      >
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={!isWhitelistMode}
+          onChange={() => toggleTool(t.name)}
+          style={{ marginTop: 2 }}
+        />
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', wordBreak: 'break-all' }}>
+            <span>{displayName}</span>
+            {t.is_core && t.name !== 'tool_search' && (
+              <span style={{ fontSize: 9.5, padding: '0 4px', borderRadius: 4, background: 'rgba(46,158,95,0.14)', color: '#2e9e5f', fontFamily: 'inherit' }}>
+                核心
+              </span>
+            )}
+          </span>
+          <span style={{ fontSize: 10, color: 'var(--text-tertiary, #888)' }}>
+            ~{t.approx_tokens}t · {t.concurrency_class}
+          </span>
+        </span>
+      </label>
+    )
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <div style={detailHeaderStyle}>
+      <div style={{ ...detailHeaderStyle, flexWrap: 'wrap', gap: 10 }}>
         <Users size={18} style={{ color: 'var(--primary-color)' }} />
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ flex: 1, minWidth: 220 }}>
           <div style={{ fontSize: 14, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
             {(() => {
               const src = getAvatarSrc(agent)
@@ -1354,9 +1557,27 @@ function AgentToolsPanel({
             })()}
             <span>{agent.name}</span>
           </div>
-          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-            模式：{modeLabel} ·
-            预估 prompt（含 schema）：<span style={{ color: danger ? '#e5484d' : warn ? '#d99e2b' : 'inherit', fontWeight: 600 }}>~{draftTokenEstimate} token</span>
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.5 }}>
+            模式：{modeLabel} ·{' '}
+            {effectiveDeferredActive ? (
+              <>
+                首轮实际发送：
+                <span style={{ color: danger ? '#e5484d' : warn ? '#d99e2b' : '#2e9e5f', fontWeight: 600 }}>
+                  ~{effectiveInitialTokens} token
+                </span>
+                <span style={{ color: 'var(--text-tertiary, #888)', marginLeft: 4 }}>
+                  （{effectiveInitialCount} 预加载 + {effectiveDeferredCount} 按需加载 · 原全量 ~{draftFullTokenEstimate}t，省 {savedPct}%）
+                </span>
+              </>
+            ) : (
+              <>
+                首轮实际发送：
+                <span style={{ color: danger ? '#e5484d' : warn ? '#d99e2b' : 'inherit', fontWeight: 600 }}>
+                  ~{draftFullTokenEstimate} token
+                </span>
+                <span style={{ color: 'var(--text-tertiary, #888)', marginLeft: 4 }}>（全量直出）</span>
+              </>
+            )}
           </div>
         </div>
         <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -1380,6 +1601,50 @@ function AgentToolsPanel({
         </div>
       </div>
 
+      {/* 角色级延迟加载策略栏 */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexWrap: 'wrap',
+          padding: '7px 16px',
+          borderBottom: '1px solid var(--border-color)',
+          background: 'var(--bg-secondary, rgba(0,0,0,0.015))',
+          fontSize: 11.5,
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text-secondary)' }}>
+          <Zap size={12} style={{ color: effectiveDeferredActive ? '#2e9e5f' : 'var(--text-tertiary, #888)' }} />
+          <span>延迟加载（Deferred Tools）：</span>
+          <span style={{ color: 'var(--text-tertiary, #888)' }}>
+            {deferredMode === 'auto'
+              ? `自动（>${deferredThreshold} 工具时仅预加载核心，其余与 MCP 按需发现）`
+              : deferredMode === 'on'
+                ? '始终按需（仅预加载核心工具，非核心与 MCP 全部按需发现）'
+                : '关闭（该角色白名单内全部工具首轮一次发完）'}
+          </span>
+        </span>
+        <div style={{ display: 'inline-flex', gap: 4 }}>
+          {([
+            ['auto', '自动'],
+            ['on', '始终按需'],
+            ['off', '全量直出'],
+          ] as const).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              disabled={savingDeferred}
+              onClick={() => handleDeferredModeChange(m)}
+              style={pillStyle(deferredMode === m)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px' }}>
         {opErr && (
           <div style={errorBannerStyle}>
@@ -1391,8 +1656,10 @@ function AgentToolsPanel({
         {draft.mode === 'all' && (
           <div style={hintBoxStyle}>
             <Lock size={12} style={{ verticalAlign: '-2px', marginRight: 6 }} />
-            此角色当前为<strong>全开模式</strong>，没有白名单，所有已注册的工具都进 prompt。
-            点上方「极简」一键收紧，或「自定义」从当前全集做减法，可立即看到 token 节省。
+            此角色当前为<strong>全开模式</strong>（拥有全部已注册工具权限）。
+            {effectiveDeferredActive
+              ? <>已自动启用<strong>延迟加载</strong>，首轮只发 {effectiveInitialCount} 个核心工具（~{effectiveInitialTokens}t），其余 {effectiveDeferredCount} 个（含全部 MCP）按需通过 <code style={{ fontFamily: 'var(--font-mono, monospace)' }}>tool_search</code> 加载。</>
+              : <>当前未开启延迟加载，全部工具 schema 会直接进首轮 prompt；可点上方「始终按需」或「极简/自定义」收紧。</>}
           </div>
         )}
         {draft.mode === 'preset' && activePreset && (
@@ -1403,30 +1670,149 @@ function AgentToolsPanel({
           </div>
         )}
 
-        <div style={{ position: 'relative', marginBottom: 10 }}>
-          <Search
-            size={13}
-            style={{
-              position: 'absolute',
-              left: 8,
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--text-secondary)',
-            }}
-          />
-          <input
-            type="text"
-            placeholder="按名称 / 描述过滤工具…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            style={searchInputStyle}
-          />
+        {/* 分类切换 + 搜索 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+          <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+            {([
+              ['builtin', `内置 ${sourceCounts.builtin.selected}/${sourceCounts.builtin.total}`],
+              ['ide', `IDE ${sourceCounts.ide.selected}/${sourceCounts.ide.total}`],
+              ['mcp', `MCP ${sourceCounts.mcp.selected}/${sourceCounts.mcp.total}`],
+              ['all', `全部 ${tools.length}`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setSourceTab(key)}
+                style={pillStyle(!query.trim() && sourceTab === key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div style={{ position: 'relative', flex: '1 1 200px' }}>
+            <Search
+              size={13}
+              style={{
+                position: 'absolute',
+                left: 8,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--text-secondary)',
+              }}
+            />
+            <input
+              type="text"
+              placeholder="按名称 / 描述 / MCP 服务名过滤…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              style={searchInputStyle}
+            />
+          </div>
         </div>
 
-        {(['builtin', 'ide', 'mcp'] as ToolSource[]).map((src) => {
+        {visibleSources.map((src) => {
           const items = grouped[src]
           if (items.length === 0) return null
           const itemNames = items.map((t) => t.name)
+
+          if (src === 'mcp') {
+            return (
+              <Section
+                key="mcp"
+                title={`MCP · ${items.length}（${mcpByServer.length} 个服务）`}
+                right={
+                  isWhitelistMode ? (
+                    <span style={{ display: 'inline-flex', gap: 4 }}>
+                      <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(itemNames, true)}>
+                        全部 MCP 全选
+                      </button>
+                      <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(itemNames, false)}>
+                        全部 MCP 清空
+                      </button>
+                    </span>
+                  ) : null
+                }
+              >
+                <div style={{ ...hintBoxStyle, marginBottom: 10 }}>
+                  MCP 工具均不属于首轮常驻核心：当延迟加载生效时（自动 &gt;{deferredThreshold} 工具或切到「始终按需」），
+                  已勾选的 MCP 工具只保留极简服务目录，由模型按需通过 <code style={{ fontFamily: 'var(--font-mono, monospace)' }}>tool_search</code> 加载完整 schema；
+                  此处勾选控制该角色<strong>是否有权访问</strong>对应 MCP 工具。
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {mcpByServer.map(([srv, srvTools]) => {
+                    const srvNames = srvTools.map((t) => t.name)
+                    const selectedInSrv = isWhitelistMode
+                      ? srvTools.filter((t) => draftSet?.has(t.name)).length
+                      : srvTools.length
+                    const srvTokens = srvTools.reduce((s, t) => s + t.approx_tokens, 0)
+                    const isExpanded = Boolean(query.trim()) || expandedServers[srv] === true
+                    return (
+                      <div
+                        key={srv}
+                        style={{
+                          border: '1px solid var(--border-color)',
+                          borderRadius: 8,
+                          overflow: 'hidden',
+                          background: 'var(--bg-color)',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '7px 10px',
+                            background: 'var(--bg-secondary, rgba(0,0,0,0.02))',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setExpandedServers((prev) => ({ ...prev, [srv]: !isExpanded }))}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'var(--text-color)',
+                              cursor: 'pointer',
+                              padding: 0,
+                              fontSize: 12.5,
+                              fontWeight: 600,
+                              textAlign: 'left',
+                            }}
+                          >
+                            {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{srv}</span>
+                            <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-tertiary, #888)' }}>
+                              {selectedInSrv}/{srvTools.length} 已选 · ~{srvTokens}t
+                            </span>
+                          </button>
+                          {isWhitelistMode && (
+                            <span style={{ display: 'inline-flex', gap: 4 }}>
+                              <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(srvNames, true)}>
+                                全选
+                              </button>
+                              <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(srvNames, false)}>
+                                清空
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                        {isExpanded && (
+                          <div style={{ padding: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 }}>
+                            {srvTools.map(renderToolCard)}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </Section>
+            )
+          }
+
           return (
             <Section
               key={src}
@@ -1445,43 +1831,7 @@ function AgentToolsPanel({
               }
             >
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 }}>
-                {items.map((t) => {
-                  const checked = !isWhitelistMode || draftSet?.has(t.name) === true
-                  return (
-                    <label
-                      key={t.name}
-                      title={t.description.slice(0, 200)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: 6,
-                        padding: '6px 8px',
-                        fontSize: 12,
-                        border: '1px solid var(--border-color)',
-                        borderRadius: 6,
-                        background: checked ? 'var(--primary-color-soft, rgba(0,120,212,0.10))' : 'transparent',
-                        cursor: isWhitelistMode ? 'pointer' : 'not-allowed',
-                        opacity: isWhitelistMode ? 1 : 0.6,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={!isWhitelistMode}
-                        onChange={() => toggleTool(t.name)}
-                        style={{ marginTop: 2 }}
-                      />
-                      <span style={{ flex: 1, minWidth: 0 }}>
-                        <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11.5, display: 'block', wordBreak: 'break-all' }}>
-                          {t.name}
-                        </span>
-                        <span style={{ fontSize: 10, color: 'var(--text-tertiary, #888)' }}>
-                          ~{t.approx_tokens}t · {t.concurrency_class}
-                        </span>
-                      </span>
-                    </label>
-                  )
-                })}
+                {items.map(renderToolCard)}
               </div>
             </Section>
           )

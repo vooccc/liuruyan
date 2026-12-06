@@ -73,29 +73,44 @@ class EventBus:
 
     # ── 发布 ──────────────────────────────────────────────────────────
 
+    async def _invoke_one(
+        self,
+        cb: EventCallback,
+        slow_ms: float,
+        event: AgentEvent,
+    ) -> None:
+        try:
+            await asyncio.wait_for(cb(event), timeout=slow_ms / 1000)
+        except asyncio.TimeoutError:
+            log.warning(
+                "EventBus slow consumer dropped event=%s cb=%s threshold=%.0fms",
+                event.type,
+                getattr(cb, "__name__", repr(cb)),
+                slow_ms,
+            )
+        except Exception:
+            log.exception(
+                "EventBus subscriber failed event=%s cb=%s",
+                event.type,
+                getattr(cb, "__name__", repr(cb)),
+            )
+
     async def publish(self, event: AgentEvent) -> None:
-        """fan-out。慢消费者超时 fire-and-forget，不阻塞其它订阅者。"""
+        """并发 fan-out。慢消费者超时丢弃且不阻塞其它订阅者。"""
         if self._closed:
             log.warning("EventBus.publish on closed bus, event=%s", event.type)
             return
 
         targets = list(self._subs.get(event.type, [])) + list(self._wildcard)
-        for cb, slow_ms in targets:
-            try:
-                await asyncio.wait_for(cb(event), timeout=slow_ms / 1000)
-            except asyncio.TimeoutError:
-                log.warning(
-                    "EventBus slow consumer dropped event=%s cb=%s threshold=%.0fms",
-                    event.type,
-                    getattr(cb, "__name__", repr(cb)),
-                    slow_ms,
-                )
-            except Exception:
-                log.exception(
-                    "EventBus subscriber failed event=%s cb=%s",
-                    event.type,
-                    getattr(cb, "__name__", repr(cb)),
-                )
+        if not targets:
+            return
+        if len(targets) == 1:
+            cb, slow_ms = targets[0]
+            await self._invoke_one(cb, slow_ms, event)
+            return
+        await asyncio.gather(
+            *(self._invoke_one(cb, slow_ms, event) for cb, slow_ms in targets)
+        )
 
     # ── 生命周期 ──────────────────────────────────────────────────────
 

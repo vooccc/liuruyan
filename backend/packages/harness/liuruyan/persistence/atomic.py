@@ -15,9 +15,46 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Any
+
+# 模块加载期一次性探测 portalocker，避免每次 atomic_append_jsonl 都抛一次 ImportError
+try:
+    import portalocker as _portalocker  # type: ignore[import-untyped]
+except ImportError:
+    _portalocker = None
+
+_ENSURED_DIRS: set[str] = set()
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_path_lock(p: Path) -> threading.Lock:
+    """进程内 per-path 锁：补齐 Windows 无 portalocker 时的多线程追加/替换原子性。"""
+    key = os.path.normcase(os.path.abspath(str(p)))
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            if len(_PATH_LOCKS) > 2048:
+                # 仅清理当前未被持有的旧锁
+                idle_keys = [k for k, lk in _PATH_LOCKS.items() if not lk.locked()]
+                for k in idle_keys[:1024]:
+                    _PATH_LOCKS.pop(k, None)
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
+def _ensure_parent_dir(p: Path) -> None:
+    parent = str(p.parent)
+    if parent in _ENSURED_DIRS:
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if len(_ENSURED_DIRS) > 1024:
+        _ENSURED_DIRS.clear()
+    _ENSURED_DIRS.add(parent)
 
 # Windows os.replace 在并发竞争时会偶发 PermissionError（WinError 5）
 # 因为 ReplaceFile 不是真正的原子操作，而是 unlink + rename 两步。
@@ -62,7 +99,11 @@ def atomic_write_text(path: Path | str, content: str, encoding: str = "utf-8") -
     tmp = p.with_suffix(p.suffix + f".tmp.{os.getpid()}.{secrets.token_hex(4)}")
     try:
         tmp.write_text(content, encoding=encoding)
-        _replace_with_retry(tmp, p)
+        if os.name == "nt":
+            with _get_path_lock(p):
+                _replace_with_retry(tmp, p)
+        else:
+            _replace_with_retry(tmp, p)
     except BaseException:
         try:
             tmp.unlink(missing_ok=True)
@@ -84,13 +125,13 @@ def atomic_append_jsonl(path: Path | str, line: dict) -> None:
     """追加一行 JSON 到 JSONL 文件。
 
     Linux/macOS：单 write < PIPE_BUF (4096) 是原子的，无需锁
-    Windows：用 portalocker 文件锁（如果可用）；否则 fallback 到 lock-free（best effort）
+    Windows：进程内 per-path Lock + portalocker 文件锁（如果可用）
 
     line 必须是 dict（不允许 None / list 顶层）。serialize 后超过 PIPE_BUF
     （默认 4096）会打 warning（行原子性不再保证），但仍写入。
     """
     p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_parent_dir(p)
     serialized = json.dumps(line, ensure_ascii=False) + "\n"
     payload = serialized.encode("utf-8")
 
@@ -98,7 +139,12 @@ def atomic_append_jsonl(path: Path | str, line: dict) -> None:
         _append_with_lock_windows(p, payload)
     else:
         # POSIX：O_APPEND 单 write 原子（< PIPE_BUF）
-        fd = os.open(str(p), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            fd = os.open(str(p), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        except FileNotFoundError:
+            _ENSURED_DIRS.discard(str(p.parent))
+            _ensure_parent_dir(p)
+            fd = os.open(str(p), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             os.write(fd, payload)
         finally:
@@ -106,21 +152,25 @@ def atomic_append_jsonl(path: Path | str, line: dict) -> None:
 
 
 def _append_with_lock_windows(p: Path, payload: bytes) -> None:
-    """Windows append：尝试 portalocker，失败 fallback 到 simple append。"""
-    try:
-        import portalocker  # type: ignore[import-untyped]
-
-        with open(p, "ab") as f:
-            portalocker.lock(f, portalocker.LOCK_EX)
-            try:
+    """Windows append：per-path 线程锁 + 预探测 portalocker（可选），零 ImportError 热路径开销。"""
+    with _get_path_lock(p):
+        try:
+            f = open(p, "ab")
+        except FileNotFoundError:
+            _ENSURED_DIRS.discard(str(p.parent))
+            _ensure_parent_dir(p)
+            f = open(p, "ab")
+        with f:
+            if _portalocker is not None:
+                _portalocker.lock(f, _portalocker.LOCK_EX)
+                try:
+                    f.write(payload)
+                    f.flush()
+                finally:
+                    _portalocker.unlock(f)
+            else:
                 f.write(payload)
                 f.flush()
-            finally:
-                portalocker.unlock(f)
-    except ImportError:
-        # fallback：无锁追加（best effort）
-        with open(p, "ab") as f:
-            f.write(payload)
 
 
 # ── async 版本（走 io_pool）─────────────────────────────────────────────

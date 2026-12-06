@@ -494,10 +494,12 @@ class Session:
         )
 
     def save_meta(self) -> None:
-        """保存会话元数据"""
-        self.session_dir.mkdir(parents=True, exist_ok=True)
-        self.session_meta_path.write_text(
-            json.dumps(self.to_meta_dict(), ensure_ascii=False, indent=2), encoding='utf-8'
+        """原子保存会话元数据（避免崩溃截断 session.json）。"""
+        from liuruyan.persistence.atomic import atomic_write_text
+        atomic_write_text(
+            self.session_meta_path,
+            json.dumps(self.to_meta_dict(), ensure_ascii=False, indent=2),
+            encoding='utf-8',
         )
 
     async def init_transcript_writer(self) -> TranscriptWriter:
@@ -1438,16 +1440,37 @@ class SessionManager:
         session_id: str,
         *,
         load_details: bool = True,
+        known_session_dir: Optional[Path] = None,
     ) -> Optional[Session]:
-        """从磁盘恢复单个会话（load_details=False 时仅恢复元数据，用于快速启动索引）"""
-        # 两路 probe 定位真实位置（agents/* 或 council/rooms/*）
-        session_dir = self._probe_session_location(session_id) or self._get_session_dir(session_id)
+        """从磁盘恢复单个会话（load_details=False 时仅恢复元数据，用于快速启动索引）。
+
+        传入 ``known_session_dir`` 时跳过全盘 ``_probe_session_location``，将启动与
+        ``list_sessions`` 从 O(S²) 降到 O(S) 并将磁盘读移出事件循环。
+        """
+        if known_session_dir is not None:
+            session_dir = known_session_dir
+        else:
+            session_dir = await _run_session_io(
+                lambda: self._probe_session_location(session_id) or self._get_session_dir(session_id)
+            )
 
         # 新格式：{id}/session.json
         meta_path = session_dir / "session.json"
-        if meta_path.exists():
+
+        def _read_meta_json() -> Optional[Dict]:
+            if not meta_path.exists():
+                return None
+            return json.loads(meta_path.read_text(encoding='utf-8-sig'))
+
+        try:
+            meta = await _run_session_io(_read_meta_json)
+        except Exception as e:
+            logger.warning("[SESSION] Failed to recover session %s: %s", session_id, e)
+            self._record_invalid_session(session_id, f"recover failed: {e}")
+            return None
+
+        if meta is not None:
             try:
-                meta = json.loads(meta_path.read_text(encoding='utf-8-sig'))
                 session = Session.from_meta_dict(meta, session_dir=session_dir)
                 repair_reason = self._repair_session_ownership(session)
                 if repair_reason:
@@ -1534,6 +1557,11 @@ class SessionManager:
         self._sessions.pop(session_id, None)
         self._session_locks.pop(session_id, None)
         self._drop_context_breakdown(session_id)
+        try:
+            from backend.tools.builtin.tool_search_tool import get_tool_activation_store
+            get_tool_activation_store().clear(session_id)
+        except Exception:
+            pass
         if session:
             self._get_profile(session.agent_id).unregister_session(session_id)
 
@@ -1718,7 +1746,7 @@ class SessionManager:
             start = max(1, session.next_event_seq)
             end = start + reservation_size
             session.next_event_seq = end
-            session.save_meta()
+            await _run_session_io(session.save_meta)
             return start, end
 
     async def append_message(
@@ -1750,8 +1778,8 @@ class SessionManager:
                 clean_preview = re.sub(r"\s+", " ", text_content).strip()
                 if clean_preview:
                     session.title = clean_preview[:24] + ("..." if len(clean_preview) > 24 else "")
-            # 定期保存元数据
-            session.save_meta()
+            # 定期保存元数据（走 io_pool，避免阻塞事件循环）
+            await _run_session_io(session.save_meta)
 
     async def truncate_messages(
         self,
@@ -1862,7 +1890,7 @@ class SessionManager:
                 client_id=client_id,
                 agent_id=agent_id,
             )
-            session.save_meta()
+            await _run_session_io(session.save_meta)
 
     # ---- Token 累计消耗 ----
 
@@ -1902,7 +1930,7 @@ class SessionManager:
             if isinstance(breakdown, dict):
                 session.token_usage["context_breakdown"] = breakdown
                 usage = dict(session.token_usage)
-            session.save_meta()
+            await _run_session_io(session.save_meta)
         try:
             from .sse_manager import get_sse_manager
             sse = get_sse_manager()
@@ -1914,13 +1942,24 @@ class SessionManager:
             pass  # SSE 失败不影响累加 + 落盘
 
         # 追加到 prompt_cache_stats.jsonl 用于历史命中率分析
-        # （session.meta 只存累加值，时间维度丢失；要对比优化前后需要原始增量）
+        # 优先取本次调用真实路由模型（session.model 为空时回落 active_call_config / breakdown），
+        # 解决过去 60% 统计行 model='' 的盲区。
         try:
             from .prompt_cache_stats import record_cache_stat
+            effective_model = session.model
+            if not effective_model:
+                try:
+                    from .llm_client import _active_call_config_var
+                    _cc = _active_call_config_var.get()
+                    effective_model = getattr(_cc, "model", None) if _cc is not None else None
+                except Exception:
+                    effective_model = None
+            if not effective_model and isinstance(breakdown, dict):
+                effective_model = breakdown.get("model_id") or None
             await record_cache_stat(
                 session_id=session_id,
                 agent_id=session.agent_id,
-                model=session.model,
+                model=effective_model,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cache_read=cache_read,
@@ -1972,43 +2011,61 @@ class SessionManager:
         return count
 
     async def _load_all_sessions(self) -> None:
-        """扫两路归属结构加载所有磁盘会话：agents/<aid>/sessions/* 和 council/rooms/<rid>/sessions/*"""
-        # 1. agents/<aid>/sessions/<sid>/
-        if self._agents_dir.exists():
-            for agent_dir in self._agents_dir.iterdir():
-                if not agent_dir.is_dir():
-                    continue
-                sessions_dir = agent_dir / "sessions"
-                if not sessions_dir.exists():
-                    continue
-                for sdir in sessions_dir.iterdir():
-                    if not sdir.is_dir() or sdir.name in self._sessions:
-                        continue
-                    if (sdir / "session.json").exists():
-                        await self._recover_session(sdir.name, load_details=False)
-                    # 嵌套的 worker 子会话
-                    workers_dir = sdir / "workers"
-                    if workers_dir.exists():
-                        for wdir in workers_dir.iterdir():
-                            if not wdir.is_dir() or wdir.name in self._sessions:
-                                continue
-                            if (wdir / "session.json").exists():
-                                await self._recover_session(wdir.name, load_details=False)
+        """扫两路归属结构加载所有磁盘会话：agents/<aid>/sessions/* 和 council/rooms/<rid>/sessions/*。
 
-        # 2. council/rooms/<rid>/sessions/<sid>/
-        rooms_dir = paths.council_rooms_dir()
-        if rooms_dir.exists():
-            for room_dir in rooms_dir.iterdir():
-                if not room_dir.is_dir():
-                    continue
-                sessions_dir = room_dir / "sessions"
-                if not sessions_dir.exists():
-                    continue
-                for sdir in sessions_dir.iterdir():
-                    if not sdir.is_dir() or sdir.name in self._sessions:
+        目录发现下沉到 io_pool，并把已命中的物理目录直接传给 ``_recover_session(known_session_dir=...)``，
+        彻底消除 O(S²) 重复全盘 probe 与事件循环阻塞。
+        """
+        loaded_ids = set(self._sessions.keys())
+
+        def _discover_unloaded() -> List[tuple[str, Path]]:
+            found: List[tuple[str, Path]] = []
+            # 1. agents/<aid>/sessions/<sid>/
+            if self._agents_dir.exists():
+                for agent_dir in self._agents_dir.iterdir():
+                    if not agent_dir.is_dir():
                         continue
-                    if (sdir / "session.json").exists():
-                        await self._recover_session(sdir.name, load_details=False)
+                    sessions_dir = agent_dir / "sessions"
+                    if not sessions_dir.exists():
+                        continue
+                    for sdir in sessions_dir.iterdir():
+                        if not sdir.is_dir():
+                            continue
+                        if sdir.name not in loaded_ids and (sdir / "session.json").exists():
+                            found.append((sdir.name, sdir))
+                        workers_dir = sdir / "workers"
+                        if workers_dir.exists():
+                            for wdir in workers_dir.iterdir():
+                                if (
+                                    wdir.is_dir()
+                                    and wdir.name not in loaded_ids
+                                    and (wdir / "session.json").exists()
+                                ):
+                                    found.append((wdir.name, wdir))
+
+            # 2. council/rooms/<rid>/sessions/<sid>/
+            rooms_dir = paths.council_rooms_dir()
+            if rooms_dir.exists():
+                for room_dir in rooms_dir.iterdir():
+                    if not room_dir.is_dir():
+                        continue
+                    sessions_dir = room_dir / "sessions"
+                    if not sessions_dir.exists():
+                        continue
+                    for sdir in sessions_dir.iterdir():
+                        if (
+                            sdir.is_dir()
+                            and sdir.name not in loaded_ids
+                            and (sdir / "session.json").exists()
+                        ):
+                            found.append((sdir.name, sdir))
+            return found
+
+        discovered = await _run_session_io(_discover_unloaded)
+        for sid, sdir in discovered:
+            if sid in self._sessions:
+                continue
+            await self._recover_session(sid, load_details=False, known_session_dir=sdir)
 
 
 # ====== 全局单例 ======

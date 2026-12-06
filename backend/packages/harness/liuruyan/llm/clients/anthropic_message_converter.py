@@ -105,7 +105,10 @@ def to_anthropic_messages(messages: List[Dict[str, Any]]) -> Tuple[Optional[str]
                         if ptype == "text":
                             text_val = part.get("text", "")
                             if text_val:
-                                blocks.append({"type": "text", "text": text_val})
+                                blk: Dict[str, Any] = {"type": "text", "text": text_val}
+                                if "cache_control" in part:
+                                    blk["cache_control"] = part["cache_control"]
+                                blocks.append(blk)
                         elif ptype in ("thinking", "tool_use", "image", "image_ref"):
                             blocks.append(part)
 
@@ -155,11 +158,13 @@ def to_anthropic_messages(messages: List[Dict[str, Any]]) -> Tuple[Optional[str]
                 if not content_str:
                     content_str = "(no output)"
                 tool_content = content_str
-            tool_result_block = {
+            tool_result_block: Dict[str, Any] = {
                 "type": "tool_result",
                 "tool_use_id": _sanitize_tool_id(m.get("tool_call_id", ""), origin="anthropic_adapter_tool_result"),
                 "content": tool_content,
             }
+            if "cache_control" in m:
+                tool_result_block["cache_control"] = m["cache_control"]
             if (
                 result
                 and result[-1]["role"] == "user"
@@ -192,7 +197,10 @@ def to_anthropic_messages(messages: List[Dict[str, Any]]) -> Tuple[Optional[str]
                     if ptype == "text":
                         txt = part.get("text", "")
                         if txt:
-                            preserved_blocks.append({"type": "text", "text": txt})
+                            blk_u: Dict[str, Any] = {"type": "text", "text": txt}
+                            if "cache_control" in part:
+                                blk_u["cache_control"] = part["cache_control"]
+                            preserved_blocks.append(blk_u)
                     elif ptype in ("tool_result", "image", "image_ref"):
                         preserved_blocks.append(part)
                 elif isinstance(part, str) and part:

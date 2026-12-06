@@ -304,8 +304,12 @@ function AppInner() {
   // 同理 Sidebar / main-area / Chat 也始终挂载，避免 SSE reader 被 GC、头像闪到 fallback、
   // sidebar useEffect 重新拉一遍 sessions/agents（用户反馈"切回来好像又重新加载了一遍"）。
   const [settingsEverMounted, setSettingsEverMounted] = useState(false)
+  const [workflowEverMounted, setWorkflowEverMounted] = useState(false)
+  const [quantEverMounted, setQuantEverMounted] = useState(false)
   useEffect(() => {
     if (primaryView === 'settings') setSettingsEverMounted(true)
+    else if (primaryView === 'workflow') setWorkflowEverMounted(true)
+    else if (primaryView === 'quant') setQuantEverMounted(true)
   }, [primaryView])
 
   // 主聊天页 ChatModelPicker 点"管理模型"时派发 `liuruyan:open-model-settings`，
@@ -351,7 +355,20 @@ function AppInner() {
           const ct = s.metadata?.collab_type
           if (ct === 'quick' || ct === 'scene') ids.add(s.id)
         }
-        setCollabSessionIds(ids)
+        // 内容无变化时保持原 Set 引用，避免每 15s 触发整个 AppInner + Chat 级联重渲染
+        setCollabSessionIds((prev) => {
+          if (prev.size === ids.size) {
+            let identical = true
+            for (const id of ids) {
+              if (!prev.has(id)) {
+                identical = false
+                break
+              }
+            }
+            if (identical) return prev
+          }
+          return ids
+        })
       } catch { /* silent */ }
     }
     const stop = startPolling(refresh, 15000)
@@ -1156,37 +1173,40 @@ function AppInner() {
         </Suspense>
       )}
 
-      {/* 协作对话弹窗 */}
-      {/* 角色工坊：Tauri 下默认走独立窗口；非 Tauri 环境使用内嵌浮动兜底 */}
-      <Suspense fallback={null}>
-      <CharacterWorkshop
-        open={workshopOpen}
-        onClose={() => setWorkshopOpen(false)}
-        mode={workshopMode}
-        agentId={workshopAgentId}
-        onAgentCreated={(newId) => {
-          // 刷新 agents 列表
-          syncAgentsFromBackend().then(setAgents).catch(() => {})
-          setCurrentAgentId(newId)
-        }}
-        onAgentUpdated={() => {
-          // 刷新 agents 列表
-          syncAgentsFromBackend().then(setAgents).catch(() => {})
-        }}
-      />
-      </Suspense>
+      {/* 角色工坊：仅在打开时才按需加载挂载 */}
+      {workshopOpen && (
+        <Suspense fallback={null}>
+          <CharacterWorkshop
+            open={workshopOpen}
+            onClose={() => setWorkshopOpen(false)}
+            mode={workshopMode}
+            agentId={workshopAgentId}
+            onAgentCreated={(newId) => {
+              // 刷新 agents 列表
+              syncAgentsFromBackend().then(setAgents).catch(() => {})
+              setCurrentAgentId(newId)
+            }}
+            onAgentUpdated={() => {
+              // 刷新 agents 列表
+              syncAgentsFromBackend().then(setAgents).catch(() => {})
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* 数据导入/导出弹窗 */}
-      <Suspense fallback={null}>
-        <ExportImportDialog
-          open={exportImportOpen}
-          onClose={() => {
-            setExportImportOpen(false)
-            // 导入可能改了角色列表，刷新一下
-            syncAgentsFromBackend().then(setAgents).catch(() => {})
-          }}
-        />
-      </Suspense>
+      {/* 数据导入/导出弹窗：仅在打开时才按需加载挂载 */}
+      {exportImportOpen && (
+        <Suspense fallback={null}>
+          <ExportImportDialog
+            open={exportImportOpen}
+            onClose={() => {
+              setExportImportOpen(false)
+              // 导入可能改了角色列表，刷新一下
+              syncAgentsFromBackend().then(setAgents).catch(() => {})
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* 全局版本升级提示弹窗 */}
       <UpdateModal />

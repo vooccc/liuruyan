@@ -40,6 +40,8 @@ class ToolStatsCollector:
 
     _instance = None
     _lock = threading.Lock()
+    _MAX_MEMORY_RECORDS = 5000
+    _ROTATE_BYTES = 50 * 1024 * 1024
 
     def __new__(cls):
         if cls._instance is None:
@@ -53,35 +55,64 @@ class ToolStatsCollector:
         if self._initialized:
             return
 
-        self.records: List[ToolCallRecord] = []
+        self._records_cache: List[ToolCallRecord] = []
+        self._history_loaded = False
+        self._io_lock = threading.Lock()
         from backend import paths
         self.stats_file = paths.tool_stats_jsonl_path()
         self._initialized = True
 
-        # 加载历史记录
-        self._load_history()
+    @property
+    def records(self) -> List[ToolCallRecord]:
+        self._ensure_loaded()
+        return self._records_cache
+
+    @records.setter
+    def records(self, value: List[ToolCallRecord]) -> None:
+        self._history_loaded = True
+        self._records_cache = list(value)[-self._MAX_MEMORY_RECORDS:]
+
+    def _ensure_loaded(self) -> None:
+        if self._history_loaded:
+            return
+        with self._io_lock:
+            if self._history_loaded:
+                return
+            self._load_history()
+            self._history_loaded = True
 
     def _load_history(self):
-        """加载历史统计数据（容错：老格式可能没有 agent_id/session_id 字段）"""
+        """惰性加载历史统计数据尾部（最多保留最近 _MAX_MEMORY_RECORDS 条，防止冷启阻塞与 RAM 无限膨胀）。"""
         if not self.stats_file.exists():
             return
 
-        # 只接受 ToolCallRecord 已知的字段，多余字段忽略，缺失字段填 None
         valid_fields = {f for f in ToolCallRecord.__dataclass_fields__.keys()}
         try:
-            with open(self.stats_file, 'r', encoding='utf-8') as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        data = json.loads(line)
-                    except Exception:
-                        continue
-                    filtered = {k: v for k, v in data.items() if k in valid_fields}
-                    try:
-                        self.records.append(ToolCallRecord(**filtered))
-                    except TypeError:
-                        continue
+            file_size = self.stats_file.stat().st_size
+            if file_size == 0:
+                return
+            # 尾部回读：典型单条 ~350B，读取至多 ~3MB 尾部覆盖最近 5000 条
+            read_bytes = min(file_size, 3 * 1024 * 1024)
+            with open(self.stats_file, 'rb') as f:
+                if file_size > read_bytes:
+                    f.seek(file_size - read_bytes)
+                    f.readline()  # 丢弃首条截断行
+                raw_lines = f.read().splitlines()
+            loaded: List[ToolCallRecord] = []
+            for raw in raw_lines[-self._MAX_MEMORY_RECORDS:]:
+                line = raw.decode('utf-8', errors='ignore').strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except Exception:
+                    continue
+                filtered = {k: v for k, v in data.items() if k in valid_fields}
+                try:
+                    loaded.append(ToolCallRecord(**filtered))
+                except TypeError:
+                    continue
+            self._records_cache = loaded
         except Exception as e:
             logger.error("[STATS] Failed to load history: %s", e)
 
@@ -100,7 +131,7 @@ class ToolStatsCollector:
         result_size_chars: Optional[int] = None,
         budget_truncated: Optional[bool] = None,
     ):
-        """记录一次工具调用"""
+        """记录一次工具调用（线程安全 + 内存有界 + 50MB 自动轮转）。"""
         record = ToolCallRecord(
             timestamp=time.time(),
             tool_name=tool_name,
@@ -117,14 +148,23 @@ class ToolStatsCollector:
             budget_truncated=budget_truncated,
         )
 
-        self.records.append(record)
-
-        # 追加写入文件
-        try:
-            with open(self.stats_file, 'a', encoding='utf-8') as f:
-                f.write(json.dumps(asdict(record), ensure_ascii=False) + '\n')
-        except Exception as e:
-            logger.error("[STATS] Failed to write record: %s", e)
+        with self._io_lock:
+            if self._history_loaded:
+                self._records_cache.append(record)
+                if len(self._records_cache) > self._MAX_MEMORY_RECORDS:
+                    del self._records_cache[:-self._MAX_MEMORY_RECORDS]
+            try:
+                self.stats_file.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    if self.stats_file.exists() and self.stats_file.stat().st_size >= self._ROTATE_BYTES:
+                        import os as _os
+                        _os.replace(self.stats_file, self.stats_file.with_suffix(self.stats_file.suffix + ".1"))
+                except OSError:
+                    pass
+                with open(self.stats_file, 'a', encoding='utf-8') as f:
+                    f.write(json.dumps(asdict(record), ensure_ascii=False) + '\n')
+            except Exception as e:
+                logger.error("[STATS] Failed to write record: %s", e)
 
     def get_summary(self, tool_name: Optional[str] = None, last_n: Optional[int] = None) -> Dict[str, Any]:
         """获取统计摘要"""
@@ -266,16 +306,18 @@ class ToolStatsCollector:
 
         if removed > 0 and self.stats_file.exists():
             try:
-                # 重写 jsonl 文件
-                with open(self.stats_file, 'w', encoding='utf-8') as f:
-                    for r in self.records:
-                        f.write(json.dumps(asdict(r), ensure_ascii=False) + '\n')
+                from liuruyan.persistence.atomic import atomic_write_text
                 if not self.records:
-                    # 空文件就删掉，下次 _load_history 直接跳过
                     try:
                         self.stats_file.unlink()
                     except OSError:
                         pass
+                else:
+                    content = "".join(
+                        json.dumps(asdict(r), ensure_ascii=False) + '\n'
+                        for r in self.records
+                    )
+                    atomic_write_text(self.stats_file, content, encoding='utf-8')
             except Exception as e:
                 logger.error("[STATS] Failed to rewrite stats file after clear_tool(%s): %s", tool_name, e)
 

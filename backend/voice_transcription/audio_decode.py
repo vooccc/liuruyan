@@ -21,9 +21,9 @@ import sys
 import tempfile
 import wave
 from pathlib import Path
-from typing import List, Optional, Tuple
-
-import numpy as np
+from typing import TYPE_CHECKING, List, Optional, Tuple
+if TYPE_CHECKING:
+    import numpy as np
 
 TARGET_SAMPLE_RATE = 16000
 DEFAULT_API_MAX_BYTES = 24 * 1024 * 1024  # 留 1MB 余量对齐 OpenAI 25MB 限制
@@ -95,6 +95,7 @@ def _subprocess_kwargs() -> dict:
 
 
 def _resample_to_16k(mono: np.ndarray, orig_sr: int) -> np.ndarray:
+    import numpy as np
     if orig_sr <= 0:
         raise AudioDecodeError(f"无效采样率: {orig_sr}")
     if mono.size == 0 or orig_sr == TARGET_SAMPLE_RATE:
@@ -113,6 +114,7 @@ def _decode_pcm_bytes(
     sample_rate: int,
     bits_per_sample: int,
 ) -> Tuple[np.ndarray, float]:
+    import numpy as np
     if channels <= 0 or sample_rate <= 0:
         raise AudioDecodeError("WAV 头部声道数或采样率无效")
     if audio_format == 1:  # PCM
@@ -227,6 +229,7 @@ def _decode_via_ffmpeg(audio_bytes: bytes, ext: str, ffmpeg_bin: str) -> Tuple[n
         if not pcm_raw:
             raise AudioDecodeError("音频文件不包含可解码的音轨")
         usable = len(pcm_raw) - (len(pcm_raw) % 2)
+        import numpy as np
         samples = np.frombuffer(pcm_raw[:usable], dtype="<i2").astype(np.float32) / 32768.0
         duration = float(samples.shape[0]) / float(TARGET_SAMPLE_RATE)
         return samples, duration
@@ -249,6 +252,7 @@ def _try_decode_optional_libs(audio_bytes: bytes, ext: str) -> Optional[Tuple[np
     # 2) PyAV (av: mp3/m4a/mp4/aac/webm/ogg)
     try:
         import av  # type: ignore
+        import numpy as np
 
         container = av.open(io.BytesIO(audio_bytes))
         resampler = av.AudioResampler(format="flt", layout="mono", rate=TARGET_SAMPLE_RATE)

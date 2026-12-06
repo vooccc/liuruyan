@@ -60,7 +60,7 @@ def register(registry):
             "calls in one turn (parallel tool calls).\n\n"
             "Usage:\n"
             "- Absolute paths preferred; relative paths resolve to the project root.\n"
-            "- By default reads up to 2000 lines from line 1; use `offset` / `limit` for ranges (1-indexed, `cat -n` format).\n"
+            "- By default reads up to 2000 lines from line 1; use `offset` / `limit` for ranges, or `symbol` (e.g. `MyFunc` or `MyClass.method`) to jump straight to a function/class/component definition.\n"
             "- Supported file types:\n"
             "  - Text / source code -> `cat -n` lines\n"
             "  - Images (.png / .jpg / .jpeg / .gif / .webp / .bmp) -> base64 inline for vision models "
@@ -81,6 +81,14 @@ def register(registry):
                 "path": {"type": "string", "description": "Single file path (absolute preferred)"},
                 "offset": {"type": "integer", "default": 1, "description": "Starting line (1-indexed)"},
                 "limit": {"type": "integer", "default": 2000, "description": "Lines per file (default 2000, aligns with Claude / Cascade)"},
+                "symbol": {
+                    "type": "string",
+                    "description": (
+                        "Optional symbol name to jump directly to its definition range "
+                        "(supports `FuncName` or `ClassName.method` for Python/TS/TSX/JS/Rust/Go). "
+                        "Overrides `offset` to the symbol start line."
+                    ),
+                },
                 "pages": {
                     "type": "array",
                     "items": {"type": "integer"},
@@ -371,7 +379,7 @@ def register(registry):
             "✓ Exploring several files at once → pass them all in `paths`, get one batched result\n"
             "✗ Small file (<200 lines) → just `read_file` directly\n\n"
             "BATCHING: pass `paths` as an array to outline N files in one call. Single-file? Pass a one-element array.\n\n"
-            "Languages: Python (AST-accurate), JS/TS (regex-based), others (generic regex). "
+            "Languages: Python (stdlib AST), TS/TSX/JS/JSX/Rust/Go (tree-sitter AST with exact start/end lines), others (regex fallback). "
             "Single-file returns: {path, language, symbols, line_count}. "
             "Batched returns: {outlines: [<single-file result>, ...]}."
         ),
@@ -387,7 +395,7 @@ def register(registry):
                 },
                 "language": {
                     "type": "string",
-                    "description": "Force a parser (python|javascript|typescript|generic). Default: auto by extension.",
+                    "description": "Force a parser (python|javascript|typescript|tsx|rust|go|generic). Default: auto by extension.",
                 },
             },
             "required": ["paths"],

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -47,6 +48,20 @@ export interface FileDiffHunk {
   lines: FileDiffLine[]
 }
 
+export interface FileDiffSyntaxErrorItem {
+  line: number
+  column?: number
+  message: string
+  snippet?: string
+}
+
+export interface FileDiffSyntaxWarning {
+  language?: string
+  error_count: number
+  errors: FileDiffSyntaxErrorItem[]
+  hint?: string
+}
+
 export interface FileDiffPayload {
   _runtime_block: 'file_diff'
   path: string
@@ -60,6 +75,8 @@ export interface FileDiffPayload {
   replacements?: number
   applied?: number
   lines_written?: number
+  match_strategy?: string
+  syntax_warning?: FileDiffSyntaxWarning
 }
 
 function shortPath(path: string): string {
@@ -142,6 +159,23 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
           {pathCopied && <span className="file-diff-copied-flash">已复制</span>}
         </button>
       </div>
+
+      {payload.syntax_warning && payload.syntax_warning.errors?.length > 0 && (
+        <div className="file-diff-syntax-warning">
+          <AlertTriangle size={13} className="file-diff-syntax-icon" />
+          <div className="file-diff-syntax-body">
+            <span>
+              检测到 {payload.syntax_warning.error_count} 处语法错误
+              {payload.syntax_warning.language ? `（${payload.syntax_warning.language}）` : ''}：
+            </span>
+            {payload.syntax_warning.errors.slice(0, 3).map((err, idx) => (
+              <div key={idx} className="file-diff-syntax-item">
+                <code>L{err.line}{err.column ? `:${err.column}` : ''}</code> {err.message}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {!collapsed && hasChanges && (
         <div className="file-diff-hunks">

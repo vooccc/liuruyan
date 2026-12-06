@@ -237,13 +237,13 @@ interface CreateChatExternalHandleParams {
 
 export function createChatExternalHandle({
   currentSessionId,
-  sessionIdRef,
+  sessionIdRef: _sessionIdRef,
   updateSessionMessages,
   updateSessionTimelineMarkers,
   syncTimelineItems,
   applyStreamEventToMessage,
   extractTextFromSegments,
-  setExpandedThinking,
+  setExpandedThinking: _setExpandedThinking,
 }: CreateChatExternalHandleParams): ChatHandle {
   return {
     appendExternalMessage: (message) => {
@@ -310,13 +310,7 @@ export function createChatExternalHandle({
 
       removeSessionExternalStreamMessageId(sid, streamId)
       syncTimelineItems(sid)
-      if (sessionIdRef.current === sid && messageId) {
-        setExpandedThinking((prev) => {
-          const next = new Set(prev)
-          next.add(`${messageId}-think`)
-          return next
-        })
-      }
+      // 已移除旧版死 key `${messageId}-think` 写入，避免每轮结束触发全量 ChatMessageItem 重渲染
     },
     failExternalStream: ({ sessionId, streamId, agentId, error }) => {
       const sid = sessionId || currentSessionId || ''

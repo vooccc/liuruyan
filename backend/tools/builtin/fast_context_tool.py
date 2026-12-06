@@ -60,6 +60,21 @@ def _build_compact_tree(
         if now - ts < _TREE_CACHE_TTL:
             return cached_tree
 
+    try:
+        from .rust_sidecar import call_rust_op
+        rust_res = call_rust_op("tree", {
+            "root": root_str,
+            "target_depth": int(target_depth),
+            "max_bytes": int(max_bytes),
+            "excludes": list(excludes or []),
+        })
+        if isinstance(rust_res, dict) and isinstance(rust_res.get("tree"), str):
+            tree_text = rust_res["tree"]
+            _TREE_CACHE[cache_key] = (tree_text, now)
+            return tree_text
+    except Exception:
+        pass
+
     skip_set = set(_DEFAULT_SKIP_DIRS)
     if excludes:
         skip_set.update(excludes)
@@ -162,6 +177,43 @@ class FastContextSubCommandExecutor:
         target_path = self._safe_resolve(path)
         if not target_path or not target_path.exists():
             return f"Error: path not found or outside root: {path}", round(time.perf_counter() - t0, 3)
+
+        # 首选常驻 Rust 侧车（lry-fast），免去多轮搜索重复拉起 rg.exe 的进程开销
+        try:
+            from .rust_sidecar import call_rust_op
+            inc_list: List[str] = [f"!**/{skip}/**" for skip in _DEFAULT_SKIP_DIRS]
+            if include:
+                inc_list.extend(include)
+            if exclude:
+                inc_list.extend(f"!{exc}" for exc in exclude)
+            rust_res = call_rust_op("grep", {
+                "root": str(target_path),
+                "pattern": pattern,
+                "target": "content",
+                "includes": inc_list,
+                "case_sensitive": True,
+                "fixed_strings": False,
+                "output_mode": "content",
+                "context_lines": 0,
+                "search_ignored": False,
+                "max_results": max_results + 50,
+            })
+            if isinstance(rust_res, dict) and "results" in rust_res:
+                root_str = str(self.root).replace("\\", "/")
+                lines = []
+                for item in rust_res["results"]:
+                    p = str(item.get("path", "")).replace("\\", "/").replace(root_str, "/codebase")
+                    ln = item.get("line", 0)
+                    txt = str(item.get("content", ""))[:250]
+                    lines.append(f"{p}:{ln}:{txt}")
+                dur = round(time.perf_counter() - t0, 3)
+                if not lines:
+                    return "No matches found.", dur
+                if len(lines) > max_results:
+                    return "\n".join(lines[:max_results]) + f"\n... ({len(lines) - max_results} more matches truncated)", dur
+                return "\n".join(lines), dur
+        except Exception:
+            pass
 
         if self._rg_path:
             argv = [

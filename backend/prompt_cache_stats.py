@@ -33,18 +33,26 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# 文件位置：项目根（跟 tool_stats.jsonl / backend_writes.jsonl 同级）
-_DEFAULT_STATS_FILE = Path(__file__).resolve().parent.parent / "prompt_cache_stats.jsonl"
+_ROTATE_BYTES = 50 * 1024 * 1024  # 50 MB 自动轮转一次（保留 .1）
 
-# 允许测试覆盖
-_STATS_FILE: Path = _DEFAULT_STATS_FILE
+# 允许测试显式覆盖；None 时动态解析到 paths.data_dir()/prompt_cache_stats.jsonl
+_STATS_FILE: Optional[Path] = None
 
-# 进程内追加锁（跨进程场景 jsonl append-only 语义本身容错，不强要求）
-_WRITE_LOCK = asyncio.Lock()
+# 线程级写锁（与 asyncio.to_thread 配合，既不阻塞事件循环又保护并发追加/轮转）
+_FILE_LOCK = threading.Lock()
+
+
+def _default_stats_file() -> Path:
+    try:
+        from backend import paths
+        return paths.data_dir() / "prompt_cache_stats.jsonl"
+    except Exception:
+        return Path(__file__).resolve().parent.parent / "prompt_cache_stats.jsonl"
 
 
 def _get_stats_file() -> Path:
@@ -52,13 +60,26 @@ def _get_stats_file() -> Path:
     env_override = os.environ.get("LRY_PROMPT_CACHE_STATS_FILE")
     if env_override:
         return Path(env_override)
-    return _STATS_FILE
+    return _STATS_FILE if _STATS_FILE is not None else _default_stats_file()
 
 
 def set_stats_file(path: Optional[Path]) -> None:
     """测试专用：重置落盘目标。传 None 恢复默认。"""
     global _STATS_FILE
-    _STATS_FILE = path if path is not None else _DEFAULT_STATS_FILE
+    _STATS_FILE = path
+
+
+def _append_row_sync(path: Path, line: str) -> None:
+    with _FILE_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if path.exists() and path.stat().st_size >= _ROTATE_BYTES:
+                rotated = path.with_suffix(path.suffix + ".1")
+                os.replace(path, rotated)
+        except OSError:
+            pass
+        with path.open("a", encoding="utf-8") as f:
+            f.write(line)
 
 
 async def record_cache_stat(
@@ -71,7 +92,7 @@ async def record_cache_stat(
     cache_read: int,
     cache_create: int,
 ) -> None:
-    """追加一行 JSON 到 prompt_cache_stats.jsonl。
+    """异步追加一行 JSON 到 prompt_cache_stats.jsonl（不阻塞事件循环）。
 
     - 全 0 skip（跟 record_token_usage 的 no-op 对齐）
     - 失败静默（不抛到主 LLM 流程）
@@ -92,27 +113,44 @@ async def record_cache_stat(
 
     try:
         path = _get_stats_file()
-        async with _WRITE_LOCK:
-            # 用阻塞 I/O 在锁内同步写——jsonl 小行 append 不会成瓶颈
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        await asyncio.to_thread(_append_row_sync, path, line)
     except Exception:
         pass  # 静默，跟 record_token_usage 约定一致
 
 
 def load_recent_rows(limit: int = 1000) -> List[Dict[str, Any]]:
-    """读最近 N 行供 API / 分析。限 1000 默认以免 OOM。"""
+    """从文件尾部倒序读取最近 N 行供 API / 分析，避免把数十 MB 文件全量读入 RAM。"""
     try:
         path = _get_stats_file()
-        if not path.exists():
+        if not path.exists() or limit <= 0:
             return []
-        # 简单读全量再 tail——如果文件真的涨到百 MB 级别，改成倒序流式读
-        with path.open("r", encoding="utf-8") as f:
-            lines = f.readlines()
+        file_size = path.stat().st_size
+        if file_size == 0:
+            return []
+        # 典型单行 ~180B；预留足够窗口从文件尾分块回退读取
+        chunk_size = min(file_size, max(65536, limit * 320))
+        raw_lines: List[bytes] = []
+        with path.open("rb") as f:
+            pos = file_size
+            buf = b""
+            while pos > 0 and len(raw_lines) <= limit:
+                read_len = min(chunk_size, pos)
+                pos -= read_len
+                f.seek(pos)
+                buf = f.read(read_len) + buf
+                parts = buf.splitlines()
+                if pos > 0 and parts:
+                    # 块首可能是半行，留给下一次拼接
+                    buf = parts[0]
+                    raw_lines = parts[1:] + raw_lines
+                else:
+                    buf = b""
+                    raw_lines = parts + raw_lines
+                chunk_size = min(chunk_size * 2, 4 * 1024 * 1024)
         rows: List[Dict[str, Any]] = []
-        for line in lines[-limit:]:
-            line = line.strip()
+        for raw in raw_lines[-limit:]:
+            line = raw.decode("utf-8", errors="ignore").strip()
             if not line:
                 continue
             try:

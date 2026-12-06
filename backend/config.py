@@ -33,20 +33,41 @@ class ConfigLoader:
             config_dir = Path(__file__).parent.parent
         self.config_dir = Path(config_dir)
         self.agent_manager = get_agent_manager()
+        self._file_cache: Dict[str, tuple[int, int, str]] = {}
 
     def _get_agent_dir(self, agent_id: str) -> Path:
         return self.agent_manager.agents_dir / agent_id
+
+    def _read_cached_text(self, filepath: Path) -> Optional[str]:
+        try:
+            st = filepath.stat()
+        except OSError:
+            return None
+        key = str(filepath)
+        cached = self._file_cache.get(key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        try:
+            text = filepath.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        if len(self._file_cache) > 512:
+            self._file_cache.clear()
+        self._file_cache[key] = (st.st_mtime_ns, st.st_size, text)
+        return text
 
     def read_file(self, filename: str, agent_id: str = None) -> str:
         """Read a config file, preferring the agent directory when applicable."""
         if agent_id and filename in self.AGENT_CONFIGS:
             filepath = self._get_agent_dir(agent_id) / filename
-            if filepath.exists():
-                return filepath.read_text(encoding="utf-8")
+            text = self._read_cached_text(filepath)
+            if text is not None:
+                return text
 
         filepath = self.config_dir / filename
-        if filepath.exists():
-            return filepath.read_text(encoding="utf-8")
+        text = self._read_cached_text(filepath)
+        if text is not None:
+            return text
         return ""
 
     def load_all(self, agent_id: str = None) -> Dict[str, str]:
@@ -154,7 +175,9 @@ class ConfigLoader:
 > - **边界**：代码 / 技术细节 / 工程经验走 `create_memory` 工具，不在这；临时琐事和对用户的负面判断哪儿都别写"""
             )
 
-        # 当前时间放 dynamic 最末尾：每分钟都变，前缀缓存只在这里失效。
+        # 当前时间感放 dynamic 末尾：只注入日期 + 星期 + 粗粒度时段（早/中/下午/晚/深夜），
+        # 绝不塞分钟级 %H:%M —— 分钟级时间戳放 messages[0] 会每 60 秒打穿 OpenAI/DeepSeek/Gemini
+        # 的整段历史前缀缓存；粗时段每天仅变化 4-5 次，既保留陪伴时间感又保护 KV-Cache。
         from datetime import datetime
         _now = datetime.now()
         _weekday_zh = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][_now.weekday()]
@@ -171,8 +194,8 @@ class ConfigLoader:
             _period = "深夜"
         dynamic_sections.append(
             f"## 当前时间\n"
-            f"{_now.strftime('%Y-%m-%d')} {_weekday_zh} {_now.strftime('%H:%M')}（{_period}）\n"
-            f"按这个时间感自然回应，不用每次问时间都调工具。"
+            f"{_now.strftime('%Y-%m-%d')} {_weekday_zh}（{_period}）\n"
+            f"按这个时间感自然回应；需要精确到分秒时再调工具确认。"
         )
 
         # 缓存收益优化：以下三段实质是静态的，放 static_sections 提升命中率

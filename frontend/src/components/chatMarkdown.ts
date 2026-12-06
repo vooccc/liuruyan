@@ -80,7 +80,12 @@ function highlightBlock(code: string, langRaw: string): { html: string; lang: st
   const lang = LANG_ALIASES[langRaw] || langRaw
   const key = lang + '\u0001' + code
   const hit = HL_CACHE.get(key)
-  if (hit !== undefined) return { html: hit, lang }
+  if (hit !== undefined) {
+    // 真 LRU：命中后移到末尾，避免周期性整表清空造成 CPU 尖峰
+    HL_CACHE.delete(key)
+    HL_CACHE.set(key, hit)
+    return { html: hit, lang }
+  }
 
   let html: string
   if (lang && hljs.getLanguage(lang)) {
@@ -94,7 +99,10 @@ function highlightBlock(code: string, langRaw: string): { html: string; lang: st
     // 猜测语言会变来变去、颜色闪烁），按纯文本转义输出。
     html = escapeHtml(code)
   }
-  if (HL_CACHE.size > 400) HL_CACHE.clear()
+  if (HL_CACHE.size >= 400) {
+    const oldest = HL_CACHE.keys().next().value
+    if (oldest !== undefined) HL_CACHE.delete(oldest)
+  }
   HL_CACHE.set(key, html)
   return { html, lang }
 }

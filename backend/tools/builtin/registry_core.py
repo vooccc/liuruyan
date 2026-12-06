@@ -114,6 +114,14 @@ _DEFAULT_CONCURRENCY_CLASSES: Dict[str, str] = {
     "uninstall_skill_pack": CONCURRENCY_WRITE,     # 删目录
     "list_skill_packs": CONCURRENCY_READ,
     "skill_pack_status": CONCURRENCY_READ,
+    # 此前漏配导致退化为 EXCLUSIVE 串行阻塞的只读工具
+    "load_skill": CONCURRENCY_READ,
+    "list_project_rules": CONCURRENCY_READ,
+    "get_project_workflow": CONCURRENCY_READ,
+    "recall_project_memory": CONCURRENCY_READ,
+    "ide_get_diagnostics": CONCURRENCY_READ,
+    "tool_search": CONCURRENCY_READ,
+    "fast_context_search": CONCURRENCY_READ,
 }
 
 
@@ -379,6 +387,163 @@ class CleanToolRegistry:
                     "input_schema": tool["input_schema"]
                 })
         return definitions
+
+    def get_tool_definitions_for_session(
+        self,
+        format: str = "anthropic",
+        allowed_tools: Optional[Iterable[str]] = None,
+        session_id: Optional[str] = None,
+        deferred_mode: Optional[bool] = None,
+        deferred_policy: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """面向 LLM 会话热路径的工具定义装配（支持 Deferred Tool Loading + per-agent 策略）。
+
+        Args:
+            deferred_policy: 角色级策略：
+                - 'auto' / None：遵循全局开关 + 阈值（>32 个候选工具时触发延迟加载）
+                - 'on'：强制对该角色启用延迟加载（即使白名单 ≤32 个，也只预加载核心工具 + tool_search）
+                - 'off'：关闭该角色的延迟加载（白名单内全部工具首轮直出）
+        """
+        from .tool_search_tool import (
+            CORE_TOOL_NAMES,
+            TOOL_SEARCH_NAME,
+            format_deferred_catalog,
+            get_deferred_tools_threshold,
+            get_tool_activation_store,
+            is_deferred_tools_enabled,
+        )
+
+        policy = (deferred_policy or "auto").strip().lower()
+        if policy == "off":
+            use_deferred = False
+            force_deferred = False
+        elif policy == "on":
+            use_deferred = True if deferred_mode is None else bool(deferred_mode)
+            force_deferred = use_deferred
+        else:
+            use_deferred = is_deferred_tools_enabled() if deferred_mode is None else bool(deferred_mode)
+            force_deferred = False
+
+        allowed_set = {str(name) for name in allowed_tools} if allowed_tools is not None else None
+
+        candidates: List[Dict[str, Any]] = []
+        for tool in self.tools.values():
+            if allowed_set is not None and tool["name"] not in allowed_set:
+                continue
+            candidates.append(tool)
+
+        threshold = get_deferred_tools_threshold()
+
+        def _format_one(tool: Dict[str, Any], desc_override: Optional[str] = None) -> Dict[str, Any]:
+            desc = desc_override if desc_override is not None else tool["description"]
+            if format == "openai":
+                return {
+                    "type": "function",
+                    "function": {
+                        "name": tool["name"],
+                        "description": desc,
+                        "parameters": tool["input_schema"],
+                    },
+                }
+            return {
+                "name": tool["name"],
+                "description": desc,
+                "input_schema": tool["input_schema"],
+            }
+
+        # 未启用 deferred，或自动模式下候选集合未超过阈值：全量发送（且无延迟工具时省掉 tool_search 自身）
+        if not use_deferred or (not force_deferred and len(candidates) <= threshold):
+            return [
+                _format_one(t)
+                for t in candidates
+                if t["name"] != TOOL_SEARCH_NAME or not use_deferred
+            ]
+
+        core_list: List[Dict[str, Any]] = []
+        deferred_by_name: Dict[str, Dict[str, Any]] = {}
+        search_tool: Optional[Dict[str, Any]] = None
+
+        for tool in candidates:
+            tname = tool["name"]
+            if tname == TOOL_SEARCH_NAME:
+                search_tool = tool
+            elif tname in CORE_TOOL_NAMES:
+                core_list.append(tool)
+            else:
+                deferred_by_name[tname] = tool
+
+        # 如果实际没有可延迟的工具，直接返回核心列表
+        if not deferred_by_name:
+            return [_format_one(t) for t in core_list]
+
+        # 1. 核心工具（固定注册顺序）
+        definitions: List[Dict[str, Any]] = [_format_one(t) for t in core_list]
+
+        # 2. tool_search（描述尾部附带静态有序目录，跨轮永不变更以保持前缀缓存）
+        # 关键兜底：用户旧保存的自定义白名单里不会显式勾选 tool_search，
+        # 只要本次确实有延迟工具（且都在该角色白名单内），自动从注册表补齐 tool_search，
+        # 避免角色勾选的扩展工具被隐藏却拿不到 tool_search 无法激活。
+        if search_tool is None:
+            search_tool = self.tools.get(TOOL_SEARCH_NAME)
+        if search_tool is not None:
+            catalog = format_deferred_catalog(list(deferred_by_name.keys()))
+            definitions.append(_format_one(search_tool, desc_override=search_tool["description"] + catalog))
+
+        # 3. 本会话 Append-Only 激活的延迟工具（按激活先后追加在尾部）
+        if session_id:
+            activated = get_tool_activation_store().get_activated(session_id)
+            for name in activated:
+                tool = deferred_by_name.get(name)
+                if tool is not None:
+                    definitions.append(_format_one(tool))
+
+        return definitions
+
+    def describe_session_tool_budget(
+        self,
+        allowed_tools: Optional[Iterable[str]] = None,
+        deferred_policy: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """计算首轮实际下发的工具数、延迟工具数与首轮 token 估算（与运行热路径同源）。"""
+        from backend.token_estimation import tool_token_estimate
+        from .tool_search_tool import (
+            TOOL_SEARCH_NAME,
+            get_deferred_tools_threshold,
+            is_deferred_tools_enabled,
+        )
+
+        allowed_set = {str(n) for n in allowed_tools} if allowed_tools is not None else None
+        candidate_names = [
+            name for name in self.tools.keys()
+            if allowed_set is None or name in allowed_set
+        ]
+        initial_defs = self.get_tool_definitions_for_session(
+            format="anthropic",
+            allowed_tools=allowed_tools,
+            session_id=None,
+            deferred_policy=deferred_policy,
+        )
+        initial_names = {d["name"] for d in initial_defs}
+        deferred_names = [
+            n for n in candidate_names
+            if n != TOOL_SEARCH_NAME and n not in initial_names
+        ]
+        initial_tokens = sum(
+            tool_token_estimate(d.get("description") or "", d.get("input_schema") or {})
+            for d in initial_defs
+        )
+        policy = (deferred_policy or "auto").strip().lower()
+        if policy not in ("auto", "on", "off"):
+            policy = "auto"
+        return {
+            "deferred_tools_mode": policy,
+            "deferred_active": len(deferred_names) > 0,
+            "deferred_global_enabled": is_deferred_tools_enabled(),
+            "deferred_threshold": get_deferred_tools_threshold(),
+            "initial_tool_count": len(initial_defs),
+            "deferred_count": len(deferred_names),
+            "initial_approx_tokens": initial_tokens,
+        }
 
     async def _dispatch(self, name: str, arguments: Dict[str, Any], context: Dict[str, Any] = None) -> str:
         """无异常吞没的内部分发。成功返回字符串；工具不存在 → KeyError；handler 异常直接上抛。

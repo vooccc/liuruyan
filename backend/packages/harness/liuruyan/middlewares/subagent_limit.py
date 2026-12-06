@@ -32,7 +32,7 @@ class SubagentLimitMiddleware(AgentMiddleware):
     name = "subagent_limit"
 
     MAX_CONCURRENT_SUBAGENTS = 5
-    SUBAGENT_TOOL_NAMES = frozenset({"task", "spawn_subagent"})
+    SUBAGENT_TOOL_NAMES = frozenset({"task", "spawn_subagent", "spawn_worker"})
 
     async def after_model(
         self, state: ThreadState, ctx: RunContext

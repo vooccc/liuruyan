@@ -11344,6 +11344,31 @@ input[type="password"]::-ms-clear {
   text-align: center;
 }
 
+.file-diff-syntax-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--accent-amber, #b45309);
+  background: color-mix(in srgb, var(--accent-amber, #f59e0b) 12%, var(--bg-card));
+  border-top: 1px solid color-mix(in srgb, var(--accent-amber, #f59e0b) 30%, var(--border-color));
+}
+.file-diff-syntax-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.file-diff-syntax-body {
+  min-width: 0;
+}
+.file-diff-syntax-item {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  margin-top: 2px;
+  word-break: break-word;
+}
+
 /* ============================================================
    ReadFileCard —— read_file 代码预览
    ============================================================ */

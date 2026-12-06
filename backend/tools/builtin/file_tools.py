@@ -269,18 +269,46 @@ def _is_blocked_device(filepath: str) -> bool:
 
 
 def _check_sensitive_path(filepath: str) -> Optional[str]:
-    """检查敏感路径"""
-    sensitive_patterns = [
-        ".ssh/id_",
-        ".aws/credentials",
-        ".env",
-        "secrets",
-    ]
-    normalized = os.path.normpath(filepath).lower()
-    for pattern in sensitive_patterns:
-        if pattern in normalized:
-            return f"Sensitive path detected: {pattern}"
+    """检查敏感路径（统一转 POSIX 斜杠并小写化，修复 Windows 反斜杠漏检）。"""
+    normalized = os.path.normpath(filepath).replace("\\", "/").lower()
+    basename = os.path.basename(normalized)
+    # 路径段/后缀匹配：修复 Windows 下 `.ssh\id_rsa` 漏检，并避免误伤 `secret_manager.py`
+    if ".ssh/id_" in normalized:
+        return "Sensitive path detected: .ssh/id_"
+    if ".aws/credentials" in normalized:
+        return "Sensitive path detected: .aws/credentials"
+    if basename == ".env" or basename.startswith(".env.") or "/.env" in normalized:
+        return "Sensitive path detected: .env"
+    if basename == "models.secrets.json" or basename.endswith(".secrets.json"):
+        return "Sensitive path detected: secrets"
     return None
+
+
+def _atomic_write_text_preserving_eol(
+    resolved: Path,
+    content: str,
+    *,
+    preserve_crlf_from: Optional[bytes] = None,
+) -> None:
+    """原子写盘并保持行尾风格（Windows 下不再把 LF 静默转成 CRLF）。"""
+    import secrets as _secrets
+
+    text_to_write = content
+    if preserve_crlf_from is not None and b"\r\n" in preserve_crlf_from and "\r\n" not in content:
+        text_to_write = content.replace("\n", "\r\n")
+
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    tmp = resolved.with_name(f".{resolved.name}.tmp.{os.getpid()}.{_secrets.token_hex(4)}")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text_to_write)
+        os.replace(tmp, resolved)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _is_expected_write_exception(exc: Exception) -> bool:
@@ -1727,6 +1755,7 @@ def _read_non_audio_file(
     limit: int = 2000,
     pages: Optional[List[int]] = None,
     pdf_extractor: str = "pypdf",
+    symbol: Optional[str] = None,
 ) -> str:
     """读取非音频文件（image / pdf / docx / pptx / xlsx / ipynb / text）。"""
     # 图片：base64 inline 给 vision 模型看（handover_image_read_2026-05-11.md §3.1）
@@ -1770,6 +1799,17 @@ def _read_non_audio_file(
         # P1#2 自愈提示：路径是目录时列出前几个子项，引导 LLM 改用 read_file/glob_search
         return json.dumps({"error": f"Not a file: {path}", **_suggest_dir(resolved)})
 
+    sym_meta: Optional[Dict[str, Any]] = None
+    if symbol:
+        from .outline_tool import find_symbol_range
+        lookup = find_symbol_range(resolved, symbol)
+        if not lookup.get("found"):
+            return json.dumps({k: v for k, v in lookup.items() if k != "found"}, ensure_ascii=False)
+        sym_meta = lookup["symbol"]
+        offset = max(1, int(sym_meta["line_start"]))
+        sym_span = max(1, int(sym_meta["line_end"]) - offset + 1)
+        limit = min(limit, sym_span)
+
     with open(resolved, 'r', encoding='utf-8', errors='replace') as f:
         lines = f.readlines()
 
@@ -1804,7 +1844,11 @@ def _read_non_audio_file(
         content = content[:keep] + note
         content_truncated = True
 
-    truncated = end_idx < total_lines
+    truncated = (
+        end_idx < int(sym_meta["line_end"])
+        if sym_meta is not None
+        else end_idx < total_lines
+    )
 
     result = {
         "path": str(resolved),
@@ -1812,6 +1856,16 @@ def _read_non_audio_file(
         "total_lines": total_lines,
         "showing_lines": f"{offset}-{offset + len(selected_lines) - 1}",
     }
+    if sym_meta is not None:
+        sym_info: Dict[str, Any] = {
+            "name": sym_meta["name"],
+            "kind": sym_meta["kind"],
+            "line_start": sym_meta["line_start"],
+            "line_end": sym_meta["line_end"],
+        }
+        if sym_meta.get("parent"):
+            sym_info["parent"] = sym_meta["parent"]
+        result["symbol"] = sym_info
 
     if truncated or truncated_lines or content_truncated:
         result["truncated"] = True
@@ -1839,6 +1893,7 @@ async def read_file_async(
     limit: int = 2000,
     pages: Optional[List[int]] = None,
     pdf_extractor: str = "pypdf",
+    symbol: Optional[str] = None,
 ) -> str:
     """异步读取文件内容（供 registry async handler 调用；音频走原生 async 转写）。"""
     if not isinstance(offset, int) or offset < 1:
@@ -1853,7 +1908,8 @@ async def read_file_async(
         if resolved.suffix.lower() in _AUDIO_EXTENSIONS:
             return await _read_audio_async(path, resolved, offset=offset, limit=limit)
         return _read_non_audio_file(
-            path, resolved, offset=offset, limit=limit, pages=pages, pdf_extractor=pdf_extractor
+            path, resolved, offset=offset, limit=limit,
+            pages=pages, pdf_extractor=pdf_extractor, symbol=symbol,
         )
     except Exception as e:
         logger.exception(f"Error reading file {path}")
@@ -1866,6 +1922,7 @@ def read_file_tool(
     limit: int = 2000,
     pages: Optional[List[int]] = None,
     pdf_extractor: str = "pypdf",
+    symbol: Optional[str] = None,
 ) -> str:
     """读取文件内容 — 路由到各专用 handler（image / audio / pdf / docx / pptx / xlsx）或普通文本。"""
     if not isinstance(offset, int) or offset < 1:
@@ -1882,11 +1939,186 @@ def read_file_tool(
         if resolved.suffix.lower() in _AUDIO_EXTENSIONS:
             return _run_coro_sync(_read_audio_async(path, resolved, offset=offset, limit=limit))
         return _read_non_audio_file(
-            path, resolved, offset=offset, limit=limit, pages=pages, pdf_extractor=pdf_extractor
+            path, resolved, offset=offset, limit=limit,
+            pages=pages, pdf_extractor=pdf_extractor, symbol=symbol,
         )
     except Exception as e:
         logger.exception(f"Error reading file {path}")
         return json.dumps({"error": str(e)})
+
+
+def _attach_syntax_warning(extra: Dict[str, Any], resolved: Path, content: str) -> None:
+    """写盘后轻量语法自检（<15ms）；仅检出错误时附加 syntax_warning，正常写零噪音。"""
+    from .outline_tool import check_syntax_errors
+    warning = check_syntax_errors(resolved, content)
+    if warning:
+        extra["syntax_warning"] = warning
+
+
+def _common_indent(lines: List[str]) -> str:
+    indents = [ln[: len(ln) - len(ln.lstrip(" \t"))] for ln in lines if ln.strip()]
+    if not indents:
+        return ""
+    prefix = indents[0]
+    for ind in indents[1:]:
+        while prefix and not ind.startswith(prefix):
+            prefix = prefix[:-1]
+    return prefix
+
+
+def _reindent_lines(new_lines: List[str], old_indent: str, target_indent: str) -> List[str]:
+    if old_indent == target_indent:
+        return list(new_lines)
+    out: List[str] = []
+    for ln in new_lines:
+        if not ln.strip():
+            out.append("")
+            continue
+        if old_indent and ln.startswith(old_indent):
+            out.append(target_indent + ln[len(old_indent):])
+        elif not old_indent:
+            out.append(target_indent + ln)
+        else:
+            lead = ln[: len(ln) - len(ln.lstrip(" \t"))]
+            body = ln[len(lead):]
+            if all(not s or set(s) <= {" "} for s in (lead, old_indent, target_indent)):
+                shifted = max(0, len(lead) + len(target_indent) - len(old_indent))
+                out.append(" " * shifted + body)
+            else:
+                out.append(target_indent + body)
+    return out
+
+
+def _nearest_line_hint(file_lines: List[str], old_lines: List[str]) -> str:
+    if len(file_lines) > 10_000:
+        return ""
+    probe = next((ln.strip() for ln in old_lines if len(ln.strip()) >= 4), "")
+    if not probe:
+        return ""
+    import difflib
+    best_ratio = 0.0
+    best_no = 0
+    best_text = ""
+    for idx, raw in enumerate(file_lines, start=1):
+        cand = raw.strip()
+        if not cand:
+            continue
+        ratio = difflib.SequenceMatcher(None, probe, cand).ratio()
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best_no = idx
+            best_text = cand
+    if best_ratio >= 0.6 and best_no:
+        return f" Nearest similar line at L{best_no}: {best_text[:100]!r}."
+    return ""
+
+
+def apply_edit_replacement(
+    content: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> Tuple[Optional[str], int, str, Optional[str]]:
+    """三层安全匹配替换（供 edit 与 multi_edit 共享，避免双份实现）。
+
+    返回 (new_content, count, match_strategy, error_message):
+      - Tier 1 (`exact`): 字面精确匹配（快路径，100% 保持原语义）
+      - Tier 2 (`trimmed_trailing`): 忽略每行尾随空白的整行块匹配
+      - Tier 3 (`indent_adjusted`): 均匀公共缩进平移匹配，并将 new_string 平移到目标文件实际缩进
+    原则：任一层级出现多处歧义且未设 replace_all=True 时严格拒绝对齐，绝不盲猜。
+    """
+    norm_old = old_string.replace("\r\n", "\n")
+    norm_new = new_string.replace("\r\n", "\n")
+
+    # Tier 1: exact substring match
+    if norm_old in content:
+        occurrences = content.count(norm_old)
+        if occurrences > 1 and not replace_all:
+            return (
+                None,
+                0,
+                "exact",
+                f"String appears {occurrences} times. Add more context to make it unique, or use replace_all=true.",
+            )
+        replaced = content.replace(norm_old, norm_new) if replace_all else content.replace(norm_old, norm_new, 1)
+        return replaced, (occurrences if replace_all else 1), "exact", None
+
+    # Line-based safe fallback tiers
+    old_lines = norm_old.splitlines()
+    if not old_lines:
+        return None, 0, "none", f"String not found in file: {old_string[:50]}..."
+
+    file_raw = content.splitlines(keepends=True)
+    file_bodies = [ln[:-1] if ln.endswith("\n") else ln for ln in file_raw]
+    m = len(old_lines)
+    old_had_trailing_nl = norm_old.endswith("\n")
+
+    def _apply_line_matches(
+        spans: List[Tuple[int, str]],
+        old_indent: str,
+        strategy: str,
+    ) -> Tuple[Optional[str], int, str, Optional[str]]:
+        if len(spans) > 1 and not replace_all:
+            return (
+                None,
+                0,
+                strategy,
+                (
+                    f"String appears {len(spans)} times ({strategy}). "
+                    "Add more context to make it unique, or use replace_all=true."
+                ),
+            )
+        selected = spans if replace_all else spans[:1]
+        new_lines_base = norm_new.splitlines()
+        out_raw = list(file_raw)
+        # 倒序替换且跳过重叠区间
+        applied = 0
+        last_start = len(out_raw) + 1
+        for start, target_indent in reversed(selected):
+            if start + m > last_start:
+                continue
+            last_start = start
+            last_eol = "\n" if out_raw[start + m - 1].endswith("\n") else ""
+            if norm_new == "":
+                chunk = [] if old_had_trailing_nl else (["" + last_eol] if last_eol else [])
+            else:
+                reindented = _reindent_lines(new_lines_base, old_indent, target_indent)
+                chunk = [ln + "\n" for ln in reindented[:-1]] + [reindented[-1] + last_eol]
+            out_raw[start : start + m] = chunk
+            applied += 1
+        return "".join(out_raw), applied, strategy, None
+
+    # Tier 2: trailing whitespace normalized line-block match
+    old_rstripped = [ln.rstrip(" \t") for ln in old_lines]
+    file_rstripped = [ln.rstrip(" \t") for ln in file_bodies]
+    t2_spans: List[Tuple[int, str]] = []
+    for i in range(len(file_bodies) - m + 1):
+        if file_rstripped[i : i + m] == old_rstripped:
+            t2_spans.append((i, ""))
+    if t2_spans:
+        return _apply_line_matches(t2_spans, "", "trimmed_trailing")
+
+    # Tier 3: uniform common-indentation-shifted block match
+    old_indent = _common_indent(old_rstripped)
+    old_rel = [ln[len(old_indent):] if ln.strip() else "" for ln in old_rstripped]
+    non_blank_old = [ln for ln in old_rel if ln]
+    # 安全护栏：拒绝全空或极短单行（如 "}" / "pass"）走缩进容错，防误命中
+    allow_tier3 = bool(non_blank_old) and (len(old_lines) > 1 or len(non_blank_old[0].strip()) >= 4)
+    if allow_tier3:
+        t3_spans: List[Tuple[int, str]] = []
+        for i in range(len(file_bodies) - m + 1):
+            window = file_rstripped[i : i + m]
+            if any(bool(w.strip()) != bool(o) for w, o in zip(window, old_rel)):
+                continue
+            target_indent = _common_indent(window)
+            window_rel = [w[len(target_indent):] if w.strip() else "" for w in window]
+            if window_rel == old_rel:
+                t3_spans.append((i, target_indent))
+        if t3_spans:
+            return _apply_line_matches(t3_spans, old_indent, "indent_adjusted")
+
+    hint = _nearest_line_hint(file_bodies, old_lines)
+    return None, 0, "none", f"String not found in file: {old_string[:80]!r}.{hint}"
 
 
 def write_file_tool(path: str, content: str) -> str:
@@ -1910,22 +2142,26 @@ def write_file_tool(path: str, content: str) -> str:
 
         # 先读 before（文件不存在视为创建，before="" 给 file_diff 走 is_create 分支）
         before_content = ""
+        before_raw: Optional[bytes] = None
         if resolved.exists() and resolved.is_file():
             try:
-                with open(resolved, 'r', encoding='utf-8', errors='replace') as f:
-                    before_content = f.read()
+                before_raw = resolved.read_bytes()
+                before_content = before_raw.decode('utf-8', errors='replace').replace('\r\n', '\n')
             except Exception:
                 # 读不出来不阻塞写，diff 退化为"全增"视图
                 before_content = ""
+                before_raw = None
 
-        # 创建父目录
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-
-        # 写入文件
-        with open(resolved, 'w', encoding='utf-8') as f:
-            f.write(content)
+        # 原子写入文件（保持原 EOL，不再在 Windows 上把 LF 静默改成 CRLF）
+        _atomic_write_text_preserving_eol(resolved, content, preserve_crlf_from=before_raw)
 
         lines_written = content.count('\n') + (1 if content and not content.endswith('\n') else 0)
+
+        extra: Dict[str, Any] = {
+            "success": True,
+            "lines_written": lines_written,
+        }
+        _attach_syntax_warning(extra, resolved, content)
 
         # 注入 sentinel diff 载荷给前端 FileDiffCard 渲染。新建文件时 before="" →
         # is_create=True，前端展示"新文件 + 全绿"。覆盖写时按 hunk 红/绿展示。
@@ -1933,10 +2169,7 @@ def write_file_tool(path: str, content: str) -> str:
             path=str(resolved),
             before=before_content,
             after=content,
-            extra={
-                "success": True,
-                "lines_written": lines_written,
-            },
+            extra=extra,
         )
         return json.dumps(diff_payload, ensure_ascii=False)
 
@@ -1979,33 +2212,35 @@ def patch_tool(
 
         resolved = _resolve_path(path)
 
+        if _is_blocked_device(str(resolved)):
+            return json.dumps({"error": f"Blocked device path: {path}"})
+        sensitive_warning = _check_sensitive_path(str(resolved))
+        if sensitive_warning:
+            return json.dumps({"error": sensitive_warning})
+
         if not resolved.exists():
             return json.dumps({"error": f"File not found: {path}"})
 
-        # 读取文件
-        with open(resolved, 'r', encoding='utf-8', errors='replace') as f:
-            content = f.read()
+        # 读取文件（保留原始字节以检测 CRLF/LF 行尾风格）
+        raw_bytes = resolved.read_bytes()
+        content = raw_bytes.decode('utf-8', errors='replace').replace('\r\n', '\n')
 
-        # 检查是否存在
-        if old_string not in content:
-            return json.dumps({"error": f"String not found in file: {old_string[:50]}..."})
+        new_content, count, match_strategy, err = apply_edit_replacement(
+            content, old_string, new_string, replace_all=replace_all
+        )
+        if err is not None or new_content is None:
+            return json.dumps({"error": err or "Edit failed"})
 
-        # 检查唯一性
-        occurrences = content.count(old_string)
-        if occurrences > 1 and not replace_all:
-            return json.dumps({
-                "error": f"String appears {occurrences} times. Use replace_all=true to replace all."
-            })
+        # 原子写回文件并保留原 EOL
+        _atomic_write_text_preserving_eol(resolved, new_content, preserve_crlf_from=raw_bytes)
 
-        # 执行替换
-        if replace_all:
-            new_content = content.replace(old_string, new_string)
-        else:
-            new_content = content.replace(old_string, new_string, 1)
-
-        # 写回文件
-        with open(resolved, 'w', encoding='utf-8') as f:
-            f.write(new_content)
+        extra: Dict[str, Any] = {
+            "success": True,
+            "replacements": count,
+        }
+        if match_strategy != "exact":
+            extra["match_strategy"] = match_strategy
+        _attach_syntax_warning(extra, resolved, new_content)
 
         # 注入 sentinel diff 载荷给前端 FileDiffCard 渲染红/绿 hunk。
         # 同时保留原 success/path/replacements 字段（LLM 解析向后兼容）。
@@ -2013,10 +2248,7 @@ def patch_tool(
             path=str(resolved),
             before=content,
             after=new_content,
-            extra={
-                "success": True,
-                "replacements": occurrences if replace_all else 1,
-            },
+            extra=extra,
         )
         return json.dumps(diff_payload, ensure_ascii=False)
 
@@ -2256,6 +2488,12 @@ def _python_grep_fallback(
             if not _includes_pass(rel, fname, includes):
                 continue
             try:
+                # 跳过 >10MB 巨型文件与二进制文件，避免 Python 兜底扫 .db/.zip 内存爆炸
+                if os.path.getsize(full) > 10 * 1024 * 1024:
+                    continue
+                with open(full, "rb") as probe_fh:
+                    if b"\x00" in probe_fh.read(2048):
+                        continue
                 with open(full, "r", encoding="utf-8", errors="ignore") as fh:
                     lines = fh.readlines() if ctx > 0 else None
                     file_count = 0
@@ -2421,28 +2659,46 @@ def search_tool(
         capped = False
 
         if target == "filename":
-            import fnmatch
-            pattern_lower = pattern.lower() if not case_sensitive else pattern
-            walk_target = resolved if resolved.is_dir() else resolved.parent
-            root_abs = str(walk_target)
-            for root, dirs, files in os.walk(walk_target):
-                dirs[:] = [d for d in dirs if d not in _DEFAULT_EXCLUDE_DIRS and not d.startswith(".")]
-                for filename in files:
-                    full_path = os.path.join(root, filename)
-                    try:
-                        rel = os.path.relpath(full_path, root_abs)
-                    except ValueError:
-                        rel = full_path
-                    if not _includes_pass(rel, filename, include_list):
-                        continue
-                    check_name = filename if case_sensitive else filename.lower()
-                    if pattern_lower in check_name:
-                        all_results.append({"path": full_path, "type": "file"})
-                        if len(all_results) >= FILENAME_HARD_CAP:
-                            capped = True
-                            break
-                if capped:
-                    break
+            rust_done = False
+            try:
+                from .rust_sidecar import call_rust_op
+                rust_res = call_rust_op("grep", {
+                    "root": str(resolved),
+                    "pattern": pattern,
+                    "target": "filename",
+                    "includes": include_list,
+                    "case_sensitive": bool(case_sensitive),
+                    "max_results": FILENAME_HARD_CAP,
+                })
+                if isinstance(rust_res, dict) and "results" in rust_res:
+                    all_results.extend(rust_res["results"])
+                    capped = bool(rust_res.get("capped", False))
+                    rust_done = True
+            except Exception:
+                rust_done = False
+
+            if not rust_done:
+                pattern_lower = pattern.lower() if not case_sensitive else pattern
+                walk_target = resolved if resolved.is_dir() else resolved.parent
+                root_abs = str(walk_target)
+                for root, dirs, files in os.walk(walk_target):
+                    dirs[:] = [d for d in dirs if d not in _DEFAULT_EXCLUDE_DIRS and not d.startswith(".")]
+                    for filename in files:
+                        full_path = os.path.join(root, filename)
+                        try:
+                            rel = os.path.relpath(full_path, root_abs)
+                        except ValueError:
+                            rel = full_path
+                        if not _includes_pass(rel, filename, include_list):
+                            continue
+                        check_name = filename if case_sensitive else filename.lower()
+                        if pattern_lower in check_name:
+                            all_results.append({"path": full_path, "type": "file"})
+                            if len(all_results) >= FILENAME_HARD_CAP:
+                                capped = True
+                                break
+                    if capped:
+                        break
 
         elif target == "content":
             mode = (output_mode or "content").lower()
@@ -2455,8 +2711,37 @@ def search_tool(
             search_engine: Optional[str] = None
             search_error: Optional[str] = None
 
-            rg_bin = _find_rg()
-            if rg_bin:
+            # 首选常驻 Rust 侧车（lry-fast）：零子进程创建开销、多线程并发扫盘
+            rust_handled = False
+            try:
+                from .rust_sidecar import RustSidecarError, call_rust_op
+                rust_res = call_rust_op("grep", {
+                    "root": str(resolved),
+                    "pattern": pattern,
+                    "target": "content",
+                    "includes": include_list,
+                    "case_sensitive": bool(case_sensitive),
+                    "fixed_strings": bool(fixed_strings),
+                    "output_mode": mode,
+                    "context_lines": int(context_lines) if with_context else 0,
+                    "search_ignored": bool(search_ignored),
+                    "max_results": 20_000,
+                })
+                if isinstance(rust_res, dict) and "results" in rust_res:
+                    search_engine = "rust"
+                    all_results.extend(rust_res["results"])
+                    rust_handled = True
+            except RustSidecarError as e:
+                search_engine = "rust"
+                search_error = str(e)
+                rust_handled = True
+            except Exception:
+                rust_handled = False
+
+            rg_bin = None if rust_handled else _find_rg()
+            if rust_handled:
+                pass
+            elif rg_bin:
                 argv: List[str] = [rg_bin, "--line-number", "--no-heading", "--with-filename"]
                 # 默认尊重项目 .gitignore——这是任何项目维护好的"什么不该搜"语义。
                 # search_ignored=True 时覆盖 .gitignore + 搜隐藏文件，用于翻 references/、

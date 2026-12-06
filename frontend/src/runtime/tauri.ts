@@ -5,7 +5,7 @@
  * 引入 Tauri 包导致 build 警告。仅当工厂判定 kind === 'tauri' 时才加载。
  */
 
-import type { Runtime, RuntimeWindow, RuntimeDialog, RuntimeFs, RuntimeShell } from './types'
+import type { Runtime, RuntimeWindow, RuntimeDialog, RuntimeFs, RuntimeShell, RuntimeFast } from './types'
 
 export async function createTauriRuntime(): Promise<Runtime> {
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
@@ -68,6 +68,12 @@ export async function createTauriRuntime(): Promise<Runtime> {
     },
   }
 
+  const fastImpl: RuntimeFast = {
+    glob: (req) => invoke('fast_glob', { req }),
+    grep: (req) => invoke('fast_grep', { req }),
+    tree: (req) => invoke('fast_tree', { req }),
+  }
+
   return {
     kind: 'tauri',
     window: windowImpl,
@@ -75,5 +81,6 @@ export async function createTauriRuntime(): Promise<Runtime> {
     fs: fsImpl,
     shell: shellImpl,
     ide: null,
+    fast: fastImpl,
   }
 }

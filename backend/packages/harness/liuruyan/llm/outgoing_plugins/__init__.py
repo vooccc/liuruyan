@@ -25,6 +25,7 @@ no_think 等）抽成插件链，挂在 ApiClient `_build_sdk_params` 之前。
 from __future__ import annotations
 
 from .anthropic_cache import AnthropicCachePlugin
+from .anthropic_messages_cache import AnthropicMessagesCachePlugin
 from .anthropic_thinking import AnthropicThinkingPlugin
 from .anthropic_tools_cache import AnthropicToolsCachePlugin
 from .builder import (
@@ -75,6 +76,10 @@ def register_builtin_plugins(builder: OutgoingPluginBuilder | None = None) -> No
     )
     builder.register(
         predicate=lambda p, m, b: p == "anthropic",
+        plugin=AnthropicMessagesCachePlugin(),
+    )
+    builder.register(
+        predicate=lambda p, m, b: p == "anthropic",
         plugin=AnthropicThinkingPlugin(),
     )
 
@@ -118,6 +123,7 @@ __all__ = [
     "OutgoingPlugin",
     "OutgoingPluginBuilder",
     "AnthropicCachePlugin",
+    "AnthropicMessagesCachePlugin",
     "AnthropicToolsCachePlugin",
     "AnthropicThinkingPlugin",
     "QwenThinkingPlugin",
