@@ -15,6 +15,7 @@ from .debug_routes import router as debug_router
 from .embedding_routes import router as embedding_router
 from .export_import_routes import router as export_import_router
 from .game_routes import router as game_router
+from .git_routes import router as git_router
 from .lry_routes import router as lry_router
 from .memory_routes import router as memory_router
 from .models_routes import router as models_router
@@ -43,6 +44,7 @@ __all__ = [
     "embedding_router",
     "export_import_router",
     "game_router",
+    "git_router",
     "lry_router",
     "memory_router",
     "models_router",

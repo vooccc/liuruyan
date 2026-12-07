@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type Ref, type RefObject } from 'react'
-import { ChevronDown, Square } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { Check, ChevronDown, Square } from 'lucide-react'
 import type { Model } from '../api/chat'
 import ChatModelPicker from './ChatModelPicker'
 // voice 孤岛模块：流式语音输入（项目里唯一的语音输入入口）。
@@ -14,6 +14,8 @@ import {
 } from './chatInputModes'
 
 interface ChatInputBottomToolbarProps {
+  /** 左侧快捷动作组（+ / 附件 / 传音），收拢进底栏彻底消除第三层 */
+  leftActions?: ReactNode
   selectedInputMode: ChatInputMode
   currentModelMeta: Model | null
   customModels: Model[]
@@ -45,6 +47,7 @@ interface ChatInputBottomToolbarProps {
 }
 
 export default function ChatInputBottomToolbar({
+  leftActions,
   selectedInputMode,
   currentModelMeta,
   customModels,
@@ -88,45 +91,7 @@ export default function ChatInputBottomToolbar({
 
   return (
     <div className="input-bottom-toolbar">
-      <div className="mode-selector-anchor" ref={modePanelRef}>
-        <button
-          type="button"
-          className={`mode-selector is-${selectedMode.accent} ${showModePicker ? 'open' : ''}`}
-          onClick={() => setShowModePicker((previous) => !previous)}
-          title={CHAT_UI_TEXT.modeSwitchTitle}
-        >
-          <SelectedModeIcon size={14} />
-          <span>{selectedMode.label}</span>
-          <ChevronDown size={12} />
-        </button>
-
-        {showModePicker && (
-          <div className="mode-picker-panel">
-            {CHAT_INPUT_MODE_OPTIONS.map((option) => {
-              const Icon = option.icon
-              return (
-                <button
-                  key={option.key}
-                  type="button"
-                  className={`mode-picker-item is-${option.accent} ${option.key === selectedInputMode ? 'is-active' : ''}`}
-                  onClick={() => {
-                    onSelectInputMode(option.key)
-                    setShowModePicker(false)
-                  }}
-                >
-                  <span className="mode-picker-icon">
-                    <Icon size={16} />
-                  </span>
-                  <span className="mode-picker-copy">
-                    <span className="mode-picker-label">{option.label}</span>
-                    <span className="mode-picker-description">{option.description}</span>
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-      </div>
+      {leftActions}
 
       <ChatModelPicker
         currentModelMeta={currentModelMeta}
@@ -143,6 +108,48 @@ export default function ChatInputBottomToolbar({
       />
 
       <div className="input-right-actions">
+        <div className="mode-selector-anchor" ref={modePanelRef}>
+          <button
+            type="button"
+            className={`mode-selector is-${selectedMode.accent} ${showModePicker ? 'open' : ''}`}
+            onClick={() => setShowModePicker((previous) => !previous)}
+            title={CHAT_UI_TEXT.modeSwitchTitle}
+          >
+            <SelectedModeIcon size={13} />
+            <span>{selectedMode.label}</span>
+            <ChevronDown size={11} />
+          </button>
+
+          {showModePicker && (
+            <div className="mode-picker-panel">
+              {CHAT_INPUT_MODE_OPTIONS.map((option) => {
+                const Icon = option.icon
+                const isActive = option.key === selectedInputMode
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    className={`mode-picker-item is-${option.accent} ${isActive ? 'is-active' : ''}`}
+                    onClick={() => {
+                      onSelectInputMode(option.key)
+                      setShowModePicker(false)
+                    }}
+                  >
+                    <span className="mode-picker-icon">
+                      <Icon size={15} />
+                    </span>
+                    <span className="mode-picker-copy">
+                      <span className="mode-picker-label">{option.label}</span>
+                      <span className="mode-picker-description">{option.description}</span>
+                    </span>
+                    {isActive && <Check size={14} className="mode-picker-check" />}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
         {onVoiceTranscription ? (
           <VoiceInputSlot
             ref={micButtonRef}
@@ -160,7 +167,7 @@ export default function ChatInputBottomToolbar({
             onClick={onStop}
             title={CHAT_UI_TEXT.stopTitle}
           >
-            <Square size={16} fill="currentColor" />
+            <Square size={14} fill="currentColor" />
           </button>
         ) : (
           <button

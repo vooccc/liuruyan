@@ -28,10 +28,10 @@ export default function ChatCorridorPanel({
   return (
     <div className="corridor-panel">
       <div className="corridor-panel-title">
-        轻协作侧轨 · 走廊传话
+        走廊传话
       </div>
       <div className="corridor-panel-help">
-        由 {currentAgentName || currentAgentId} 异步转述，当前主聊天不会被切走。
+        由 {currentAgentName || currentAgentId} 异步转述，不影响当前对话
       </div>
       <select
         className="corridor-panel-select"

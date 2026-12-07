@@ -311,7 +311,7 @@ def compute_context_breakdown(
 
     分段口径（与注入路径一一对应）：
     - system: 主人格提示词（GENOME/IDENTITY/SOUL/... + checkpoint）
-    - extra: 动态注入（工作模式 hint / cron hint / pinned / PROJECT_NOTES 等）
+    - extra: 动态注入（工作模式 hint / cron hint / PROJECT_NOTES 等）
     - messages: 消息历史（含本条 user 消息和 tool 消息）
     - tools: 该角色生效白名单的工具 description+schema 总和（与 LLM 实际注入一致，
       档位/白名单经 get_allowed_tools 展开，未配置 = 全部工具）
@@ -722,7 +722,7 @@ class Agent:
                     session, user_text=user_message, autobind=True
                 )
 
-            workspace = session.get_pinned_workspace_directory()
+            workspace = session.get_workspace_directory()
             return None, workspace
         except Exception:
             return None, None
@@ -858,37 +858,9 @@ class Agent:
                     work_hint = build_fallback_work_hint(reason, _avail)
                 system_extra = (system_extra or "") + work_hint
 
-        # Pinned context 上下文图钉注入与指导原则机制
-        # session 上有用户钉的 guideline + scope items 时，渲染成文本块挂到 system_extra
-        # 末尾——挂在末尾、离 user 消息最近，注意力权重最高，跟 work_hint 一个套路。
-        # session_id 缺失或 session 找不到时静默跳过；解析单条失败由 scope_item 内部兜底。
-        if session_id:
-            try:
-                from .session import get_session_manager
-                from .scope_item import render_pinned_scope
-
-                _sess = await get_session_manager().get_session(session_id)
-            except Exception:
-                _sess = None
-            if _sess is not None:
-                pinned_blocks: list[str] = []
-                _guideline = (getattr(_sess, "pinned_guideline", None) or "").strip()
-                if _guideline:
-                    pinned_blocks.append(f"[Pinned Guideline]\n{_guideline}")
-                try:
-                    _scope_items = _sess.get_pinned_scope_items()
-                except Exception:
-                    _scope_items = []
-                if _scope_items:
-                    rendered = await asyncio.to_thread(render_pinned_scope, _scope_items)
-                    if rendered.strip():
-                        pinned_blocks.append(f"[Pinned Context]\n{rendered}")
-                if pinned_blocks:
-                    system_extra = (system_extra or "") + "\n\n" + "\n\n".join(pinned_blocks)
-
         # 注入 .lry/PROJECT_NOTES.md 到 system_extra（动态段，不缓存）。
         # 放在 system_extra 末尾、紧贴 user message 之前，注意力权重最高，
-        # 跟 work_hint / pinned scope 同级。失败静默降级。
+        # 跟 work_hint 同级。失败静默降级。
         try:
             from .lry_workspace import resolve_workspace_root, load_project_notes
 
@@ -1369,7 +1341,7 @@ class Agent:
                     from .session import get_session_manager
                     _sess_obj = await get_session_manager().get_session(session_id)
                     if _sess_obj:
-                        _sess_wd = _sess_obj.get_pinned_workspace_directory()
+                        _sess_wd = _sess_obj.get_workspace_directory()
                         if _sess_wd:
                             _agent_wd_token = _current_working_directory_var.set(_sess_wd)
             except Exception:

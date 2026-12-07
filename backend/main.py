@@ -1586,7 +1586,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
                         _ask_interactive_token = None
                         try:
                             if session:
-                                ws_dir = session.get_pinned_workspace_directory()
+                                ws_dir = session.get_workspace_directory()
                                 if ws_dir:
                                     from backend.tools.builtin.file_tools import _current_working_directory_var
                                     _wd_token = _current_working_directory_var.set(ws_dir)
@@ -1952,7 +1952,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
         collected_segments: List[Dict[str, Any]] = []
         _wd_token = None
         if session:
-            ws_dir = session.get_pinned_workspace_directory()
+            ws_dir = session.get_workspace_directory()
             if ws_dir:
                 from backend.tools.builtin.file_tools import _current_working_directory_var
                 _wd_token = _current_working_directory_var.set(ws_dir)
@@ -2453,53 +2453,35 @@ async def delete_session_message(session_id: str, visible_index: int):
     }
 
 
-# Pinned context 上下文图钉注入与指导原则机制
+# ====== 会话工作区绑定 API ======
 
-@app.get("/sessions/{session_id}/pinned")
-async def get_session_pinned(session_id: str):
-    """读取会话的 pinned guideline + scope items。"""
+@app.get("/sessions/{session_id}/workspace")
+async def get_session_workspace(session_id: str):
+    """读取会话绑定的工作区路径（None 表示使用默认工作区）。"""
     session_mgr = get_session_manager()
     session = await session_mgr.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="会话不存在")
     return {
         "session_id": session.id,
-        "guideline": session.pinned_guideline,
-        "scope": list(session.pinned_scope),
+        "workspace_path": session.workspace_path,
     }
 
 
-@app.put("/sessions/{session_id}/pinned/guideline")
-async def update_session_pinned_guideline(session_id: str, body: dict):
-    """设置/清空会话级 guideline。body: {guideline: str | null}。"""
+@app.put("/sessions/{session_id}/workspace")
+async def update_session_workspace(session_id: str, body: dict):
+    """设置/重置会话绑定的工作区路径。body: {workspace_path: str | null}。"""
     session_mgr = get_session_manager()
     session = await session_mgr.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="会话不存在")
-    raw = body.get("guideline") if isinstance(body, dict) else None
+    raw = body.get("workspace_path") if isinstance(body, dict) else None
     if raw is not None and not isinstance(raw, str):
-        raise HTTPException(status_code=400, detail="guideline 必须是字符串或 null")
-    session.set_pinned_guideline(raw)
+        raise HTTPException(status_code=400, detail="workspace_path 必须是字符串或 null")
+    saved = session.set_workspace_path(raw)
     return {
         "session_id": session.id,
-        "guideline": session.pinned_guideline,
-    }
-
-
-@app.put("/sessions/{session_id}/pinned/scope")
-async def update_session_pinned_scope(session_id: str, body: dict):
-    """覆盖式设置会话 pinned scope。body: {scope: [ScopeItem...]}。非法条目静默丢弃。"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    raw_scope = body.get("scope") if isinstance(body, dict) else None
-    if raw_scope is not None and not isinstance(raw_scope, list):
-        raise HTTPException(status_code=400, detail="scope 必须是数组")
-    saved = session.set_pinned_scope(raw_scope or [])
-    return {
-        "session_id": session.id,
-        "scope": saved,
+        "workspace_path": saved,
     }
 
 
@@ -2628,7 +2610,7 @@ async def update_session_goal_api(session_id: str, body: dict):
     raise HTTPException(status_code=400, detail=f"不支持的 action: {action}")
 
 
-# ====== Pinned context 检索 API（@ mention 候选）======
+# ====== @ 上下文候选检索 API（@ mention 数据源）======
 
 @app.post("/context/scope/match")
 async def match_context_scope(body: dict):
@@ -2868,6 +2850,10 @@ app.include_router(_debug_router)
 # ----- .lry/ 工作区只读 API：GET /api/lry/* 给前端面板用 ----------
 from backend.routes import lry_router as _lry_router
 app.include_router(_lry_router)
+
+# ----- 本地工作区 Git 分支 / Worktree 管理 API：/api/git/* ----------
+from backend.routes import git_router as _git_router
+app.include_router(_git_router)
 
 
 # ----- 游戏化打磨 API：/game/*（attention / jealousy / achievements / notifications）----

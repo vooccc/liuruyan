@@ -110,7 +110,7 @@ def resolve_workspace_root() -> Optional[Path]:
             mgr = get_session_manager()
             sess = mgr.get_session_sync(sid)
             if sess:
-                ws = sess.get_pinned_workspace_directory()
+                ws = sess.get_workspace_directory()
                 if ws:
                     p = Path(ws).expanduser().resolve()
                     if p.exists() and p.is_dir():

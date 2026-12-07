@@ -30,7 +30,6 @@ const CATEGORIES: Category[] = [
   { type: 'directory', label: 'Directories', hint: '目录' },
   { type: 'code_context', label: 'Code Context Items', hint: '符号（class / function）' },
   { type: 'rule', label: 'Rules', hint: '项目规范（rules/）' },
-  { type: 'code_map', label: 'Code Map', hint: '项目地图（CODE_MAP.md）' },
 ]
 
 interface MentionAnchor {
@@ -414,8 +413,7 @@ export function useMentionController({ textareaRef, input, onInputChange }: UseM
     const cursor = ta.selectionStart ?? input.length
     const before = input.slice(0, state.atIndex)
     const after = input.slice(cursor)
-    // 插入文本：目前各类型都用 path 作可视化 token；真正"钉住"由 Chat.handleMentionSelect
-    // 调 updateSessionPinnedScope 落到 PinnedBar，不靠 textarea 里这段字符串。
+    // 插入路径文本，随本轮消息发送给 Agent 按需读取，不再永久钉死到会话上下文。
     const insertText = item.path
     const nextInput = `${before}${insertText}${after}`.replace(/\s+$/, '') + ' '
     onInputChange(nextInput)
@@ -459,14 +457,18 @@ function MentionStyle() {
     <style>{`
       .mention-dropdown {
         background: var(--bg-card, #fff);
-        color: var(--text-primary, #222);
-        border: 1px solid var(--border-light, rgba(0,0,0,0.14));
-        border-radius: 10px;
-        box-shadow: 0 12px 36px rgba(0,0,0,0.18);
+        color: var(--text-primary, #1f1f1f);
+        border: 1px solid var(--border-color, #e2e2e2);
+        border-radius: 12px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 12px 28px -6px rgba(0, 0, 0, 0.08);
         display: flex;
         flex-direction: column;
         overflow: hidden;
         font-size: 13px;
+      }
+      [data-theme="dark"] .mention-dropdown {
+        border-color: rgba(255, 255, 255, 0.1);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24);
       }
       .mention-dropdown-header {
         display: flex;
@@ -527,7 +529,7 @@ function MentionStyle() {
         cursor: pointer;
       }
       .mention-row--active {
-        background: var(--bg-elevated, rgba(80, 100, 220, 0.10));
+        background: color-mix(in srgb, var(--text-color, #1f1f1f) 5.5%, transparent);
       }
       .mention-row-icon {
         grid-area: icon;

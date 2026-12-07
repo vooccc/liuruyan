@@ -505,11 +505,15 @@ function ProviderSidebar({
                 <span className="settings-provider-logo">
                   <ProviderAvatar provider={p} size={18} />
                 </span>
-                <span className="settings-provider-name">
-                  {p.name}
-                  {!p.is_builtin && <span className="settings-provider-suffix">· 自定义</span>}
+                <span className="settings-provider-name-wrap">
+                  <span className="settings-provider-name" title={p.name}>{p.name}</span>
+                  {!p.is_builtin && (
+                    <span className="settings-provider-custom-tag" title="用户自定义服务商">自定义</span>
+                  )}
                 </span>
-                <span className="settings-provider-count">{p.models.length}</span>
+                <span className={`settings-provider-count${p.models.length === 0 ? ' is-zero' : ''}`}>
+                  {p.models.length}
+                </span>
                 {/* status slot：双 9px 固定槽（dot 槽 + badge 槽）+ 4px gap。
                     缺位用 spacer 占住，让所有行的 dot/badge 都在同一垂直线。 */}
                 <span className="lr-ps__status-slot">

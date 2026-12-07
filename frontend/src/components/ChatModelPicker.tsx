@@ -13,7 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent, type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, Search, Settings2, Sparkles } from 'lucide-react'
+import { Check, ChevronDown, Search, Settings2 } from 'lucide-react'
 import type { Model } from '../api/chat'
 import { CHAT_UI_TEXT } from './chatUiText'
 import { getBrandName } from './BrandIcon'
@@ -141,11 +141,11 @@ const ModelRow = memo(function ModelRow({
   model, idx, isActive, isHighlighted, highlightQuery, onSelect, onMouseEnter,
 }: ItemProps) {
   const providerId = model.provider || ''
-  const providerLike = useMemo(() => modelToProviderLike(model), [model])
   const providerLabel = model.provider_name || getBrandName(providerId)
   const caps = useMemo<Capability[]>(() => resolveCapabilities(model), [model.id, model.tags])
   const free = useMemo(() => isFreeModel(model), [model])
   const contextLabel = formatContextLength(model.context_length)
+  const hasTagsRow = free || caps.length > 0
 
   const handleSelect = useCallback(() => {
     onSelect(model)
@@ -154,6 +154,12 @@ const ModelRow = memo(function ModelRow({
   const handleMouseEnter = useCallback(() => {
     onMouseEnter?.(idx)
   }, [idx, onMouseEnter])
+
+  const rowTitle = [
+    model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id,
+    providerLabel,
+    contextLabel ? `${model.context_length?.toLocaleString()} tokens` : null,
+  ].filter(Boolean).join(' · ')
 
   return (
     <button
@@ -165,43 +171,43 @@ const ModelRow = memo(function ModelRow({
         (isActive ? ' active' : '') +
         (isHighlighted ? ' highlighted' : '')
       }
+      title={rowTitle}
       onMouseEnter={handleMouseEnter}
       onClick={handleSelect}
     >
-      <ProviderAvatar provider={providerLike} size={22} className="lr-model-row__icon" />
-      <div className="lr-model-row__body">
+      <div className="lr-model-row__main">
         <div className="lr-model-row__top">
           <HighlightedText
             text={model.name || model.id}
             query={highlightQuery}
             className="lr-model-row__name"
-            title={model.id}
           />
-          {contextLabel && (
-            <span
-              className="lr-chip lr-chip--context"
-              title={`上下文窗口：${model.context_length?.toLocaleString()} tokens${model.context_length_source === 'inferred' ? '（自动识别）' : ''}`}
-            >
-              {contextLabel}
+          <span className="lr-model-row__meta">
+            {contextLabel && (
+              <span
+                className="lr-model-row__ctx"
+                title={`上下文窗口：${model.context_length?.toLocaleString()} tokens${model.context_length_source === 'inferred' ? '（自动识别）' : ''}`}
+              >
+                {contextLabel}
+              </span>
+            )}
+            <span className="lr-model-row__check-slot">
+              {isActive && <Check size={14} className="lr-model-row__check" />}
             </span>
-          )}
-          {free && (
-            <span className="lr-chip lr-chip--free" title="免费模型">
-              <Sparkles size={9} strokeWidth={2.5} />免费
-            </span>
-          )}
-          {caps.slice(0, 3).map((c) => (
-            <span key={c} className={`lr-chip lr-chip--cap ${CAPABILITY_COLORS[c]}`}>
-              {CAPABILITY_LABELS[c]}
-            </span>
-          ))}
+          </span>
         </div>
-        <div className="lr-model-row__sub">
-          <span className="lr-model-row__provider">{providerLabel}</span>
-          <span className="lr-model-row__id">{model.id}</span>
-        </div>
+
+        {hasTagsRow && (
+          <div className="lr-model-row__tags">
+            {free && <span className="lr-model-row__tag lr-model-row__tag--free">free</span>}
+            {caps.map((c) => (
+              <span key={c} className={`lr-model-row__tag ${CAPABILITY_COLORS[c]}`}>
+                {CAPABILITY_LABELS[c]}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
-      {isActive && <Check size={14} className="lr-model-row__check" />}
     </button>
   )
 })
@@ -371,7 +377,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
   )
 
   const panel = showModelPicker && anchorRect && (() => {
-    const panelWidth = Math.max(340, Math.min(420, anchorRect.width * 2.5))
+    const panelWidth = Math.max(316, Math.min(356, anchorRect.width * 1.45))
     const spaceAbove = anchorRect.top
     const spaceBelow = window.innerHeight - anchorRect.bottom
     const placeAbove = spaceAbove > 280 || spaceAbove > spaceBelow
@@ -397,16 +403,15 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
         tabIndex={-1}
       >
         <div className="lr-model-panel__search">
-          <Search size={14} />
+          <Search size={13} />
           <input
             ref={searchRef}
             type="text"
-            placeholder="搜索模型 / Provider · ↑↓ 选择 · Enter 确认"
+            placeholder="搜索模型或 Provider..."
             value={query}
             onChange={(e) => { setQuery(e.target.value); setHighlight(0) }}
             onKeyDown={onKeyDown}
           />
-          <span className="lr-model-panel__kbd">/</span>
         </div>
 
         <div className="lr-model-panel__list" ref={listRef}>
@@ -419,9 +424,9 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           )}
 
           {customGrouped.map((group) => (
-            <div key={`g-${group.provider}`}>
+            <div key={`g-${group.provider}`} className="lr-model-panel__group-wrap">
               <div className="lr-model-panel__group">
-                <ProviderAvatar provider={modelToProviderLike(group.items[0])} size={12} badge={false} />
+                <ProviderAvatar provider={modelToProviderLike(group.items[0])} size={13} badge={false} />
                 <span>{group.providerName || getBrandName(group.provider)}</span>
                 <span className="lr-model-panel__group-count">{group.items.length}</span>
               </div>
@@ -448,15 +453,17 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           ))}
         </div>
 
-        <button
-          type="button"
-          className="lr-model-panel__add"
-          onClick={onOpenModelSettings}
-          title="去模型设置页添加 / 编辑 / 删除模型"
-        >
-          <Settings2 size={14} />
-          <span>管理模型…</span>
-        </button>
+        <div className="lr-model-panel__footer">
+          <button
+            type="button"
+            className="lr-model-panel__add"
+            onClick={onOpenModelSettings}
+            title="去模型设置页添加 / 编辑 / 删除模型"
+          >
+            <Settings2 size={13} />
+            <span>管理模型…</span>
+          </button>
+        </div>
       </div>,
       document.body,
     )

@@ -440,7 +440,7 @@ class NamespaceManager:
         """
         workspace = None
         try:
-            get_wd = getattr(session, "get_pinned_workspace_directory", None)
+            get_wd = getattr(session, "get_workspace_directory", None)
             if callable(get_wd):
                 workspace = get_wd()
         except Exception:

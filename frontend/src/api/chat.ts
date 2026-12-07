@@ -2454,9 +2454,33 @@ export async function getGameStats(): Promise<any> {
   return res.json()
 }
 
-// ====== Pinned context（全局上下文图钉注入与指导原则机制）======
+// ====== 会话工作区绑定与 @ 上下文检索 ======
 
-/** 单条 pinned scope item，types 见后端 backend/scope_item.py。 */
+export interface SessionWorkspaceState {
+  session_id: string
+  workspace_path: string | null
+}
+
+export async function getSessionWorkspace(sessionId: string): Promise<SessionWorkspaceState> {
+  const res = await noStoreFetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/workspace`)
+  if (!res.ok) throw new Error('获取会话工作区失败')
+  return res.json()
+}
+
+export async function updateSessionWorkspace(
+  sessionId: string,
+  workspacePath: string | null,
+): Promise<SessionWorkspaceState> {
+  const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/workspace`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspace_path: workspacePath }),
+  })
+  if (!res.ok) throw new Error('保存会话工作区失败')
+  return res.json()
+}
+
+/** 单条 @ 上下文检索候选项，types 见后端 backend/scope_item.py。 */
 export type ScopeItemType = 'file' | 'directory' | 'code_context' | 'rule' | 'code_map'
 
 export interface ScopeItem {
@@ -2466,44 +2490,6 @@ export interface ScopeItem {
   line_range?: [number, number]
   /** directory 类型：一级 entries 数（不递归）。前端用于显示条目计数与大目录警告。只统计一级。 */
   entries_count?: number
-}
-
-export interface SessionPinnedState {
-  session_id: string
-  guideline: string | null
-  scope: ScopeItem[]
-}
-
-export async function getSessionPinned(sessionId: string): Promise<SessionPinnedState> {
-  const res = await noStoreFetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/pinned`)
-  if (!res.ok) throw new Error('获取 pinned 状态失败')
-  return res.json()
-}
-
-export async function updateSessionPinnedGuideline(
-  sessionId: string,
-  guideline: string | null,
-): Promise<{ session_id: string; guideline: string | null }> {
-  const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/pinned/guideline`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ guideline }),
-  })
-  if (!res.ok) throw new Error('保存 pinned guideline 失败')
-  return res.json()
-}
-
-export async function updateSessionPinnedScope(
-  sessionId: string,
-  scope: ScopeItem[],
-): Promise<{ session_id: string; scope: ScopeItem[] }> {
-  const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/pinned/scope`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope }),
-  })
-  if (!res.ok) throw new Error('保存 pinned scope 失败')
-  return res.json()
 }
 
 /** @ mention 候选检索（上下文范围检索机制）。 */

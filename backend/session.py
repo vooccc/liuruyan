@@ -43,11 +43,6 @@ from .context_checkpoint import (
     save_context_checkpoint as write_context_checkpoint_file,
     validate_context_checkpoint,
 )
-from .scope_item import (
-    ScopeItem,
-    dump_scope_items,
-    parse_scope_items,
-)
 
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -148,12 +143,8 @@ class Session:
         "last_call_at": None,
     })
 
-    # Pinned context 上下文图钉注入与指导原则机制
-    # pinned_guideline: 用户钉的会话级指令，每轮拼 system 时附加。
-    # pinned_scope: List[ScopeItem.to_dict()]；持久化存原始 dict 形态、内存中也是 dict
-    # （避免 dataclass 嵌套导致序列化复杂度）。读取时再用 parse_scope_items() 解析为对象。
-    pinned_guideline: Optional[str] = None
-    pinned_scope: List[Dict[str, Any]] = field(default_factory=list)
+    # 会话绑定的专属工作区路径（本地绝对路径，或 ssh:// / \\wsl$ 远程路径；None = 使用默认工作区）
+    workspace_path: Optional[str] = None
 
     # 项目命名空间绑定（v5 记忆分层 2026-10-24）：None = 不绑定（注入走
     # 全局层 + 工作区自动锚定兜底）；绑定后该会话记忆上下文只挂载此项目的
@@ -292,8 +283,7 @@ class Session:
             "metadata": self.metadata,
             "task_description": self.task_description,
             "token_usage": dict(self.token_usage),
-            "pinned_guideline": self.pinned_guideline,
-            "pinned_scope": list(self.pinned_scope),
+            "workspace_path": self.workspace_path,
             "project_namespace": self.project_namespace,
         }
 
@@ -369,12 +359,34 @@ class Session:
             raw_cb = raw_usage.get("context_breakdown")
             if isinstance(raw_cb, dict):
                 session.token_usage["context_breakdown"] = raw_cb
-        # Pinned context：老 meta 没此字段 → 留空；非法条目由 parse_scope_items 跳过
-        raw_guideline = data.get("pinned_guideline")
-        if isinstance(raw_guideline, str) and raw_guideline.strip():
-            session.pinned_guideline = raw_guideline
-        raw_scope = data.get("pinned_scope")
-        session.pinned_scope = dump_scope_items(parse_scope_items(raw_scope))
+        # 会话工作区绑定：优先读取 workspace_path；老 meta 仅含历史 pinned_scope 时做一次兼容提取
+        raw_ws = data.get("workspace_path")
+        if isinstance(raw_ws, str) and raw_ws.strip():
+            session.workspace_path = raw_ws.strip()
+        else:
+            legacy_scope = data.get("pinned_scope")
+            if isinstance(legacy_scope, list):
+                fallback_dir: Optional[str] = None
+                for entry in legacy_scope:
+                    if not isinstance(entry, dict) or entry.get("type") != "directory":
+                        continue
+                    p_str = entry.get("path")
+                    if not isinstance(p_str, str) or not p_str.strip():
+                        continue
+                    label = str(entry.get("label") or "")
+                    if (
+                        "工作区" in label
+                        or "workspace" in label.lower()
+                        or "远程" in label
+                        or "SSH" in label
+                        or "WSL" in label
+                    ):
+                        session.workspace_path = p_str.strip()
+                        break
+                    if fallback_dir is None:
+                        fallback_dir = p_str.strip()
+                if not session.workspace_path and fallback_dir:
+                    session.workspace_path = fallback_dir
         # 项目命名空间绑定：老 meta 没此字段 → None（不绑定）
         raw_ns = data.get("project_namespace")
         if isinstance(raw_ns, str) and raw_ns.strip():
@@ -824,47 +836,35 @@ class Session:
             "message_count": self.message_count,
         }
 
-    # ---- Pinned context API ----
+    # ---- 会话工作区与项目绑定 API ----
 
-    def get_pinned_scope_items(self) -> List[ScopeItem]:
-        """把持久化的 dict 列表解析为 ScopeItem 对象列表（非法条目自动跳过）。"""
-        return parse_scope_items(self.pinned_scope)
+    def get_workspace_directory(self) -> Optional[str]:
+        """获取当前会话绑定的有效本地工作区目录绝对路径（若有）。
 
-    def get_pinned_workspace_directory(self) -> Optional[str]:
-        """获取当前会话绑定的有效工作区目录绝对路径（若有）。
-
-        优先提取带 '工作区' 或 'workspace' 的 directory item，若无则取首个有效 directory。
-        如果路径存在且是目录，返回规范化的绝对路径字符串；否则返回 None。
+        远程协议（ssh://、\\\\wsl$ 等）或不存在的目录返回 None。
         """
-        items = self.get_pinned_scope_items()
-        candidates: List[str] = []
-        for item in items:
-            if item.type == "directory" and item.path:
-                label = item.label or ""
-                if "工作区" in label or "workspace" in label.lower():
-                    candidates.insert(0, item.path)
-                else:
-                    candidates.append(item.path)
-        for raw_path in candidates:
-            # 排除非本地伪协议
-            if "://" in raw_path or raw_path.startswith("\\\\"):
-                continue
-            try:
-                p = Path(raw_path).expanduser().resolve()
-                if p.exists() and p.is_dir():
-                    return str(p)
-            except Exception:
-                continue
+        raw_path = (self.workspace_path or "").strip()
+        if not raw_path:
+            return None
+        if "://" in raw_path or raw_path.startswith("\\\\"):
+            return None
+        try:
+            p = Path(raw_path).expanduser().resolve()
+            if p.exists() and p.is_dir():
+                return str(p)
+        except Exception:
+            return None
         return None
 
-    def set_pinned_guideline(self, guideline: Optional[str]) -> None:
-        """设置/清空会话级 guideline。空串 / None 视作清空。"""
-        if guideline is None or not guideline.strip():
-            self.pinned_guideline = None
+    def set_workspace_path(self, workspace_path: Optional[str]) -> Optional[str]:
+        """设置/清空会话绑定的工作区路径（空串 / None 视作重置回默认工作区）。"""
+        if workspace_path is None or not workspace_path.strip():
+            self.workspace_path = None
         else:
-            self.pinned_guideline = guideline
+            self.workspace_path = workspace_path.strip()
         self.updated_at = datetime.now().isoformat()
         self.save_meta()
+        return self.workspace_path
 
     def set_project_namespace(self, namespace: Optional[str]) -> None:
         """绑定/解绑会话的项目命名空间。空串 / None 视作解绑。
@@ -875,33 +875,6 @@ class Session:
             self.project_namespace = None
         else:
             self.project_namespace = namespace.strip()
-        self.updated_at = datetime.now().isoformat()
-        self.save_meta()
-
-    def set_pinned_scope(self, items: List[Any]) -> List[Dict[str, Any]]:
-        """覆盖式设置 pinned_scope。入参可以是 ScopeItem 列表或 dict 列表，统一规范化后写入。
-
-        返回最终落库的 dict 列表（非法条目已被丢弃）。
-        """
-        normalized: List[Dict[str, Any]] = []
-        for entry in items or []:
-            if isinstance(entry, ScopeItem):
-                normalized.append(entry.to_dict())
-                continue
-            if isinstance(entry, dict):
-                try:
-                    normalized.append(ScopeItem.from_dict(entry).to_dict())
-                except Exception:
-                    continue
-        self.pinned_scope = normalized
-        self.updated_at = datetime.now().isoformat()
-        self.save_meta()
-        return list(self.pinned_scope)
-
-    def clear_pinned(self) -> None:
-        """一键清空 guideline + scope。"""
-        self.pinned_guideline = None
-        self.pinned_scope = []
         self.updated_at = datetime.now().isoformat()
         self.save_meta()
 

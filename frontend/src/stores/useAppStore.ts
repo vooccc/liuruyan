@@ -63,7 +63,7 @@ export interface StoreMessage {
  */
 export interface ContextBreakdown {
   system: number;      // 主人格提示词（GENOME/IDENTITY/SOUL 等）
-  extra: number;       // 动态注入（工作模式 hint / pinned / PROJECT_NOTES 等）
+  extra: number;       // 动态注入（工作模式 hint / PROJECT_NOTES 等）
   messages: number;    // 消息历史（含 tool 消息）
   tools: number;       // 该角色生效工具的 description+schema
   total: number;

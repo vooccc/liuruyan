@@ -9,7 +9,7 @@ import { useChatModelManager } from './useChatModelManager'
 import { resetTtsStreaming } from './ttsStreamingSpeaker'
 import { useCopyFeedback } from './useCopyFeedback'
 import ChatCommandsPanel from './ChatCommandsPanel'
-import ChatInputTopToolbar from './ChatInputTopToolbar'
+import ChatInputTopToolbar, { ChatCorridorTrigger } from './ChatInputTopToolbar'
 import ChatInputBottomToolbar from './ChatInputBottomToolbar'
 import ChatInputComposer, { hasDraggedFiles } from './ChatInputComposer'
 import ChatAttachmentChips from './ChatAttachmentChips'
@@ -35,10 +35,10 @@ import { useDispatchEventConsumer } from './useDispatchEventConsumer'
 import { useChatInteractions } from './useChatInteractions'
 import { applyStreamEventToMessage, extractTextFromSegments } from './chatStreamMessage'
 import { useChatSessionRuntime, writeSessionChatMessages } from './useChatSessionRuntime'
-import PinnedBar from './PinnedBar'
+import WorkspaceBar from './WorkspaceBar'
 import { GoalBar } from './GoalBar'
 import MentionDropdown, { useMentionController } from './MentionDropdown'
-import { createSession, deleteSessionMessage, editSessionMessage, truncateSession, updateSessionPinnedScope, getSessionGoal, type GoalState, type EditMessagePayload, type ScopeItem as PinnedScopeItem } from '../api/chat'
+import { createSession, deleteSessionMessage, editSessionMessage, truncateSession, getSessionGoal, type GoalState, type EditMessagePayload, type ScopeItem } from '../api/chat'
 export type {
   ChatHandle,
   ChatExternalMessageInput,
@@ -690,11 +690,9 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     (input.trim() || hasOkAttachment) && !hasUploadingAttachment
   )
 
-  const [pinnedRefreshKey, setPinnedRefreshKey] = useState(0)
-
   useEffect(() => {
     void fetchSessionGoal()
-  }, [fetchSessionGoal, pinnedRefreshKey])
+  }, [fetchSessionGoal])
 
   const mention = useMentionController({
     textareaRef: inputRef,
@@ -734,22 +732,9 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     return session.id
   }, [currentSession?.id, currentSession?.agent_id, currentAgentId, agents, onSessionCreated])
 
-  const handleMentionSelect = useCallback(async (item: PinnedScopeItem) => {
+  const handleMentionSelect = useCallback((item: ScopeItem) => {
     mention.handleSelect(item)
-    try {
-      const sid = currentSession?.id || (await handleEnsureSession())
-      if (!sid) return
-      // 把当前 pinned scope 加上这一条（去重 by type+path）
-      const { getSessionPinned } = await import('../api/chat')
-      const cur = await getSessionPinned(sid)
-      const exists = cur.scope.some((it) => it.type === item.type && it.path === item.path)
-      const next = exists ? cur.scope : [...cur.scope, item]
-      await updateSessionPinnedScope(sid, next)
-      setPinnedRefreshKey((v) => v + 1)
-    } catch {
-      // 静默失败：用户能从 PinnedBar 编辑器手动补
-    }
-  }, [currentSession?.id, handleEnsureSession, mention])
+  }, [mention])
 
   const {
     handleKeyDown: rawHandleKeyDown,
@@ -958,12 +943,27 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       )}
 
       <ChatInputComposer
-        pinnedBarSlot={(
-          <PinnedBar
+        trayLeftSlot={(
+          <WorkspaceBar
             sessionId={currentSession?.id || null}
-            refreshKey={pinnedRefreshKey}
             isBusy={isLoading}
             onEnsureSession={handleEnsureSession}
+          />
+        )}
+        trayRightSlot={(
+          <ChatCorridorTrigger
+            currentAgentId={currentAgentId}
+            currentAgentName={currentAgentName}
+            agents={agents}
+            showCorridorPanel={showCorridorPanel}
+            corridorTarget={corridorTarget}
+            corridorContent={corridorContent}
+            corridorSending={corridorSending}
+            onToggleCorridorPanel={handleToggleCorridorPanel}
+            onTargetChange={setCorridorTarget}
+            onContentChange={setCorridorContent}
+            onCancelCorridor={handleCancelCorridor}
+            onSendCorridor={handleSendCorridor}
           />
         )}
         commandsPanel={showCommands ? (
@@ -985,25 +985,6 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
               }}
             />
           ) : null}
-          topToolbar={(
-            <ChatInputTopToolbar
-              currentAgentId={currentAgentId}
-            currentAgentName={currentAgentName}
-            agents={agents}
-            showCorridorPanel={showCorridorPanel}
-            corridorTarget={corridorTarget}
-            corridorContent={corridorContent}
-            corridorSending={corridorSending}
-            onToggleCorridorPanel={handleToggleCorridorPanel}
-            onTargetChange={setCorridorTarget}
-            onContentChange={setCorridorContent}
-            onCancelCorridor={handleCancelCorridor}
-            onSendCorridor={handleSendCorridor}
-            onInsertMention={handleInsertMention}
-            mentionActive={mention.state.open}
-            onChooseFiles={handleChooseFiles}
-          />
-        )}
         attachmentsSlot={(
           <ChatAttachmentChips attachments={attachments} onRemove={removeAttachment} />
         )}
@@ -1016,6 +997,13 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         placeholder={getChatInputPlaceholder(selectedInputMode)}
         bottomToolbar={(
           <ChatInputBottomToolbar
+            leftActions={(
+              <ChatInputTopToolbar
+                onInsertMention={handleInsertMention}
+                mentionActive={mention.state.open}
+                onChooseFiles={handleChooseFiles}
+              />
+            )}
             selectedInputMode={selectedInputMode}
             currentModelMeta={currentModelMeta}
             customModels={customModels}

@@ -30,7 +30,7 @@ export function extractDraggedFiles(dt: DataTransfer | null | undefined): File[]
 
 interface ChatInputComposerProps {
   commandsPanel?: ReactNode
-  topToolbar: ReactNode
+  topToolbar?: ReactNode
   inputRef: RefObject<HTMLTextAreaElement>
   input: string
   onInputChange: (value: string) => void
@@ -46,8 +46,10 @@ interface ChatInputComposerProps {
   onPasteFiles?: (files: File[]) => void
   /** 拖拽文件进输入框回调（支持音频/图片/文档等任意文件）。与 📎 走同一条 handleChooseFiles。 */
   onDropFiles?: (files: File[]) => void
-  /** 工作区与 Pin 上下文药丸栏（与输入框紧密对齐） */
-  pinnedBarSlot?: ReactNode
+  /** 托盘顶部左侧插槽（工作区切换及后续 Git 分支栏） */
+  trayLeftSlot?: ReactNode
+  /** 托盘顶部最右侧插槽（如走廊传话轻协作入口） */
+  trayRightSlot?: ReactNode
 }
 
 export default function ChatInputComposer({
@@ -64,7 +66,8 @@ export default function ChatInputComposer({
   attachmentsSlot,
   onPasteFiles,
   onDropFiles,
-  pinnedBarSlot,
+  trayLeftSlot,
+  trayRightSlot,
 }: ChatInputComposerProps) {
   const [isDragOver, setIsDragOver] = useState(false)
   const dragDepthRef = useRef(0)
@@ -144,36 +147,46 @@ export default function ChatInputComposer({
     }
   }
 
+  const hasTrayHeader = Boolean(trayLeftSlot || trayRightSlot)
+
   return (
     <div className="input-area">
       {tasksAnchorSlot}
       {commandsPanel}
-      {pinnedBarSlot}
 
-      <div
-        className={`input-bar-modern${isDragOver ? ' is-drag-over' : ''}`}
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-      >
-        {topToolbar}
-        {attachmentsSlot}
+      <div className={`composer-shell${hasTrayHeader ? '' : ' composer-shell--bare'}`}>
+        {hasTrayHeader && (
+          <div className="composer-tray-header">
+            {trayLeftSlot}
+            {trayRightSlot}
+          </div>
+        )}
 
-        <form className="input-form-modern" onSubmit={(event) => event.preventDefault()}>
-          <textarea
-            ref={inputRef}
-            value={input}
-            onChange={(event) => onInputChange(event.target.value)}
-            onKeyDown={onKeyDown}
-            onPaste={handlePaste}
-            placeholder={placeholder}
-            rows={1}
-            className="modern-textarea"
-          />
-        </form>
+        <div
+          className={`input-bar-modern${isDragOver ? ' is-drag-over' : ''}`}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          {topToolbar}
+          {attachmentsSlot}
 
-        {bottomToolbar}
+          <form className="input-form-modern" onSubmit={(event) => event.preventDefault()}>
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={(event) => onInputChange(event.target.value)}
+              onKeyDown={onKeyDown}
+              onPaste={handlePaste}
+              placeholder={placeholder}
+              rows={1}
+              className="modern-textarea"
+            />
+          </form>
+
+          {bottomToolbar}
+        </div>
       </div>
 
       {guardianDialog}
