@@ -5,9 +5,10 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
-import { Send } from 'lucide-react'
+import { Square } from 'lucide-react'
 import type { Agent } from '../api/chat'
 import CollabSpeakerPicker, { CollabSpeakerTrigger } from './CollabSpeakerPicker'
+import { SendGlyph } from './conversationUi'
 
 interface CollabInputComposerProps {
   input: string
@@ -128,20 +129,23 @@ export default function CollabInputComposer({
             {isChatting ? (
               <button
                 type="button"
-                className="collab-send-btn stop"
+                className="send-button-modern stop-button"
                 onClick={onStop}
+                title={stopLabel}
+                aria-label={stopLabel}
               >
-                {stopLabel}
+                <Square size={14} fill="currentColor" />
               </button>
             ) : (
               <button
                 type="button"
-                className="collab-send-btn"
+                className="send-button-modern"
                 onClick={onSend}
                 disabled={!input.trim() || disabled}
+                title={sendLabel}
+                aria-label={sendLabel}
               >
-                <Send size={13} />
-                <span>{sendLabel}</span>
+                <SendGlyph />
               </button>
             )}
           </div>

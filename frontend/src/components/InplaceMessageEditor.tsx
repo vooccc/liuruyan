@@ -292,7 +292,7 @@ export default function InplaceMessageEditor({
               value={userText}
               onChange={e => setUserText(e.target.value)}
               onKeyDown={handleEditorKeyDown}
-              rows={Math.min(14, Math.max(3, userText.split('\n').length + 1))}
+              rows={Math.min(14, Math.max(2, userText.split('\n').length))}
               placeholder="输入消息内容..."
             />
           </div>
@@ -314,7 +314,7 @@ export default function InplaceMessageEditor({
                   setSlots(prev => prev.map((s, idx) => idx === i ? { ...s, content: newContent } : s))
                 }}
                 onKeyDown={handleEditorKeyDown}
-                rows={Math.min(12, Math.max(3, slot.content.split('\n').length + 1))}
+                rows={Math.min(12, Math.max(2, slot.content.split('\n').length))}
                 placeholder={slot.type === 'thinking' ? '思考内容...' : '回复内容...'}
               />
             </div>
@@ -332,7 +332,7 @@ export default function InplaceMessageEditor({
         <div className="inplace-editor-error-banner">{error}</div>
       )}
 
-      {/* 底部操作条：极简三按钮（取消 / 保存 / 发送） */}
+      {/* 底部操作条：方案 2 — 无框轻文字辅操作 + 三端同款圆形 ↑ 发送键 */}
       <div className="inplace-editor-footer">
         <div className="inplace-editor-actions">
           <button
@@ -345,18 +345,18 @@ export default function InplaceMessageEditor({
           </button>
           <button
             type="button"
-            className={`inplace-btn inplace-btn-secondary ${isDirty ? 'is-dirty' : ''}`}
+            className={`inplace-btn ${isUserStringMessage && onSend ? 'inplace-btn-text' : 'inplace-btn-pill-primary'} ${isDirty ? 'is-dirty' : ''}`}
             onClick={handleSave}
             disabled={!canSave}
             title={!isDirty ? '内容无变化' : (saving ? '保存中...' : '只保存文字，不重发、不影响之后对话')}
           >
-            {saving ? <Loader2 size={13} className="spin" /> : null}
-            <span>{saving ? '保存中...' : '保存'}</span>
+            {saving && !(isUserStringMessage && onSend) ? <Loader2 size={13} className="spin" /> : null}
+            <span>{saving && !(isUserStringMessage && onSend) ? '保存中...' : '保存'}</span>
           </button>
           {isUserStringMessage && onSend && (
             <button
               type="button"
-              className="inplace-btn inplace-btn-primary"
+              className="send-button-modern"
               onClick={handleSend}
               disabled={!canSend}
               title={saving
@@ -364,8 +364,7 @@ export default function InplaceMessageEditor({
                 : '替换此条之后的所有对话并重新向AI提问'}
               aria-label="发送"
             >
-              {saving ? <Loader2 size={13} className="spin" /> : <SendGlyph />}
-              <span>发送</span>
+              {saving ? <Loader2 size={14} className="spin" /> : <SendGlyph />}
             </button>
           )}
         </div>

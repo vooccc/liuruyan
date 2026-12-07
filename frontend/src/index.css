@@ -1084,13 +1084,13 @@ input[type="password"]::-ms-clear {
   overflow: hidden;
 }
 
+/* 议事厅用户气泡与主聊天统一：不再绑定场景 --collab-accent（避免自由模式 #9ca3af 变灰底白字） */
 .collab-bubble-card.is-user {
-  background: linear-gradient(135deg,
-    color-mix(in srgb, var(--collab-accent, var(--primary-color)) 90%, white 10%),
-    var(--collab-accent, var(--primary-color)));
-  color: #fff;
+  background: var(--user-bubble);
+  color: var(--user-bubble-text, var(--text-color));
+  border: 1px solid color-mix(in srgb, var(--border-color) 42%, transparent);
   border-top-right-radius: 6px;
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--collab-accent, var(--primary-color)) 25%, transparent);
+  box-shadow: none;
 }
 
 .collab-bubble-card.is-system {
@@ -1152,7 +1152,7 @@ input[type="password"]::-ms-clear {
   color: var(--collab-stream-caret, var(--primary-color));
 }
 .collab-bubble-card.is-user .collab-bubble-body.is-streaming .collab-md-content > :last-child::after {
-  color: #fff;
+  color: var(--user-bubble-text, var(--text-color));
 }
 
 /* P1：工具动作内联摘要行——不展开链路也一眼看到"她动了手"，点击展开详情 */
@@ -1599,7 +1599,13 @@ input[type="password"]::-ms-clear {
 
 .collab-send-btn:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
+}
+
+.collab-send-btn .send-glyph {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.35;
 }
 
 .collab-send-btn.stop {
@@ -2933,7 +2939,7 @@ input[type="password"]::-ms-clear {
 .agent-emotion-badge {
   display: inline-flex;
   align-items: center;
-  margin-left: 4px;
+  flex-shrink: 0;
   font-size: 12px;
   cursor: default;
   filter: saturate(0.8);
@@ -2943,25 +2949,50 @@ input[type="password"]::-ms-clear {
   font-size: 15px;
   font-weight: 550;
   color: var(--text-color);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   letter-spacing: 0.006667em;
   display: flex;
   align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 
-/* Agent 操作按钮 */
+.agent-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Agent 操作按钮：hover 时右缘浮出，平时不占位以免挤压名字与角标 */
 .agent-header-actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   align-items: center;
-  gap: 1px;
-  flex-shrink: 0;
+  gap: 2px;
+  padding-left: 20px;
+  border-radius: 0 8px 8px 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text-color) 5%, var(--sidebar-bg)) 28%);
   opacity: 0;
-  transition: opacity 0.15s;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
 }
 
-.agent-header:hover .agent-header-actions { opacity: 1; }
+.agent-header.active .agent-header-actions {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--primary-color) 7%, var(--sidebar-bg)) 28%);
+}
+[data-theme="light"] .agent-header.active .agent-header-actions {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, #000000 5%, var(--sidebar-bg)) 28%);
+}
+
+.agent-header:hover .agent-header-actions,
+.agent-header.menu-open .agent-header-actions,
+.agent-header:focus-within .agent-header-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
 
 .agent-edit-name {
   flex: 1;
@@ -2977,32 +3008,28 @@ input[type="password"]::-ms-clear {
 
 /* 展开/收起按钮 */
 .agent-expand-btn {
-  width: 28px; height: 28px;
+  width: 26px; height: 26px;
   display: flex; align-items: center; justify-content: center;
   background: transparent; border: none;
   border-radius: 6px; cursor: pointer;
   color: var(--text-muted);
-  opacity: 0;
-  transition: opacity 0.15s, background 0.12s;
+  transition: background 0.12s, color 0.12s;
   flex-shrink: 0;
 }
 
-.agent-header:hover .agent-expand-btn { opacity: 1; }
 .agent-expand-btn:hover { background: var(--bg-tertiary); color: var(--text-color); }
 
 /* ⋯ 更多按钮 */
 .agent-more-btn {
-  width: 28px; height: 28px;
+  width: 26px; height: 26px;
   display: flex; align-items: center; justify-content: center;
   background: transparent; border: none;
   border-radius: 6px; cursor: pointer;
   color: var(--text-muted);
-  opacity: 0;
-  transition: opacity 0.15s, background 0.12s;
+  transition: background 0.12s, color 0.12s;
   flex-shrink: 0;
 }
 
-.agent-header:hover .agent-more-btn { opacity: 1; }
 .agent-more-btn:hover { background: var(--bg-tertiary); color: var(--text-color); }
 
 /* ====== Agent 下拉菜单 ====== */
@@ -3147,7 +3174,7 @@ input[type="password"]::-ms-clear {
 
 /* ====== 编辑 Agent 表单 ====== */
 .agent-edit-form {
-  padding: 8px 10px 8px 50px;
+  padding: 8px 10px 8px 24px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3183,9 +3210,13 @@ input[type="password"]::-ms-clear {
   margin-top: 2px;
 }
 
-/* 会话项单独加左缩进 */
+/* 会话项适度左缩进（从 50px 收紧至 24px，把宽度还给会话标题） */
 .agent-sessions .session-item {
-  padding-left: 50px;
+  padding-left: 24px;
+}
+
+.agent-sessions .session-item::before {
+  left: 12px;
 }
 
 /* 展开更多按钮 */
@@ -3204,9 +3235,9 @@ input[type="password"]::-ms-clear {
   transition: all 0.1s;
 }
 
-/* 展开更多按钮也需要左缩进（在 .agent-sessions 内） */
+/* 展开更多按钮与会话图标严格对齐 */
 .agent-sessions .show-more-btn {
-  padding-left: 50px;
+  padding-left: 24px;
 }
 
 .show-more-btn:hover { background: var(--bg-tertiary); color: var(--text-secondary); }
@@ -3227,7 +3258,7 @@ input[type="password"]::-ms-clear {
   gap: 8px;
   width: 100%;
   margin: 4px 0 8px;
-  padding: 9px 10px 9px 50px;
+  padding: 9px 10px 9px 24px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -3246,9 +3277,10 @@ input[type="password"]::-ms-clear {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  margin-left: 6px;
+  flex-shrink: 0;
   padding: 1px 6px;
   font-size: 10px;
+  line-height: 1.35;
   border-radius: 8px;
   background: rgba(88, 166, 255, 0.12);
   color: var(--accent-blue);
@@ -3733,7 +3765,7 @@ input[type="password"]::-ms-clear {
 .session-item::before {
   content: '';
   position: absolute;
-  left: 38px;
+  left: 2px;
   top: 50%;
   transform: translateY(-50%) scaleY(0);
   width: 2px;
@@ -3906,17 +3938,53 @@ input[type="password"]::-ms-clear {
     0 0 0 1px rgba(59, 130, 246, 0.05);
 }
 
+/* 会话右侧极简相对时间（hover 时平滑淡出让位给重命名/删除操作组） */
+.session-relative-time {
+  flex-shrink: 0;
+  margin-left: 6px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-muted);
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.session-item:hover .session-relative-time,
+.session-item:focus-within .session-relative-time {
+  opacity: 0;
+}
+
+/* 会话行操作按钮：hover 时右缘浮出，不再常驻挤占标题宽度 */
 .session-actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   align-items: center;
   gap: 2px;
-  flex-shrink: 0;
+  padding-left: 20px;
+  border-radius: 0 7px 7px 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text-color) 4%, var(--sidebar-bg)) 28%);
   opacity: 0;
-  transition: opacity 0.15s;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
 }
 
-.session-item:hover .session-actions {
+.session-item.active .session-actions {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--primary-color) 8%, var(--sidebar-bg)) 28%);
+}
+[data-theme="light"] .session-item.active .session-actions {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, #000000 5.5%, var(--sidebar-bg)) 28%);
+}
+
+.session-item:hover .session-actions,
+.session-item:focus-within .session-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .action-icon {
@@ -4919,22 +4987,26 @@ input[type="password"]::-ms-clear {
   transition: opacity 0.25s, filter 0.25s;
 }
 
-/* ===== v4/v7 (2026-09) 原地编辑 — 极简高端一体化卡片 ===== */
+/* ===== v4/v7 (2026-09) 原地编辑 — 极简高端一体化卡片（与主输入卡片同款中性边框） ===== */
 .inplace-editor {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 14px 10px;
+  padding: 12px 14px 10px;
   background: var(--bg-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 16px;
   margin: 6px 0;
-  box-shadow: none;
-  transition: border-color 0.2s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
   text-align: left;
+}
+[data-theme="light"] .inplace-editor {
+  border-color: #e2e2e2;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.035);
 }
 
 /* 用户与助手消息行下的编辑器：左右边框完整对齐上下文工具卡片与内容基准列 */
@@ -4946,9 +5018,14 @@ input[type="password"]::-ms-clear {
   width: 100%;
 }
 
-/* 聚焦时与底部输入框 .input-bar-modern:focus-within 保持 1:1 纯粹边框高亮 */
+/* 聚焦时与底部输入框 .input-bar-modern:focus-within 保持 1:1 中性灰克制高亮 */
 .inplace-editor:focus-within {
-  border-color: var(--primary-color);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+[data-theme="light"] .inplace-editor:focus-within {
+  border-color: #c6c6c6;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 
 .inplace-editor-error {
@@ -5079,11 +5156,12 @@ input[type="password"]::-ms-clear {
   padding-left: 2px;
 }
 
-/* 一体化 textarea：无内外框重叠，纯净通透书写 */
+/* 一体化 textarea：无内外框重叠、去除浏览器原生斜杠拖柄，纯净通透书写 */
 .inplace-editor-textarea {
   width: 100%;
-  min-height: 68px;
-  padding: 4px 6px;
+  min-height: 44px;
+  max-height: 320px;
+  padding: 2px 4px;
   font-family: inherit;
   font-size: 14.5px;
   line-height: 1.6;
@@ -5091,7 +5169,7 @@ input[type="password"]::-ms-clear {
   background: transparent !important;
   border: none !important;
   border-radius: 0;
-  resize: vertical;
+  resize: none;
   outline: none !important;
   box-shadow: none !important;
 }
@@ -5138,7 +5216,7 @@ input[type="password"]::-ms-clear {
 .inplace-editor-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   margin-left: auto;
 }
 
@@ -5147,94 +5225,100 @@ input[type="password"]::-ms-clear {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 32px;
-  padding: 0 13px;
+  height: 30px;
+  padding: 0 8px;
   font-size: 13px;
   font-weight: 500;
-  border-radius: 8px;
+  border-radius: 999px;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
   white-space: nowrap;
   user-select: none;
 }
 
 .inplace-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-  transform: none !important;
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* 幽灵取消按钮 */
 .inplace-btn-ghost {
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   border-color: transparent;
 }
 
 .inplace-btn-ghost:hover:not(:disabled) {
-  background: var(--bg-tertiary);
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
   color: var(--text-color);
 }
 
-/* 次要保存按钮 */
-.inplace-btn-secondary {
-  background: var(--bg-tertiary);
-  color: var(--text-color);
-  border-color: var(--border-color);
-}
-
-.inplace-btn-secondary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--primary-color) 12%, var(--bg-tertiary));
-  border-color: color-mix(in srgb, var(--primary-color) 35%, var(--border-color));
-  color: var(--primary-color);
-}
-
-.inplace-btn-secondary.is-dirty {
-  border-color: color-mix(in srgb, var(--primary-color) 40%, var(--border-color));
-}
-
-/* 主操作：发送重问 */
-.inplace-btn-primary {
-  background: var(--primary-color);
-  color: #ffffff;
+/* 无框轻量保存文字键（与右端圆形 ↑ 发送键零方圆冲突） */
+.inplace-btn-text {
+  background: transparent;
+  color: var(--text-secondary);
   border-color: transparent;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--primary-color) 30%, transparent);
 }
 
-[data-theme="light"] .inplace-btn-primary {
-  background: #282c34;
+.inplace-btn-text.is-dirty {
+  color: var(--text-color);
+}
+
+.inplace-btn-text:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-color) 6.5%, transparent);
+  color: var(--text-color);
+}
+
+/* 编辑助手消息（无发送键）时，保存键升格为与发送键同色系的稳重全圆角胶囊 */
+.inplace-btn-pill-primary {
+  height: 32px;
+  padding: 0 15px;
+  background: #eceae6;
+  color: #141210;
+  border-color: transparent;
+}
+
+.inplace-btn-pill-primary:hover:not(:disabled) {
+  background: #cfccc6;
+}
+
+.inplace-btn-pill-primary:active:not(:disabled) {
+  background: #bcb8b1;
+}
+
+[data-theme="light"] .inplace-btn-pill-primary {
+  background: #1c1917;
   color: #ffffff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
 
-[data-theme="light"] .inplace-btn-primary:hover:not(:disabled) {
-  background: #1b1e23;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+[data-theme="light"] .inplace-btn-pill-primary:hover:not(:disabled) {
+  background: #44403c;
 }
 
-[data-theme="dark"] .inplace-btn-primary {
-  background: var(--primary-color);
-  color: #12100e;
-  font-weight: 600;
-  box-shadow: 0 2px 10px rgba(196, 167, 125, 0.25);
+[data-theme="light"] .inplace-btn-pill-primary:active:not(:disabled) {
+  background: #292524;
 }
 
-[data-theme="dark"] .inplace-btn-primary:hover:not(:disabled) {
-  background: var(--primary-hover);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 14px rgba(196, 167, 125, 0.35);
+[data-theme="light"] .inplace-btn-pill-primary:disabled {
+  background: #eae9e6;
+  color: #a8a29e;
+  opacity: 1;
 }
 
-.inplace-btn-primary:active:not(:disabled) {
-  transform: translateY(0);
+[data-theme="dark"] .inplace-btn-pill-primary:disabled {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.28);
+  opacity: 1;
 }
 
-.inplace-btn-primary .send-glyph {
-  width: 13.5px;
-  height: 13.5px;
-  margin-top: 1px;
+/* 光学等距校准：取消↔保存 可见留白 = 8 + 2 + 8 = 18px，保存↔圆发送键 = 8 + 2 + 8 = 18px */
+.inplace-editor-actions .send-button-modern {
+  margin-left: 8px;
+}
+
+.inplace-editor-actions .inplace-btn-pill-primary {
+  margin-left: 6px;
 }
 
 /* ====== Input Area ====== */
@@ -9198,62 +9282,60 @@ input[type="password"]::-ms-clear {
   border: 1px solid transparent;
   border-radius: 50%;
   cursor: pointer;
-  color: #1c1917;
-  background: #f5f5f4;
+  color: #141210;
+  background: #eceae6;
   box-shadow: none;
-  transition: transform 0.14s ease, background-color 0.14s ease, opacity 0.14s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
   flex-shrink: 0;
 }
 .send-button-modern:hover:not(:disabled) {
-  transform: translateY(-1px);
-  background: #e7e5e4;
+  background: #cfccc6;
   border-color: transparent;
-  box-shadow: 0 3px 10px color-mix(in srgb, #000 14%, transparent);
 }
 .send-button-modern:active:not(:disabled) {
-  transform: translateY(0);
-  box-shadow: none;
+  background: #bcb8b1;
 }
 .send-button-modern:disabled {
-  cursor: not-allowed;
-  color: var(--text-muted);
-  background: color-mix(in srgb, var(--text-color) 10%, transparent);
-  border-color: transparent;
+  cursor: default;
+  color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.05);
   box-shadow: none;
 }
 [data-theme="light"] .send-button-modern:disabled {
-  background: color-mix(in srgb, var(--text-color) 16%, transparent);
-  border-color: transparent;
-  color: rgba(255, 255, 255, 0.92);
+  background: #eae9e6;
+  border-color: rgba(0, 0, 0, 0.045);
+  color: #a8a29e;
+  box-shadow: none;
 }
 [data-theme="light"] .send-button-modern:not(:disabled) {
   background: #1c1917;
-  color: #fff;
+  color: #ffffff;
   border-color: transparent;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+  box-shadow: none;
 }
 [data-theme="light"] .send-button-modern:hover:not(:disabled) {
-  background: #292524;
+  background: #44403c;
   border-color: transparent;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
+}
+[data-theme="light"] .send-button-modern:active:not(:disabled) {
+  background: #292524;
 }
 [data-theme="dark"] .send-button-modern:disabled {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: transparent;
-  color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.28);
+  box-shadow: none;
 }
 .send-glyph {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
+  display: block;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.4;
+  stroke-width: 2.25;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: transform 0.16s ease;
-}
-.send-button-modern:hover:not(:disabled) .send-glyph {
-  transform: translate(1.5px, -1.5px);
 }
 
 /* 停止按钮：完全静止稳定，色调克制温和，悬停平滑微调不刺眼不艳丽 */

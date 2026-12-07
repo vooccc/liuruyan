@@ -6,7 +6,7 @@
  *   · 上半"本次会话累计"= 真实计费账单（API usage 累加）
  *   · 下半"上下文构成"= 后端 build_messages 的分段估算（消息/工具/系统/动态注入）
  *     + 窗口占用进度条（含压缩触发线标记）+ 超标提示
- * - 空状态（calls=0 或未连接）显示占位 "—"
+ * - 空状态（calls=0 或未连接）不渲染占位符，保持顶栏干净
  *
  * selector 只订阅 sessions[sid].tokenUsage，sid/usage 变更才重渲。
  */
@@ -97,11 +97,7 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
   }, [usage])
 
   if (!display) {
-    return (
-      <div className="token-usage-badge token-usage-badge--empty" aria-label="本次会话 token 消耗">
-        <span className="token-usage-badge__placeholder">—</span>
-      </div>
-    )
+    return null
   }
 
   return (

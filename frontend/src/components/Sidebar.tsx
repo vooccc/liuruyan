@@ -11,6 +11,7 @@ import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import AgentAvatar from './AgentAvatar'
 import { useResizableWidth, ResizeHandle } from './useResizableWidth'
 import { useAppStore } from '../stores/useAppStore'
+import { formatSessionFullTime, formatSessionRelativeTime } from '../utils/relativeTime'
 
 interface SidebarProps {
   currentSession: Session | null
@@ -38,7 +39,7 @@ interface SidebarProps {
 }
 
 /** 会话列表折叠阈值 */
-const MAX_VISIBLE_SESSIONS = 3
+const MAX_VISIBLE_SESSIONS = 5
 
 /** 判断头像是否为图片 URL */
 function isImageAvatar(avatar: string): boolean {
@@ -93,6 +94,12 @@ export default function Sidebar({
   // 头像选择器
   const [showAvatarPicker, setShowAvatarPicker] = useState<string | null>(null) // agentId
   const [pickerPos, setPickerPos] = useState<{ top: number; left: number; bottomUp?: boolean } | null>(null)
+  // 每分钟轻触发一次相对时间刷新（刚刚 → 1分钟）
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
   const menuRef = useRef<HTMLDivElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -618,7 +625,7 @@ export default function Sidebar({
             <div key={agent.id} className="agent-group">
               {/* Agent 行：点击整行 = 切换到该智能体；整行可拖拽排序（按钮上按下除外） */}
               <div
-                className={`agent-header ${currentAgentId === agent.id ? 'active' : ''} ${dragAgentId === agent.id ? 'dragging' : ''} ${dropHint?.agentId === agent.id ? (dropHint.position === 'after' ? 'drop-after' : 'drop-before') : ''}`}
+                className={`agent-header ${currentAgentId === agent.id ? 'active' : ''} ${openMenuAgentId === agent.id ? 'menu-open' : ''} ${dragAgentId === agent.id ? 'dragging' : ''} ${dropHint?.agentId === agent.id ? (dropHint.position === 'after' ? 'drop-after' : 'drop-before') : ''}`}
                 onClick={() => handleAgentSelect(agent)}
                 draggable
                 onDragStart={(e) => handleAgentDragStart(e, agent.id)}
@@ -640,49 +647,52 @@ export default function Sidebar({
                 {/* 名称 + 描述 + 情感 */}
                 <div className="agent-info">
                   <span className="agent-name">
-                    {agent.name}
-                      {agent.emotion && agent.emotion !== '平静' && (
-                        <span className="agent-emotion-badge" title={`情感: ${agent.emotion}`}>
-                          {getEmotionIcon(agent.emotion)}
-                        </span>
-                      )}
-                      {agentSessions.length > 1 && (
-                        <span className="peer-awareness-badge" title={`${agentSessions.length} 个对话`}>
-                          {agentSessions.length}
-                        </span>
-                      )}
-                    </span>
+                    <span className="agent-name-text">{agent.name}</span>
+                    {agent.emotion && agent.emotion !== '平静' && (
+                      <span className="agent-emotion-badge" title={`情感: ${agent.emotion}`}>
+                        {getEmotionIcon(agent.emotion)}
+                      </span>
+                    )}
+                    {agentSessions.length > 1 && (
+                      <span className="peer-awareness-badge" title={`${agentSessions.length} 个对话`}>
+                        {agentSessions.length}
+                      </span>
+                    )}
+                  </span>
                   <span className="agent-desc">{agent.description}</span>
                 </div>
 
-                {/* ⋯ 更多按钮（在展开按钮左边） */}
-                <button
-                  className="agent-more-btn"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    const rect = e.currentTarget.getBoundingClientRect()
-                    if (openMenuAgentId === agent.id) {
-                      setOpenMenuAgentId(null)
-                      setMenuBtnRect(null)
-                    } else {
-                      setMenuBtnRect(rect)
-                      setOpenMenuAgentId(agent.id)
-                      setShowAvatarPicker(null)
-                    }
-                  }}
-                  title="更多操作"
-                >
-                  <MoreHorizontal size={16} />
-                </button>
+                {/* hover 浮层操作组：平时不占用 .agent-info 宽度，防止名称与角标被裁剪 */}
+                <div className="agent-header-actions">
+                  {/* ⋯ 更多按钮（在展开按钮左边） */}
+                  <button
+                    className="agent-more-btn"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      const rect = e.currentTarget.getBoundingClientRect()
+                      if (openMenuAgentId === agent.id) {
+                        setOpenMenuAgentId(null)
+                        setMenuBtnRect(null)
+                      } else {
+                        setMenuBtnRect(rect)
+                        setOpenMenuAgentId(agent.id)
+                        setShowAvatarPicker(null)
+                      }
+                    }}
+                    title="更多操作"
+                  >
+                    <MoreHorizontal size={16} />
+                  </button>
 
-                {/* 展开/收起按钮（最右边） */}
-                <button
-                  className="agent-expand-btn"
-                  onClick={(e) => handleExpandClick(agent.id, e)}
-                  title={isExpanded ? '收起会话' : '展开会话'}
-                >
-                  {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                </button>
+                  {/* 展开/收起按钮（最右边） */}
+                  <button
+                    className="agent-expand-btn"
+                    onClick={(e) => handleExpandClick(agent.id, e)}
+                    title={isExpanded ? '收起会话' : '展开会话'}
+                  >
+                    {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                </div>
 
 
               </div>
@@ -693,12 +703,16 @@ export default function Sidebar({
                   {displaySessions.map(session => {
                     const collabType = session.metadata?.collab_type as string | undefined
                     const isCollab = collabType === 'scene'
+                    const sessionTimestamp = session.updatedAt || session.createdAt
+                    const relativeTime = formatSessionRelativeTime(sessionTimestamp, nowTick)
+                    const fullTime = formatSessionFullTime(sessionTimestamp)
                     const handleClick = () => { void handleSessionSelect(session) }
                     return (
                     <div
                       key={session.id}
                       className={`session-item ${(currentSession?.id === session.id || activeCollabSessionId === session.id) ? 'active' : ''} ${isCollab ? `session-item-collab session-item-collab-scene` : ''}`}
                       onClick={handleClick}
+                      title={fullTime ? `${session.title}\n更新于 ${fullTime}` : session.title}
                     >
                       {isCollab ? (
                         <Users size={14} className={`session-icon session-icon-collab session-icon-collab-scene`} />
@@ -728,6 +742,11 @@ export default function Sidebar({
                               {session.title}
                             </span>
                           </div>
+                          {relativeTime && (
+                            <span className="session-relative-time" aria-hidden="true">
+                              {relativeTime}
+                            </span>
+                          )}
                           <div className="session-actions" onClick={e => e.stopPropagation()}>
                             <button className="action-icon" onClick={(e) => startEditSession(session.id, session.title, e)} title="重命名">
                               <Edit3 size={12} />
@@ -741,7 +760,7 @@ export default function Sidebar({
                     </div>
                     )
                   })}
-                  {/* 超过3条 → 展开/收起更多 */}
+                  {/* 超过5条 → 展开/收起更多 */}
                   {hasMore && (
                     <button
                       className="show-more-btn"
@@ -806,20 +825,22 @@ export default function Sidebar({
               </div>
               <div className="agent-info">
                 <span className="agent-name">
-                  ACP 外部接入
+                  <span className="agent-name-text">ACP 外部接入</span>
                   <span className="peer-awareness-badge" title="项目数 · 会话数">
                     {acpGroups.length}·{acpGroups.reduce((n, g) => n + g.sessions.length, 0)}
                   </span>
                 </span>
                 <span className="agent-desc">来自外部编辑器</span>
               </div>
-              <button
-                className="agent-expand-btn"
-                onClick={(e) => { e.stopPropagation(); setAcpRootExpanded(v => !v) }}
-                title={acpRootExpanded ? '收起' : '展开'}
-              >
-                {acpRootExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </button>
+              <div className="agent-header-actions">
+                <button
+                  className="agent-expand-btn"
+                  onClick={(e) => { e.stopPropagation(); setAcpRootExpanded(v => !v) }}
+                  title={acpRootExpanded ? '收起' : '展开'}
+                >
+                  {acpRootExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
+              </div>
             </div>
 
             {acpRootExpanded && acpGroups.map(group => {
@@ -850,12 +871,16 @@ export default function Sidebar({
                   {isCwdExpanded && (
                     <div className="agent-sessions">
                       {group.sessions.map(session => {
+                        const sessionTimestamp = session.updatedAt || session.createdAt
+                        const relativeTime = formatSessionRelativeTime(sessionTimestamp, nowTick)
+                        const fullTime = formatSessionFullTime(sessionTimestamp)
                         const handleClick = () => { void handleSessionSelect(session) }
                         return (
                           <div
                             key={session.id}
                             className={`session-item ${currentSession?.id === session.id ? 'active' : ''}`}
                             onClick={handleClick}
+                            title={fullTime ? `${session.title}\n更新于 ${fullTime}` : session.title}
                           >
                             <MessageSquare size={14} className="session-icon" />
                             {runningSessionIds?.has(session.id) && <span className="session-running-indicator" />}
@@ -873,6 +898,11 @@ export default function Sidebar({
                                 <div className="session-main">
                                   <span className="session-title">{session.title}</span>
                                 </div>
+                                {relativeTime && (
+                                  <span className="session-relative-time" aria-hidden="true">
+                                    {relativeTime}
+                                  </span>
+                                )}
                                 <div className="session-actions" onClick={e => e.stopPropagation()}>
                                   <button className="action-icon" onClick={(e) => startEditSession(session.id, session.title, e)} title="重命名">
                                     <Edit3 size={12} />

@@ -141,8 +141,8 @@ export function DeleteMessageButton({
   )
 }
 
-/** 纸飞机发送图标：底部输入框发送按钮与内联编辑器「发送」（v6.1）共用。
- *  配合 .send-button-modern 圆形按钮使用，.send-glyph 类提供悬停位移动画。 */
+/** 统一发送图标（克制锐利的向上箭头）：主聊天、议事厅与内联编辑器「发送」共用。
+ *  配合 .send-button-modern 圆形按钮使用，悬停仅做稳重色阶过渡、不做位移晃动。 */
 export function SendGlyph() {
   return (
     <svg
@@ -151,12 +151,12 @@ export function SendGlyph() {
       aria-hidden="true"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
+      strokeWidth={2.25}
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      <path d="M22 2 11 13" />
-      <path d="M22 2 15 22 11 13 2 9 22 2Z" fill="currentColor" fillOpacity={0.2} />
+      <path d="M12 19V5.5" />
+      <path d="M6.25 11.25 12 5.5l5.75 5.75" />
     </svg>
   )
 }

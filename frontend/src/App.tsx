@@ -17,7 +17,7 @@ import { useGlobalEventStream } from './components/useGlobalEventStream'
 import { SessionTokenUsageBadge } from './components/SessionTokenUsageBadge'
 import { IdeStatusBar } from './components/IdeStatusBar'
 import {
-  Sun, Moon, BookOpen, Wrench, Trophy, BarChart3, Clock,
+  Sun, Moon, BookOpen, Trophy, BarChart3, Clock,
   Minus, Square, Copy, X as CloseIcon, Settings, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react'
 import { getRuntime, type Runtime } from './runtime'
@@ -1021,7 +1021,7 @@ function AppInner() {
                     <Trophy size={17} />
                   </button>
                   <button
-                    className={`icon-btn ${theme === 'light' ? 'active' : ''}`}
+                    className="icon-btn"
                     onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
                     title={theme === 'dark' ? '切换亮色模式' : '切换暗色模式'}
                   >
@@ -1033,19 +1033,6 @@ function AppInner() {
                     title="记忆浏览器"
                   >
                     <BookOpen size={17} />
-                  </button>
-                  <button
-                    className="icon-btn"
-                    onClick={() => {
-                      setSettingsInitialTab('skills')
-                      setSettingsFocusAgentId(currentAgentId)
-                      setShowMemory(false); setShowToolStats(false)
-                      setShowAchievements(false); setShowCron(false)
-                      setPrimaryView('settings')
-                    }}
-                    title="技能管理（跳到设置·技能）"
-                  >
-                    <Wrench size={17} />
                   </button>
                   <button
                     className={`icon-btn ${showToolStats ? 'active' : ''}`}
