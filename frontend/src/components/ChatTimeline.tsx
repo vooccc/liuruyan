@@ -3,7 +3,6 @@ import { ChevronUp, ChevronDown } from 'lucide-react'
 import type { Agent, EditMessagePayload, Message as MessageType } from '../api/chat'
 import ChatMessageItem from './ChatMessageItem'
 import ChatWelcomePanel from './ChatWelcomePanel'
-import { CHAT_SLASH_COMMANDS } from './chatUiText'
 import { isRitualMarker, type ChatTimelineItem } from './chatExternalHandle'
 import { renderChatMarkdown } from './chatMarkdown'
 import { getAvatarSrc } from './avatarUtils'
@@ -41,6 +40,7 @@ interface ChatTimelineProps {
   isBusy?: boolean
   isSessionLoading?: boolean
   sessionId?: string | null
+  userTitle?: string | null
 }
 
 function formatTime(timestamp?: string) {
@@ -61,11 +61,9 @@ function ChatTimeline({
   copiedId,
   expandedThinking,
   expandedToolCalls,
-  inputRef,
   messagesContainerRef,
   messagesEndRef,
   userScrolledUpRef,
-  setInput,
   setExpandedThinking,
   setExpandedToolCalls,
   copyContent,
@@ -80,6 +78,7 @@ function ChatTimeline({
   isBusy,
   isSessionLoading = false,
   sessionId,
+  userTitle,
 }: ChatTimelineProps) {
   // 记上一次 onScroll 的 scrollTop，用于判定滚动方向（到底 → 不是用户上滑）。
   // 本质上用 scrollTop 单调性替代了程序滚动锁：我们程序滚动总是向下推
@@ -251,11 +250,7 @@ function ChatTimeline({
           <ChatWelcomePanel
             currentAgent={currentAgent}
             avatarSrc={getAvatarSrc(currentAgent)}
-            quickCommands={CHAT_SLASH_COMMANDS.slice(0, 4)}
-            onQuickCommand={(command) => {
-              setInput(`${command} `)
-              inputRef.current?.focus()
-            }}
+            userTitle={userTitle}
           />
         )}
 

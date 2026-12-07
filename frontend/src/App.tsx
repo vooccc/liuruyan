@@ -91,7 +91,7 @@ function LazyFeatureFallback({ label = '界面载入中...' }: { label?: string 
 
 function AppInner() {
   const { addToast } = useToast()
-  const [, setConfig] = useState<Config | null>(null)
+  const [config, setConfig] = useState<Config | null>(null)
   const [loading, setLoading] = useState(true)
   const [theme, setTheme] = useState<Theme>(() => getStoredTheme())
   const [currentSession, setCurrentSession] = useState<Session | null>(null)
@@ -1114,6 +1114,7 @@ function AppInner() {
               currentAgentId={currentAgentId}
               backendOnline={backendOnline}
               agents={agents}
+              userTitle={config?.user?.title}
               onSessionCreated={(session) => persistAndSetSession(session)}
               onLoadingChange={handleLoadingChange}
             />

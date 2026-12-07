@@ -50,6 +50,10 @@ interface ChatInputComposerProps {
   trayLeftSlot?: ReactNode
   /** 托盘顶部最右侧插槽（如走廊传话轻协作入口） */
   trayRightSlot?: ReactNode
+  /** 新建空会话准备态：为贴底输入框叠加悬浮质感与极轻氛围衔接带 */
+  isEmptyStage?: boolean
+  /** 空态贴底输入框正上方的轻量快捷任务胶囊 */
+  emptyStartersSlot?: ReactNode
 }
 
 export default function ChatInputComposer({
@@ -68,6 +72,8 @@ export default function ChatInputComposer({
   onDropFiles,
   trayLeftSlot,
   trayRightSlot,
+  isEmptyStage = false,
+  emptyStartersSlot,
 }: ChatInputComposerProps) {
   const [isDragOver, setIsDragOver] = useState(false)
   const dragDepthRef = useRef(0)
@@ -150,42 +156,67 @@ export default function ChatInputComposer({
   const hasTrayHeader = Boolean(trayLeftSlot || trayRightSlot)
 
   return (
-    <div className="input-area">
+    <div className={`input-area${isEmptyStage ? ' input-area--empty' : ''}`}>
       {tasksAnchorSlot}
       {commandsPanel}
+      {emptyStartersSlot}
 
-      <div className={`composer-shell${hasTrayHeader ? '' : ' composer-shell--bare'}`}>
-        {hasTrayHeader && (
-          <div className="composer-tray-header">
-            {trayLeftSlot}
-            {trayRightSlot}
+      <div className="composer-stage-anchor">
+        {isEmptyStage && (
+          <div className="composer-empty-horizon" aria-hidden="true">
+            <div className="composer-empty-mist" />
+            <svg
+              className="composer-empty-particles"
+              viewBox="0 0 740 56"
+              preserveAspectRatio="none"
+              fill="none"
+            >
+              <circle cx="96" cy="36" r="1.4" fill="currentColor" opacity="0.46" />
+              <circle cx="164" cy="22" r="1.15" fill="currentColor" opacity="0.34" />
+              <circle cx="232" cy="40" r="1.5" fill="currentColor" opacity="0.5" />
+              <circle cx="316" cy="20" r="1.1" fill="currentColor" opacity="0.3" />
+              <circle cx="430" cy="24" r="1.25" fill="currentColor" opacity="0.4" />
+              <circle cx="512" cy="38" r="1.45" fill="currentColor" opacity="0.46" />
+              <circle cx="585" cy="21" r="1.15" fill="currentColor" opacity="0.35" />
+              <circle cx="644" cy="35" r="1.35" fill="currentColor" opacity="0.44" />
+            </svg>
+            <div className="composer-empty-mist-line" />
           </div>
         )}
 
-        <div
-          className={`input-bar-modern${isDragOver ? ' is-drag-over' : ''}`}
-          onDragEnter={handleDragEnter}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-        >
-          {topToolbar}
-          {attachmentsSlot}
+        <div className={`composer-shell${hasTrayHeader ? '' : ' composer-shell--bare'}`}>
+          {hasTrayHeader && (
+            <div className="composer-tray-header">
+              {trayLeftSlot}
+              {trayRightSlot}
+            </div>
+          )}
 
-          <form className="input-form-modern" onSubmit={(event) => event.preventDefault()}>
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(event) => onInputChange(event.target.value)}
-              onKeyDown={onKeyDown}
-              onPaste={handlePaste}
-              placeholder={placeholder}
-              rows={1}
-              className="modern-textarea"
-            />
-          </form>
+          <div
+            className={`input-bar-modern${isDragOver ? ' is-drag-over' : ''}`}
+            onDragEnter={handleDragEnter}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+          >
+            {topToolbar}
+            {attachmentsSlot}
 
-          {bottomToolbar}
+            <form className="input-form-modern" onSubmit={(event) => event.preventDefault()}>
+              <textarea
+                ref={inputRef}
+                value={input}
+                onChange={(event) => onInputChange(event.target.value)}
+                onKeyDown={onKeyDown}
+                onPaste={handlePaste}
+                placeholder={placeholder}
+                rows={1}
+                className="modern-textarea"
+              />
+            </form>
+
+            {bottomToolbar}
+          </div>
         </div>
       </div>
 

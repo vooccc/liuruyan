@@ -12,6 +12,7 @@ import ChatCommandsPanel from './ChatCommandsPanel'
 import ChatInputTopToolbar, { ChatCorridorTrigger } from './ChatInputTopToolbar'
 import ChatInputBottomToolbar from './ChatInputBottomToolbar'
 import ChatInputComposer, { hasDraggedFiles } from './ChatInputComposer'
+import ChatEmptyStarters, { type ChatEmptyStarterItem } from './ChatEmptyStarters'
 import ChatAttachmentChips from './ChatAttachmentChips'
 import type { VoiceStreamButtonRef } from '../voice'
 import { useToast } from './ToastSystem'
@@ -78,12 +79,13 @@ interface ChatProps {
   currentAgentId?: string | null
   backendOnline?: boolean
   agents?: Agent[]
+  userTitle?: string | null
   onSessionCreated?: (session: Session) => void
   onLoadingChange?: (sessionId: string | null, loading: boolean) => void
 }
 
 const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
-  { currentSession, currentAgentId, backendOnline = true, agents: agentsProp, onSessionCreated, onLoadingChange }: ChatProps,
+  { currentSession, currentAgentId, backendOnline = true, agents: agentsProp, userTitle, onSessionCreated, onLoadingChange }: ChatProps,
   ref,
 ) {
   // Stage B-1 / C-2 / D：messages & timelineMarkers 均直连 store，timelineItems 用 useMemo
@@ -263,6 +265,20 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     syncTimelineItems,
     hasCachedMessages: messages.length > 0,
   })
+  const isEmptyStage = timelineItems.length === 0 && !isSessionLoading
+
+  const handleSelectEmptyStarter = useCallback((starter: ChatEmptyStarterItem) => {
+    setSelectedInputMode(starter.mode)
+    setShowCommands(false)
+    setInput(starter.prompt)
+    requestAnimationFrame(() => {
+      const el = inputRef.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    })
+  }, [setInput])
 
   const localAgents = useMemo(() => getAgents(), [])
   const agents = agentsProp && agentsProp.length > 0 ? agentsProp : localAgents
@@ -877,7 +893,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
 
   return (
     <div
-      className="chat-container"
+      className={`chat-container${isEmptyStage ? ' chat-container--empty' : ''}`}
       onDragOver={(e) => {
         if (hasDraggedFiles(e.dataTransfer)) {
           e.preventDefault()
@@ -931,6 +947,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         isBusy={isLoading}
         isSessionLoading={isSessionLoading}
         sessionId={currentSession?.id || null}
+        userTitle={userTitle}
       />
 
       {mention.state.open && (
@@ -943,6 +960,10 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       )}
 
       <ChatInputComposer
+        isEmptyStage={isEmptyStage}
+        emptyStartersSlot={isEmptyStage && !showCommands ? (
+          <ChatEmptyStarters onSelect={handleSelectEmptyStarter} />
+        ) : null}
         trayLeftSlot={(
           <WorkspaceBar
             sessionId={currentSession?.id || null}
@@ -994,7 +1015,10 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         input={input}
         onInputChange={handleInputChange}
         onKeyDown={handleKeyDown}
-        placeholder={getChatInputPlaceholder(selectedInputMode)}
+        placeholder={getChatInputPlaceholder(selectedInputMode, {
+          isEmpty: isEmptyStage,
+          agentName: currentAgentName,
+        })}
         bottomToolbar={(
           <ChatInputBottomToolbar
             leftActions={(

@@ -3991,7 +3991,23 @@ input[type="password"]::-ms-clear {
   flex-direction: column;
   overflow: hidden;
   position: relative;
-  background: var(--bg-color);
+  background-color: var(--bg-color);
+  transition: background-image 0.25s ease;
+}
+
+.chat-container--empty {
+  background-image: radial-gradient(
+    560px 280px at 50% 34%,
+    color-mix(in srgb, var(--primary-color) 8.5%, transparent),
+    transparent 74%
+  );
+}
+[data-theme="light"] .chat-container--empty {
+  background-image: radial-gradient(
+    560px 280px at 50% 34%,
+    rgba(196, 167, 125, 0.10),
+    transparent 74%
+  );
 }
 
 /* ====== Chat Timeline Wrapper ====== */
@@ -4117,46 +4133,98 @@ input[type="password"]::-ms-clear {
 }
 
 
-/* Welcome */
+/* Welcome (方案 C：纯净中央角色舞台 + 底部贴底精修衔接) */
 .welcome-message {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  padding: 40px;
+  padding: 16px 24px 32px;
+}
+
+.welcome-stage-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.welcome-avatar-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.welcome-watermark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 260px;
+  pointer-events: none;
+  z-index: 0;
+  color: rgba(196, 167, 125, 0.075);
+}
+[data-theme="light"] .welcome-watermark {
+  color: rgba(143, 112, 64, 0.065);
+}
+.welcome-watermark svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.welcome-avatar-ring {
+  position: relative;
+  z-index: 1;
+  padding: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
 }
 
 .welcome-avatar {
-  font-size: 52px;
-  animation: float 4s ease-in-out infinite;
-  width: 76px; height: 76px;
-  display: flex; align-items: center; justify-content: center;
+  font-size: 40px;
+  width: 66px;
+  height: 66px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 50%;
-  background: linear-gradient(135deg, rgba(196,167,125,0.12), rgba(188,140,255,0.08));
-  border: 1px solid rgba(196,167,125,0.18);
+  background: linear-gradient(135deg, rgba(196, 167, 125, 0.14), rgba(188, 140, 255, 0.08));
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--primary-color) 28%, transparent);
   overflow: hidden;
 }
 
 .welcome-avatar-img {
-  width: 100%; height: 100%;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
   border-radius: 50%;
 }
 
 .welcome-message h2 {
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 600;
   color: var(--text-color);
-  letter-spacing: 0.06818em;
+  letter-spacing: 0.025em;
+  line-height: 1.35;
 }
 
 .welcome-subtitle {
-  font-size: 14px;
-  color: var(--text-secondary);
+  font-size: 13.5px;
+  color: var(--text-muted);
+  max-width: 500px;
+  line-height: 1.6;
 }
 
+/* 保留旧类避免潜在外部引用失样 */
 .quick-actions {
   display: flex;
   gap: 8px;
@@ -5175,6 +5243,12 @@ input[type="password"]::-ms-clear {
   position: relative;
   /* 2026-05-22：左右 padding 20 → 14，与议事厅 .collab-input-shell 对齐。 */
   padding: 6px 14px 14px;
+  transition: padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* 方案 C 空态微抬：赋予底栏“悬浮控制台”呼吸感，开聊后平滑回落 14px */
+.input-area--empty {
+  padding-top: 8px;
+  padding-bottom: 24px;
 }
 /* 输入框与内容同列（整页从消息到输入框只有一条列），并比内容列两侧各探出
    --composer-outdent：正文是"读"的列，输入框是"操作"面板，探出让它立住。 */
@@ -5182,6 +5256,125 @@ input[type="password"]::-ms-clear {
   max-width: calc(var(--read-max) + var(--composer-outdent) * 2);
   margin-left: auto;
   margin-right: auto;
+}
+
+/* 方案 C：空态贴底快捷任务胶囊（轻挂输入框正上方，零复读机描述） */
+.chat-empty-starters {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.chat-empty-starter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+[data-theme="light"] .chat-empty-starter-btn {
+  border-color: #e4e4e2;
+  background: #ffffff;
+}
+.chat-empty-starter-btn:hover {
+  border-color: color-mix(in srgb, var(--primary-color) 70%, var(--border-color));
+  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 7%, var(--bg-card));
+  transform: translateY(-1px);
+}
+.chat-empty-starter-btn:active {
+  transform: translateY(0);
+}
+.chat-empty-starter-icon {
+  flex-shrink: 0;
+  opacity: 0.82;
+}
+
+/* 包裹外托盘与空态氛围光带，保证光带始终严丝合缝贴在托盘顶缘且层级低于所有上拉菜单 */
+.composer-stage-anchor {
+  position: relative;
+}
+
+.composer-empty-horizon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 58px;
+  pointer-events: none;
+  z-index: 0;
+  color: rgba(196, 167, 125, 0.42);
+}
+[data-theme="light"] .composer-empty-horizon {
+  color: rgba(143, 112, 64, 0.36);
+}
+
+.composer-empty-mist {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    64% 115px at 50% 100%,
+    rgba(196, 167, 125, 0.15),
+    rgba(196, 167, 125, 0.045) 48%,
+    transparent 78%
+  );
+}
+[data-theme="light"] .composer-empty-mist {
+  background: radial-gradient(
+    64% 110px at 50% 100%,
+    rgba(168, 134, 82, 0.13),
+    rgba(168, 134, 82, 0.04) 48%,
+    transparent 78%
+  );
+}
+
+.composer-empty-particles {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.composer-empty-mist-line {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: 0;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent 8%,
+    rgba(196, 167, 125, 0.20) 32%,
+    rgba(196, 167, 125, 0.38) 50%,
+    rgba(196, 167, 125, 0.20) 68%,
+    transparent 92%
+  );
+}
+[data-theme="light"] .composer-empty-mist-line {
+  background: linear-gradient(
+    90deg,
+    transparent 8%,
+    rgba(143, 112, 64, 0.18) 32%,
+    rgba(143, 112, 64, 0.30) 50%,
+    rgba(143, 112, 64, 0.18) 68%,
+    transparent 92%
+  );
 }
 
 .input-bar {
@@ -7229,13 +7422,15 @@ input[type="password"]::-ms-clear {
 /* ====== Modern Input Bar (同心圆角冷灰托盘嵌套结构) ====== */
 /* 外壳托盘（外圆角 20px / 内距 4px / 内卡片圆角 16px，干净冷灰稳重贴合） */
 .composer-shell {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   padding: 2px 4px 4px;
   border-radius: 20px;
   background: color-mix(in srgb, var(--bg-secondary) 85%, var(--bg-color));
   border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: border-color 0.2s ease, background-color 0.2s ease;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.25s ease;
 }
 [data-theme="light"] .composer-shell:not(.composer-shell--bare) {
   background: #f5f5f5;
@@ -7243,6 +7438,16 @@ input[type="password"]::-ms-clear {
 }
 [data-theme="light"] .composer-shell:not(.composer-shell--bare):focus-within {
   border-color: #d6d6d6;
+}
+/* 方案 C 空态悬浮扩散阴影（开聊后平滑退回平贴稳态） */
+.input-area--empty .composer-shell:not(.composer-shell--bare) {
+  box-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(196, 167, 125, 0.08);
+}
+[data-theme="light"] .input-area--empty .composer-shell:not(.composer-shell--bare) {
+  box-shadow: 0 10px 30px -6px rgba(25, 22, 18, 0.075), 0 2px 8px -2px rgba(25, 22, 18, 0.04);
+}
+.input-area--empty .modern-textarea {
+  min-height: 52px;
 }
 .composer-shell--bare {
   padding: 0;
@@ -13989,7 +14194,19 @@ input[type="password"]::-ms-clear {
   .messages-container { padding: 14px 12px; }
   .message-row { padding: 6px 0; }
   .input-area { padding: 6px 12px 12px; }
+  .input-area--empty { padding: 6px 12px 16px; }
+  .chat-empty-starters { gap: 6px; margin-bottom: 10px; }
+  .chat-empty-starter-btn { height: 29px; padding: 0 11px; font-size: 12px; }
   .top-bar { padding: 0 8px 0 12px; }
+}
+
+@media (max-height: 560px) {
+  .welcome-message { padding: 12px 20px 14px; }
+  .welcome-watermark { width: 212px; }
+  .welcome-avatar-stage { margin-bottom: 6px; }
+  .welcome-avatar { width: 54px; height: 54px; }
+  .welcome-message h2 { font-size: 20px; }
+  .input-area--empty { padding-bottom: 14px; }
 }
 
 /* ============================================================

@@ -43,7 +43,34 @@ export function getChatInputModeOption(mode: ChatInputMode) {
   return CHAT_INPUT_MODE_OPTIONS.find((option) => option.key === mode) || CHAT_INPUT_MODE_OPTIONS[0]
 }
 
-export function getChatInputPlaceholder(mode: ChatInputMode) {
+export interface ChatInputPlaceholderOptions {
+  isEmpty?: boolean
+  agentName?: string | null
+}
+
+export function getChatInputPlaceholder(
+  mode: ChatInputMode,
+  options?: ChatInputPlaceholderOptions,
+) {
+  if (options?.isEmpty) {
+    const target = options.agentName?.trim()
+    switch (mode) {
+      case 'ask':
+        return target
+          ? `向${target}提问、排查或梳理思路，支持 @ 引用项目上下文...`
+          : '提问、排查或梳理思路，支持 @ 引用项目上下文...'
+      case 'goal':
+        return target
+          ? `输入要达成的目标，${target}将自主推演、执行并自检直到完成...`
+          : '输入要达成的目标，AI将自主推演、执行并自检直到完成...'
+      case 'code':
+      default:
+        return target
+          ? `向${target}下达任务，输入 @ 引用文件，/ 调用指令或工作流...`
+          : '输入任务或问题，@ 引用文件，/ 调用指令或工作流...'
+    }
+  }
+
   switch (mode) {
     case 'ask':
       return '先提问、排查或澄清目标，这一模式会保持主对话直答...'
