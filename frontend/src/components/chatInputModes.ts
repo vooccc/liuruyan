@@ -1,47 +1,83 @@
 import {
-  Code2,
-  MessageSquareText,
-  Target,
+  Eye,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
-export type ChatInputMode = 'code' | 'ask' | 'goal'
+/** 会话级执行权限档位（与后端 permission_gate.py 严格对齐） */
+export type ExecutionPermissionMode = 'readonly' | 'confirm' | 'auto'
 
-export interface ChatInputModeOption {
-  key: ChatInputMode
+/** 兼容旧类型名引用 */
+export type ChatInputMode = ExecutionPermissionMode
+
+export interface ExecutionPermissionOption {
+  key: ExecutionPermissionMode
   label: string
   description: string
-  accent: string
+  accent: 'readonly' | 'confirm' | 'auto'
   icon: LucideIcon
 }
 
-export const CHAT_INPUT_MODE_OPTIONS: ChatInputModeOption[] = [
+export const PERMISSION_MODE_STORAGE_KEY = 'lry_execution_permission_mode'
+
+export const EXECUTION_PERMISSION_OPTIONS: ExecutionPermissionOption[] = [
   {
-    key: 'ask',
-    label: 'Ask',
-    description: '只回答与分析，不主动进入后台执行',
-    accent: 'ask',
-    icon: MessageSquareText,
+    key: 'readonly',
+    label: '只读分析',
+    description: '仅读取文件与分析回答，拦截写文件与终端命令',
+    accent: 'readonly',
+    icon: Eye,
   },
   {
-    key: 'code',
-    label: 'Code',
-    description: '默认编码模式，可直接执行与修改',
-    accent: 'code',
-    icon: Code2,
+    key: 'confirm',
+    label: '变更前确认',
+    description: '修改文件或执行命令前先弹窗征询你的批准',
+    accent: 'confirm',
+    icon: ShieldCheck,
   },
   {
-    key: 'goal',
-    label: 'Goal',
-    description: '目标自驱模式，自主推演、执行并自检直到完成',
-    accent: 'goal',
-    icon: Target,
+    key: 'auto',
+    label: '自动执行',
+    description: '工作区内直接执行与验证，仍受 Guardian 红区保护',
+    accent: 'auto',
+    icon: ShieldAlert,
   },
 ]
 
-export function getChatInputModeOption(mode: ChatInputMode) {
-  return CHAT_INPUT_MODE_OPTIONS.find((option) => option.key === mode) || CHAT_INPUT_MODE_OPTIONS[0]
+export const CHAT_INPUT_MODE_OPTIONS = EXECUTION_PERMISSION_OPTIONS
+
+export function normalizePermissionMode(value: unknown): ExecutionPermissionMode {
+  if (value === 'readonly' || value === 'confirm' || value === 'auto') {
+    return value
+  }
+  return 'auto'
 }
+
+export function getStoredPermissionMode(): ExecutionPermissionMode {
+  try {
+    return normalizePermissionMode(window.localStorage.getItem(PERMISSION_MODE_STORAGE_KEY))
+  } catch {
+    return 'auto'
+  }
+}
+
+export function saveStoredPermissionMode(mode: ExecutionPermissionMode): void {
+  try {
+    window.localStorage.setItem(PERMISSION_MODE_STORAGE_KEY, mode)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getExecutionPermissionOption(mode: ExecutionPermissionMode): ExecutionPermissionOption {
+  return (
+    EXECUTION_PERMISSION_OPTIONS.find((option) => option.key === mode)
+    || EXECUTION_PERMISSION_OPTIONS[2]
+  )
+}
+
+export const getChatInputModeOption = getExecutionPermissionOption
 
 export interface ChatInputPlaceholderOptions {
   isEmpty?: boolean
@@ -49,21 +85,21 @@ export interface ChatInputPlaceholderOptions {
 }
 
 export function getChatInputPlaceholder(
-  mode: ChatInputMode,
+  mode: ExecutionPermissionMode,
   options?: ChatInputPlaceholderOptions,
 ) {
   if (options?.isEmpty) {
     const target = options.agentName?.trim()
     switch (mode) {
-      case 'ask':
+      case 'readonly':
         return target
-          ? `向${target}提问、排查或梳理思路，支持 @ 引用项目上下文...`
-          : '提问、排查或梳理思路，支持 @ 引用项目上下文...'
-      case 'goal':
+          ? `当前为只读分析，向${target}提问或梳理代码，@ 引用文件...`
+          : '当前为只读分析，提问或梳理代码，@ 引用文件...'
+      case 'confirm':
         return target
-          ? `输入要达成的目标，${target}将自主推演、执行并自检直到完成...`
-          : '输入要达成的目标，AI将自主推演、执行并自检直到完成...'
-      case 'code':
+          ? `变更前将征询你的确认，向${target}下达任务，@ 引用文件，/ 调用指令...`
+          : '变更前将征询你的确认，输入任务或问题，@ 引用文件，/ 调用指令...'
+      case 'auto':
       default:
         return target
           ? `向${target}下达任务，输入 @ 引用文件，/ 调用指令或工作流...`
@@ -72,11 +108,11 @@ export function getChatInputPlaceholder(
   }
 
   switch (mode) {
-    case 'ask':
-      return '先提问、排查或澄清目标，这一模式会保持主对话直答...'
-    case 'goal':
-      return '🎯 输入要达成的目标，AI将自主推演、执行并自检直到完成...'
-    case 'code':
+    case 'readonly':
+      return '继续提问或分析（当前为只读模式，不修改文件）...'
+    case 'confirm':
+      return '继续对话（修改文件或执行命令前会先确认）...'
+    case 'auto':
     default:
       return '继续在主聊天工作台输入消息...'
   }

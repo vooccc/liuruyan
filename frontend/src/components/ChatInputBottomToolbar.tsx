@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
-import { Check, ChevronDown, Square } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Square } from 'lucide-react'
 import type { Model } from '../api/chat'
 import ChatModelPicker from './ChatModelPicker'
 // voice 孤岛模块：流式语音输入（项目里唯一的语音输入入口）。
@@ -8,15 +8,15 @@ import { VoiceInputSlot, type VoiceStreamButtonRef } from '../voice'
 import { SendGlyph } from './conversationUi'
 import { CHAT_UI_TEXT } from './chatUiText'
 import {
-  CHAT_INPUT_MODE_OPTIONS,
-  type ChatInputMode,
-  getChatInputModeOption,
+  EXECUTION_PERMISSION_OPTIONS,
+  type ExecutionPermissionMode,
+  getExecutionPermissionOption,
 } from './chatInputModes'
 
 interface ChatInputBottomToolbarProps {
   /** 左侧快捷动作组（+ / 附件 / 传音），收拢进底栏彻底消除第三层 */
   leftActions?: ReactNode
-  selectedInputMode: ChatInputMode
+  selectedInputMode: ExecutionPermissionMode
   currentModelMeta: Model | null
   customModels: Model[]
   selectedModel: string
@@ -30,7 +30,9 @@ interface ChatInputBottomToolbarProps {
   onToggleModelPicker: () => void
   onSelectCustomModel: (model: Model) => void
   onOpenModelSettings: () => void
-  onSelectInputMode: (mode: ChatInputMode) => void
+  onSelectInputMode: (mode: ExecutionPermissionMode) => void
+  /** 打开设置页 Guardian 权限规则 */
+  onOpenPermissionSettings?: () => void
   onStop: () => void
   onSubmit: () => void
   /** 语音转写结果回调：调用方（Chat.tsx）拼接到 textarea。index = 会话内句子序号。 */
@@ -63,6 +65,7 @@ export default function ChatInputBottomToolbar({
   onSelectCustomModel,
   onOpenModelSettings,
   onSelectInputMode,
+  onOpenPermissionSettings,
   onStop,
   onSubmit,
   onVoiceTranscription,
@@ -73,7 +76,7 @@ export default function ChatInputBottomToolbar({
 }: ChatInputBottomToolbarProps) {
   const [showModePicker, setShowModePicker] = useState(false)
   const modePanelRef = useRef<HTMLDivElement>(null)
-  const selectedMode = getChatInputModeOption(selectedInputMode)
+  const selectedMode = getExecutionPermissionOption(selectedInputMode)
   const SelectedModeIcon = selectedMode.icon
 
   useEffect(() => {
@@ -84,9 +87,18 @@ export default function ChatInputBottomToolbar({
         setShowModePicker(false)
       }
     }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowModePicker(false)
+      }
+    }
 
     document.addEventListener('mousedown', handlePointerDown)
-    return () => document.removeEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
   }, [showModePicker])
 
   return (
@@ -111,41 +123,64 @@ export default function ChatInputBottomToolbar({
         <div className="mode-selector-anchor" ref={modePanelRef}>
           <button
             type="button"
-            className={`mode-selector is-${selectedMode.accent} ${showModePicker ? 'open' : ''}`}
+            className={`mode-selector perm-selector is-${selectedMode.accent} ${showModePicker ? 'open' : ''}`}
             onClick={() => setShowModePicker((previous) => !previous)}
             title={CHAT_UI_TEXT.modeSwitchTitle}
+            aria-expanded={showModePicker}
+            aria-haspopup="menu"
           >
-            <SelectedModeIcon size={13} />
-            <span>{selectedMode.label}</span>
-            <ChevronDown size={11} />
+            <SelectedModeIcon size={14} strokeWidth={1.9} className="perm-selector-icon" />
+            <span className="perm-selector-label">{selectedMode.label}</span>
+            <ChevronDown size={11.5} strokeWidth={2} className="perm-selector-chevron" />
           </button>
 
           {showModePicker && (
-            <div className="mode-picker-panel">
-              {CHAT_INPUT_MODE_OPTIONS.map((option) => {
-                const Icon = option.icon
-                const isActive = option.key === selectedInputMode
-                return (
+            <div className="mode-picker-panel perm-picker-panel" role="menu">
+              <div className="perm-picker-header">
+                <span className="perm-picker-heading">执行权限</span>
+                {onOpenPermissionSettings && (
                   <button
-                    key={option.key}
                     type="button"
-                    className={`mode-picker-item is-${option.accent} ${isActive ? 'is-active' : ''}`}
+                    className="perm-picker-settings-link"
                     onClick={() => {
-                      onSelectInputMode(option.key)
                       setShowModePicker(false)
+                      onOpenPermissionSettings()
                     }}
                   >
-                    <span className="mode-picker-icon">
-                      <Icon size={15} />
-                    </span>
-                    <span className="mode-picker-copy">
-                      <span className="mode-picker-label">{option.label}</span>
-                      <span className="mode-picker-description">{option.description}</span>
-                    </span>
-                    {isActive && <Check size={14} className="mode-picker-check" />}
+                    <span>Guardian 规则</span>
+                    <ChevronRight size={11} />
                   </button>
-                )
-              })}
+                )}
+              </div>
+
+              <div className="perm-picker-list">
+                {EXECUTION_PERMISSION_OPTIONS.map((option) => {
+                  const Icon = option.icon
+                  const isActive = option.key === selectedInputMode
+                  return (
+                    <button
+                      key={option.key}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      className={`mode-picker-item perm-picker-item is-${option.accent} ${isActive ? 'is-active' : ''}`}
+                      onClick={() => {
+                        onSelectInputMode(option.key)
+                        setShowModePicker(false)
+                      }}
+                    >
+                      <span className={`mode-picker-icon perm-picker-badge is-${option.accent}`}>
+                        <Icon size={14} strokeWidth={2} />
+                      </span>
+                      <span className="mode-picker-copy">
+                        <span className="mode-picker-label">{option.label}</span>
+                        <span className="mode-picker-description">{option.description}</span>
+                      </span>
+                      {isActive && <Check size={14} strokeWidth={2.2} className={`mode-picker-check is-${option.accent}`} />}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           )}
         </div>

@@ -682,17 +682,17 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
           }
         >
           {isBusy ? (
-            <Lock size={12} className="ws-lock-icon" />
+            <Lock size={13} className="ws-lock-icon" />
           ) : isRemoteWorkspace ? (
-            <Globe size={13} className="ws-icon is-remote" />
+            <Globe size={14} className="ws-icon is-remote" />
           ) : (
-            <Folder size={13} className="ws-icon is-local" />
+            <Folder size={14} className="ws-icon is-local" />
           )}
           <span className="ws-label">{workspaceShortName}</span>
           {isRemoteWorkspace && <span className="ws-remote-badge">{remoteKind}</span>}
           {isCustomWorkspace && !isRemoteWorkspace && <span className="ws-custom-badge">指定</span>}
           <ChevronDown
-            size={11}
+            size={12}
             className={`ws-arrow ${workspacePopoverOpen ? 'is-open' : ''}`}
           />
         </button>

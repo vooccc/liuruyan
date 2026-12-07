@@ -688,6 +688,58 @@ class CleanToolRegistry:
                 # Guardian 本身故障不应阻断正常调用；记日志后继续
                 logger.warning(f"Guardian intercept failed, fallthrough: {e}")
 
+        # 会话级执行权限档位检查（readonly / confirm / auto）
+        try:
+            from backend.tools.defense.permission_gate import (
+                get_execution_permission_mode,
+                is_read_safe_tool,
+                request_tool_approval,
+            )
+            _perm_mode = get_execution_permission_mode()
+            _tool_cls = (tool_meta or {}).get("concurrency_class") or _DEFAULT_CONCURRENCY_CLASSES.get(
+                name, CONCURRENCY_EXCLUSIVE
+            )
+            if _perm_mode != "auto" and not is_read_safe_tool(name, arguments, _tool_cls):
+                if _perm_mode == "readonly":
+                    _ro_msg = (
+                        f"当前会话处于「只读分析」权限模式，已拦截写入或命令执行工具 '{name}'。"
+                        "请仅基于只读信息进行分析与回答；若确需改动，请提示用户将右下角执行权限切换至「变更前确认」或「自动执行」。"
+                    )
+                    self._record_stats(
+                        name, False, json_repair_layers,
+                        error_type="permission_readonly_blocked",
+                        error_message=_ro_msg,
+                        execution_time_ms=(time.time() - start_time) * 1000,
+                        agent_id=agent_id,
+                        session_id=context.get('session_id'),
+                        trace_id=trace_id,
+                    )
+                    return f"Error: {_ro_msg}"
+                if _perm_mode == "confirm":
+                    _decision, _deny_reason = await request_tool_approval(
+                        session_id=context.get('session_id'),
+                        agent_id=agent_id,
+                        tool_name=name,
+                        arguments=arguments if isinstance(arguments, dict) else {},
+                        trace_id=trace_id,
+                    )
+                    if _decision not in ("allow", "allow_session"):
+                        _confirm_msg = _deny_reason or f"用户未批准执行工具 '{name}'"
+                        self._record_stats(
+                            name, False, json_repair_layers,
+                            error_type="permission_denied",
+                            error_message=_confirm_msg,
+                            execution_time_ms=(time.time() - start_time) * 1000,
+                            agent_id=agent_id,
+                            session_id=context.get('session_id'),
+                            trace_id=trace_id,
+                        )
+                        return f"Error: {_confirm_msg}。请不要重复尝试同一被拒操作，改为向用户说明或调整方案。"
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"Execution permission gate failed, fallthrough: {e}")
+
         # read-before-edit gate：修改"已存在文件"的工具必须本会话内 read 过该文件且 mtime 未变
         # 没 session_id 的调用（脚本/后台）跳过；新建文件场景（path 不存在）也跳过
         if name in _GATED_WRITE_TOOLS and context.get('session_id'):

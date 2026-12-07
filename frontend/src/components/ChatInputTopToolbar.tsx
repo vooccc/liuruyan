@@ -170,7 +170,7 @@ export function ChatCorridorTrigger({
         aria-expanded={showCorridorPanel}
         onClick={onToggleCorridorPanel}
       >
-        <Waypoints size={13} />
+        <Waypoints size={14} />
         <span>传话</span>
       </button>
 

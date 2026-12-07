@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import {
-  ArrowLeft,
   Brain,
   FolderOpen,
   Hexagon,
@@ -160,12 +159,10 @@ const ALL_TABS: TabDef[] = [
 const TABS: TabDef[] = ALL_TABS
 
 interface SettingsViewProps {
-  /** 进入设置时定位到哪个 tab；不传默认 models */
+  /** 进入设置时定位到哪个 tab；不传默认 providers */
   initialTab?: SettingsTab
   /** permissions / skills tab 时定位到哪个 agent */
   focusAgentId?: string | null
-  /** 退出设置回主聊天的回调（左侧底部「返回对话」按钮触发） */
-  onCloseSettings?: () => void
 }
 
 /**
@@ -174,7 +171,7 @@ interface SettingsViewProps {
  * 三段式：左 tab 导航 → tab 内部自带（providers 索引列 + 详情）。
  * 这里只负责 tab 切换与外壳；具体内容由各 tab 组件自管。
  */
-export default function SettingsView({ initialTab, focusAgentId, onCloseSettings }: SettingsViewProps) {
+export default function SettingsView({ initialTab, focusAgentId }: SettingsViewProps) {
   const [tab, setTab] = useState<SettingsTab>(() => {
     const raw = initialTab ?? 'providers'
     return raw
@@ -216,21 +213,6 @@ export default function SettingsView({ initialTab, focusAgentId, onCloseSettings
             </button>
           ))}
         </nav>
-        {onCloseSettings ? (
-          <div className="settings-tabs-footer-bar">
-            <button
-              type="button"
-              className="settings-tabs-back-btn"
-              onClick={onCloseSettings}
-              title="返回 (Ctrl+,)"
-            >
-              <ArrowLeft size={16} />
-              <span>返回</span>
-            </button>
-          </div>
-        ) : (
-          <div className="settings-tabs-footer-bar" aria-hidden="true" />
-        )}
         <ResizeHandle {...tabsResizeProps} />
       </aside>
 

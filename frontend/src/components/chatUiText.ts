@@ -35,7 +35,7 @@ export const CHAT_UI_TEXT = {
   defaultModelName: '\u672a\u9009\u62e9\u6a21\u578b',
   inputPlaceholder: '\u7ee7\u7eed\u5728\u4e3b\u804a\u5929\u5de5\u4f5c\u53f0\u8f93\u5165\u6d88\u606f...',
   modeLabel: 'Craft',
-  modeSwitchTitle: '\u5207\u6362\u8f93\u5165\u6a21\u5f0f',
+  modeSwitchTitle: '切换执行权限档位',
   offlineBanner: `\u540e\u7aef\u670d\u52a1\u79bb\u7ebf\uff08${API_HOST_PORT}\uff09\uff0c\u8bf7\u68c0\u67e5\u540e\u7aef\u662f\u5426\u5df2\u542f\u52a8\u5e76\u4fdd\u6301\u8fd0\u884c\u3002`,
   providerBadgeAnthropic: 'Anthropic',
   requestFailed: '\u8bf7\u6c42\u5931\u8d25',

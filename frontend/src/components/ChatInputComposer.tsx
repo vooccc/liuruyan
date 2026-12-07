@@ -159,6 +159,7 @@ export default function ChatInputComposer({
     <div className={`input-area${isEmptyStage ? ' input-area--empty' : ''}`}>
       {tasksAnchorSlot}
       {commandsPanel}
+      {guardianDialog}
       {emptyStartersSlot}
 
       <div className="composer-stage-anchor">
@@ -219,8 +220,6 @@ export default function ChatInputComposer({
           </div>
         </div>
       </div>
-
-      {guardianDialog}
 
     </div>
   )

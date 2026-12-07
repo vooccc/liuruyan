@@ -199,4 +199,90 @@ describe('ChatModelPicker & useChatModelManager', () => {
     expect(select.selectedOptions[0]?.textContent).toContain('gemini-3.8-flash-high')
     expect(select.selectedOptions[0]?.textContent).toContain('已禁用或移除')
   })
+
+  it('auto-locates and highlights active model on open, and supports multi-term search across provider/model/tags', async () => {
+    const models: Model[] = [
+      { id: 'deepseek-v4-flash-free', name: 'deepseek-v4-flash-free', provider: 'opencode', provider_name: 'OpenCode', context_length: 128000 },
+      { id: 'gpt-6.2-astra', name: 'gpt-6.2-astra', provider: '8yes_cc', provider_name: '8yes.cc', context_length: 1050000, tags: ['function_calling'] },
+      { id: 'claude-opus-5-5', name: 'claude-opus-5-5', provider: '8yes', provider_name: '8yes', context_length: 200000, tags: ['vision', 'function_calling'] },
+      { id: 'gpt-6.2-astra', name: 'gpt-6.2-astra', provider: '8yes', provider_name: '8yes', context_length: 1050000, tags: ['function_calling'] },
+      { id: 'gpt-6.2-sol', name: 'gpt-6.2-sol', provider: '8yes', provider_name: '8yes', context_length: 1050000, tags: ['function_calling'] },
+    ]
+
+    const scrollSpy = vi.fn()
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrollSpy
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const modelBtnRef = createRef<HTMLDivElement>()
+    const pickerPanelRef = createRef<HTMLDivElement>()
+
+    const renderPicker = (open: boolean) => (
+      <ChatModelPicker
+        currentModelMeta={models[3]}
+        customModels={models}
+        selectedModel="gpt-6.2-astra"
+        selectedProvider="8yes"
+        showModelPicker={open}
+        modelBtnRef={modelBtnRef}
+        pickerPanelRef={pickerPanelRef}
+        getModelProvider={(m) => m?.provider || ''}
+        onTogglePicker={vi.fn()}
+        onSelectCustomModel={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />
+    )
+
+    await act(async () => {
+      root.render(renderPicker(true))
+    })
+    dispose = () => {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    // 打开时自动定位到第 4 项（index 3: 8yes 下的 gpt-6.2-astra）并高亮
+    const activeRowWrap = document.body.querySelector('[data-row-idx="3"]') as HTMLElement
+    expect(activeRowWrap).not.toBeNull()
+    expect(activeRowWrap.querySelector('.lr-model-row.active.highlighted')).not.toBeNull()
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center' })
+
+    // 多词搜索："8yes.cc astra" 只命中 8yes.cc 下的 gpt-6.2-astra，且高亮 provider 与模型名
+    const searchInput = document.body.querySelector('.lr-model-panel__search input') as HTMLInputElement
+    const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setNativeValue.call(searchInput, '8yes.cc astra')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const rowsAfterProviderSearch = document.body.querySelectorAll('.lr-model-row')
+    expect(rowsAfterProviderSearch).toHaveLength(1)
+    expect(rowsAfterProviderSearch[0].textContent).toContain('gpt-6.2-astra')
+    const marks = Array.from(document.body.querySelectorAll('.lr-model-row__hl')).map((el) => el.textContent?.toLowerCase())
+    expect(marks).toContain('8yes.cc')
+    expect(marks).toContain('astra')
+
+    // 能力 + 服务商多词搜索："opencode free"
+    await act(async () => {
+      setNativeValue.call(searchInput, 'opencode free')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const rowsAfterCapSearch = document.body.querySelectorAll('.lr-model-row')
+    expect(rowsAfterCapSearch).toHaveLength(1)
+    expect(rowsAfterCapSearch[0].textContent).toContain('deepseek-v4-flash-free')
+
+    // 点击「定位到当前选中模型」清空搜索并重新定位回 index 3
+    scrollSpy.mockClear()
+    const locateBtn = document.body.querySelector('button[aria-label="定位到当前选中模型"]') as HTMLButtonElement
+    expect(locateBtn).not.toBeNull()
+    await act(async () => {
+      locateBtn.click()
+    })
+    expect(searchInput.value).toBe('')
+    expect(document.body.querySelectorAll('.lr-model-row')).toHaveLength(5)
+    expect(document.body.querySelector('[data-row-idx="3"] .lr-model-row.active.highlighted')).not.toBeNull()
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center' })
+  })
 })

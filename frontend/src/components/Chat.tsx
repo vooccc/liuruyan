@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, forwardRef, useImperativeHandle, type KeyboardEvent, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Message as MessageType, Session, getAgents, type Agent } from '../api/chat'
+import { Message as MessageType, Session, getAgents, respondToolPermission, type Agent, type ToolPermissionDecision, type ToolPermissionRequestEvent } from '../api/chat'
 import { useAppStore } from '../stores/useAppStore'
 import InlineTasksPanel from './InlineTasksPanel'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
@@ -13,12 +13,18 @@ import ChatInputTopToolbar, { ChatCorridorTrigger } from './ChatInputTopToolbar'
 import ChatInputBottomToolbar from './ChatInputBottomToolbar'
 import ChatInputComposer, { hasDraggedFiles } from './ChatInputComposer'
 import ChatEmptyStarters, { type ChatEmptyStarterItem } from './ChatEmptyStarters'
+import ToolPermissionCard from './ToolPermissionCard'
 import ChatAttachmentChips from './ChatAttachmentChips'
 import type { VoiceStreamButtonRef } from '../voice'
 import { useToast } from './ToastSystem'
 import { useChatAttachments } from './useChatAttachments'
 import ChatTimeline from './ChatTimeline'
-import { getChatInputPlaceholder, type ChatInputMode } from './chatInputModes'
+import {
+  getChatInputPlaceholder,
+  getStoredPermissionMode,
+  saveStoredPermissionMode,
+  type ExecutionPermissionMode,
+} from './chatInputModes'
 import {
   createChatExternalHandle,
   mergeTimelineItems,
@@ -110,7 +116,13 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   // 不做周期性轮询——workflow 改动频率低，用户重开会话即刷新。
   const [lryWorkflows, setLryWorkflows] = useState<LryWorkflowListItem[] | null>(null)
   const lryWorkflowsFetchedRef = useRef(false)
-  const [selectedInputMode, setSelectedInputMode] = useState<ChatInputMode>('code')
+  const [permissionMode, setPermissionModeState] = useState<ExecutionPermissionMode>(() => getStoredPermissionMode())
+  const setPermissionMode = useCallback((mode: ExecutionPermissionMode) => {
+    setPermissionModeState(mode)
+    saveStoredPermissionMode(mode)
+  }, [])
+  const [pendingPermissions, setPendingPermissions] = useState<ToolPermissionRequestEvent[]>([])
+  const [permissionSubmitting, setPermissionSubmitting] = useState(false)
   const [showCorridorPanel, setShowCorridorPanel] = useState(false)
   const [corridorTarget, setCorridorTarget] = useState<string | null>(null)
   const [corridorContent, setCorridorContent] = useState('')
@@ -268,7 +280,6 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   const isEmptyStage = timelineItems.length === 0 && !isSessionLoading
 
   const handleSelectEmptyStarter = useCallback((starter: ChatEmptyStarterItem) => {
-    setSelectedInputMode(starter.mode)
     setShowCommands(false)
     setInput(starter.prompt)
     requestAnimationFrame(() => {
@@ -279,6 +290,69 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       el.setSelectionRange(end, end)
     })
   }, [setInput])
+
+  const handlePermissionRequest = useCallback((req: ToolPermissionRequestEvent) => {
+    setPendingPermissions((prev) => {
+      if (prev.some((item) => item.approval_id === req.approval_id)) return prev
+      return [...prev, req]
+    })
+  }, [])
+
+  const handleClearPermissions = useCallback((sid: string) => {
+    setPendingPermissions((prev) => prev.filter((item) => item.session_id !== sid))
+  }, [])
+
+  const activePermissionRequest = useMemo(() => {
+    if (pendingPermissions.length === 0) return null
+    const sid = currentSession?.id || sessionIdRef.current
+    if (!sid) return pendingPermissions[0]
+    return pendingPermissions.find((item) => item.session_id === sid) || null
+  }, [pendingPermissions, currentSession?.id])
+
+  const activeSessionPermissionCount = useMemo(() => {
+    const sid = currentSession?.id || sessionIdRef.current
+    if (!sid) return pendingPermissions.length
+    return pendingPermissions.filter((item) => item.session_id === sid).length
+  }, [pendingPermissions, currentSession?.id])
+
+  const handlePermissionDecision = useCallback(async (decision: ToolPermissionDecision) => {
+    const target = activePermissionRequest
+    if (!target || permissionSubmitting) return
+    setPermissionSubmitting(true)
+    try {
+      await respondToolPermission({
+        session_id: target.session_id,
+        approval_id: target.approval_id,
+        decision,
+      })
+      setPendingPermissions((prev) => prev.filter((item) => item.approval_id !== target.approval_id))
+      if (decision === 'allow_session') {
+        setPermissionMode('auto')
+        setPendingPermissions((prev) => prev.filter((item) => item.session_id !== target.session_id))
+      }
+    } catch (error: any) {
+      addToast({
+        type: 'info',
+        title: '权限审批提交失败',
+        desc: error?.message || '请重试或停止当前回合',
+        icon: '⚠️',
+        urgency: 'medium',
+        color: '#ef4444',
+      })
+    } finally {
+      setPermissionSubmitting(false)
+    }
+  }, [activePermissionRequest, permissionSubmitting, setPermissionMode, addToast])
+
+  const handleOpenPermissionSettings = useCallback(() => {
+    try {
+      window.dispatchEvent(new CustomEvent('lry:open-settings', {
+        detail: { tab: 'permissions', agentId: currentAgentId ?? null },
+      }))
+    } catch {
+      // ignore
+    }
+  }, [currentAgentId])
 
   const localAgents = useMemo(() => getAgents(), [])
   const agents = agentsProp && agentsProp.length > 0 ? agentsProp : localAgents
@@ -546,7 +620,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   } = useChatSubmitFlow({
     input,
     isLoading,
-    inputMode: selectedInputMode,
+    permissionMode,
     currentSession,
     currentAgentId,
     currentAgent,
@@ -571,6 +645,8 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     onNotice: handleSubmitNotice,
     onGoalUpdate: setCurrentGoal,
     onRefreshGoal: fetchSessionGoal,
+    onPermissionRequest: handlePermissionRequest,
+    onClearPermissions: handleClearPermissions,
     onBeforeSend: onBeforeSendProxy,
   })
 
@@ -1015,7 +1091,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         input={input}
         onInputChange={handleInputChange}
         onKeyDown={handleKeyDown}
-        placeholder={getChatInputPlaceholder(selectedInputMode, {
+        placeholder={getChatInputPlaceholder(permissionMode, {
           isEmpty: isEmptyStage,
           agentName: currentAgentName,
         })}
@@ -1028,7 +1104,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
                 onChooseFiles={handleChooseFiles}
               />
             )}
-            selectedInputMode={selectedInputMode}
+            selectedInputMode={permissionMode}
             currentModelMeta={currentModelMeta}
             customModels={customModels}
             selectedModel={selectedModel}
@@ -1042,7 +1118,8 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             onToggleModelPicker={handleToggleModelPicker}
             onSelectCustomModel={switchCustomModel}
             onOpenModelSettings={openModelSettings}
-            onSelectInputMode={setSelectedInputMode}
+            onSelectInputMode={setPermissionMode}
+            onOpenPermissionSettings={handleOpenPermissionSettings}
             onStop={handleStop}
             onSubmit={handleSubmit}
             onVoiceTranscription={handleVoiceTranscription}
@@ -1052,7 +1129,14 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             micButtonRef={micButtonRef}
           />
         )}
-        guardianDialog={null}
+        guardianDialog={activePermissionRequest ? (
+          <ToolPermissionCard
+            request={activePermissionRequest}
+            pendingCount={activeSessionPermissionCount}
+            submitting={permissionSubmitting}
+            onDecision={(decision) => { void handlePermissionDecision(decision) }}
+          />
+        ) : null}
         tasksAnchorSlot={<div ref={setTasksInputAnchor} className="inline-tasks-anchor" />}
       />
 

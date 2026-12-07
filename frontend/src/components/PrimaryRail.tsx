@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Settings } from 'lucide-react'
 
 /**
  * 主视图类型
@@ -35,8 +36,20 @@ export default function PrimaryRail({
 }: PrimaryRailProps) {
   // 悬浮提示气泡（自实现、轻盈，不依赖 title 默认延迟）
   const [hovered, setHovered] = useState<PrimaryView | null>(null)
+  // 记住进入设置前的视图，再次点击底部设置图标或按 Ctrl+, 可平滑退回
+  const lastNonSettingsViewRef = useRef<PrimaryView>('companions')
 
-  // 键盘快捷键：Cmd/Ctrl + 1 / 2
+  useEffect(() => {
+    if (view !== 'settings') {
+      lastNonSettingsViewRef.current = view
+    }
+  }, [view])
+
+  const handleToggleSettings = () => {
+    onChange(view === 'settings' ? lastNonSettingsViewRef.current : 'settings')
+  }
+
+  // 键盘快捷键：Cmd/Ctrl + 1 / 2 / ,
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return
@@ -48,12 +61,12 @@ export default function PrimaryRail({
         onChange('roundtable')
       } else if (e.key === ',') {
         e.preventDefault()
-        onChange('settings')
+        onChange(view === 'settings' ? lastNonSettingsViewRef.current : 'settings')
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onChange])
+  }, [onChange, view])
 
   return (
     <aside className="primary-rail" aria-label="主视图切换">
@@ -91,7 +104,17 @@ export default function PrimaryRail({
         
       </nav>
 
-      <div className="rail-footer" aria-hidden="true" />
+      <div className="rail-footer">
+        <RailButton
+          active={view === 'settings'}
+          onClick={handleToggleSettings}
+          onHover={(h) => setHovered(h ? 'settings' : null)}
+          showTip={hovered === 'settings'}
+          label={view === 'settings' ? '关闭设置' : '设置'}
+          shortcut="Ctrl+,"
+          icon={<SettingsIcon active={view === 'settings'} />}
+        />
+      </div>
     </aside>
   )
 }
@@ -232,5 +255,16 @@ function RoundtableIcon({ active }: { active: boolean }) {
         <circle cx="14.5" cy="12" r="6.4" />
       </g>
     </svg>
+  )
+}
+
+/* ========== 图标：设置（线宽与主导航图标统一） ========== */
+function SettingsIcon({ active }: { active: boolean }) {
+  return (
+    <Settings
+      size={19}
+      strokeWidth={active ? 1.95 : 1.65}
+      aria-hidden="true"
+    />
   )
 }

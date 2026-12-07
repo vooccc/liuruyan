@@ -435,6 +435,8 @@ class ChatRequest(BaseModel):
     # chat() 顶部会拼一个 "[附件]" footer 到 message 末尾，LLM 看到后自动调
     # read_file 读取（已支持 PDF / Office / .ipynb / image）。
     attachments: Optional[List[str]] = None
+    # 会话级执行权限档位：readonly（只读分析）| confirm（变更前确认）| auto（自动执行，默认）
+    permission_mode: Optional[str] = None
 
 
 class SessionCreate(BaseModel):
@@ -1181,6 +1183,23 @@ async def chat_ask_answer(req: _AskAnswerRequest):
     return {"ok": True}
 
 
+class _PermissionRespondRequest(BaseModel):
+    session_id: str
+    approval_id: str
+    decision: str  # "allow" | "deny" | "allow_session"
+
+
+@app.post("/chat/permission/respond")
+async def chat_permission_respond(req: _PermissionRespondRequest):
+    """变更前确认（confirm）模式的用户审批回流端点。"""
+    from backend.tools.defense.permission_gate import resolve_pending_approval
+
+    ok = resolve_pending_approval(req.session_id, req.approval_id, req.decision)
+    if not ok:
+        raise HTTPException(status_code=404, detail="pending approval not found or already resolved")
+    return {"ok": True}
+
+
 @app.get("/chat/upload/file")
 async def chat_upload_get(path: str):
     """以 HTTP 形式回吐之前 POST /chat/upload 落盘的文件（前端用户消息气泡显示已发图片用）。
@@ -1584,6 +1603,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
                         """消费 agent.chat() 的事件流"""
                         _wd_token = None
                         _ask_interactive_token = None
+                        _perm_token = None
                         try:
                             if session:
                                 ws_dir = session.get_workspace_directory()
@@ -1594,6 +1614,16 @@ async def chat(request: ChatRequest, http_request: Request = None):
                             # 标记"用户在场"，渠道号 / cron / 子代理不设此标记。
                             from backend.tools.builtin.ask_user_question_tool import _INTERACTIVE_TURN as _ASK_INTERACTIVE
                             _ask_interactive_token = _ASK_INTERACTIVE.set(True)
+                            # 注入会话级执行权限档位（readonly / confirm / auto）
+                            from backend.tools.defense.permission_gate import (
+                                EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR,
+                                normalize_permission_mode as _norm_perm,
+                                set_session_auto_approved as _set_session_auto_approved,
+                            )
+                            _eff_perm = _norm_perm(request.permission_mode)
+                            _perm_token = _PERM_MODE_VAR.set(_eff_perm)
+                            if _eff_perm in ("readonly", "confirm") and effective_session_id:
+                                _set_session_auto_approved(effective_session_id, False)
                             # use_call_config 注入 per-request cfg；call_config=None
                             # 时 no-op → LLMClient fallback 到 self 字段（老行为）。
                             cur_session_history = session.conversation_history.copy() if session else None
@@ -1611,6 +1641,16 @@ async def chat(request: ChatRequest, http_request: Request = None):
                         except Exception as e:
                             await merged_queue.put((AGENT_ERROR, e))
                         finally:
+                            if _perm_token is not None:
+                                try:
+                                    from backend.tools.defense.permission_gate import (
+                                        EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR,
+                                        cancel_pending_approvals_for_session as _cancel_perm,
+                                    )
+                                    _PERM_MODE_VAR.reset(_perm_token)
+                                    _cancel_perm(effective_session_id)
+                                except Exception:
+                                    pass
                             if _ask_interactive_token is not None:
                                 try:
                                     from backend.tools.builtin.ask_user_question_tool import _INTERACTIVE_TURN as _ASK_INTERACTIVE

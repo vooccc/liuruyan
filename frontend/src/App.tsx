@@ -18,7 +18,7 @@ import { SessionTokenUsageBadge } from './components/SessionTokenUsageBadge'
 import { IdeStatusBar } from './components/IdeStatusBar'
 import {
   Sun, Moon, BookOpen, Trophy, BarChart3, Clock,
-  Minus, Square, Copy, X as CloseIcon, Settings, PanelLeftClose, PanelLeftOpen,
+  Minus, Square, Copy, X as CloseIcon, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react'
 import { getRuntime, type Runtime } from './runtime'
 import type { WorkshopMode } from './components/CharacterWorkshop'
@@ -840,13 +840,6 @@ function AppInner() {
             {/* VSCode runtime 下显示 IDE 桥接状态 chip（其他 runtime 自动隐身）。
                 inline 渲染（不用 portal），自然继承 .window-controls 的 flex 排版。 */}
             <IdeStatusBar />
-            <button
-              className={`window-ctrl-btn window-settings-btn ${primaryView === 'settings' ? 'active' : ''}`}
-              onClick={() => handlePrimaryViewChange(primaryView === 'settings' ? 'companions' : 'settings')}
-              title={primaryView === 'settings' ? '关闭设置 (Ctrl+,)' : '设置 (Ctrl+,)'}
-            >
-              <Settings size={14} strokeWidth={1.8} />
-            </button>
             <button className="window-ctrl-btn" onClick={handleMinimize} title="最小化">
               <Minus size={14} strokeWidth={2} />
             </button>
@@ -958,7 +951,6 @@ function AppInner() {
               <SettingsView
                 initialTab={settingsInitialTab}
                 focusAgentId={settingsFocusAgentId}
-                onCloseSettings={() => handlePrimaryViewChange('companions')}
               />
             </div>
           </Suspense>

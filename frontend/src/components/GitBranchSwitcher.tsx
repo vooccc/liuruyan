@@ -273,20 +273,20 @@ function GitBranchSwitcher({
         }
       >
         {isWorktree ? (
-          <GitFork size={13} className="ws-icon is-local" />
+          <GitFork size={14} className="ws-icon is-local" />
         ) : (
-          <GitBranch size={13} className="ws-icon is-local" />
+          <GitBranch size={14} className="ws-icon is-local" />
         )}
         <span className="ws-label">{currentBranchLabel}</span>
         {isWorktree && <span className="ws-custom-badge">wt</span>}
-        <ChevronDown size={11} className={`ws-arrow ${open ? 'is-open' : ''}`} />
+        <ChevronDown size={12} className={`ws-arrow ${open ? 'is-open' : ''}`} />
       </button>
 
       {open && (
         <div className="git-popover" role="menu">
           {/* 顶部搜索栏 */}
           <div className="git-popover-search">
-            <Search size={13} className="git-popover-search-icon" />
+            <Search size={14} className="git-popover-search-icon" />
             <input
               ref={searchInputRef}
               type="text"
@@ -302,14 +302,14 @@ function GitBranchSwitcher({
               disabled={pending}
               title="刷新分支状态"
             >
-              <RefreshCw size={12} className={pending ? 'git-spin' : ''} />
+              <RefreshCw size={13} className={pending ? 'git-spin' : ''} />
             </button>
           </div>
 
           {/* 仓库标识与返回主工作区快捷入口 */}
           <div className="git-popover-repo-bar">
             <span className="git-popover-repo-name">
-              <Folder size={12} />
+              <Folder size={13} />
               <span>{repoDisplayName}</span>
             </span>
             {isWorktree && (
@@ -364,7 +364,7 @@ function GitBranchSwitcher({
                       }}
                     >
                       <span className="git-branch-item-icon">
-                        {isOtherWt ? <GitFork size={13} /> : <GitBranch size={13} />}
+                        {isOtherWt ? <GitFork size={14} /> : <GitBranch size={14} />}
                       </span>
                       <span className="git-branch-item-copy">
                         <span className="git-branch-item-name">{branch.name}</span>
@@ -406,7 +406,7 @@ function GitBranchSwitcher({
                     }}
                   >
                     <span className="git-branch-item-icon">
-                      <GitFork size={13} />
+                      <GitFork size={14} />
                     </span>
                     <span className="git-branch-item-copy">
                       <span className="git-branch-item-name">{wt.head || 'HEAD'} (detached)</span>

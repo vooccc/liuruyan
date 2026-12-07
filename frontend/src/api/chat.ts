@@ -613,6 +613,8 @@ export async function sendMessage(
   /** 用户从 📎 按钮上传的文件绝对路径数组（uploadChatFile 返回的 path）。
    *  后端 chat() 顶部会拼一个 "[附件]" footer 让 LLM 自动调 read_file 读。 */
   attachments?: string[],
+  /** 会话级执行权限档位：readonly | confirm | auto */
+  permissionMode?: 'readonly' | 'confirm' | 'auto',
 ): Promise<void> {
   const body: any = { message, stream: true }
   if (sessionId) body.session_id = sessionId
@@ -622,6 +624,7 @@ export async function sendMessage(
   if (clientIds?.userClientId) body.user_client_id = clientIds.userClientId
   if (clientIds?.assistantClientId) body.client_id = clientIds.assistantClientId
   if (attachments && attachments.length > 0) body.attachments = attachments
+  if (permissionMode) body.permission_mode = permissionMode
 
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
@@ -669,6 +672,12 @@ export async function sendMessage(
 
           // Goal 模式状态更新事件透传
           if ((parsed as unknown as { type?: string }).type === 'goal_state_update') {
+            onChunk(parsed)
+            continue
+          }
+
+          // 变更前确认（confirm）模式的实时工具审批请求透传
+          if ((parsed as unknown as { type?: string }).type === 'tool_permission_request') {
             onChunk(parsed)
             continue
           }
@@ -844,6 +853,36 @@ export async function submitAskAnswer(payload: {
     ) as Error & { status?: number }
     err.status = res.status
     throw err
+  }
+}
+
+export type ToolPermissionDecision = 'allow' | 'deny' | 'allow_session'
+
+export interface ToolPermissionRequestEvent {
+  type: 'tool_permission_request'
+  approval_id: string
+  session_id: string
+  agent_id?: string
+  tool_name: string
+  trace_id?: string
+  title: string
+  detail: string
+  kind?: 'write' | 'command' | 'delete' | 'other'
+}
+
+/** 变更前确认（confirm）模式审批回流端点 */
+export async function respondToolPermission(payload: {
+  session_id: string
+  approval_id: string
+  decision: ToolPermissionDecision
+}): Promise<void> {
+  const res = await noStoreFetch(`${API_BASE}/chat/permission/respond`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`提交权限审批失败（HTTP ${res.status}）`)
   }
 }
 

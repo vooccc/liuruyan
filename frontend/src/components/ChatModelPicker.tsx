@@ -13,7 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent, type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, Search, Settings2 } from 'lucide-react'
+import { Check, ChevronDown, LocateFixed, Search, Settings2, X } from 'lucide-react'
 import type { Model } from '../api/chat'
 import { CHAT_UI_TEXT } from './chatUiText'
 import { getBrandName } from './BrandIcon'
@@ -50,19 +50,61 @@ function formatContextLength(tokens?: number | null): string | null {
   return `${Math.round(tokens / 1_000)}K`
 }
 
+function tokenizeQuery(query: string): string[] {
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+}
+
+function buildModelSearchText(m: Model): string {
+  const caps = resolveCapabilities(m).map((c) => CAPABILITY_LABELS[c])
+  const ctx = formatContextLength(m.context_length)
+  return [
+    m.id,
+    m.name,
+    m.provider,
+    m.provider_name,
+    getBrandName(m.provider),
+    isFreeModel(m) ? 'free 免费' : '',
+    ...caps,
+    ctx || '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+}
+
 function splitByMatch(text: string, query: string): Array<{ s: string; hit: boolean }> {
-  if (!query.trim()) return [{ s: text, hit: false }]
+  const terms = tokenizeQuery(query)
+  if (terms.length === 0) return [{ s: text, hit: false }]
   const lc = text.toLowerCase()
-  const q = query.toLowerCase()
-  const out: Array<{ s: string; hit: boolean }> = []
-  let i = 0
-  while (i < text.length) {
-    const idx = lc.indexOf(q, i)
-    if (idx === -1) { out.push({ s: text.slice(i), hit: false }); break }
-    if (idx > i) out.push({ s: text.slice(i, idx), hit: false })
-    out.push({ s: text.slice(idx, idx + q.length), hit: true })
-    i = idx + q.length
+  const ranges: Array<[number, number]> = []
+  for (const term of terms) {
+    let from = 0
+    while (from < lc.length) {
+      const idx = lc.indexOf(term, from)
+      if (idx === -1) break
+      ranges.push([idx, idx + term.length])
+      from = idx + term.length
+    }
   }
+  if (ranges.length === 0) return [{ s: text, hit: false }]
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged: Array<[number, number]> = []
+  for (const [start, end] of ranges) {
+    const last = merged[merged.length - 1]
+    if (last && start <= last[1]) {
+      last[1] = Math.max(last[1], end)
+    } else {
+      merged.push([start, end])
+    }
+  }
+  const out: Array<{ s: string; hit: boolean }> = []
+  let cursor = 0
+  for (const [start, end] of merged) {
+    if (start > cursor) out.push({ s: text.slice(cursor, start), hit: false })
+    out.push({ s: text.slice(start, end), hit: true })
+    cursor = end
+  }
+  if (cursor < text.length) out.push({ s: text.slice(cursor), hit: false })
   return out
 }
 
@@ -277,58 +319,142 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
   const [highlight, setHighlight] = useState(0)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const hasAutoLocatedRef = useRef(false)
+  const pendingLocateRef = useRef(false)
 
+  const searchTerms = useMemo(() => tokenizeQuery(query), [query])
+
+  const filteredCustom = useMemo(() => {
+    if (searchTerms.length === 0) return customModels
+    return customModels.filter((m) => {
+      const haystack = buildModelSearchText(m)
+      return searchTerms.every((term) => haystack.includes(term))
+    })
+  }, [customModels, searchTerms])
+
+  const customGrouped = useMemo(() => groupByProvider(filteredCustom), [filteredCustom])
+  // 与 DOM 渲染顺序严格一致的扁平序列，确保键盘上下导航与自动定位索引一一对应
+  const orderedFiltered = useMemo(
+    () => customGrouped.flatMap((g) => g.items),
+    [customGrouped],
+  )
+  const rowIndexByModel = useMemo(() => {
+    const map = new Map<Model, number>()
+    orderedFiltered.forEach((m, idx) => map.set(m, idx))
+    return map
+  }, [orderedFiltered])
+
+  const isActiveModel = useCallback(
+    (m: Model) =>
+      selectedModel === m.id &&
+      (selectedProvider === getModelProvider(m) || !selectedProvider),
+    [selectedModel, selectedProvider, getModelProvider],
+  )
+
+  const activeIdx = useMemo(
+    () => orderedFiltered.findIndex(isActiveModel),
+    [orderedFiltered, isActiveModel],
+  )
+
+  const hasActiveInCatalog = useMemo(
+    () => customModels.some(isActiveModel),
+    [customModels, isActiveModel],
+  )
+
+  const scrollRowIntoView = useCallback((idx: number, align: 'center' | 'nearest') => {
+    const list = listRef.current
+    if (!list) return
+    const row = list.querySelector<HTMLElement>(`[data-row-idx="${idx}"]`)
+    if (!row) return
+    if (list.clientHeight > 0 && row.offsetHeight > 0) {
+      const listRect = list.getBoundingClientRect()
+      const rowRect = row.getBoundingClientRect()
+      const rowTopInList = rowRect.top - listRect.top + list.scrollTop
+      if (align === 'center') {
+        const target = rowTopInList - (list.clientHeight - rowRect.height) / 2
+        list.scrollTop = Math.max(0, Math.min(list.scrollHeight - list.clientHeight, target))
+        return
+      }
+      if (rowRect.top < listRect.top) {
+        list.scrollTop = Math.max(0, rowTopInList - 6)
+      } else if (rowRect.bottom > listRect.bottom) {
+        list.scrollTop = Math.min(
+          list.scrollHeight - list.clientHeight,
+          rowTopInList + rowRect.height - list.clientHeight + 6,
+        )
+      }
+      return
+    }
+    row.scrollIntoView?.({ block: align })
+  }, [])
+
+  // 关闭时重置检索词与定位标记，保证下次打开首帧即为完整列表
   useEffect(() => {
-    if (showModelPicker) {
+    if (!showModelPicker) {
       setQuery('')
-      setHighlight(0)
-      listRef.current?.scrollTo({ top: 0 })
-      setTimeout(() => searchRef.current?.focus(), 10)
+      hasAutoLocatedRef.current = false
+      pendingLocateRef.current = false
     }
   }, [showModelPicker])
 
-  const filter = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return (_: Model) => true
-    return (m: Model) =>
-      (m.id || '').toLowerCase().includes(q) ||
-      (m.name || '').toLowerCase().includes(q) ||
-      (m.provider || '').toLowerCase().includes(q) ||
-      (m.provider_name || '').toLowerCase().includes(q) ||
-      getBrandName(m.provider).toLowerCase().includes(q)
-  }, [query])
-
-  const filteredCustom = useMemo(() => customModels.filter(filter), [customModels, filter])
-  const customGrouped = useMemo(() => groupByProvider(filteredCustom), [filteredCustom])
+  // Portal 挂载后立即定位到当前选中模型并居中滚入视口（无跳动闪烁）
+  useLayoutEffect(() => {
+    if (!showModelPicker || !anchorRect) return
+    if (!hasAutoLocatedRef.current) {
+      hasAutoLocatedRef.current = true
+      if (activeIdx >= 0) {
+        setHighlight(activeIdx)
+        scrollRowIntoView(activeIdx, 'center')
+      } else {
+        setHighlight(0)
+        if (listRef.current) listRef.current.scrollTop = 0
+      }
+      searchRef.current?.focus({ preventScroll: true })
+      return
+    }
+    if (pendingLocateRef.current && !query.trim()) {
+      pendingLocateRef.current = false
+      if (activeIdx >= 0) {
+        setHighlight(activeIdx)
+        scrollRowIntoView(activeIdx, 'center')
+      }
+    }
+  }, [showModelPicker, anchorRect, activeIdx, query, scrollRowIntoView])
 
   useEffect(() => {
-    if (highlight >= filteredCustom.length) {
-      setHighlight(Math.max(0, filteredCustom.length - 1))
+    if (highlight >= orderedFiltered.length) {
+      setHighlight(Math.max(0, orderedFiltered.length - 1))
     }
-  }, [filteredCustom.length, highlight])
+  }, [orderedFiltered.length, highlight])
 
-  const scrollToRow = useCallback((idx: number) => {
-    const el = listRef.current?.querySelector<HTMLButtonElement>(`[data-row-idx="${idx}"]`)
-    el?.scrollIntoView({ block: 'nearest' })
-  }, [])
+  const handleLocateCurrent = useCallback(() => {
+    if (query.trim()) {
+      pendingLocateRef.current = true
+      setQuery('')
+    } else if (activeIdx >= 0) {
+      setHighlight(activeIdx)
+      scrollRowIntoView(activeIdx, 'center')
+    }
+    searchRef.current?.focus({ preventScroll: true })
+  }, [query, activeIdx, scrollRowIntoView])
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setHighlight((h) => {
-        const next = Math.min(filteredCustom.length - 1, h + 1)
-        scrollToRow(next)
+        const next = Math.min(orderedFiltered.length - 1, h + 1)
+        scrollRowIntoView(next, 'nearest')
         return next
       })
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       setHighlight((h) => {
         const next = Math.max(0, h - 1)
-        scrollToRow(next)
+        scrollRowIntoView(next, 'nearest')
         return next
       })
     } else if (e.key === 'Enter') {
-      const m = filteredCustom[highlight]
+      const m = orderedFiltered[highlight]
       if (m) { e.preventDefault(); onSelectCustomModel(m) }
     } else if (e.key === 'Escape') {
       e.preventDefault()
@@ -377,7 +503,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
   )
 
   const panel = showModelPicker && anchorRect && (() => {
-    const panelWidth = Math.max(316, Math.min(356, anchorRect.width * 1.45))
+    const panelWidth = Math.max(336, Math.min(376, anchorRect.width * 1.45))
     const spaceAbove = anchorRect.top
     const spaceBelow = window.innerHeight - anchorRect.bottom
     const placeAbove = spaceAbove > 280 || spaceAbove > spaceBelow
@@ -403,19 +529,54 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
         tabIndex={-1}
       >
         <div className="lr-model-panel__search">
-          <Search size={13} />
+          <Search size={14} />
           <input
             ref={searchRef}
             type="text"
-            placeholder="搜索模型或 Provider..."
+            placeholder="搜索模型或服务商（空格分词）..."
             value={query}
-            onChange={(e) => { setQuery(e.target.value); setHighlight(0) }}
+            onChange={(e) => {
+              const next = e.target.value
+              setQuery(next)
+              if (next.trim()) {
+                setHighlight(0)
+                if (listRef.current) listRef.current.scrollTop = 0
+              } else {
+                pendingLocateRef.current = true
+              }
+            }}
             onKeyDown={onKeyDown}
           />
+          {query && (
+            <button
+              type="button"
+              className="lr-model-panel__search-action"
+              onClick={() => {
+                pendingLocateRef.current = true
+                setQuery('')
+                searchRef.current?.focus({ preventScroll: true })
+              }}
+              title="清空搜索"
+              aria-label="清空搜索"
+            >
+              <X size={13} />
+            </button>
+          )}
+          {hasActiveInCatalog && (
+            <button
+              type="button"
+              className="lr-model-panel__search-action"
+              onClick={handleLocateCurrent}
+              title="定位到当前选中模型"
+              aria-label="定位到当前选中模型"
+            >
+              <LocateFixed size={13} />
+            </button>
+          )}
         </div>
 
         <div className="lr-model-panel__list" ref={listRef}>
-          {filteredCustom.length === 0 && (
+          {orderedFiltered.length === 0 && (
             <div className="lr-model-panel__empty">
               {customModels.length === 0
                 ? '尚未配置任何模型，点下方进入模型设置开始添加'
@@ -426,15 +587,16 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           {customGrouped.map((group) => (
             <div key={`g-${group.provider}`} className="lr-model-panel__group-wrap">
               <div className="lr-model-panel__group">
-                <ProviderAvatar provider={modelToProviderLike(group.items[0])} size={13} badge={false} />
-                <span>{group.providerName || getBrandName(group.provider)}</span>
+                <ProviderAvatar provider={modelToProviderLike(group.items[0])} size={16} badge={false} />
+                <HighlightedText
+                  text={group.providerName || getBrandName(group.provider)}
+                  query={query}
+                />
                 <span className="lr-model-panel__group-count">{group.items.length}</span>
               </div>
               {group.items.map((m) => {
-                const idx = filteredCustom.indexOf(m)
-                const isActive =
-                  selectedModel === m.id &&
-                  (selectedProvider === getModelProvider(m) || !selectedProvider)
+                const idx = rowIndexByModel.get(m) ?? 0
+                const isActive = isActiveModel(m)
                 return (
                   <div key={`c-${m.id}-${getModelProvider(m)}`} data-row-idx={idx}>
                     <ModelRow
@@ -460,7 +622,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
             onClick={onOpenModelSettings}
             title="去模型设置页添加 / 编辑 / 删除模型"
           >
-            <Settings2 size={13} />
+            <Settings2 size={14} />
             <span>管理模型…</span>
           </button>
         </div>

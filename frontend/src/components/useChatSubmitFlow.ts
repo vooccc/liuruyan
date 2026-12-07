@@ -10,9 +10,9 @@ import {
   type Message as MessageType,
   type Session,
 } from '../api/chat'
-import type { StreamEvent } from '../api/chat'
+import type { StreamEvent, ToolPermissionRequestEvent } from '../api/chat'
 import type { ChatStreamLikeEvent } from './chatExternalHandle'
-import type { ChatInputMode } from './chatInputModes'
+import type { ExecutionPermissionMode } from './chatInputModes'
 import { buildSessionMessages } from './chatSessionMessages'
 import {
   CHAT_SLASH_COMMANDS,
@@ -61,7 +61,7 @@ function safeRandomUUID(): string {
 interface UseChatSubmitFlowParams {
   input: string
   isLoading: boolean
-  inputMode: ChatInputMode
+  permissionMode: ExecutionPermissionMode
   currentSession?: Session | null
   currentAgentId?: string | null
   currentAgent?: Agent | null
@@ -96,6 +96,10 @@ interface UseChatSubmitFlowParams {
   onGoalUpdate?: (goal: any) => void
   /** 目标状态刷新回调（会话流结束时触发同步） */
   onRefreshGoal?: () => void
+  /** 变更前确认（confirm）模式收到后端审批请求时回调 */
+  onPermissionRequest?: (req: ToolPermissionRequestEvent) => void
+  /** 流结束/中止时清理挂起的权限确认条 */
+  onClearPermissions?: (sessionId: string) => void
   /** v6「修改并重新提问」延迟截断钩子：点消息上的修改按钮只做前端标记，
    *  真正的截断（删该消息之后所有对话）推迟到这里——即所有防抖 / 发送锁 /
    *  空文本 / slash 模板等 bail 分支都已通过、确定要真发这条消息的那一刻。
@@ -124,7 +128,7 @@ function hasReconciledMessageSeq(message: Pick<MessageType, 'message_seq'>): boo
 export function useChatSubmitFlow({
   input,
   isLoading,
-  inputMode: _inputMode,
+  permissionMode,
   currentSession,
   currentAgentId,
   currentAgent,
@@ -146,6 +150,8 @@ export function useChatSubmitFlow({
   onNotice,
   onGoalUpdate,
   onRefreshGoal,
+  onPermissionRequest,
+  onClearPermissions,
   onBeforeSend,
 }: UseChatSubmitFlowParams) {
   // per-session 索引：A session 的节流不应阻塞 B session（用户实测切换会话点发送无反应即此问题）。
@@ -298,12 +304,6 @@ export function useChatSubmitFlow({
     if (!rawText && attachmentSnapshot.length === 0) {
       releaseLock()
       return
-    }
-
-    // 🎯 Goal 模式自动代理：如果当前处于 goal 模式且用户输入的不是以 / 开头的命令，
-    // 自动作为 /goal 目标派发，省去手动键入 /goal
-    if (_inputMode === 'goal' && rawText && !rawText.startsWith('/')) {
-      rawText = `/goal ${rawText}`
     }
 
     // 预载 TTS 配置
@@ -731,6 +731,10 @@ export function useChatSubmitFlow({
             }
             return
           }
+          if ((streamEvent as any).type === 'tool_permission_request') {
+            onPermissionRequest?.(streamEvent as unknown as ToolPermissionRequestEvent)
+            return
+          }
           enqueueStreamEvent(streamEvent)
           if (!flushScheduled) {
             flushScheduled = true
@@ -776,6 +780,7 @@ export function useChatSubmitFlow({
           }
 
           void refreshSessionState(sid).catch(() => null)
+          onClearPermissions?.(sid)
           onRefreshGoal?.()
           void userTimestamp
         },
@@ -786,8 +791,10 @@ export function useChatSubmitFlow({
         controller.signal,
         { userClientId, assistantClientId },
         attachmentSnapshot,
+        permissionMode,
       )
     } catch (error: any) {
+      onClearPermissions?.(sid)
       // P3 micro-batch + P4 节流：错误/abort 前 drain 保证已收事件不丢
       drainAllPendingStreamEvents()
       // M2-Streaming：abort/error 都立刻停朗读 + 清状态
@@ -852,6 +859,9 @@ export function useChatSubmitFlow({
     syncTimelineItems,
     userScrolledUpRef,
     onRefreshGoal,
+    onPermissionRequest,
+    onClearPermissions,
+    permissionMode,
     onBeforeSend,
   ])
 

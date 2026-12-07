@@ -88,20 +88,20 @@ describe('Option C empty stage welcome panel, starters & placeholders', () => {
     expect(onSelect).toHaveBeenCalledTimes(1)
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
       id: 'start-goal',
-      mode: 'goal',
+      prompt: '/goal ',
     }))
   })
 
-  it('provides distinct empty-stage placeholders and preserves active-chat placeholders', () => {
-    expect(getChatInputPlaceholder('code', { isEmpty: true, agentName: '如烟大帝' })).toBe(
+  it('provides distinct empty-stage placeholders per permission mode and preserves active-chat placeholders', () => {
+    expect(getChatInputPlaceholder('auto', { isEmpty: true, agentName: '如烟大帝' })).toBe(
       '向如烟大帝下达任务，输入 @ 引用文件，/ 调用指令或工作流...',
     )
-    expect(getChatInputPlaceholder('ask', { isEmpty: true, agentName: '韩清雪' })).toBe(
-      '向韩清雪提问、排查或梳理思路，支持 @ 引用项目上下文...',
+    expect(getChatInputPlaceholder('readonly', { isEmpty: true, agentName: '韩清雪' })).toBe(
+      '当前为只读分析，向韩清雪提问或梳理代码，@ 引用文件...',
     )
-    expect(getChatInputPlaceholder('goal', { isEmpty: true, agentName: '沈微澜' })).toBe(
-      '输入要达成的目标，沈微澜将自主推演、执行并自检直到完成...',
+    expect(getChatInputPlaceholder('confirm', { isEmpty: true, agentName: '沈微澜' })).toBe(
+      '变更前将征询你的确认，向沈微澜下达任务，@ 引用文件，/ 调用指令...',
     )
-    expect(getChatInputPlaceholder('code')).toBe('继续在主聊天工作台输入消息...')
+    expect(getChatInputPlaceholder('auto')).toBe('继续在主聊天工作台输入消息...')
   })
 })
