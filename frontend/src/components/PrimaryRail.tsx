@@ -49,7 +49,7 @@ export default function PrimaryRail({
     onChange(view === 'settings' ? lastNonSettingsViewRef.current : 'settings')
   }
 
-  // 键盘快捷键：Cmd/Ctrl + 1 / 2 / ,
+  // 键盘快捷键：Cmd/Ctrl + 1 / 2 / 3 / 4 / ,
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return
@@ -61,7 +61,7 @@ export default function PrimaryRail({
         onChange('roundtable')
       } else if (e.key === ',') {
         e.preventDefault()
-        onChange(view === 'settings' ? lastNonSettingsViewRef.current : 'settings')
+        onChange('settings')
       }
     }
     window.addEventListener('keydown', onKey)

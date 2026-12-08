@@ -107,6 +107,7 @@ def _build_pro_call_config(
     model: str,
     provider_id: str,
     matched_pro_model: Dict[str, Any],
+    matched_vp: Optional[Dict[str, Any]] = None,
 ) -> CallModelConfig:
     pro_tags = tuple(
         resolve_model_capabilities(
@@ -122,12 +123,14 @@ def _build_pro_call_config(
         or infer_context_length(model)
         or 1048576
     )
+    vp = matched_vp or {}
+    is_google = provider_id.lower() in ("google", "google-antigravity")
     return CallModelConfig(
         provider_id=provider_id,
         model=model,
         api_key="PRO_ACCOUNT_MANAGED",
-        base_url="https://generativelanguage.googleapis.com",
-        transport="openai_chat",
+        base_url=str(vp.get("base_url") or "https://generativelanguage.googleapis.com"),
+        transport="openai_chat" if is_google else str(vp.get("transport") or "compute_account"),
         context_length=pro_ctx,
         tags=pro_tags,
     )
@@ -137,7 +140,7 @@ def _match_pro_model(
     pro_providers: list,
     model: str,
     provider_hint: Optional[str] = None,
-) -> Optional[Tuple[str, Dict[str, Any]]]:
+) -> Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
     if not pro_providers:
         return None
     if provider_hint:
@@ -147,12 +150,12 @@ def _match_pro_model(
             if vp_id.lower() == pid_l or (pid_l == "google" and vp_id == "google-antigravity"):
                 matched = next((m for m in vp.get("models", []) if m.get("id") == model), None)
                 if matched is not None:
-                    return provider_hint, matched
+                    return provider_hint, matched, vp
         return None
     for vp in pro_providers:
         matched = next((m for m in vp.get("models", []) if m.get("id") == model), None)
         if matched is not None:
-            return vp.get("id", "google-antigravity"), matched
+            return vp.get("id", "google-antigravity"), matched, vp
     return None
 
 
@@ -201,7 +204,7 @@ def _resolve_candidate(
         if is_pro_fn and is_pro_fn(own_provider_hint):
             hit = _match_pro_model(pro_providers, model, own_provider_hint)
             if hit is not None:
-                return _build_pro_call_config(model, hit[0], hit[1])
+                return _build_pro_call_config(model, hit[0], hit[1], hit[2])
             return None
         pc = find_model(config, model, own_provider_hint)
         if pc is None:
@@ -212,7 +215,7 @@ def _resolve_candidate(
         if is_pro_fn and is_pro_fn(own_provider_hint):
             hit = _match_pro_model(pro_providers, model, own_provider_hint)
             if hit is not None:
-                return _build_pro_call_config(model, hit[0], hit[1])
+                return _build_pro_call_config(model, hit[0], hit[1], hit[2])
             return None
         pc = find_model(config, model, own_provider_hint)
         if pc is not None:
@@ -223,7 +226,7 @@ def _resolve_candidate(
         if is_pro_fn and is_pro_fn(fallback_provider_hint):
             hit = _match_pro_model(pro_providers, model, fallback_provider_hint)
             if hit is not None:
-                return _build_pro_call_config(model, hit[0], hit[1])
+                return _build_pro_call_config(model, hit[0], hit[1], hit[2])
         else:
             pc = find_model(config, model, fallback_provider_hint)
             if pc is not None:
@@ -231,7 +234,7 @@ def _resolve_candidate(
 
     hit = _match_pro_model(pro_providers, model, None)
     if hit is not None:
-        return _build_pro_call_config(model, hit[0], hit[1])
+        return _build_pro_call_config(model, hit[0], hit[1], hit[2])
 
     pc = find_model(config, model, None)
     if pc is not None:

@@ -114,6 +114,12 @@ class ComputeAccountsManager:
             "grok": 0,
             "codex": 0,
         }
+        # [Optional Plugin: Liuruyan]
+        try:
+            from .services.workbuddy_plugin import register_workbuddy_adapters
+            register_workbuddy_adapters(self)
+        except ImportError:
+            pass
         self._enabled_models: Dict[str, Optional[List[str]]] = {}
         self._synced_models: Dict[str, List[Dict[str, Any]]] = {}
         self._store_mtime_ns: Optional[int] = None
@@ -236,6 +242,14 @@ class ComputeAccountsManager:
             return synced
         if provider_id == "google":
             return ANTIGRAVITY_43_MODELS
+        # [Optional Plugin: Liuruyan]
+        try:
+            from .services.workbuddy_plugin import get_workbuddy_default_models
+            wb_models = get_workbuddy_default_models(provider_id)
+            if wb_models:
+                return wb_models
+        except ImportError:
+            pass
         return []
 
     def get_adapter(self, provider_id: str) -> Optional[BaseAccountAdapter]:
@@ -252,7 +266,7 @@ class ComputeAccountsManager:
         grok_accounts = self._accounts.get("grok", [])
         codex_accounts = self._accounts.get("codex", [])
 
-        return [
+        channels = [
             {
                 "id": "codex",
                 "display_name": "Codex",
@@ -287,6 +301,13 @@ class ComputeAccountsManager:
                 "can_add": True,
             },
         ]
+        # [Optional Plugin: Liuruyan]
+        try:
+            from .services.workbuddy_plugin import get_workbuddy_overview_entries
+            channels.extend(get_workbuddy_overview_entries(self))
+        except ImportError:
+            pass
+        return channels
 
     def list_accounts(self, provider_id: str) -> List[Dict[str, Any]]:
         """列出指定提供商的脱敏账号列表"""
@@ -316,6 +337,8 @@ class ComputeAccountsManager:
                 "auth_validation_url": a.get("auth_validation_url"),
                 "created_at": a.get("created_at"),
                 "has_refresh_token": bool(a.get("refresh_token")),
+                "auth_type": a.get("auth_type"),
+                "domain": a.get("domain"),
                 "quota": _sanitize_quota_snapshot(a.get("quota")),
                 "quota_fetched_at": a.get("quota_fetched_at"),
             })

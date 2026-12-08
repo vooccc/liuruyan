@@ -9078,7 +9078,7 @@ input[type="password"]::-ms-clear {
   max-width: 190px;
 }
 
-/* ====== 右下角执行权限切换器（对齐 ZCode / WorkBuddy 风险色语义 + 雅黑光学中线校准） ====== */
+/* ====== 右下角执行权限切换器（对齐 交互式规范/ Liuruyan 风险色语义 + 雅黑光学中线校准） ====== */
 .perm-selector {
   height: 28px;
   padding: 0 9px;
@@ -9119,7 +9119,7 @@ input[type="password"]::-ms-clear {
   opacity: 0.9;
 }
 
-/* 自动执行（高放权风险提示）：对齐 ZCode 暖琥珀警示色（图标 + 文字统一琥珀色，平时无框干净透亮） */
+/* 自动执行（高放权风险提示）：对齐 交互式规范暖琥珀警示色（图标 + 文字统一琥珀色，平时无框干净透亮） */
 .perm-selector.is-auto {
   color: #e3a84f;
 }

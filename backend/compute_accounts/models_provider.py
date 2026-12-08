@@ -74,6 +74,13 @@ def get_pro_providers() -> List[Dict[str, Any]]:
             "models": model_entries,
         })
 
+    # [Optional Plugin: Liuruyan]
+    try:
+        from .services.workbuddy_plugin import get_workbuddy_pro_providers
+        providers.extend(get_workbuddy_pro_providers(mgr))
+    except ImportError:
+        pass
+
     return providers
 
 
@@ -81,7 +88,17 @@ def is_pro_provider(provider_id: Optional[str]) -> bool:
     """判断是否为 Pro 算力账号虚拟通道"""
     if not provider_id:
         return False
-    return provider_id.lower() in ("google", "google-antigravity", "grok", "codex")
+    pid_l = provider_id.lower()
+    if pid_l in ("google", "google-antigravity", "grok", "codex"):
+        return True
+    # [Optional Plugin: Liuruyan]
+    try:
+        from .services.workbuddy_plugin import WORKBUDDY_PROVIDER_IDS, is_workbuddy_enabled
+        if is_workbuddy_enabled() and pid_l in WORKBUDDY_PROVIDER_IDS:
+            return True
+    except ImportError:
+        pass
+    return False
 
 
 async def stream_pro_chat(
@@ -149,6 +166,13 @@ async def stream_pro_chat(
                                     error_code="VALIDATION_REQUIRED",
                                     error_message="Google 要求验证该账号身份，请完成账号验证后再重试",
                                     validation_url=str(chunk.get("validation_url") or ""),
+                                )
+                            elif err_code == "WBRestricted" and hasattr(mgr, "record_auth_error_by_token"):
+                                mgr.record_auth_error_by_token(
+                                    target_provider,
+                                    access_token,
+                                    error_code="WBRestricted",
+                                    error_message=err_txt,
                                 )
                             # 单账号鉴权失败：冷却并切到下一个未试过的健康账号（不在同号重试）
                             mgr.mark_cooling(target_provider, cooldown_seconds=1800, failed_token=access_token)

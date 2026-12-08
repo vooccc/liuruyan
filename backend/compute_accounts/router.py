@@ -486,3 +486,12 @@ async def get_provider_quota(
     return result
 
 
+# [Optional Plugin: Liuruyan]
+try:
+    from .services.workbuddy_plugin import register_workbuddy_routes
+    register_workbuddy_routes(router)
+except ImportError:
+    pass
+
+
+

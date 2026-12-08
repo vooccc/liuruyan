@@ -47,6 +47,7 @@ async def list_models():
                     "provider": vp.get("id"),
                     "provider_name": vp.get("name") or vp.get("id"),
                     "transport": vp.get("transport", "google-antigravity"),
+                    "icon": m.get("icon") or vp.get("icon") or "⚡",
                     "tags": list(m.get("tags") or []) or (
                         (["vision"] if m.get("vision", True) else [])
                         + (["function_calling"] if m.get("tools", True) else [])
@@ -63,7 +64,7 @@ async def list_models():
         {
             "id": cm["id"],
             "name": cm.get("name", cm["id"]),
-            "icon": "⚡" if cm.get("provider") == "google-antigravity" else "⊕",
+            "icon": cm.get("icon") or ("⚡" if cm.get("provider") == "google-antigravity" else "⊕"),
             "description": "",
             "is_custom": True,
             "provider": cm["provider"],
@@ -584,7 +585,7 @@ async def set_current_model(body: dict):
                 model_id,
                 base_url="https://generativelanguage.googleapis.com",
                 api_key="PRO_ACCOUNT_MANAGED",
-                provider="google-antigravity",
+                provider=effective_provider,
             )
 
     return {"status": "success", "current_model": model_id, "provider": effective_provider}

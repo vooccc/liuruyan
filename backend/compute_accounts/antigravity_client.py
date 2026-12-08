@@ -28,8 +28,9 @@ class AntigravityApiClient:
 
     name = "google_antigravity"
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, provider_id: str = "google-antigravity"):
         self.model = model
+        self.provider_id = provider_id
 
     async def send_stream(
         self,
@@ -43,7 +44,7 @@ class AntigravityApiClient:
 
         try:
             async for chunk in stream_pro_chat(
-                "google-antigravity",
+                self.provider_id,
                 target_model,
                 req.messages,
                 tools=req.tools,

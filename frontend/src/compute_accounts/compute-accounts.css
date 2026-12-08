@@ -1917,3 +1917,145 @@
   max-width: 100%;
   font-weight: 500;
 }
+
+/* ============================================================================
+   [Optional Plugin: Liuruyan] 可随时删除以下区块以移除 Liuruyan 样式
+   ============================================================================ */
+.ca-logo-workbuddy {
+  color: #059669;
+  background: rgba(5, 150, 105, 0.1);
+  border-color: rgba(5, 150, 105, 0.24);
+}
+
+.ca-wb-site-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--ca-radius-md);
+  flex-wrap: wrap;
+}
+
+.ca-wb-site-tabs {
+  display: inline-flex;
+  gap: 6px;
+  padding: 3px;
+  background: var(--bg-secondary);
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+}
+
+.ca-wb-site-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ca-wb-site-tab:hover {
+  color: var(--text-color);
+}
+
+.ca-wb-site-tab.active {
+  background: var(--bg-card);
+  color: var(--text-color);
+  box-shadow: var(--ca-shadow-card);
+}
+
+.ca-wb-site-domain {
+  font-size: 10.5px;
+  font-family: var(--font-mono, monospace);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.ca-wb-site-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ca-wb-inline-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--ca-radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ca-wb-inline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ca-wb-inline-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-color);
+}
+
+.ca-wb-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ca-wb-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--ca-radius-sm);
+  border: 1px solid var(--border-light);
+  background: var(--bg);
+  color: var(--text-color);
+  font-size: 12px;
+  font-family: var(--font-mono, monospace);
+  outline: none;
+}
+
+.ca-wb-text-input:focus {
+  border-color: var(--ca-accent);
+}
+
+.ca-wb-inline-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.ca-wb-inline-error {
+  font-size: 11.5px;
+  color: var(--ca-danger);
+}
+
+.ca-wb-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px 16px;
+}
+
+.ca-wb-models-drawer-static {
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--ca-radius-md);
+  overflow: hidden;
+}

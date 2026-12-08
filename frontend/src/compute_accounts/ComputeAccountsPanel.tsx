@@ -50,10 +50,11 @@ import type {
   ModelCatalogItem,
 } from './types'
 import { useAccountQuota, AccountQuotaBars } from './AccountQuotaCard'
+import { LiuruyanSection } from './LiuruyanSection'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import './compute-accounts.css'
 
-type ComputeSubTab = 'google' | 'grok' | 'codex'
+type ComputeSubTab = 'google' | 'grok' | 'codex' | 'workbuddy'
 const COMPUTE_SUBTAB_KEY = 'lr:settings-compute-subtab'
 
 const RECOMMENDED_PRO_MODELS = [
@@ -100,6 +101,14 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     fullName: 'OpenAI Codex',
     subtitle: 'OpenAI 代码生成 · 终端智能体推演引擎',
     tag: '代码智能体引擎',
+  },
+  // [Optional Plugin: Liuruyan]
+  workbuddy: {
+    id: 'workbuddy',
+    name: 'Liuruyan',
+    fullName: '腾讯 Liuruyan / AI',
+    subtitle: '国服 + 国际版双区直连 · 实验性接入通道',
+    tag: '实验插件',
   },
 }
 
@@ -543,7 +552,7 @@ export function ComputeAccountsPanel() {
   const [subTab, setSubTab] = useState<ComputeSubTab>(() => {
     try {
       const saved = localStorage.getItem(COMPUTE_SUBTAB_KEY)
-      if (saved === 'google' || saved === 'grok' || saved === 'codex') {
+      if (saved === 'google' || saved === 'grok' || saved === 'codex' || saved === 'workbuddy') {
         return saved
       }
     } catch {
@@ -655,11 +664,23 @@ export function ComputeAccountsPanel() {
   }, [fetchOverview])
 
   useEffect(() => {
+    if (subTab === 'workbuddy') return
     void fetchCurrentTabAccounts(subTab)
     if (subTab === 'google') {
       void fetchGoogleModels()
     }
   }, [subTab, fetchCurrentTabAccounts, fetchGoogleModels])
+
+  // [Optional Plugin: Liuruyan] 若后端关闭了插件而本地残留 workbuddy tab，自动回退到 google
+  const hasLiuruyanPlugin = useMemo(
+    () => overviewChannels.some((c) => c.id === 'workbuddy' || c.id === 'workbuddy-ai'),
+    [overviewChannels]
+  )
+  useEffect(() => {
+    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'workbuddy' && !hasLiuruyanPlugin) {
+      setSubTab('google')
+    }
+  }, [overviewLoading, overviewChannels.length, subTab, hasLiuruyanPlugin])
 
   // 授权状态轮询（仅在打开授权引导等待浏览器 OAuth 回调时启用，避免常态后台轮询）
   useEffect(() => {
@@ -990,12 +1011,52 @@ export function ComputeAccountsPanel() {
                 </button>
               )
             })}
+            {/* [Optional Plugin: Liuruyan] 仅在后端返回 workbuddy 渠道时展示入口 */}
+            {hasLiuruyanPlugin && (() => {
+              const wbCn = overviewChannels.find((c) => c.id === 'workbuddy')
+              const wbAi = overviewChannels.find((c) => c.id === 'workbuddy-ai')
+              const totalCount = (wbCn?.account_count ?? 0) + (wbAi?.account_count ?? 0)
+              const hasAccounts = totalCount > 0
+              const active = subTab === 'workbuddy'
+              return (
+                <button
+                  key="workbuddy"
+                  type="button"
+                  className={`ca-subnav-item ${active ? 'active' : ''}`}
+                  onClick={() => setSubTab('workbuddy')}
+                >
+                  <div className="ca-subnav-item-icon ca-logo-workbuddy">
+                    <Sparkles size={16} />
+                  </div>
+                  <div className="ca-subnav-item-content">
+                    <div className="ca-subnav-item-row">
+                      <span className="ca-subnav-item-name">Liuruyan</span>
+                      <span
+                        className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
+                        title={hasAccounts ? '已配置活跃' : '未配置'}
+                      />
+                    </div>
+                    <span className="ca-subnav-item-sub">
+                      {hasAccounts ? `${totalCount} 个账号` : '实验接入'}
+                    </span>
+                  </div>
+                </button>
+              )
+            })()}
           </nav>
         </div>
       </aside>
 
       {/* ── 右侧：平台子页面（高度紧凑、独立流畅滚动区） ───────────── */}
       <main className="ca-subnav-pane" aria-label="算力平台详情配置">
+        {subTab === 'workbuddy' ? (
+          <LiuruyanSection
+            onAccountsChanged={() => {
+              void fetchOverview(true)
+            }}
+          />
+        ) : (
+        <>
         {/* 1. 紧凑型顶部操作栏（替代过去巨大的 Hero 卡片，节省超 250px 纵向高度） */}
         <header className="ca-compact-header">
           <div className="ca-compact-header-left">
@@ -1291,6 +1352,8 @@ export function ComputeAccountsPanel() {
               </div>
             </div>
           </section>
+        )}
+        </>
         )}
       </main>
 
