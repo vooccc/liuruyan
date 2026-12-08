@@ -1,4 +1,4 @@
-# Build backend directory bundle (--onedir) for Tauri packaging using PyInstaller.
+﻿# Build backend directory bundle (--onedir) for Tauri packaging using PyInstaller.
 # Generates an unpacked backend-dist directory so cold start skips self-extraction.
 # Run from any directory — the script re-anchors to its own folder.
 
