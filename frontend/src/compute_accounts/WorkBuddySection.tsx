@@ -1,6 +1,6 @@
 /**
- * [Optional Plugin: Liuruyan]
- * 独立自包含的 Liuruyan（国服 workbuddy.cn + 国际版 workbuddy.ai）算力账号面板组件。
+ * [Optional Plugin: WorkBuddy]
+ * 独立自包含的 WorkBuddy（国服 workbuddy.cn + 国际版 workbuddy.ai）算力账号面板组件。
  *
  * 拆除方式：删除本文件并移除 ComputeAccountsPanel.tsx 中的条件挂载即可。
  */
@@ -46,22 +46,22 @@ import type {
   ModelCatalogItem,
 } from './types'
 
-type LiuruyanSiteId = 'workbuddy' | 'workbuddy-ai'
+type WorkBuddySiteId = 'workbuddy' | 'workbuddy-ai'
 
-interface LiuruyanAccountItem extends ComputeAccountItem {
+interface WorkBuddyAccountItem extends ComputeAccountItem {
   auth_type?: string
   domain?: string
 }
 
-interface LiuruyanSiteMeta {
-  id: LiuruyanSiteId
+interface WorkBuddySiteMeta {
+  id: WorkBuddySiteId
   label: string
   domain: string
   keysUrl: string
   subtitle: string
 }
 
-const SITES: Record<LiuruyanSiteId, LiuruyanSiteMeta> = {
+const SITES: Record<WorkBuddySiteId, WorkBuddySiteMeta> = {
   workbuddy: {
     id: 'workbuddy',
     label: '国服版',
@@ -80,7 +80,7 @@ const SITES: Record<LiuruyanSiteId, LiuruyanSiteMeta> = {
 
 const PREFIX = `${API_BASE}/api/compute-accounts`
 
-async function startLiuruyanLogin(providerId: LiuruyanSiteId): Promise<{
+async function startWorkBuddyLogin(providerId: WorkBuddySiteId): Promise<{
   ok: boolean
   login_id: string
   auth_url: string
@@ -97,10 +97,10 @@ async function startLiuruyanLogin(providerId: LiuruyanSiteId): Promise<{
   return res.json()
 }
 
-async function pollLiuruyanLogin(loginId: string): Promise<{
+async function pollWorkBuddyLogin(loginId: string): Promise<{
   status: 'pending' | 'ready' | 'success' | 'error'
   provider_id?: string
-  account?: LiuruyanAccountItem
+  account?: WorkBuddyAccountItem
   error?: string
   message?: string
 }> {
@@ -111,11 +111,11 @@ async function pollLiuruyanLogin(loginId: string): Promise<{
   return res.json()
 }
 
-async function importLiuruyanApiKey(
-  providerId: LiuruyanSiteId,
+async function importWorkBuddyApiKey(
+  providerId: WorkBuddySiteId,
   apiKey: string,
   label: string
-): Promise<{ ok: boolean; account: LiuruyanAccountItem }> {
+): Promise<{ ok: boolean; account: WorkBuddyAccountItem }> {
   const res = await fetch(`${PREFIX}/${providerId}/import-key`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -133,9 +133,9 @@ async function importLiuruyanApiKey(
   return res.json()
 }
 
-async function importLocalDesktopInfo(providerId: LiuruyanSiteId): Promise<{
+async function importLocalDesktopInfo(providerId: WorkBuddySiteId): Promise<{
   ok: boolean
-  account?: LiuruyanAccountItem
+  account?: WorkBuddyAccountItem
   detail?: string
 }> {
   const res = await fetch(`${PREFIX}/${providerId}/import-local`, {
@@ -154,8 +154,8 @@ async function importLocalDesktopInfo(providerId: LiuruyanSiteId): Promise<{
   return res.json()
 }
 
-async function fetchLiuruyanQuota(
-  providerId: LiuruyanSiteId,
+async function fetchWorkBuddyQuota(
+  providerId: WorkBuddySiteId,
   accountId: string,
   forceRefresh: boolean
 ): Promise<AccountQuotaResult> {
@@ -176,15 +176,15 @@ function getQuotaLevel(pct: number | null | undefined): 'ok' | 'warn' | 'danger'
   return 'ok'
 }
 
-export interface LiuruyanSectionProps {
+export interface WorkBuddySectionProps {
   onAccountsChanged?: () => void
 }
 
-export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
-  const [site, setSite] = useState<LiuruyanSiteId>('workbuddy')
+export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
+  const [site, setSite] = useState<WorkBuddySiteId>('workbuddy')
   const siteMeta = SITES[site]
 
-  const [accounts, setAccounts] = useState<LiuruyanAccountItem[]>([])
+  const [accounts, setAccounts] = useState<WorkBuddyAccountItem[]>([])
   const [accountsLoading, setAccountsLoading] = useState(false)
   const [models, setModels] = useState<ModelCatalogItem[]>([])
   const [enabledKeys, setEnabledKeys] = useState<Set<string>>(new Set())
@@ -202,7 +202,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
   const [loginSession, setLoginSession] = useState<{
     loginId: string
     authUrl: string
-    providerId: LiuruyanSiteId
+    providerId: WorkBuddySiteId
     error?: string
   } | null>(null)
   const [copiedAuthUrl, setCopiedAuthUrl] = useState(false)
@@ -236,7 +236,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
     }
   }, [])
 
-  const loadSiteData = useCallback(async (targetSite: LiuruyanSiteId) => {
+  const loadSiteData = useCallback(async (targetSite: WorkBuddySiteId) => {
     setAccountsLoading(true)
     setModelsLoading(true)
     setTestResult(null)
@@ -247,7 +247,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
         listChannelModels(targetSite),
         getEnabledModels(targetSite),
       ])
-      setAccounts(accs as LiuruyanAccountItem[])
+      setAccounts(accs as WorkBuddyAccountItem[])
       setModels(mdlList)
       if (enabledList && Array.isArray(enabledList)) {
         setEnabledKeys(new Set(enabledList))
@@ -260,7 +260,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
       }
       setQuotaMap((prev) => ({ ...prev, ...nextQuota }))
     } catch (e: any) {
-      console.error('[Liuruyan] 加载站点数据失败', e)
+      console.error('[WorkBuddy] 加载站点数据失败', e)
     } finally {
       setAccountsLoading(false)
       setModelsLoading(false)
@@ -278,11 +278,11 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
     const timer = setInterval(async () => {
       if (cancelled) return
       try {
-        const res = await pollLiuruyanLogin(loginSession.loginId)
+        const res = await pollWorkBuddyLogin(loginSession.loginId)
         if (cancelled) return
         if (res.status === 'ready' || res.status === 'success') {
           setLoginSession(null)
-          flashNotice('Liuruyan 授权成功，账号已入池')
+          flashNotice('WorkBuddy 授权成功，账号已入池')
           window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
           onAccountsChanged?.()
           await loadSiteData(loginSession.providerId)
@@ -309,7 +309,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
     setStartingLogin(true)
     setImportError(null)
     try {
-      const data = await startLiuruyanLogin(site)
+      const data = await startWorkBuddyLogin(site)
       if (data.auth_url) {
         await openExternal(data.auth_url)
         setLoginSession({
@@ -332,7 +332,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
     setImportingKey(true)
     setImportError(null)
     try {
-      await importLiuruyanApiKey(site, key, apiKeyLabel.trim())
+      await importWorkBuddyApiKey(site, key, apiKeyLabel.trim())
       setApiKeyInput('')
       setApiKeyLabel('')
       setShowKeyForm(false)
@@ -392,8 +392,8 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
     }
   }
 
-  const handleDelete = async (acc: LiuruyanAccountItem) => {
-    if (!window.confirm(`确定解除 Liuruyan 账号【${acc.email || acc.id}】的关联吗？`)) return
+  const handleDelete = async (acc: WorkBuddyAccountItem) => {
+    if (!window.confirm(`确定解除 WorkBuddy 账号【${acc.email || acc.id}】的关联吗？`)) return
     setDeletingId(acc.id)
     try {
       await deleteAccount(site, acc.id)
@@ -410,7 +410,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
   const handleLoadQuota = async (accId: string, force: boolean) => {
     setQuotaLoadingId(accId)
     try {
-      const snap = await fetchLiuruyanQuota(site, accId, force)
+      const snap = await fetchWorkBuddyQuota(site, accId, force)
       setQuotaMap((prev) => ({ ...prev, [accId]: snap }))
     } catch (e: any) {
       setQuotaMap((prev) => ({
@@ -479,7 +479,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
           </div>
           <div className="ca-compact-header-info">
             <div className="ca-compact-title-row">
-              <h1 className="ca-compact-title">Liuruyan ({siteMeta.label})</h1>
+              <h1 className="ca-compact-title">WorkBuddy ({siteMeta.label})</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
                 {isConfigured ? '已就绪 · 实验通道' : '未配置'}
@@ -537,7 +537,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
             onClick={handleImportLocal}
             disabled={importingLocal}
             className="ca-btn ca-btn-secondary ca-btn-sm"
-            title="尝试从本机 Liuruyan 桌面端读取登录态（5.6+ 加密版本请用浏览器授权）"
+            title="尝试从本机 WorkBuddy 桌面端读取登录态（5.6+ 加密版本请用浏览器授权）"
           >
             {importingLocal ? (
               <Loader2 size={13} className="animate-spin" />
@@ -573,8 +573,8 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
 
       {/* 站点切换栏：国服 vs 国际版 */}
       <div className="ca-wb-site-switcher">
-        <div className="ca-wb-site-tabs" role="tablist" aria-label="Liuruyan 站点选择">
-          {(['workbuddy', 'workbuddy-ai'] as LiuruyanSiteId[]).map((sid) => {
+        <div className="ca-wb-site-tabs" role="tablist" aria-label="WorkBuddy 站点选择">
+          {(['workbuddy', 'workbuddy-ai'] as WorkBuddySiteId[]).map((sid) => {
             const meta = SITES[sid]
             const active = site === sid
             return (
@@ -742,7 +742,7 @@ export function LiuruyanSection({ onAccountsChanged }: LiuruyanSectionProps) {
             </div>
             <h3 className="ca-empty-title">尚未关联 {siteMeta.label} 账号</h3>
             <p className="ca-empty-desc">
-              推荐使用「浏览器授权」完成腾讯 Liuruyan 登录，或在官网申请 API Key 直接导入。
+              推荐使用「浏览器授权」完成腾讯 WorkBuddy 登录，或在官网申请 API Key 直接导入。
               <br />
               （提示：近期官方对高频并发有风控校验，建议使用非主力测试账号。）
             </p>

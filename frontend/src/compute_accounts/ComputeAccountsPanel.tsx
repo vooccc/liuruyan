@@ -50,7 +50,7 @@ import type {
   ModelCatalogItem,
 } from './types'
 import { useAccountQuota, AccountQuotaBars } from './AccountQuotaCard'
-import { LiuruyanSection } from './LiuruyanSection'
+import { WorkBuddySection } from './WorkBuddySection'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import './compute-accounts.css'
 
@@ -102,11 +102,11 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     subtitle: 'OpenAI 代码生成 · 终端智能体推演引擎',
     tag: '代码智能体引擎',
   },
-  // [Optional Plugin: Liuruyan]
+  // [Optional Plugin: WorkBuddy]
   workbuddy: {
     id: 'workbuddy',
-    name: 'Liuruyan',
-    fullName: '腾讯 Liuruyan / AI',
+    name: 'WorkBuddy',
+    fullName: '腾讯 WorkBuddy / AI',
     subtitle: '国服 + 国际版双区直连 · 实验性接入通道',
     tag: '实验插件',
   },
@@ -671,16 +671,16 @@ export function ComputeAccountsPanel() {
     }
   }, [subTab, fetchCurrentTabAccounts, fetchGoogleModels])
 
-  // [Optional Plugin: Liuruyan] 若后端关闭了插件而本地残留 workbuddy tab，自动回退到 google
-  const hasLiuruyanPlugin = useMemo(
+  // [Optional Plugin: WorkBuddy] 若后端关闭了插件而本地残留 workbuddy tab，自动回退到 google
+  const hasWorkBuddyPlugin = useMemo(
     () => overviewChannels.some((c) => c.id === 'workbuddy' || c.id === 'workbuddy-ai'),
     [overviewChannels]
   )
   useEffect(() => {
-    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'workbuddy' && !hasLiuruyanPlugin) {
+    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'workbuddy' && !hasWorkBuddyPlugin) {
       setSubTab('google')
     }
-  }, [overviewLoading, overviewChannels.length, subTab, hasLiuruyanPlugin])
+  }, [overviewLoading, overviewChannels.length, subTab, hasWorkBuddyPlugin])
 
   // 授权状态轮询（仅在打开授权引导等待浏览器 OAuth 回调时启用，避免常态后台轮询）
   useEffect(() => {
@@ -1011,8 +1011,8 @@ export function ComputeAccountsPanel() {
                 </button>
               )
             })}
-            {/* [Optional Plugin: Liuruyan] 仅在后端返回 workbuddy 渠道时展示入口 */}
-            {hasLiuruyanPlugin && (() => {
+            {/* [Optional Plugin: WorkBuddy] 仅在后端返回 workbuddy 渠道时展示入口 */}
+            {hasWorkBuddyPlugin && (() => {
               const wbCn = overviewChannels.find((c) => c.id === 'workbuddy')
               const wbAi = overviewChannels.find((c) => c.id === 'workbuddy-ai')
               const totalCount = (wbCn?.account_count ?? 0) + (wbAi?.account_count ?? 0)
@@ -1030,7 +1030,7 @@ export function ComputeAccountsPanel() {
                   </div>
                   <div className="ca-subnav-item-content">
                     <div className="ca-subnav-item-row">
-                      <span className="ca-subnav-item-name">Liuruyan</span>
+                      <span className="ca-subnav-item-name">WorkBuddy</span>
                       <span
                         className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
                         title={hasAccounts ? '已配置活跃' : '未配置'}
@@ -1050,7 +1050,7 @@ export function ComputeAccountsPanel() {
       {/* ── 右侧：平台子页面（高度紧凑、独立流畅滚动区） ───────────── */}
       <main className="ca-subnav-pane" aria-label="算力平台详情配置">
         {subTab === 'workbuddy' ? (
-          <LiuruyanSection
+          <WorkBuddySection
             onAccountsChanged={() => {
               void fetchOverview(true)
             }}

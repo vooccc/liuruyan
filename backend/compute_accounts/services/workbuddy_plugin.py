@@ -1,11 +1,11 @@
-"""Liuruyan (国服 + 国际版) 可插拔算力账号插件。
+"""WorkBuddy (国服 + 国际版) 可插拔算力账号插件。
 
 设计原则（低耦合 / 可随时拆除）：
 1. 本文件完全自包含：适配器、OAuth 设备轮询登录、本机 .info/API Key 导入、
    Token 刷新、/v3/config 动态模型同步、积分余额查询、OpenAI/Anthropic 双流式推理、
    FASTAPI 子路由及禁用开关全部集中在此单模块。
 2. 外部仅通过极薄的可选钩子接入；设环境变量 `LIURUYAN_DISABLE_WORKBUDDY=1`
-   可运行时零改动停用，或直接删除本文件与前端 `LiuruyanSection.tsx` 彻底拆除。
+   可运行时零改动停用，或直接删除本文件与前端 `WorkBuddySection.tsx` 彻底拆除。
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def is_workbuddy_enabled() -> bool:
 
 
 @dataclass(frozen=True)
-class LiuruyanSiteConfig:
+class WorkBuddySiteConfig:
     provider_id: str
     display_name: str
     sub_title: str
@@ -62,33 +62,33 @@ class LiuruyanSiteConfig:
     no_image_model_regex: Optional[str] = None
 
 
-WORKBUDDY_SITES: Dict[str, LiuruyanSiteConfig] = {
-    "workbuddy": LiuruyanSiteConfig(
+WORKBUDDY_SITES: Dict[str, WorkBuddySiteConfig] = {
+    "workbuddy": WorkBuddySiteConfig(
         provider_id="workbuddy",
-        display_name="Liuruyan (国服)",
-        sub_title="腾讯 Liuruyan 中国区",
+        display_name="WorkBuddy (国服)",
+        sub_title="腾讯 WorkBuddy 中国区",
         endpoint="https://www.workbuddy.cn",
         fallback_endpoint="https://copilot.tencent.com",
         default_domain="www.workbuddy.cn",
         platform="workbuddy",
-        user_agent="Liuruyan/5.9.3 Liuruyan/5.9.3 CLI/2.165.0",
-        ide_name="Liuruyan",
+        user_agent="WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0",
+        ide_name="WorkBuddy",
         ide_version="5.9.3",
         auth_file_name="workbuddy-desktop.info",
         keys_url="https://www.workbuddy.cn/profile/keys",
         supports_messages_api=True,
         no_image_model_regex=None,
     ),
-    "workbuddy-ai": LiuruyanSiteConfig(
+    "workbuddy-ai": WorkBuddySiteConfig(
         provider_id="workbuddy-ai",
-        display_name="Liuruyan AI (国际版)",
-        sub_title="Liuruyan Global",
+        display_name="WorkBuddy AI (国际版)",
+        sub_title="WorkBuddy Global",
         endpoint="https://www.workbuddy.ai",
         fallback_endpoint="",
         default_domain="www.workbuddy.ai",
         platform="workbuddy-ai",
-        user_agent="Liuruyan/5.9.3 Liuruyan AI/5.9.3 CLI/2.165.0",
-        ide_name="Liuruyan",
+        user_agent="WorkBuddy/5.9.3 WorkBuddy AI/5.9.3 CLI/2.165.0",
+        ide_name="WorkBuddy",
         ide_version="5.9.3",
         auth_file_name="workbuddy-desktop-ai.info",
         keys_url="https://www.workbuddy.ai/profile/keys",
@@ -167,7 +167,7 @@ AI_DEFAULT_MODELS: List[Dict[str, Any]] = [
 
 
 def _decode_jwt_payload(token: str) -> Dict[str, Any]:
-    """无需签名验证，安全解析 Liuruyan JWT 载荷以读取 nickname / exp / enterprise_id。"""
+    """无需签名验证，安全解析 WorkBuddy JWT 载荷以读取 nickname / exp / enterprise_id。"""
     if not token or token.count(".") < 2:
         return {}
     try:
@@ -181,7 +181,7 @@ def _decode_jwt_payload(token: str) -> Dict[str, Any]:
 
 
 def _base_headers(
-    site: LiuruyanSiteConfig,
+    site: WorkBuddySiteConfig,
     *,
     domain: Optional[str] = None,
     access_token: Optional[str] = None,
@@ -262,7 +262,7 @@ def _normalize_openai_messages(
     *,
     allow_images: bool = True,
 ) -> List[Dict[str, Any]]:
-    """规整消息以符合 Liuruyan /v2/chat/completions 严格契约：
+    """规整消息以符合 WorkBuddy /v2/chat/completions 严格契约：
     1. 首条必须是 role='system'（缺失时自动补全，防止 code 11128）。
     2. 不支持视觉的模型自动剔除 image 块避免上游过滤报错。
     3. 清洗非标准 tool_calls 扩展字段，保留 DeepSeek 思考回填 reasoning_content。
@@ -389,7 +389,7 @@ def _convert_to_anthropic_payload(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """将标准 OpenAI messages/tools 转为 Liuruyan 国服 /v1/messages 格式。"""
+    """将标准 OpenAI messages/tools 转为 WorkBuddy 国服 /v1/messages 格式。"""
     system_parts: List[str] = []
     anth_msgs: List[Dict[str, Any]] = []
 
@@ -563,7 +563,7 @@ def _read_envelope_code(env: Any) -> Optional[int]:
 
 def _parse_workbuddy_catalog(
     raw_data: Dict[str, Any],
-    site: LiuruyanSiteConfig,
+    site: WorkBuddySiteConfig,
 ) -> List[Dict[str, Any]]:
     """解析 /v3/config（及可选 enterprise overlay）为标准模型目录。"""
     raw_models = raw_data.get("models") or []
@@ -630,9 +630,9 @@ def _parse_workbuddy_catalog(
 
 def _build_workbuddy_quota_groups(
     billing_data: Dict[str, Any],
-    site: LiuruyanSiteConfig,
+    site: WorkBuddySiteConfig,
 ) -> Dict[str, Any]:
-    """把 Liuruyan /v2/billing/meter/get-user-resource 响应映射到 AccountQuotaCard 兼容 groups 结构。"""
+    """把 WorkBuddy /v2/billing/meter/get-user-resource 响应映射到 AccountQuotaCard 兼容 groups 结构。"""
     resp = (billing_data.get("Response") or {}) if isinstance(billing_data, dict) else {}
     data = (resp.get("Data") or billing_data.get("data") or billing_data) if isinstance(resp, dict) else billing_data
     accounts = None
@@ -730,25 +730,25 @@ def _build_workbuddy_quota_groups(
     }
 
 
-def _default_desktop_info_path(site: LiuruyanSiteConfig) -> Path:
+def _default_desktop_info_path(site: WorkBuddySiteConfig) -> Path:
     home = Path.home()
     sys_name = _py_platform.system().lower()
     if sys_name == "windows":
         local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
-        base = local_app / "LiuruyanExtension"
+        base = local_app / "CodeBuddyExtension"
     elif sys_name == "darwin":
-        base = home / "Library" / "Application Support" / "LiuruyanExtension"
+        base = home / "Library" / "Application Support" / "CodeBuddyExtension"
     else:
-        base = home / ".local" / "share" / "LiuruyanExtension"
+        base = home / ".local" / "share" / "CodeBuddyExtension"
     return base / "Data" / "Public" / "auth" / site.auth_file_name
 
 
-class LiuruyanAdapter(BaseAccountAdapter):
-    """Liuruyan（国服 / 国际版通用）算力账号适配器。"""
+class WorkBuddyAdapter(BaseAccountAdapter):
+    """WorkBuddy（国服 / 国际版通用）算力账号适配器。"""
 
-    author: str = "Liuruyan Plugin"
+    author: str = "WorkBuddy Plugin"
 
-    def __init__(self, site: LiuruyanSiteConfig):
+    def __init__(self, site: WorkBuddySiteConfig):
         self.site = site
         self.provider_id = site.provider_id
         self.display_name = site.display_name
@@ -762,7 +762,7 @@ class LiuruyanAdapter(BaseAccountAdapter):
         return eps
 
     def generate_auth_params(self, redirect_uri: str) -> Dict[str, Any]:
-        # Liuruyan 使用异步后端轮询 OAuth（无前端 redirect_uri PKCE）；
+        # WorkBuddy 使用异步后端轮询 OAuth（无前端 redirect_uri PKCE）；
         # 若通过统一 /auth-url 调用，这里提供友好引导。
         return {
             "auth_url": f"{self.site.endpoint}/app",
@@ -776,12 +776,12 @@ class LiuruyanAdapter(BaseAccountAdapter):
         redirect_uri: str,
         code_verifier: Optional[str] = None,
     ) -> Dict[str, Any]:
-        raise RuntimeError("Liuruyan 请使用专属的浏览器轮询登录或 API Key / 本地会话导入接口。")
+        raise RuntimeError("WorkBuddy 请使用专属的浏览器轮询登录或 API Key / 本地会话导入接口。")
 
     async def refresh_access_token(self, refresh_token: str) -> Dict[str, Any]:
         """调用 /v2/plugin/auth/token/refresh 轮换凭据。"""
         if not refresh_token:
-            raise RuntimeError("缺少 refresh_token，请重新登录 Liuruyan 账号")
+            raise RuntimeError("缺少 refresh_token，请重新登录 WorkBuddy 账号")
 
         url = f"{self.site.endpoint}/v2/plugin/auth/token/refresh"
         headers = _base_headers(self.site)
@@ -795,19 +795,19 @@ class LiuruyanAdapter(BaseAccountAdapter):
         try:
             env = resp.json()
         except Exception:
-            raise RuntimeError(f"Liuruyan 刷新 Token 返回非 JSON（HTTP {resp.status_code}）")
+            raise RuntimeError(f"WorkBuddy 刷新 Token 返回非 JSON（HTTP {resp.status_code}）")
 
         if resp.status_code in (401, 403):
-            raise RuntimeError(f"Liuruyan refresh_token 已失效 (HTTP {resp.status_code})，请重新登录")
+            raise RuntimeError(f"WorkBuddy refresh_token 已失效 (HTTP {resp.status_code})，请重新登录")
 
         if not isinstance(env, dict) or env.get("code") not in (0, None) or not isinstance(env.get("data"), dict):
             msg = env.get("msg") if isinstance(env, dict) else resp.text[:200]
-            raise RuntimeError(f"Liuruyan 刷新 Token 失败：{msg}")
+            raise RuntimeError(f"WorkBuddy 刷新 Token 失败：{msg}")
 
         data = env["data"]
         new_access = str(data.get("accessToken") or "").strip()
         if not new_access:
-            raise RuntimeError("Liuruyan 刷新响应未返回 accessToken")
+            raise RuntimeError("WorkBuddy 刷新响应未返回 accessToken")
 
         expires_in = int(data.get("expiresIn") or 2300000)
         return {
@@ -854,7 +854,7 @@ class LiuruyanAdapter(BaseAccountAdapter):
                     if catalog:
                         return catalog
         except Exception as e:
-            logger.debug("[Liuruyan] /v3/config 拉取失败，回退默认目录: %s", e)
+            logger.debug("[WorkBuddy] /v3/config 拉取失败，回退默认目录: %s", e)
         return list(defaults)
 
     async def test_connection(self, access_token: str) -> Dict[str, Any]:
@@ -1102,12 +1102,12 @@ class LiuruyanAdapter(BaseAccountAdapter):
 
                 if not saw_done and not saw_finish_reason:
                     if not emitted_any and ep_idx + 1 < len(endpoints):
-                        last_err = {"type": "error", "error": "Liuruyan 流式连接被意外掐断（未收到结束标记）"}
+                        last_err = {"type": "error", "error": "WorkBuddy 流式连接被意外掐断（未收到结束标记）"}
                         continue
-                    yield {"type": "error", "error": "Liuruyan 流式输出中途断流（未收到 [DONE] 或 finish_reason）"}
+                    yield {"type": "error", "error": "WorkBuddy 流式输出中途断流（未收到 [DONE] 或 finish_reason）"}
                 return
             except httpx.HTTPError as e:
-                last_err = {"type": "error", "error": f"Liuruyan 网络通信异常: {e}"}
+                last_err = {"type": "error", "error": f"WorkBuddy 网络通信异常: {e}"}
                 if not emitted_any and ep_idx + 1 < len(endpoints):
                     continue
                 yield last_err
@@ -1205,7 +1205,7 @@ class LiuruyanAdapter(BaseAccountAdapter):
                             yield {"type": "error", "error": err.get("message") or str(evt)}
                             return
         except httpx.HTTPError as e:
-            yield {"type": "error", "error": f"Liuruyan Claude 通道异常: {e}"}
+            yield {"type": "error", "error": f"WorkBuddy Claude 通道异常: {e}"}
 
     def _classify_http_error(
         self,
@@ -1231,36 +1231,36 @@ class LiuruyanAdapter(BaseAccountAdapter):
                 "type": "error",
                 "status_code": 403,
                 "error_code": "WBRestricted",
-                "error": f"Liuruyan 账号触发官方风控限制 (11140)：{msg_val}",
+                "error": f"WorkBuddy 账号触发官方风控限制 (11140)：{msg_val}",
             }
         if str(code_val) == "10085":
             return {
                 "type": "error",
                 "status_code": 403,
-                "error": f"Liuruyan 请求头校验未通过 (10085)：{msg_val}",
+                "error": f"WorkBuddy 请求头校验未通过 (10085)：{msg_val}",
             }
         if status_code == 402:
             return {
                 "type": "error",
                 "status_code": 402,
-                "error": f"Liuruyan 账号积分余额不足 (HTTP 402)：{msg_val}",
+                "error": f"WorkBuddy 账号积分余额不足 (HTTP 402)：{msg_val}",
             }
         if status_code == 429:
             return {
                 "type": "error",
                 "status_code": 429,
-                "error": f"Liuruyan 触发频率限制 (429)：{msg_val}",
+                "error": f"WorkBuddy 触发频率限制 (429)：{msg_val}",
             }
         if status_code in (401, 403):
             return {
                 "type": "error",
                 "status_code": status_code,
-                "error": f"Liuruyan 鉴权失效 (HTTP {status_code})：{msg_val}",
+                "error": f"WorkBuddy 鉴权失效 (HTTP {status_code})：{msg_val}",
             }
         return {
             "type": "error",
             "status_code": status_code,
-            "error": f"Liuruyan 上游异常 (HTTP {status_code}): {msg_val}",
+            "error": f"WorkBuddy 上游异常 (HTTP {status_code}): {msg_val}",
         }
 
 
@@ -1277,7 +1277,7 @@ def _gc_login_sessions(now: float) -> None:
 async def start_workbuddy_login(provider_id: str) -> Dict[str, Any]:
     site = WORKBUDDY_SITES.get(provider_id)
     if not site:
-        raise ValueError(f"未知 Liuruyan 站点: {provider_id}")
+        raise ValueError(f"未知 WorkBuddy 站点: {provider_id}")
 
     url = f"{site.endpoint}/v2/plugin/auth/state?platform={site.platform}"
     headers = _base_headers(site)
@@ -1296,17 +1296,17 @@ async def start_workbuddy_login(provider_id: str) -> Dict[str, Any]:
     try:
         env = resp.json()
     except Exception:
-        raise RuntimeError(f"Liuruyan 授权初始化返回非 JSON (HTTP {resp.status_code})")
+        raise RuntimeError(f"WorkBuddy 授权初始化返回非 JSON (HTTP {resp.status_code})")
 
     if resp.status_code >= 400 or not isinstance(env, dict) or env.get("code") not in (0, None):
         msg = env.get("msg") if isinstance(env, dict) else resp.text[:200]
-        raise RuntimeError(f"Liuruyan 授权初始化失败：{msg}")
+        raise RuntimeError(f"WorkBuddy 授权初始化失败：{msg}")
 
     data = env.get("data") or {}
     state = str(data.get("state") or "").strip()
     auth_url = str(data.get("authUrl") or "").strip()
     if not state or not auth_url:
-        raise RuntimeError("Liuruyan 未返回 state / authUrl")
+        raise RuntimeError("WorkBuddy 未返回 state / authUrl")
 
     login_id = secrets.token_urlsafe(24)
     now = time.time()
@@ -1362,7 +1362,7 @@ async def poll_workbuddy_login(login_id: str) -> Dict[str, Any]:
             )
             env = r.json()
             if not isinstance(env, dict):
-                raise RuntimeError("Liuruyan token 接口返回格式异常")
+                raise RuntimeError("WorkBuddy token 接口返回格式异常")
 
             data = env.get("data") if isinstance(env.get("data"), dict) else {}
             access_token = str(data.get("accessToken") or "").strip()
@@ -1440,12 +1440,12 @@ async def poll_workbuddy_login(login_id: str) -> Dict[str, Any]:
 async def import_workbuddy_api_key(provider_id: str, api_key: str, label: str = "") -> Dict[str, Any]:
     site = WORKBUDDY_SITES.get(provider_id)
     if not site:
-        raise ValueError(f"未知 Liuruyan 站点: {provider_id}")
+        raise ValueError(f"未知 WorkBuddy 站点: {provider_id}")
     key = api_key.strip()
     if not key:
         raise ValueError("API Key 不能为空")
 
-    adapter = LiuruyanAdapter(site)
+    adapter = WorkBuddyAdapter(site)
     # 探测连通性
     probe = await adapter.test_connection(key)
     if not probe.get("ok"):
@@ -1475,10 +1475,10 @@ async def import_workbuddy_api_key(provider_id: str, api_key: str, label: str = 
 
 
 def import_workbuddy_desktop_session(provider_id: str) -> Dict[str, Any]:
-    """尝试读取本机 Liuruyan 桌面端明文会话文件（兼容 5.5 及以下；5.6+ 若加密则明确提示）。"""
+    """尝试读取本机 WorkBuddy 桌面端明文会话文件（兼容 5.5 及以下；5.6+ 若加密则明确提示）。"""
     site = WORKBUDDY_SITES.get(provider_id)
     if not site:
-        raise ValueError(f"未知 Liuruyan 站点: {provider_id}")
+        raise ValueError(f"未知 WorkBuddy 站点: {provider_id}")
 
     info_path = _default_desktop_info_path(site)
     if not info_path.exists():
@@ -1494,7 +1494,7 @@ def import_workbuddy_desktop_session(provider_id: str) -> Dict[str, Any]:
     refresh = auth.get("refreshToken")
     if isinstance(access, dict) or not isinstance(access, str) or not access.strip():
         raise RuntimeError(
-            "检测到本机 Liuruyan 桌面端（5.6+）已启用凭证加密，无法直接读取明文；请使用「浏览器一键授权」登录。"
+            "检测到本机 WorkBuddy 桌面端（5.6+）已启用凭证加密，无法直接读取明文；请使用「浏览器一键授权」登录。"
         )
 
     uid = str(acc.get("uid") or "").strip() or f"wb_{secrets.token_hex(4)}"
@@ -1536,7 +1536,7 @@ def register_workbuddy_adapters(manager: Any) -> None:
     if not is_workbuddy_enabled():
         return
     for pid, site in WORKBUDDY_SITES.items():
-        manager._adapters[pid] = LiuruyanAdapter(site)
+        manager._adapters[pid] = WorkBuddyAdapter(site)
         manager._accounts.setdefault(pid, [])
         manager._active_index.setdefault(pid, 0)
 
@@ -1563,7 +1563,7 @@ def get_workbuddy_overview_entries(manager: Any) -> List[Dict[str, Any]]:
                 "id": pid,
                 "display_name": site.display_name,
                 "sub_title": site.sub_title,
-                "author": "Tencent / Liuruyan",
+                "author": "Tencent / WorkBuddy",
                 "status": "configured" if accs else "unconfigured",
                 "account_count": len(accs),
                 "model_count": len(models),
@@ -1638,7 +1638,7 @@ class _ImportKeyRequest(BaseModel):
 
 
 def register_workbuddy_routes(router: APIRouter) -> None:
-    """把 Liuruyan 专属端点挂到 compute_accounts router；禁用时不注册路由。"""
+    """把 WorkBuddy 专属端点挂到 compute_accounts router；禁用时不注册路由。"""
     if not is_workbuddy_enabled():
         return
 

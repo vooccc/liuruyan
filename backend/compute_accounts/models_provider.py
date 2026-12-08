@@ -74,7 +74,7 @@ def get_pro_providers() -> List[Dict[str, Any]]:
             "models": model_entries,
         })
 
-    # [Optional Plugin: Liuruyan]
+    # [Optional Plugin: WorkBuddy]
     try:
         from .services.workbuddy_plugin import get_workbuddy_pro_providers
         providers.extend(get_workbuddy_pro_providers(mgr))
@@ -91,7 +91,7 @@ def is_pro_provider(provider_id: Optional[str]) -> bool:
     pid_l = provider_id.lower()
     if pid_l in ("google", "google-antigravity", "grok", "codex"):
         return True
-    # [Optional Plugin: Liuruyan]
+    # [Optional Plugin: WorkBuddy]
     try:
         from .services.workbuddy_plugin import WORKBUDDY_PROVIDER_IDS, is_workbuddy_enabled
         if is_workbuddy_enabled() and pid_l in WORKBUDDY_PROVIDER_IDS:

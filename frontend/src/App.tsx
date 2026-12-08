@@ -304,12 +304,8 @@ function AppInner() {
   // 同理 Sidebar / main-area / Chat 也始终挂载，避免 SSE reader 被 GC、头像闪到 fallback、
   // sidebar useEffect 重新拉一遍 sessions/agents（用户反馈"切回来好像又重新加载了一遍"）。
   const [settingsEverMounted, setSettingsEverMounted] = useState(false)
-  const [workflowEverMounted, setWorkflowEverMounted] = useState(false)
-  const [quantEverMounted, setQuantEverMounted] = useState(false)
   useEffect(() => {
     if (primaryView === 'settings') setSettingsEverMounted(true)
-    else if (primaryView === 'workflow') setWorkflowEverMounted(true)
-    else if (primaryView === 'quant') setQuantEverMounted(true)
   }, [primaryView])
 
   // 主聊天页 ChatModelPicker 点"管理模型"时派发 `liuruyan:open-model-settings`，

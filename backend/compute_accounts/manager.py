@@ -114,7 +114,7 @@ class ComputeAccountsManager:
             "grok": 0,
             "codex": 0,
         }
-        # [Optional Plugin: Liuruyan]
+        # [Optional Plugin: WorkBuddy]
         try:
             from .services.workbuddy_plugin import register_workbuddy_adapters
             register_workbuddy_adapters(self)
@@ -242,7 +242,7 @@ class ComputeAccountsManager:
             return synced
         if provider_id == "google":
             return ANTIGRAVITY_43_MODELS
-        # [Optional Plugin: Liuruyan]
+        # [Optional Plugin: WorkBuddy]
         try:
             from .services.workbuddy_plugin import get_workbuddy_default_models
             wb_models = get_workbuddy_default_models(provider_id)
@@ -301,7 +301,7 @@ class ComputeAccountsManager:
                 "can_add": True,
             },
         ]
-        # [Optional Plugin: Liuruyan]
+        # [Optional Plugin: WorkBuddy]
         try:
             from .services.workbuddy_plugin import get_workbuddy_overview_entries
             channels.extend(get_workbuddy_overview_entries(self))
