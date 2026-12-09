@@ -1,5 +1,6 @@
 """算力账号管理器：负责账号持久化、凭证自动续期、多账号池轮询与状态汇报。
 """
+import asyncio
 import inspect
 import json
 import logging
@@ -120,8 +121,15 @@ class ComputeAccountsManager:
             register_workbuddy_adapters(self)
         except ImportError:
             pass
+        # [Optional Plugin: Raccoon]
+        try:
+            from .services.raccoon_plugin import register_raccoon_adapters
+            register_raccoon_adapters(self)
+        except ImportError:
+            pass
         self._enabled_models: Dict[str, Optional[List[str]]] = {}
         self._synced_models: Dict[str, List[Dict[str, Any]]] = {}
+        self._refresh_locks: Dict[str, asyncio.Lock] = {}
         self._store_mtime_ns: Optional[int] = None
         self._load(force=True)
 
@@ -250,10 +258,31 @@ class ComputeAccountsManager:
                 return wb_models
         except ImportError:
             pass
+        # [Optional Plugin: Raccoon]
+        try:
+            from .services.raccoon_plugin import get_raccoon_default_models
+            raccoon_models = get_raccoon_default_models(provider_id)
+            if raccoon_models:
+                return raccoon_models
+        except ImportError:
+            pass
         return []
 
     def get_adapter(self, provider_id: str) -> Optional[BaseAccountAdapter]:
         return self._adapters.get(provider_id)
+
+    def get_refresh_lock(self, provider_id: str, account_key: str) -> asyncio.Lock:
+        """按账号维度提供异步刷新锁，避免并发请求重复消费单次 refresh_token。"""
+        locks = getattr(self, "_refresh_locks", None)
+        if locks is None:
+            locks = {}
+            self._refresh_locks = locks
+        key = f"{provider_id}:{account_key}"
+        lock = locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[key] = lock
+        return lock
 
     def get_overview(self) -> List[Dict[str, Any]]:
         """获取全平台卡片概览（匹配 Cursor 助手界面布局）"""
@@ -305,6 +334,12 @@ class ComputeAccountsManager:
         try:
             from .services.workbuddy_plugin import get_workbuddy_overview_entries
             channels.extend(get_workbuddy_overview_entries(self))
+        except ImportError:
+            pass
+        # [Optional Plugin: Raccoon]
+        try:
+            from .services.raccoon_plugin import get_raccoon_overview_entries
+            channels.extend(get_raccoon_overview_entries(self))
         except ImportError:
             pass
         return channels
@@ -480,20 +515,27 @@ class ComputeAccountsManager:
                 expires_at = acc.get("expires_at", 0)
                 refresh_token = acc.get("refresh_token")
 
-                # 提前 60 秒自动刷新
+                # 提前 60 秒自动刷新（加账号级异步锁，避免并发请求重复消费单次 refresh_token）
                 if expires_at and (expires_at - now < 60) and refresh_token:
-                    try:
-                        logger.info("[ComputeAccounts] Token 即将过期，自动调用 refresh_token: %s", acc.get("email"))
-                        refreshed = await adapter.refresh_access_token(refresh_token)
-                        acc["access_token"] = refreshed.get("access_token", access_token)
-                        acc["expires_at"] = refreshed.get("expires_at", now + 3600)
-                        if refreshed.get("refresh_token"):
-                            acc["refresh_token"] = refreshed.get("refresh_token")
-                        self._save()
-                        access_token = acc["access_token"]
-                    except Exception as e:
-                        logger.warning("[ComputeAccounts] 自动刷新 Token 失败: %s", e)
-                        continue
+                    lock_key = str(acc.get("id") or acc.get("email") or curr_idx)
+                    async with self.get_refresh_lock(provider_id, lock_key):
+                        now_inner = time.time()
+                        access_token = acc.get("access_token")
+                        expires_at = acc.get("expires_at", 0)
+                        refresh_token = acc.get("refresh_token")
+                        if expires_at and (expires_at - now_inner < 60) and refresh_token:
+                            try:
+                                logger.info("[ComputeAccounts] Token 即将过期，自动调用 refresh_token: %s", acc.get("email"))
+                                refreshed = await adapter.refresh_access_token(refresh_token)
+                                acc["access_token"] = refreshed.get("access_token", access_token)
+                                acc["expires_at"] = refreshed.get("expires_at", now_inner + 3600)
+                                if refreshed.get("refresh_token"):
+                                    acc["refresh_token"] = refreshed.get("refresh_token")
+                                self._save()
+                                access_token = acc["access_token"]
+                            except Exception as e:
+                                logger.warning("[ComputeAccounts] 自动刷新 Token 失败: %s", e)
+                                continue
 
                 if access_token and access_token not in excluded:
                     self._active_index[provider_id] = curr_idx
@@ -518,12 +560,13 @@ class ComputeAccountsManager:
         cooldown_seconds: int = 300,
         *,
         failed_token: Optional[str] = None,
+        force: bool = False,
     ) -> None:
         """遭遇 429/鉴权失败时，将指定（或当前）账号标记冷却，并顺延至下一账号"""
         accs = self._accounts.get(provider_id, [])
-        # 以"可用（未禁用）账号数"为准：只有 1 个可用账号时不做冷却锁定，
-        # 否则唯一账号被 429 锁 5 分钟 = 全局不可用（旧逻辑用总数，含禁用账号，会误判）
-        if sum(1 for a in accs if a.get("enabled", True)) <= 1:
+        # 以"可用（未禁用）账号数"为准：常规短暂 429 在单账号时不写入冷却锁定；
+        # 但风控类长休眠（force=True，如小浣熊 200109）仍记录冷却供界面提示。
+        if not force and sum(1 for a in accs if a.get("enabled", True)) <= 1:
             return
         target_idx = self._find_target_account_idx(provider_id, failed_token=failed_token)
         if 0 <= target_idx < len(accs):

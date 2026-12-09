@@ -415,7 +415,7 @@ async def list_models(provider_id: str):
 
 @router.post("/{provider_id}/sync-models")
 async def sync_models_endpoint(provider_id: str):
-    """手动从官方云端同步 Recommended 模型列表并持久化保存"""
+    """手动从官方云端同步模型列表并持久化保存"""
     mgr = ComputeAccountsManager.get_instance()
     adapter = mgr.get_adapter(provider_id)
     if not adapter:
@@ -425,24 +425,34 @@ async def sync_models_endpoint(provider_id: str):
     if not access_token:
         raise HTTPException(status_code=400, detail="无可用已登录账号，请先授权添加账号")
 
-    if hasattr(adapter, "fetch_recommended_models"):
-        matched_pid = None
-        for a in mgr._accounts.get(provider_id, []):
-            if a.get("access_token") == access_token and a.get("project_id"):
-                matched_pid = a.get("project_id")
-                break
-        recommended_models = await adapter.fetch_recommended_models(access_token, project_id=matched_pid)
-        if recommended_models:
-            mgr.set_synced_models(provider_id, recommended_models)
-            return {
-                "ok": True,
-                "count": len(recommended_models),
-                "models": recommended_models,
-                "message": f"成功同步 {len(recommended_models)} 款官方 Recommended 模型",
-            }
+    recommended_models: Optional[List[Dict[str, Any]]] = None
+    try:
+        if hasattr(adapter, "fetch_recommended_models"):
+            matched_pid = None
+            for a in mgr._accounts.get(provider_id, []):
+                if a.get("access_token") == access_token and a.get("project_id"):
+                    matched_pid = a.get("project_id")
+                    break
+            recommended_models = await adapter.fetch_recommended_models(access_token, project_id=matched_pid)
+        elif hasattr(adapter, "list_models"):
+            recommended_models = await adapter.list_models(access_token)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("[ComputeAccounts] %s 同步模型失败: %s", provider_id, exc)
+        raise HTTPException(status_code=502, detail=f"同步模型失败: {exc}") from exc
+
+    if recommended_models:
+        mgr.set_synced_models(provider_id, recommended_models)
+        return {
+            "ok": True,
+            "count": len(recommended_models),
+            "models": recommended_models,
+            "message": f"成功同步 {len(recommended_models)} 款官方模型",
+        }
 
     models = mgr.get_active_models(provider_id)
-    return {"ok": True, "count": len(models), "models": models, "message": "已保留当前模型配置"}
+    return {"ok": True, "count": len(models), "models": models, "message": "上游未返回新模型，已保留当前模型配置"}
 
 
 class SetEnabledModelsRequest(BaseModel):
@@ -493,5 +503,11 @@ try:
 except ImportError:
     pass
 
+# [Optional Plugin: Raccoon]
+try:
+    from .services.raccoon_plugin import register_raccoon_routes
+    register_raccoon_routes(router)
+except ImportError:
+    pass
 
 

@@ -52,8 +52,14 @@ export interface ModelCatalogItem {
   id: string
   name: string
   context_window?: number
+  max_tokens?: number
   vision?: boolean
   tools?: boolean
+  reasoning?: boolean
+  multiplier?: number
+  original_multiplier?: number
+  billing_status?: string
+  billing_status_note?: string
 }
 
 export interface QuotaBucketInfo {

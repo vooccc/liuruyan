@@ -187,6 +187,11 @@
   border-color: var(--ca-accent-border);
 }
 
+.ca-logo-raccoon {
+  background: rgba(25, 40, 66, 0.08);
+  border-color: rgba(25, 40, 66, 0.16);
+}
+
 .ca-subnav-item-content {
   display: flex;
   flex-direction: column;
@@ -562,6 +567,7 @@
   flex-direction: column;
   gap: 14px;
   width: 100%;
+  flex-shrink: 0;
 }
 
 /* 核心账号主卡片 */
@@ -2058,4 +2064,5 @@
   border: 1px solid var(--border-light);
   border-radius: var(--ca-radius-md);
   overflow: hidden;
+  flex-shrink: 0;
 }

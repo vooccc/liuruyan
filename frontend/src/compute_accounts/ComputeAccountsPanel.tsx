@@ -51,10 +51,11 @@ import type {
 } from './types'
 import { useAccountQuota, AccountQuotaBars } from './AccountQuotaCard'
 import { WorkBuddySection } from './WorkBuddySection'
+import { RaccoonSection, RaccoonLogoIcon } from './RaccoonSection'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import './compute-accounts.css'
 
-type ComputeSubTab = 'google' | 'grok' | 'codex' | 'workbuddy'
+type ComputeSubTab = 'google' | 'grok' | 'codex' | 'workbuddy' | 'raccoon'
 const COMPUTE_SUBTAB_KEY = 'lr:settings-compute-subtab'
 
 const RECOMMENDED_PRO_MODELS = [
@@ -108,6 +109,13 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     name: 'WorkBuddy',
     fullName: '腾讯 WorkBuddy / AI',
     subtitle: '国服 + 国际版双区直连 · 实验性接入通道',
+    tag: '实验插件',
+  },
+  raccoon: {
+    id: 'raccoon',
+    name: '小浣熊',
+    fullName: 'SenseNova Raccoon',
+    subtitle: '小浣熊官方模型网关 · 独立账号池',
     tag: '实验插件',
   },
 }
@@ -552,7 +560,7 @@ export function ComputeAccountsPanel() {
   const [subTab, setSubTab] = useState<ComputeSubTab>(() => {
     try {
       const saved = localStorage.getItem(COMPUTE_SUBTAB_KEY)
-      if (saved === 'google' || saved === 'grok' || saved === 'codex' || saved === 'workbuddy') {
+      if (saved === 'google' || saved === 'grok' || saved === 'codex' || saved === 'workbuddy' || saved === 'raccoon') {
         return saved
       }
     } catch {
@@ -659,12 +667,16 @@ export function ComputeAccountsPanel() {
   }, [])
 
   // 初始化与 Tab 切换数据联动
+  const refreshComputeOverview = useCallback(() => {
+    void fetchOverview(true)
+  }, [fetchOverview])
+
   useEffect(() => {
     void fetchOverview()
   }, [fetchOverview])
 
   useEffect(() => {
-    if (subTab === 'workbuddy') return
+    if (subTab === 'workbuddy' || subTab === 'raccoon') return
     void fetchCurrentTabAccounts(subTab)
     if (subTab === 'google') {
       void fetchGoogleModels()
@@ -672,6 +684,16 @@ export function ComputeAccountsPanel() {
   }, [subTab, fetchCurrentTabAccounts, fetchGoogleModels])
 
   // [Optional Plugin: WorkBuddy] 若后端关闭了插件而本地残留 workbuddy tab，自动回退到 google
+  const hasRaccoonPlugin = useMemo(
+    () => overviewChannels.some((c) => c.id === 'raccoon'),
+    [overviewChannels]
+  )
+  useEffect(() => {
+    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'raccoon' && !hasRaccoonPlugin) {
+      setSubTab('google')
+    }
+  }, [overviewLoading, overviewChannels.length, subTab, hasRaccoonPlugin])
+
   const hasWorkBuddyPlugin = useMemo(
     () => overviewChannels.some((c) => c.id === 'workbuddy' || c.id === 'workbuddy-ai'),
     [overviewChannels]
@@ -1011,6 +1033,34 @@ export function ComputeAccountsPanel() {
                 </button>
               )
             })}
+            {hasRaccoonPlugin && (() => {
+              const rc = overviewChannels.find((c) => c.id === 'raccoon')
+              const rcCount = rc?.account_count ?? 0
+              const rcConfigured = rcCount > 0
+              return (
+                <button
+                  type="button"
+                  className={`ca-subnav-item ${subTab === 'raccoon' ? 'active' : ''}`}
+                  onClick={() => setSubTab('raccoon')}
+                >
+                  <div className="ca-subnav-item-icon ca-logo-raccoon">
+                    <RaccoonLogoIcon size={20} />
+                  </div>
+                  <div className="ca-subnav-item-content">
+                    <div className="ca-subnav-item-row">
+                      <span className="ca-subnav-item-name">小浣熊</span>
+                      <span
+                        className={`ca-subnav-status-dot ${rcConfigured ? 'configured' : ''}`}
+                        title={rcConfigured ? '已配置活跃' : '未配置'}
+                      />
+                    </div>
+                    <span className="ca-subnav-item-sub">
+                      {rcConfigured ? `${rcCount} 个账号` : '实验接入'}
+                    </span>
+                  </div>
+                </button>
+              )
+            })()}
             {/* [Optional Plugin: WorkBuddy] 仅在后端返回 workbuddy 渠道时展示入口 */}
             {hasWorkBuddyPlugin && (() => {
               const wbCn = overviewChannels.find((c) => c.id === 'workbuddy')
@@ -1049,311 +1099,313 @@ export function ComputeAccountsPanel() {
 
       {/* ── 右侧：平台子页面（高度紧凑、独立流畅滚动区） ───────────── */}
       <main className="ca-subnav-pane" aria-label="算力平台详情配置">
-        {subTab === 'workbuddy' ? (
+        {subTab === 'raccoon' ? (
+          <RaccoonSection onAccountsChanged={refreshComputeOverview} />
+        ) : subTab === 'workbuddy' ? (
           <WorkBuddySection
             onAccountsChanged={() => {
               void fetchOverview(true)
             }}
           />
         ) : (
-        <>
-        {/* 1. 紧凑型顶部操作栏（替代过去巨大的 Hero 卡片，节省超 250px 纵向高度） */}
-        <header className="ca-compact-header">
-          <div className="ca-compact-header-left">
-            <div className={`ca-header-icon-badge ca-logo-${subTab}`}>
-              {subTab === 'google' ? (
-                <svg width="22" height="22" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.66v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.15z" />
-                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.27v3.15C3.25 21.31 7.33 24 12 24z" />
-                  <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.27C.46 8.2 0 10.04 0 12s.46 3.8 1.27 5.42l4.01-3.15z" />
-                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.25 2.69 1.27 6.58l4.01 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
-                </svg>
-              ) : subTab === 'grok' ? (
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-                </svg>
-              ) : (
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="16 18 22 12 16 6"></polyline>
-                  <polyline points="8 6 2 12 8 18"></polyline>
-                </svg>
-              )}
-            </div>
+          <>
+            {/* 1. 紧凑型顶部操作栏（替代过去巨大的 Hero 卡片，节省超 250px 纵向高度） */}
+            <header className="ca-compact-header">
+              <div className="ca-compact-header-left">
+                <div className={`ca-header-icon-badge ca-logo-${subTab}`}>
+                  {subTab === 'google' ? (
+                    <svg width="22" height="22" viewBox="0 0 24 24">
+                      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.66v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.15z" />
+                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.27v3.15C3.25 21.31 7.33 24 12 24z" />
+                      <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.27C.46 8.2 0 10.04 0 12s.46 3.8 1.27 5.42l4.01-3.15z" />
+                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.25 2.69 1.27 6.58l4.01 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+                    </svg>
+                  ) : subTab === 'grok' ? (
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                    </svg>
+                  ) : (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="16 18 22 12 16 6"></polyline>
+                      <polyline points="8 6 2 12 8 18"></polyline>
+                    </svg>
+                  )}
+                </div>
 
-            <div className="ca-compact-header-info">
-              <div className="ca-compact-title-row">
-                <h1 className="ca-compact-title">{activeMeta.fullName}</h1>
-                <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
-                  <span className="ca-pulse-dot" />
-                  {isConfigured ? '已就绪 · 运行中' : '未配置'}
-                </span>
-                {currentTestResult?.ok && (
-                  <span className="ca-latency-pill">
-                    <Zap size={11} /> {currentTestResult.latency_ms}ms 极速
-                  </span>
-                )}
+                <div className="ca-compact-header-info">
+                  <div className="ca-compact-title-row">
+                    <h1 className="ca-compact-title">{activeMeta.fullName}</h1>
+                    <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
+                      <span className="ca-pulse-dot" />
+                      {isConfigured ? '已就绪 · 运行中' : '未配置'}
+                    </span>
+                    {currentTestResult?.ok && (
+                      <span className="ca-latency-pill">
+                        <Zap size={11} /> {currentTestResult.latency_ms}ms 极速
+                      </span>
+                    )}
+                  </div>
+                  <span className="ca-compact-subtitle">{activeMeta.subtitle}</span>
+                </div>
               </div>
-              <span className="ca-compact-subtitle">{activeMeta.subtitle}</span>
-            </div>
-          </div>
 
-          <div className="ca-compact-header-actions">
-            <button
-              type="button"
-              onClick={() => handleAddAccount(subTab, activeMeta.name)}
-              disabled={openingAuthId === subTab}
-              className="ca-btn ca-btn-primary ca-btn-sm"
-            >
-              {openingAuthId === subTab ? (
-                <>
-                  <Loader2 size={13} className="animate-spin" />
-                  正在拉起授权...
-                </>
-              ) : (
-                <>
-                  <UserPlus size={13} />
-                  关联 {activeMeta.name} 账号
-                </>
-              )}
-            </button>
-
-            {isConfigured && (
-              <button
-                type="button"
-                onClick={() => handleTestConnection(subTab)}
-                disabled={testingChannel === subTab}
-                className="ca-btn ca-btn-secondary ca-btn-sm"
-                title="向官方网关发起轻量测速探测"
-              >
-                <Zap size={13} style={{ color: 'var(--primary-color)' }} />
-                {testingChannel === subTab ? '测速中...' : '网关测速'}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={async () => {
-                await fetchOverview(false)
-                await fetchCurrentTabAccounts(subTab)
-                if (subTab === 'google') await fetchGoogleModels()
-              }}
-              disabled={accountsLoading}
-              className="ca-btn ca-btn-secondary ca-btn-sm ca-icon-only-btn"
-              title="刷新当前算力平台状态"
-            >
-              <RefreshCw size={13} className={accountsLoading ? 'animate-spin' : ''} />
-            </button>
-          </div>
-        </header>
-
-        {/* 测速结果提示 */}
-        {currentTestResult && (
-          <div className={`ca-test-alert ${currentTestResult.ok ? 'ok' : 'err'}`}>
-            {currentTestResult.ok ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
-            <span className="ca-test-alert-text">
-              {currentTestResult.ok ? (
-                <>
-                  <strong>网关连通性测试通过！</strong>往返延迟{' '}
-                  <strong>{currentTestResult.latency_ms}ms</strong>，生效可用模型:{' '}
-                  <strong>{currentTestResult.model_count || 14}</strong> 款。
-                </>
-              ) : (
-                <>
-                  <strong>测试连接异常：</strong>
-                  {currentTestResult.error}。请检查本地科学上网客户端分流规则是否包含{' '}
-                  <code>*.googleapis.com</code>。
-                </>
-              )}
-            </span>
-          </div>
-        )}
-
-        {/* ── 2. 账号卡片流 (每账号独立卡片：配额直接内嵌 + 模型微调抽屉 + 顶部全操作合并) ── */}
-        {!accountsLoading && currentAccounts.length > 0 && (
-          <div className="ca-section-head">
-            <span className="ca-section-head-title">
-              账号节点
-              <span className="ca-section-head-count">{currentAccounts.length}</span>
-            </span>
-          </div>
-        )}
-        <div className="ca-account-cards-stack">
-          {accountsLoading ? (
-            <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
-              <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-              <span>正在加载 {activeMeta.name} 算力账号池...</span>
-            </div>
-          ) : currentAccounts.length === 0 ? (
-            <div className="ca-card-section ca-empty-account-card">
-              <div className="ca-empty-card-inner">
-                <div className="ca-empty-avatar-icon">
-                  <UserPlus size={24} />
-                </div>
-                <div className="ca-empty-card-text">
-                  <h3>尚未关联 {activeMeta.name} 官方平台账号</h3>
-                  <p>一键授权免 API Key 账号直连池，获得高稳定性思考分级模型与独立配额监控保障。</p>
-                </div>
+              <div className="ca-compact-header-actions">
                 <button
                   type="button"
                   onClick={() => handleAddAccount(subTab, activeMeta.name)}
                   disabled={openingAuthId === subTab}
-                  className="ca-btn ca-btn-primary ca-btn-md"
+                  className="ca-btn ca-btn-primary ca-btn-sm"
                 >
-                  <UserPlus size={14} />
-                  立即去浏览器绑定账号
+                  {openingAuthId === subTab ? (
+                    <>
+                      <Loader2 size={13} className="animate-spin" />
+                      正在拉起授权...
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus size={13} />
+                      关联 {activeMeta.name} 账号
+                    </>
+                  )}
+                </button>
+
+                {isConfigured && (
+                  <button
+                    type="button"
+                    onClick={() => handleTestConnection(subTab)}
+                    disabled={testingChannel === subTab}
+                    className="ca-btn ca-btn-secondary ca-btn-sm"
+                    title="向官方网关发起轻量测速探测"
+                  >
+                    <Zap size={13} style={{ color: 'var(--primary-color)' }} />
+                    {testingChannel === subTab ? '测速中...' : '网关测速'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await fetchOverview(false)
+                    await fetchCurrentTabAccounts(subTab)
+                    if (subTab === 'google') await fetchGoogleModels()
+                  }}
+                  disabled={accountsLoading}
+                  className="ca-btn ca-btn-secondary ca-btn-sm ca-icon-only-btn"
+                  title="刷新当前算力平台状态"
+                >
+                  <RefreshCw size={13} className={accountsLoading ? 'animate-spin' : ''} />
                 </button>
               </div>
-            </div>
-          ) : (
-            currentAccounts.map((acc, accIdx) => (
-              <AccountMasterCardItem
-                key={acc.id}
-                acc={acc}
-                accIdx={accIdx}
-                subTab={subTab}
-                activeMeta={activeMeta}
-                avatarError={avatarErrors[acc.id]}
-                onAvatarError={() => setAvatarErrors((p) => ({ ...p, [acc.id]: true }))}
-                settingPrimaryId={settingPrimaryId}
-                deletingAccountId={deletingAccountId}
-                togglingPoolId={togglingPoolId}
-                handleTogglePool={handleTogglePool}
-                handleSetPrimary={handleSetPrimary}
-                handleDeleteAccount={handleDeleteAccount}
-                expandedCardModels={expandedCardModels}
-                toggleCardModelsExpanded={toggleCardModelsExpanded}
-                onAccountsMutated={() => void fetchCurrentTabAccounts(subTab)}
-                enabledModelKeys={enabledModelKeys}
-                googleModels={googleModels}
-                modelsLoading={modelsLoading}
-                saveStatus={saveStatus}
-                modelSearch={modelSearch}
-                setModelSearch={setModelSearch}
-                handleSelectRecommendedOnly={handleSelectRecommendedOnly}
-                handleSelectAll={handleSelectAll}
-                handleSelectNone={handleSelectNone}
-                filteredGoogleModels={filteredGoogleModels}
-                toggleModel={toggleModel}
-                syncingModels={syncingModels}
-                handleSyncRecommendedModels={handleSyncRecommendedModels}
-                syncToast={syncToast}
-              />
-            ))
-          )}
+            </header>
 
-          {/* 底部：添加更多账号入口与调度机制说明 */}
-          {currentAccounts.length > 0 && (
-            <div className="ca-cards-stack-footer">
-              <span className="ca-stack-footer-hint">
-                💡 多账号调度机制：开启「启用」的账号自动参与会话负载，遇 429 配额耗尽时秒级自动熔断切换至下一就绪账号。
-              </span>
-              <button
-                type="button"
-                onClick={() => handleAddAccount(subTab, activeMeta.name)}
-                disabled={openingAuthId === subTab}
-                className="ca-btn ca-btn-secondary ca-btn-sm"
-              >
-                <UserPlus size={13} />
-                <span>+ 关联更多 {activeMeta.name} 账号</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* 5. Grok / Codex 专属：平台能力特性矩阵卡片 */}
-        {(subTab === 'grok' || subTab === 'codex') && (
-          <section className="ca-card-section">
-            <div className="ca-card-section-header">
-              <div className="ca-card-title-group">
-                <span className="ca-card-section-title">{activeMeta.name} 平台架构能力</span>
+            {/* 测速结果提示 */}
+            {currentTestResult && (
+              <div className={`ca-test-alert ${currentTestResult.ok ? 'ok' : 'err'}`}>
+                {currentTestResult.ok ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+                <span className="ca-test-alert-text">
+                  {currentTestResult.ok ? (
+                    <>
+                      <strong>网关连通性测试通过！</strong>往返延迟{' '}
+                      <strong>{currentTestResult.latency_ms}ms</strong>，生效可用模型:{' '}
+                      <strong>{currentTestResult.model_count || 14}</strong> 款。
+                    </>
+                  ) : (
+                    <>
+                      <strong>测试连接异常：</strong>
+                      {currentTestResult.error}。请检查本地科学上网客户端分流规则是否包含{' '}
+                      <code>*.googleapis.com</code>。
+                    </>
+                  )}
+                </span>
               </div>
-              <span className="ca-card-section-hint">官方协议直连与调度</span>
-            </div>
+            )}
 
-            <div className="ca-card-section-content">
-              <div className="ca-feature-triad-grid">
-                {subTab === 'grok' ? (
-                  <>
-                    <div className="ca-feature-mini-card">
-                      <div className="ca-feature-icon-badge" style={{ color: '#e0c59e' }}>
-                        <Flame size={18} />
-                      </div>
-                      <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">Grok 3 深度推演</span>
-                        <p className="ca-feature-item-desc">
-                          xAI 最新超大规模长上下文推理架构，在复杂前沿数学逻辑与程序推演中表现顶尖。
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="ca-feature-mini-card">
-                      <div className="ca-feature-icon-badge" style={{ color: '#58a6ff' }}>
-                        <Globe size={18} />
-                      </div>
-                      <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">全球动态实时情报</span>
-                        <p className="ca-feature-item-desc">
-                          整合 xAI 独家全球动态实时情报源与联网搜索，有效弥补模型静态训练集知识截断。
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="ca-feature-mini-card">
-                      <div className="ca-feature-icon-badge" style={{ color: '#3fb950' }}>
-                        <ShieldCheck size={18} />
-                      </div>
-                      <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">官方订阅算力池直连</span>
-                        <p className="ca-feature-item-desc">
-                          免 API Key 直接复用官方个人或团队订阅额度，无需部署反向代理或预充值。
-                        </p>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="ca-feature-mini-card">
-                      <div className="ca-feature-icon-badge" style={{ color: '#10A37F' }}>
-                        <Code2 size={18} />
-                      </div>
-                      <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">工程级多文件代码推演</span>
-                        <p className="ca-feature-item-desc">
-                          深度理解多目录工程依赖，精准分析跨模块符号调用并生成高可用单元测试。
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="ca-feature-mini-card">
-                      <div className="ca-feature-icon-badge" style={{ color: '#bc8cff' }}>
-                        <Terminal size={18} />
-                      </div>
-                      <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">终端与智能体深度协同</span>
-                        <p className="ca-feature-item-desc">
-                          原生对齐命令执行与工具链调用标准，赋能自主排障与自动化测试验证。
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="ca-feature-mini-card">
-                      <div className="ca-feature-icon-badge" style={{ color: '#f0883e' }}>
-                        <Zap size={18} />
-                      </div>
-                      <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">极速高吞吐流式通道</span>
-                        <p className="ca-feature-item-desc">
-                          专为代码实时补全与极速多轮交互优化的低延迟高吞吐网络通道。
-                        </p>
-                      </div>
-                    </div>
-                  </>
-                )}
+            {/* ── 2. 账号卡片流 (每账号独立卡片：配额直接内嵌 + 模型微调抽屉 + 顶部全操作合并) ── */}
+            {!accountsLoading && currentAccounts.length > 0 && (
+              <div className="ca-section-head">
+                <span className="ca-section-head-title">
+                  账号节点
+                  <span className="ca-section-head-count">{currentAccounts.length}</span>
+                </span>
               </div>
+            )}
+            <div className="ca-account-cards-stack">
+              {accountsLoading ? (
+                <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
+                  <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
+                  <span>正在加载 {activeMeta.name} 算力账号池...</span>
+                </div>
+              ) : currentAccounts.length === 0 ? (
+                <div className="ca-card-section ca-empty-account-card">
+                  <div className="ca-empty-card-inner">
+                    <div className="ca-empty-avatar-icon">
+                      <UserPlus size={24} />
+                    </div>
+                    <div className="ca-empty-card-text">
+                      <h3>尚未关联 {activeMeta.name} 官方平台账号</h3>
+                      <p>一键授权免 API Key 账号直连池，获得高稳定性思考分级模型与独立配额监控保障。</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleAddAccount(subTab, activeMeta.name)}
+                      disabled={openingAuthId === subTab}
+                      className="ca-btn ca-btn-primary ca-btn-md"
+                    >
+                      <UserPlus size={14} />
+                      立即去浏览器绑定账号
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                currentAccounts.map((acc, accIdx) => (
+                  <AccountMasterCardItem
+                    key={acc.id}
+                    acc={acc}
+                    accIdx={accIdx}
+                    subTab={subTab}
+                    activeMeta={activeMeta}
+                    avatarError={avatarErrors[acc.id]}
+                    onAvatarError={() => setAvatarErrors((p) => ({ ...p, [acc.id]: true }))}
+                    settingPrimaryId={settingPrimaryId}
+                    deletingAccountId={deletingAccountId}
+                    togglingPoolId={togglingPoolId}
+                    handleTogglePool={handleTogglePool}
+                    handleSetPrimary={handleSetPrimary}
+                    handleDeleteAccount={handleDeleteAccount}
+                    expandedCardModels={expandedCardModels}
+                    toggleCardModelsExpanded={toggleCardModelsExpanded}
+                    onAccountsMutated={() => void fetchCurrentTabAccounts(subTab)}
+                    enabledModelKeys={enabledModelKeys}
+                    googleModels={googleModels}
+                    modelsLoading={modelsLoading}
+                    saveStatus={saveStatus}
+                    modelSearch={modelSearch}
+                    setModelSearch={setModelSearch}
+                    handleSelectRecommendedOnly={handleSelectRecommendedOnly}
+                    handleSelectAll={handleSelectAll}
+                    handleSelectNone={handleSelectNone}
+                    filteredGoogleModels={filteredGoogleModels}
+                    toggleModel={toggleModel}
+                    syncingModels={syncingModels}
+                    handleSyncRecommendedModels={handleSyncRecommendedModels}
+                    syncToast={syncToast}
+                  />
+                ))
+              )}
+
+              {/* 底部：添加更多账号入口与调度机制说明 */}
+              {currentAccounts.length > 0 && (
+                <div className="ca-cards-stack-footer">
+                  <span className="ca-stack-footer-hint">
+                    💡 多账号调度机制：开启「启用」的账号自动参与会话负载，遇 429 配额耗尽时秒级自动熔断切换至下一就绪账号。
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddAccount(subTab, activeMeta.name)}
+                    disabled={openingAuthId === subTab}
+                    className="ca-btn ca-btn-secondary ca-btn-sm"
+                  >
+                    <UserPlus size={13} />
+                    <span>+ 关联更多 {activeMeta.name} 账号</span>
+                  </button>
+                </div>
+              )}
             </div>
-          </section>
-        )}
-        </>
+
+            {/* 5. Grok / Codex 专属：平台能力特性矩阵卡片 */}
+            {(subTab === 'grok' || subTab === 'codex') && (
+              <section className="ca-card-section">
+                <div className="ca-card-section-header">
+                  <div className="ca-card-title-group">
+                    <span className="ca-card-section-title">{activeMeta.name} 平台架构能力</span>
+                  </div>
+                  <span className="ca-card-section-hint">官方协议直连与调度</span>
+                </div>
+
+                <div className="ca-card-section-content">
+                  <div className="ca-feature-triad-grid">
+                    {subTab === 'grok' ? (
+                      <>
+                        <div className="ca-feature-mini-card">
+                          <div className="ca-feature-icon-badge" style={{ color: '#e0c59e' }}>
+                            <Flame size={18} />
+                          </div>
+                          <div className="ca-feature-meta">
+                            <span className="ca-feature-item-title">Grok 3 深度推演</span>
+                            <p className="ca-feature-item-desc">
+                              xAI 最新超大规模长上下文推理架构，在复杂前沿数学逻辑与程序推演中表现顶尖。
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="ca-feature-mini-card">
+                          <div className="ca-feature-icon-badge" style={{ color: '#58a6ff' }}>
+                            <Globe size={18} />
+                          </div>
+                          <div className="ca-feature-meta">
+                            <span className="ca-feature-item-title">全球动态实时情报</span>
+                            <p className="ca-feature-item-desc">
+                              整合 xAI 独家全球动态实时情报源与联网搜索，有效弥补模型静态训练集知识截断。
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="ca-feature-mini-card">
+                          <div className="ca-feature-icon-badge" style={{ color: '#3fb950' }}>
+                            <ShieldCheck size={18} />
+                          </div>
+                          <div className="ca-feature-meta">
+                            <span className="ca-feature-item-title">官方订阅算力池直连</span>
+                            <p className="ca-feature-item-desc">
+                              免 API Key 直接复用官方个人或团队订阅额度，无需部署反向代理或预充值。
+                            </p>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="ca-feature-mini-card">
+                          <div className="ca-feature-icon-badge" style={{ color: '#10A37F' }}>
+                            <Code2 size={18} />
+                          </div>
+                          <div className="ca-feature-meta">
+                            <span className="ca-feature-item-title">工程级多文件代码推演</span>
+                            <p className="ca-feature-item-desc">
+                              深度理解多目录工程依赖，精准分析跨模块符号调用并生成高可用单元测试。
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="ca-feature-mini-card">
+                          <div className="ca-feature-icon-badge" style={{ color: '#bc8cff' }}>
+                            <Terminal size={18} />
+                          </div>
+                          <div className="ca-feature-meta">
+                            <span className="ca-feature-item-title">终端与智能体深度协同</span>
+                            <p className="ca-feature-item-desc">
+                              原生对齐命令执行与工具链调用标准，赋能自主排障与自动化测试验证。
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="ca-feature-mini-card">
+                          <div className="ca-feature-icon-badge" style={{ color: '#f0883e' }}>
+                            <Zap size={18} />
+                          </div>
+                          <div className="ca-feature-meta">
+                            <span className="ca-feature-item-title">极速高吞吐流式通道</span>
+                            <p className="ca-feature-item-desc">
+                              专为代码实时补全与极速多轮交互优化的低延迟高吞吐网络通道。
+                            </p>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
+          </>
         )}
       </main>
 

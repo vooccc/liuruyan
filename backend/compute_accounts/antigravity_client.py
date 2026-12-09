@@ -41,6 +41,14 @@ class AntigravityApiClient:
 
         target_model = req.model or self.model
         had_tool_call = False
+        extra_kwargs: Dict[str, Any] = {}
+        if self.provider_id == "raccoon":
+            sid = getattr(ctx, "session_id", None)
+            if sid:
+                extra_kwargs["session_id"] = sid
+            extras = getattr(req, "extras", None)
+            if isinstance(extras, dict) and extras.get("reasoning_effort") is not None:
+                extra_kwargs["reasoning_effort"] = extras["reasoning_effort"]
 
         try:
             async for chunk in stream_pro_chat(
@@ -48,6 +56,7 @@ class AntigravityApiClient:
                 target_model,
                 req.messages,
                 tools=req.tools,
+                **extra_kwargs,
             ):
                 ctype = chunk.get("type")
                 if ctype == "delta":

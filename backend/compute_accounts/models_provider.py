@@ -81,6 +81,13 @@ def get_pro_providers() -> List[Dict[str, Any]]:
     except ImportError:
         pass
 
+    # [Optional Plugin: Raccoon]
+    try:
+        from .services.raccoon_plugin import get_raccoon_pro_providers
+        providers.extend(get_raccoon_pro_providers(mgr))
+    except ImportError:
+        pass
+
     return providers
 
 
@@ -95,6 +102,13 @@ def is_pro_provider(provider_id: Optional[str]) -> bool:
     try:
         from .services.workbuddy_plugin import WORKBUDDY_PROVIDER_IDS, is_workbuddy_enabled
         if is_workbuddy_enabled() and pid_l in WORKBUDDY_PROVIDER_IDS:
+            return True
+    except ImportError:
+        pass
+    # [Optional Plugin: Raccoon]
+    try:
+        from .services.raccoon_plugin import RACCOON_PROVIDER_IDS, is_raccoon_enabled
+        if is_raccoon_enabled() and pid_l in RACCOON_PROVIDER_IDS:
             return True
     except ImportError:
         pass
@@ -180,13 +194,22 @@ async def stream_pro_chat(
                             failover_triggered = True
                             break
                         if is_429:
-                            mgr.mark_cooling(target_provider, cooldown_seconds=300, failed_token=access_token)
+                            cooldown = int(chunk.get("cooldown_seconds") or 300)
+                            mgr.mark_cooling(
+                                target_provider,
+                                cooldown_seconds=cooldown,
+                                failed_token=access_token,
+                                force=bool(chunk.get("no_retry")),
+                            )
                             next_token = await mgr.get_valid_access_token(target_provider, exclude_tokens=tried_tokens)
                             if next_token:
                                 logger.info("[ComputeAccounts] 429 触发自动故障转移，切换下一账号...")
                                 last_error_chunk = chunk
                                 failover_triggered = True
                                 break
+                            if chunk.get("no_retry"):
+                                yield chunk
+                                return
                             # 唯一可用账号遇到 429：等 2.5s 原地退避试 1 次（仅此 1 次，绝不循环）
                             logger.info("[ComputeAccounts] 单账号遭遇 429，等待 2.5s 原地退避重试一次...")
                             await asyncio.sleep(2.5)
@@ -203,7 +226,7 @@ async def stream_pro_chat(
                             yield last_error_chunk or chunk
                             return
 
-                if chunk.get("type") in ("content", "thinking", "tool_call", "tool_calls"):
+                if chunk.get("type") in ("delta", "content", "thinking", "tool_call", "tool_calls"):
                     emitted_output = True
                 yield chunk
                 if chunk.get("type") == "error":

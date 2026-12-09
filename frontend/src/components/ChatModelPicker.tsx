@@ -54,9 +54,41 @@ function tokenizeQuery(query: string): string[] {
   return query.trim().toLowerCase().split(/\s+/).filter(Boolean)
 }
 
+function formatRateNum(rate: number): string {
+  return Number.isInteger(rate) ? String(rate) : String(Number(rate.toFixed(2)))
+}
+
+function getBillingBadge(m: Model): { label: string; promoTag?: string; tone: 'free' | 'low' | 'mid' | 'high'; title: string } | null {
+  const rate = typeof m.multiplier === 'number' && Number.isFinite(m.multiplier) ? m.multiplier : null
+  const orig = typeof m.original_multiplier === 'number' && Number.isFinite(m.original_multiplier) ? m.original_multiplier : null
+  const status = m.billing_status || null
+  if (status === 'limited_free' || rate === 0) {
+    const origPart = orig !== null && orig > 0 ? `（原价 ${formatRateNum(orig)} 倍）` : ''
+    const notePart = m.billing_status_note ? ` · ${m.billing_status_note}` : ''
+    return {
+      label: '限免中',
+      tone: 'free',
+      title: `当前限时免费（0 倍消耗）${origPart}${notePart}`,
+    }
+  }
+  if (rate === null) return null
+  const rateText = `${formatRateNum(rate)} 倍`
+  const promoTag = status === 'discount' ? '限时折扣' : undefined
+  const tone: 'low' | 'mid' | 'high' = rate <= 0.3 ? 'low' : rate < 1 ? 'mid' : 'high'
+  const origPart = orig !== null && orig !== rate ? `（原价 ${formatRateNum(orig)} 倍）` : ''
+  const notePart = m.billing_status_note ? ` · ${m.billing_status_note}` : ''
+  return {
+    label: rateText,
+    promoTag,
+    tone,
+    title: `积分消耗倍率：${rateText}${origPart}${notePart}`,
+  }
+}
+
 function buildModelSearchText(m: Model): string {
   const caps = resolveCapabilities(m).map((c) => CAPABILITY_LABELS[c])
   const ctx = formatContextLength(m.context_length)
+  const billing = getBillingBadge(m)
   return [
     m.id,
     m.name,
@@ -64,6 +96,7 @@ function buildModelSearchText(m: Model): string {
     m.provider_name,
     getBrandName(m.provider),
     isFreeModel(m) ? 'free 免费' : '',
+    billing ? `${billing.promoTag || ''} ${billing.label}` : '',
     ...caps,
     ctx || '',
   ]
@@ -186,6 +219,7 @@ const ModelRow = memo(function ModelRow({
   const providerLabel = model.provider_name || getBrandName(providerId)
   const caps = useMemo<Capability[]>(() => resolveCapabilities(model), [model.id, model.tags])
   const free = useMemo(() => isFreeModel(model), [model])
+  const billing = useMemo(() => getBillingBadge(model), [model])
   const contextLabel = formatContextLength(model.context_length)
   const hasTagsRow = free || caps.length > 0
 
@@ -225,6 +259,16 @@ const ModelRow = memo(function ModelRow({
             className="lr-model-row__name"
           />
           <span className="lr-model-row__meta">
+            {billing?.promoTag && (
+              <span className="lr-model-row__billing tone-discount" title={billing.title}>
+                {billing.promoTag}
+              </span>
+            )}
+            {billing && (
+              <span className={`lr-model-row__billing tone-${billing.tone}`} title={billing.title}>
+                {billing.label}
+              </span>
+            )}
             {contextLabel && (
               <span
                 className="lr-model-row__ctx"

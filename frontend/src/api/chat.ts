@@ -1628,6 +1628,11 @@ export interface Model {
   context_length?: number | null
   /** configured=用户/服务商显式配置；inferred=按官方模型目录识别。 */
   context_length_source?: 'configured' | 'inferred'
+  /** 网关声明的积分/计费消耗倍率（如 0=限免、0.25=0.25倍、1=1倍）。 */
+  multiplier?: number | null
+  original_multiplier?: number | null
+  billing_status?: string | null
+  billing_status_note?: string | null
 }
 
 export interface ModelsResponse {

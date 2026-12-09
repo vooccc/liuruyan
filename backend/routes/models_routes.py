@@ -39,7 +39,7 @@ async def list_models():
         from backend.compute_accounts.models_provider import get_pro_providers
         for vp in get_pro_providers():
             for m in vp.get("models", []):
-                pro_list.append({
+                entry = {
                     "id": m["id"],
                     "name": m.get("name", m["id"]),
                     "base_url": vp.get("base_url", ""),
@@ -54,14 +54,19 @@ async def list_models():
                     ) or ["chat"],
                     "context_length": m.get("context_window", 1048576),
                     "context_length_source": "configured",
-                })
+                }
+                for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
+                    if m.get(bkey) is not None:
+                        entry[bkey] = m[bkey]
+                pro_list.append(entry)
     except Exception:
         pass
 
     custom_list = pro_list + list(flat["custom_models"])
 
-    custom_models_display = [
-        {
+    custom_models_display = []
+    for cm in custom_list:
+        item = {
             "id": cm["id"],
             "name": cm.get("name", cm["id"]),
             "icon": cm.get("icon") or ("⚡" if cm.get("provider") == "google-antigravity" else "⊕"),
@@ -76,8 +81,10 @@ async def list_models():
             "context_length": cm.get("context_length"),
             "context_length_source": cm.get("context_length_source"),
         }
-        for cm in custom_list
-    ]
+        for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
+            if cm.get(bkey) is not None:
+                item[bkey] = cm[bkey]
+        custom_models_display.append(item)
     return {
         "custom_models_display": custom_models_display,
         "current_model": flat["current_model"],
