@@ -315,14 +315,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — 加载失败不影响主路径
         logger.warning("[computer_use] policy load skipped: %s", e)
 
-    # 量化操盘台本地定时调度（纸面 run_once；与 FEATURE_CRON_TOOL 隔离）
-    try:
-        from backend.quant.scheduler import start_scheduler as _start_quant_sched
-        await _start_quant_sched()
-        logger.info("[QUANT-SCHED] desk scheduler started")
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[QUANT-SCHED] start failed (non-fatal): %s", e)
-
     # 不再在 lifespan 里打 ready 信号：lifespan startup 在 uvicorn bind 之前执行,
     # bind 失败时这条 print 会误报 ready。Tauri main.rs 改为监听 uvicorn 自己的
     # "Uvicorn running on" 日志作为真信号（bind 成功后才打）。
@@ -333,12 +325,6 @@ async def lifespan(app: FastAPI):
         if not _maintenance_task.done():
             _maintenance_task.cancel()
             await asyncio.gather(_maintenance_task, return_exceptions=True)
-        # 量化 desk 定时调度收尾
-        try:
-            from backend.quant.scheduler import stop_scheduler as _stop_quant_sched
-            await _stop_quant_sched()
-        except Exception:
-            pass
         # MCP 关停：先停未完成的后台 bootstrap，再安全停 watcher / controller
         if _mcp_enabled:
             if _mcp_boot_task is not None and not _mcp_boot_task.done():
@@ -1009,6 +995,7 @@ async def _build_recall_context(session, message: str, agent) -> tuple[Optional[
 # _apply_user_relation_update；collab 专用的 classify/apply_pair/flush 已随 collab 路由迁出。
 from backend.social_service import (
     apply_user_relation_update as _apply_user_relation_update,
+    notify_session_end_for_participants as _notify_session_end_for_participants,
 )
 
 
@@ -2234,6 +2221,12 @@ def _build_session_response_messages(history: List[Dict], updated_at: str) -> Li
             history_revision = msg.get("history_revision")
             if isinstance(history_revision, int) and history_revision > 0:
                 message_dict["history_revision"] = history_revision
+            parallel_group_id = msg.get("parallel_group_id")
+            if parallel_group_id:
+                message_dict["parallel_group_id"] = parallel_group_id
+            lane_agent_id = msg.get("lane_agent_id")
+            if lane_agent_id:
+                message_dict["lane_agent_id"] = lane_agent_id
             messages.append(message_dict)
             i += 1
             continue
@@ -2262,6 +2255,12 @@ def _build_session_response_messages(history: List[Dict], updated_at: str) -> Li
         history_revision = msg.get("history_revision")
         if isinstance(history_revision, int) and history_revision > 0:
             message_dict["history_revision"] = history_revision
+        parallel_group_id = msg.get("parallel_group_id")
+        if parallel_group_id:
+            message_dict["parallel_group_id"] = parallel_group_id
+        lane_agent_id = msg.get("lane_agent_id")
+        if lane_agent_id:
+            message_dict["lane_agent_id"] = lane_agent_id
         messages.append(message_dict)
         i += 1
     return messages
@@ -2327,10 +2326,10 @@ async def delete_session(session_id: str):
     """删除指定会话（连带清理本会话的任务）"""
     session_mgr = get_session_manager()
     session = await session_mgr.get_session(session_id)
-    if session and session.agent_id:
-        get_memory_manager(agent_id=session.agent_id).on_session_end(
-            session_id=session.id,
-            metadata=session.metadata or {},
+    if session:
+        _notify_session_end_for_participants(
+            session,
+            memory_manager_factory=get_memory_manager,
         )
     if await session_mgr.delete_session(session_id):
         try:
@@ -2791,18 +2790,6 @@ from backend.routes import social_collab_router as _social_collab_router
 app.include_router(_social_collab_router)
 
 
-# ----- 工作流引擎 API：/workflow/list + /workflow/run（子进程调 ai-quant 引擎）----
-from backend.routes import workflow_router as _workflow_router
-app.include_router(_workflow_router)
-
-# ----- 量化模块 API：/quant/*（可整体剥离的自包含子系统，子进程调 ai-quant）----
-try:
-    from backend.quant import quant_router as _quant_router
-    app.include_router(_quant_router)
-except ImportError:
-    pass
-
-
 # ----- 技能管理 API：/skills/* · /skill-packs/* · /agents/{id}/skills* → 已拆分到 backend/routes/skills_routes.py -----
 # （路径与行为不变；见上方 include_router(_skills_router)）
 
@@ -2987,11 +2974,10 @@ async def clear_history(session_id: Optional[str] = None):
     session_mgr = get_session_manager()
     session = await session_mgr.get_session(sid)
     if session:
-        if session.agent_id:
-            get_memory_manager(agent_id=session.agent_id).on_session_end(
-                session_id=session.id,
-                metadata=session.metadata or {},
-            )
+        _notify_session_end_for_participants(
+            session,
+            memory_manager_factory=get_memory_manager,
+        )
         await session.close()
         session.conversation_history = []
         session.message_count = 0

@@ -1,5 +1,5 @@
-import { ChevronDown, Loader2, Wrench } from 'lucide-react'
-import { useCallback, useState, type ReactNode } from 'react'
+import { ChevronDown, CornerDownRight, Loader2, Wrench } from 'lucide-react'
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import type { Agent, ContentSegment, EditMessagePayload } from '../api/chat'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
@@ -13,7 +13,7 @@ import {
   type AskStatesByAskId,
 } from './runtimeBlocks'
 import { getRuntimeChainSummary, hasDetailedRuntimeChain } from './runtimeDisplay'
-import { summarizeCollabTools } from './collabRuntime'
+import { summarizeCollabToolsGrouped } from './collabRuntime'
 
 export interface CollabBubble {
   id: string
@@ -40,6 +40,10 @@ export interface CollabBubble {
    * 注意同一轮所有角色气泡共享同一条助手消息的下标。
    */
   sessionMessageIndex?: number
+  /** 并行盲答同轮分组 ID：相邻同 ID 气泡聚合成多列并列对比卡片 */
+  parallelGroupId?: string
+  /** 独立泳道归属角色 ID：标记该泳道追问（含用户追问和角色回复）归属于哪一列 */
+  laneAgentId?: string
 }
 
 interface CollabMessageItemProps {
@@ -48,8 +52,18 @@ interface CollabMessageItemProps {
   isMe: boolean
   isSystem: boolean
   copied: boolean
-  onCopy: () => void
-  onToggleChain: () => void
+  onCopy: (bubble: CollabBubble) => void
+  onToggleChain: (bubbleId: string) => void
+  /** 并列对比卡片模式：头像收敛进卡片头部，去掉左右额外留白以最大化多列阅读宽度 */
+  compact?: boolean
+  /** 嵌在独立泳道卡片内部的一轮对话（复用外层泳道卡壳与头部，不再重复套边框/头像） */
+  embeddedInLane?: boolean
+  /** 是否在卡片底部展示「追问 / 动手查证」轻操作栏 */
+  showCardFooter?: boolean
+  /** 一键定向追问该角色（填入输入框上方定向横幅，单轮仅 TA 回应） */
+  onFollowUp?: (agentId: string) => void
+  /** 一键让上一轮未调工具的角色调用工具实地查证 */
+  onToolVerify?: (agentId: string) => void
   /** ask_user 卡片状态（P1 议事厅闭环）：CollabChat 持有，跨 bubble 共享 */
   askStatesByAskId?: AskStatesByAskId
   /** ask_user 答案回流（POST /chat/ask/answer）。未接线时提问卡只展示不可交互 */
@@ -92,7 +106,7 @@ function normalizeMarkdownContent(text: string): string {
     .replace(/(?:\n\s*)+$/, '')
 }
 
-export default function CollabMessageItem({
+function CollabMessageItem({
   bubble,
   agents,
   isMe,
@@ -100,6 +114,11 @@ export default function CollabMessageItem({
   copied,
   onCopy,
   onToggleChain,
+  compact = false,
+  embeddedInLane = false,
+  showCardFooter = false,
+  onFollowUp,
+  onToolVerify,
   askStatesByAskId,
   onSubmitAskAnswer,
   onEditSave,
@@ -107,13 +126,18 @@ export default function CollabMessageItem({
   onDelete,
   busy = false,
 }: CollabMessageItemProps) {
-  const detailedChain = hasDetailedRuntimeChain(bubble.segments)
-  const chainSummary = getRuntimeChainSummary(bubble.segments)
-  const toolChips = summarizeCollabTools(bubble.segments)
+  const detailedChain = useMemo(() => hasDetailedRuntimeChain(bubble.segments), [bubble.segments])
+  const chainSummary = useMemo(() => getRuntimeChainSummary(bubble.segments), [bubble.segments])
+  const groupedTools = useMemo(() => summarizeCollabToolsGrouped(bubble.segments), [bubble.segments])
+  const thinkingCount = useMemo(
+    () => bubble.segments.filter((segment) => segment.type === 'thinking').length,
+    [bubble.segments],
+  )
   const displayName = isMe ? '我' : bubble.agentName
-  const sourceAgent = !isMe && !isSystem
-    ? agents.find((agent) => agent.id === bubble.agentId) || null
-    : null
+  const sourceAgent = useMemo(
+    () => (!isMe && !isSystem ? agents.find((agent) => agent.id === bubble.agentId) || null : null),
+    [agents, bubble.agentId, isMe, isSystem],
+  )
   // bubble.avatarUrl 是构建时固化的图片路径快照；agents 列表事后变动时这条仍是真相源。
   const avatarEntity = !isMe && !isSystem
     ? {
@@ -123,21 +147,21 @@ export default function CollabMessageItem({
     : null
 
   // P1 2026-09-29：正文从纯文本升级为 markdown（与单聊同一 renderChatMarkdown
-  // 管线：GFM 表格、breaks、代码高亮、复制按钮）。首 chunk 前内容为空时退回
-  // 纯文本渲染路径，流式光标继续走 span。
-  const bodyHtml = (() => {
+  // 管线：GFM 表格、breaks、代码高亮、复制按钮）。useMemo 锁在 content 上：
+  // 工具调用/状态更新流式到达时不重跑 markdown 编译，彻底消除并行流式卡顿。
+  const bodyHtml = useMemo(() => {
     if (isMe) {
       const rawUserText = bubble.content || ''
       return rawUserText.trim() ? renderUserMessageHtml(rawUserText) : ''
     }
     const rawBody = normalizeMarkdownContent(bubble.content || '')
     return rawBody.trim() ? renderChatMarkdown(rawBody) : ''
-  })()
+  }, [bubble.content, isMe])
 
   // 内联 ask 卡（P1 议事厅闭环）：提问必须常驻可见——链路面板会被自动折叠，
   // 塞面板里会把问题藏起来。扫描 tool_call 段的 awaiting/answered 载荷逐条出卡；
   // 与通用工厂面板里的渲染互斥（collab 不给 RuntimeChainSegments 传 ask props）。
-  const askCards = (() => {
+  const askCards = useMemo(() => {
     if (isMe || isSystem) return null
     const nodes: ReactNode[] = []
     bubble.segments.forEach((segment, index) => {
@@ -164,7 +188,7 @@ export default function CollabMessageItem({
       )
     })
     return nodes.length > 0 ? nodes : null
-  })()
+  }, [askStatesByAskId, bubble.id, bubble.segments, isMe, isSystem, onSubmitAskAnswer])
 
   // 链路内部块的独立折叠状态（2026-09-30 P1 打磨）：key 由 RuntimeChainSegments
   // 按 `${messageId}-think-${i}` / `${messageId}-tc-${i}` 规则构造，这里只存集合。
@@ -207,10 +231,182 @@ export default function CollabMessageItem({
     if (!onDelete || !canMutate) return
     void onDelete(bubble)
   }, [bubble, canMutate, onDelete])
+  const handleCopy = useCallback(() => {
+    onCopy(bubble)
+  }, [bubble, onCopy])
+  const handleToggleChain = useCallback(() => {
+    onToggleChain(bubble.id)
+  }, [bubble.id, onToggleChain])
+  const handleFollowUp = useCallback(() => {
+    if (!onFollowUp || !bubble.agentId) return
+    onFollowUp(bubble.agentId)
+  }, [bubble.agentId, onFollowUp])
+  const handleToolVerify = useCallback(() => {
+    if (!onToolVerify || !bubble.agentId) return
+    onToolVerify(bubble.agentId)
+  }, [bubble.agentId, onToolVerify])
+
+  const visibleToolGroups = groupedTools.groups.slice(0, 3)
+  const overflowGroupCount = Math.max(0, groupedTools.groups.length - visibleToolGroups.length)
+  const hasActiveTools = groupedTools.callingLabels.length > 0
+  const renderCardFooter = showCardFooter
+    && !isMe
+    && !isSystem
+    && !bubble.isStreaming
+    && !isEditing
+    && Boolean(onFollowUp || (onToolVerify && groupedTools.total === 0))
+
+  // ── 泳道内部嵌合态：直接作为列卡片中的一轮发言（用户追问或角色回复），无外层套娃边框 ──
+  if (embeddedInLane) {
+    return (
+      <div className={`collab-lane-turn ${isMe ? 'is-user' : 'is-agent'}`}>
+        {isEditing ? (
+          <div className="collab-inplace-shell">
+            <InplaceMessageEditor
+              message={isMe
+                ? { id: Date.now(), role: 'user', content: bubble.content, isStreaming: false, segments: [] }
+                : { id: Date.now(), role: 'assistant', content: bubble.content, isStreaming: false, segments: bubble.segments }}
+              onSave={handleEditSave}
+              onSend={isMe && onEditSend ? handleEditSend : undefined}
+              onCancel={() => setIsEditing(false)}
+            />
+          </div>
+        ) : isMe ? (
+          <div className="collab-lane-user-turn">
+            <div className="collab-lane-user-head">
+              <span className="collab-lane-user-label">你追问</span>
+              {!bubble.isStreaming && bubble.content && (
+                <div className="collab-lane-turn-actions">
+                  {canMutate && onEditSave && (
+                    <InplaceEditButton
+                      onInplaceEdit={() => setIsEditing(true)}
+                      disabled={busy}
+                      title="编辑这条追问"
+                    />
+                  )}
+                  {canMutate && onDelete && (
+                    <DeleteMessageButton
+                      onDelete={handleDelete}
+                      disabled={busy}
+                      title="删除这条泳道追问及回复"
+                    />
+                  )}
+                  <CopyMessageButton copied={copied} onCopy={handleCopy} />
+                </div>
+              )}
+            </div>
+            <div className="collab-lane-user-body">
+              {bodyHtml ? (
+                <div
+                  className="message-content collab-md-content"
+                  dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                />
+              ) : (
+                normalizeBubbleContent(bubble.content || '')
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="collab-lane-agent-turn">
+            {detailedChain && (
+              <div className="collab-chain-shell">
+                <button
+                  type="button"
+                  className={`collab-chain-toggle ${bubble.chainExpanded ? 'expanded' : ''}`}
+                  onClick={handleToggleChain}
+                >
+                  <span className="collab-chain-toggle-main">
+                    <span className="collab-chain-toggle-label">{bubble.chainExpanded ? '收起链路' : '展开链路'}</span>
+                    {hasActiveTools ? (
+                      <span className="collab-chain-live-state">
+                        <span className="collab-live-dot" aria-hidden />
+                        <span>正在执行 · {groupedTools.callingLabels.join('、')}</span>
+                      </span>
+                    ) : !bubble.chainExpanded && groupedTools.groups.length > 0 ? (
+                      <span className="collab-chain-tool-summary">
+                        {thinkingCount > 0 && (
+                          <span className="collab-chain-toggle-summary">{thinkingCount} 段思考</span>
+                        )}
+                        {visibleToolGroups.map((group) => (
+                          <span key={group.label} className="collab-chain-tool-tag">
+                            {group.label} ×{group.count}
+                          </span>
+                        ))}
+                        {overflowGroupCount > 0 && (
+                          <span className="collab-chain-tool-tag is-more">+{overflowGroupCount}</span>
+                        )}
+                      </span>
+                    ) : (
+                      chainSummary && <span className="collab-chain-toggle-summary">{chainSummary}</span>
+                    )}
+                  </span>
+                  <ChevronDown size={14} className="collab-chain-toggle-icon" />
+                </button>
+
+                {bubble.chainExpanded && (
+                  <div className="collab-chain-panel">
+                    <RuntimeChainSegments
+                      segments={bubble.segments}
+                      variant="collab"
+                      messageId={bubble.id}
+                      expandedThinking={expandedThinking}
+                      onToggleThinking={toggleThinking}
+                      expandedToolCalls={expandedToolCalls}
+                      onToggleToolCall={toggleToolCall}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className={`collab-bubble-body${bubble.isStreaming && bodyHtml ? ' is-streaming' : ''}`}>
+              {bodyHtml ? (
+                <div
+                  className="message-content collab-md-content"
+                  dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                />
+              ) : (
+                <>
+                  {normalizeBubbleContent(bubble.content || '')}
+                  {bubble.isStreaming && (
+                    <span className="collab-stream-caret is-agent">▍</span>
+                  )}
+                </>
+              )}
+            </div>
+
+            {askCards}
+
+            {!bubble.isStreaming && bubble.content && (
+              <div className="collab-lane-agent-tools">
+                <div className="collab-lane-turn-actions">
+                  {canMutate && onEditSave && (
+                    <InplaceEditButton
+                      onInplaceEdit={() => setIsEditing(true)}
+                      disabled={busy}
+                      title="编辑这条发言（只改文字，不影响之后对话）"
+                    />
+                  )}
+                  {canMutate && onDelete && (
+                    <DeleteMessageButton
+                      onDelete={handleDelete}
+                      disabled={busy}
+                      title="删除这条发言"
+                    />
+                  )}
+                  <CopyMessageButton copied={copied} onCopy={handleCopy} />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
-    <div className={`collab-message-row ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}`}>
-      {!isMe && (
+    <div className={`collab-message-row ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}${compact ? ' is-compact' : ''}`}>
+      {!isMe && !compact && (
         <span className={`collab-message-avatar ${isSystem ? 'is-system' : 'is-agent'}`}>
           {isSystem ? (
             bubble.avatar
@@ -227,8 +423,8 @@ export default function CollabMessageItem({
         </span>
       )}
 
-      <div className={`collab-message-main ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}`}>
-        {!isSystem && (
+      <div className={`collab-message-main ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}${compact ? ' is-compact' : ''}`}>
+        {!isSystem && (!compact || isMe) && (
           <ConversationMessageMeta
             className={`collab-message-header ${isMe ? 'is-user' : 'is-agent'}`}
             nameClassName="collab-message-name"
@@ -237,7 +433,64 @@ export default function CollabMessageItem({
           />
         )}
 
-        <div className={`collab-bubble-card ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}`}>
+        <div className={`collab-bubble-card ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}${compact ? ' is-compact' : ''}`}>
+          {!isSystem && !isMe && compact && (
+            <div className="collab-compact-header">
+              <div className="collab-compact-identity">
+                <span className="collab-compact-avatar">
+                  <AgentAvatar
+                    name={sourceAgent?.name || bubble.agentName}
+                    src={getAvatarSrc(avatarEntity)}
+                    avatar={getAvatarFallback(avatarEntity, bubble.avatar || '')}
+                    fallbackAvatar="AI"
+                    imageClassName="collab-avatar-img"
+                    plainClassName="collab-avatar-fallback"
+                  />
+                </span>
+                <span className="collab-compact-name" title={displayName}>{displayName}</span>
+              </div>
+              <div className="collab-compact-header-right">
+                {bubble.isStreaming ? (
+                  hasActiveTools ? (
+                    <span className="collab-live-tool-pill">
+                      <span className="collab-live-dot" aria-hidden />
+                      <span>{groupedTools.callingLabels[0]}中…</span>
+                    </span>
+                  ) : (
+                    <Loader2 size={12} className="animate-spin collab-stream-loader" />
+                  )
+                ) : (
+                  <>
+                    {groupedTools.total > 0 && (
+                      <span className="collab-compact-meta-badge">
+                        已调 {groupedTools.total} 次工具
+                      </span>
+                    )}
+                    {bubble.content && (
+                      <div className="collab-compact-util-actions">
+                        {canMutate && onEditSave && (
+                          <InplaceEditButton
+                            onInplaceEdit={() => setIsEditing(true)}
+                            disabled={busy}
+                            title="编辑这条发言（只改文字，不影响之后对话）"
+                          />
+                        )}
+                        {canMutate && onDelete && (
+                          <DeleteMessageButton
+                            onDelete={handleDelete}
+                            disabled={busy}
+                            title="删除该角色在本轮的这条发言（其他角色保留）"
+                          />
+                        )}
+                        <CopyMessageButton copied={copied} onCopy={handleCopy} />
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           {isEditing ? (
             <div className="collab-inplace-shell">
               <InplaceMessageEditor
@@ -258,11 +511,32 @@ export default function CollabMessageItem({
                   <button
                     type="button"
                     className={`collab-chain-toggle ${bubble.chainExpanded ? 'expanded' : ''}`}
-                    onClick={onToggleChain}
+                    onClick={handleToggleChain}
                   >
                     <span className="collab-chain-toggle-main">
                       <span className="collab-chain-toggle-label">{bubble.chainExpanded ? '收起链路' : '展开链路'}</span>
-                      {chainSummary && <span className="collab-chain-toggle-summary">{chainSummary}</span>}
+                      {hasActiveTools ? (
+                        <span className="collab-chain-live-state">
+                          <span className="collab-live-dot" aria-hidden />
+                          <span>正在执行 · {groupedTools.callingLabels.join('、')}</span>
+                        </span>
+                      ) : !bubble.chainExpanded && groupedTools.groups.length > 0 ? (
+                        <span className="collab-chain-tool-summary">
+                          {thinkingCount > 0 && (
+                            <span className="collab-chain-toggle-summary">{thinkingCount} 段思考</span>
+                          )}
+                          {visibleToolGroups.map((group) => (
+                            <span key={group.label} className="collab-chain-tool-tag">
+                              {group.label} ×{group.count}
+                            </span>
+                          ))}
+                          {overflowGroupCount > 0 && (
+                            <span className="collab-chain-tool-tag is-more">+{overflowGroupCount}</span>
+                          )}
+                        </span>
+                      ) : (
+                        chainSummary && <span className="collab-chain-toggle-summary">{chainSummary}</span>
+                      )}
                     </span>
                     <ChevronDown size={14} className="collab-chain-toggle-icon" />
                   </button>
@@ -301,31 +575,52 @@ export default function CollabMessageItem({
 
               {askCards}
 
-              {!isMe && !isSystem && !bubble.chainExpanded && toolChips.length > 0 && (
-                <button
-                  type="button"
-                  className="collab-bubble-toolchips"
-                  onClick={onToggleChain}
-                  title="查看工具调用详情"
-                >
-                  {toolChips.map((chip, index) => (
-                    <span
-                      key={`${chip.name}-${index}`}
-                      className={`collab-toolchip ${chip.done ? 'is-done' : 'is-calling'}`}
+              {renderCardFooter && (
+                <div className="collab-card-footer">
+                  {onFollowUp && (
+                    <button
+                      type="button"
+                      className="collab-card-action-btn"
+                      onClick={handleFollowUp}
+                      disabled={busy}
+                      title={`只向 ${displayName} 定向追问、要求补充或深入讨论`}
                     >
-                      <Wrench size={11} aria-hidden />
-                      <span className="collab-toolchip-name">{chip.name}</span>
-                      <span className="collab-toolchip-state">{chip.done ? '已完成' : '调用中'}</span>
-                    </span>
-                  ))}
-                </button>
+                      <CornerDownRight size={12.5} />
+                      <span>追问</span>
+                    </button>
+                  )}
+                  {onToolVerify && groupedTools.total === 0 && (
+                    <button
+                      type="button"
+                      className="collab-card-action-btn is-verify"
+                      onClick={handleToolVerify}
+                      disabled={busy}
+                      title={`让 ${displayName} 调用工具实地核查目标后再补充基于证据的判断`}
+                    >
+                      <Wrench size={12} />
+                      <span>动手查证</span>
+                    </button>
+                  )}
+                </div>
               )}
             </>
           )}
         </div>
 
-        {!bubble.isStreaming && bubble.content && (
+        {!compact && !bubble.isStreaming && bubble.content && (
           <div className={`collab-message-actions ${isMe ? 'is-user' : 'is-agent'}`}>
+            {!isMe && !isSystem && !showCardFooter && onFollowUp && (
+              <button
+                type="button"
+                className="collab-inline-followup-btn"
+                onClick={handleFollowUp}
+                disabled={busy}
+                title={`只向 ${displayName} 定向追问`}
+              >
+                <CornerDownRight size={12} />
+                <span>追问</span>
+              </button>
+            )}
             {canMutate && onEditSave && (
               <InplaceEditButton
                 onInplaceEdit={() => setIsEditing(true)}
@@ -344,7 +639,7 @@ export default function CollabMessageItem({
                   : '删除该角色在本轮的这条发言（其他角色保留）'}
               />
             )}
-            <CopyMessageButton copied={copied} onCopy={onCopy} />
+            <CopyMessageButton copied={copied} onCopy={handleCopy} />
           </div>
         )}
       </div>
@@ -353,3 +648,5 @@ export default function CollabMessageItem({
     </div>
   )
 }
+
+export default memo(CollabMessageItem)

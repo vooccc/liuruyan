@@ -96,6 +96,8 @@ class TranscriptWriter:
         client_id: Optional[str] = None,
         message_seq: Optional[int] = None,
         history_revision: Optional[int] = None,
+        parallel_group_id: Optional[str] = None,
+        lane_agent_id: Optional[str] = None,
     ) -> None:
         """追加一条消息记录。client_id 用于前端 in-flight cache 跟持久化条目的端到端一对一匹配。
 
@@ -110,6 +112,10 @@ class TranscriptWriter:
         }
         if client_id:
             entry["client_id"] = client_id
+        if parallel_group_id:
+            entry["parallel_group_id"] = parallel_group_id
+        if lane_agent_id:
+            entry["lane_agent_id"] = lane_agent_id
         if isinstance(message_seq, int) and message_seq > 0:
             entry["message_seq"] = message_seq
         if isinstance(history_revision, int) and history_revision > 0:
@@ -124,6 +130,8 @@ class TranscriptWriter:
         agent_id: Optional[str] = None,
         message_seq: Optional[int] = None,
         history_revision: Optional[int] = None,
+        parallel_group_id: Optional[str] = None,
+        lane_agent_id: Optional[str] = None,
     ) -> None:
         """追加一条 Anthropic content blocks 格式的 assistant 消息（v3，唯一写盘 API）。
 
@@ -151,6 +159,10 @@ class TranscriptWriter:
             entry["client_id"] = client_id
         if agent_id:
             entry["agent_id"] = agent_id
+        if parallel_group_id:
+            entry["parallel_group_id"] = parallel_group_id
+        if lane_agent_id:
+            entry["lane_agent_id"] = lane_agent_id
         if isinstance(message_seq, int) and message_seq > 0:
             entry["message_seq"] = message_seq
         if isinstance(history_revision, int) and history_revision > 0:
@@ -866,6 +878,12 @@ class TranscriptReader:
             agent_id = m.get("agent_id")
             if agent_id:
                 entry["agent_id"] = agent_id
+            parallel_group_id = m.get("parallel_group_id")
+            if parallel_group_id:
+                entry["parallel_group_id"] = parallel_group_id
+            lane_agent_id = m.get("lane_agent_id")
+            if lane_agent_id:
+                entry["lane_agent_id"] = lane_agent_id
             rebuilt.append(entry)
         return rebuilt
 

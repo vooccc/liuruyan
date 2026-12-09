@@ -258,10 +258,14 @@ class Scene:
             "trigger": self.trigger,
             "narrative_arc": self.narrative_arc,
             "phase": self.phase,
-            "phase_label": {
-                PHASE_OPENING: "开场", PHASE_RISING: "升温",
-                PHASE_CLIMAX: "高潮", PHASE_RESOLUTION: "收束",
-            }.get(self.phase, self.phase),
+            "phase_label": (
+                "自由"
+                if self.scene_type == SCENE_FREE
+                else {
+                    PHASE_OPENING: "开场", PHASE_RISING: "升温",
+                    PHASE_CLIMAX: "高潮", PHASE_RESOLUTION: "收束",
+                }.get(self.phase, self.phase)
+            ),
             "turn_order": self.turn_order,
             "current_turn": self.current_turn,
             "current_speaker": self.current_speaker,
@@ -408,17 +412,19 @@ class Orchestrator:
             idx = scene.current_turn % len(scene.turn_order)
             scene.current_speaker = scene.turn_order[idx]
 
-        # 检查是否推进阶段
-        turns_per_phase = max(scene.ttl // 4, 2)
-        phase_idx = min(scene.current_turn // turns_per_phase, len(PHASE_ORDER) - 1)
-        new_phase = PHASE_ORDER[phase_idx]
+        # 自由模式无叙事弧线与自动散会：不推进阶段，也不因 TTL / resolution 强制结束
+        if scene.scene_type != SCENE_FREE:
+            # 检查是否推进阶段
+            turns_per_phase = max(scene.ttl // 4, 2)
+            phase_idx = min(scene.current_turn // turns_per_phase, len(PHASE_ORDER) - 1)
+            new_phase = PHASE_ORDER[phase_idx]
 
-        if new_phase != scene.phase:
-            scene.phase = new_phase
+            if new_phase != scene.phase:
+                scene.phase = new_phase
 
-        # resolution 阶段或超过 TTL → 自动解决
-        if scene.phase == PHASE_RESOLUTION or scene.current_turn >= scene.ttl:
-            return self.resolve_scene(scene_id, END_RESOLVED)
+            # resolution 阶段或超过 TTL → 自动解决
+            if scene.phase == PHASE_RESOLUTION or scene.current_turn >= scene.ttl:
+                return self.resolve_scene(scene_id, END_RESOLVED)
 
         # 记录发言到共享上下文
         if speaker_response and scene.current_speaker:
@@ -594,6 +600,7 @@ class Orchestrator:
         agent_name: str,
         other_agents_info: Dict[str, Dict],
         user_relation_info: Optional[Dict] = None,
+        blind_parallel: bool = False,
     ) -> str:
         """为场景中的角色构建 system prompt 附加段
 
@@ -603,6 +610,7 @@ class Orchestrator:
             agent_name: 当前角色名
             other_agents_info: {agent_id: {name, bond_type, affinity, what_you_know}}
             user_relation_info: {current_line, bond_depth}
+            blind_parallel: 是否为并行盲答模式（本轮互不见他人回复，鼓励独立视角）
         """
         others_str = "、".join(
             f"{info.get('name', aid)}（{info.get('bond_type', '未知')}，好感度{info.get('affinity', 0):.1f}）"
@@ -637,17 +645,30 @@ class Orchestrator:
 {chr(10).join(lines)}
 """
 
+        stage_line = (
+            f"当前模式：自由协作（第{scene.current_turn + 1}轮，无固定阶段与轮次限制）"
+            if scene.scene_type == SCENE_FREE
+            else f"当前阶段：{scene.phase}（第{scene.current_turn + 1}轮）"
+        )
+
+        parallel_rules = (
+            "\n- 【独立支线模式】当前处于并行盲答隔离阶段：你与其他角色各自走独立支线，在用户主动合流总结前，你看不到其他角色本阶段的回答与调研，他们也看不到你的\n"
+            "- 请完全基于你自己的独立判断、工具实测与自身历史脉络回应用户，避免客套附和，不要臆测或假装知道其他角色本阶段说了什么"
+            if blind_parallel
+            else ""
+        )
+
         return f"""## 当前场景
 你正处于「{scene.label}」场景中，与{others_str}共处。
 场景描述：{scene.trigger}
-当前阶段：{scene.phase}（第{scene.current_turn + 1}轮）
+{stage_line}
 {dialogue_context}
 {user_relation_str}
 ## 场景规则
 - 你可以感知其他角色的发言
 - 你的回复会被其他角色看到
 - 保持角色一致性，按你的性格和关系做出反应
-- 不要读心——你只知道对方说了什么，不知道对方在想什么
+- 不要读心——你只知道对方说了什么，不知道对方在想什么{parallel_rules}
 - 当前轮到你发言，请以{agent_name}的身份回应"""
 
     # ====== 内部方法 ======
@@ -660,6 +681,7 @@ class Orchestrator:
             SCENE_COOPERATION: "明确分工 → 各展所长 → 遇到障碍 → 协作突破 → 共同成果",
             SCENE_GATHERING: "众人聚集 → 自由互动 → 化学反应 → 意外收获 → 散场",
             SCENE_CRISIS: "危机降临 → 紧急应对 → 考验关系 → 关键抉择 → 转机或崩溃",
+            SCENE_FREE: "无预设剧本，自由协作讨论",
         }
         return arcs.get(scene_type, "起→承→转→合")
 
@@ -671,6 +693,7 @@ class Orchestrator:
             SCENE_COOPERATION: f"{' 与 '.join(participants)} 协力完成某项任务",
             SCENE_GATHERING: f"{'、'.join(participants)} 聚在一起",
             SCENE_CRISIS: f"{' 与 '.join(participants)} 面临关系危机",
+            SCENE_FREE: f"{'、'.join(participants)} 在议事厅自由协作讨论",
         }
         return descs.get(scene_type, f"场景触发：{participants}")
 

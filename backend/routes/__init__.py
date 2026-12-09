@@ -29,7 +29,6 @@ from .social_graph_routes import router as social_graph_router
 from .social_messages_routes import router as social_messages_router
 from .social_orchestrator_routes import router as social_orchestrator_router
 from .social_scenes_routes import router as social_scenes_router
-from .workflow_routes import router as workflow_router
 from .task_routes import router as task_router
 from .user_profile_routes import router as user_profile_router
 from .tts_routes import router as tts_router
@@ -58,7 +57,6 @@ __all__ = [
     "social_messages_router",
     "social_orchestrator_router",
     "social_scenes_router",
-    "workflow_router",
     "task_router",
     "tts_router",
     "user_profile_router",

@@ -19,10 +19,14 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.agent_config import get_agent_manager
+from backend.memory_manager import get_memory_manager
 from backend.orchestrator import (
     END_RESOLVED, SCENE_TYPE_LABELS, VALID_SCENE_TYPES, get_orchestrator,
 )
 from backend.session import get_session_manager
+from backend.social_service import (
+    notify_session_end_for_participants as _notify_session_end_for_participants,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -126,30 +130,54 @@ async def advance_scene(scene_id: str, body: SceneAdvanceRequest):
     return {"status": "advanced", "scene": scene.to_dict()}
 
 
+def _find_companion_collab_session(scene_id: str):
+    session_mgr = get_session_manager()
+    sessions_map = getattr(session_mgr, "_sessions", None) or {}
+    for sess in list(sessions_map.values()):
+        meta = getattr(sess, "metadata", None) or {}
+        if meta.get("collab_type") == "scene" and meta.get("scene_id") == scene_id:
+            return sess
+    return None
+
+
 @router.put("/social/scenes/{scene_id}/resolve")
 async def resolve_scene(scene_id: str, body: Optional[Dict] = None):
-    """解决场景"""
+    """解决场景（同步为关联协作会话的所有参与角色触发记忆收尾）"""
     end_condition = (body or {}).get("end_condition", END_RESOLVED)
     orch = get_orchestrator()
     scene, reason = orch.resolve_scene(scene_id, end_condition)
     if not scene:
         raise HTTPException(status_code=400, detail=reason)
+    companion = _find_companion_collab_session(scene_id)
+    if companion is not None:
+        _notify_session_end_for_participants(
+            companion,
+            extra_participants=scene.participants,
+            memory_manager_factory=get_memory_manager,
+        )
     return {"status": "resolved", "scene": scene.to_dict()}
 
 
 @router.delete("/social/scenes/{scene_id}")
 async def cancel_scene(scene_id: str):
-    """取消场景"""
+    """取消场景（同步为关联协作会话的所有参与角色触发记忆收尾）"""
     orch = get_orchestrator()
     scene, reason = orch.cancel_scene(scene_id)
     if not scene:
         raise HTTPException(status_code=400, detail=reason)
+    companion = _find_companion_collab_session(scene_id)
+    if companion is not None:
+        _notify_session_end_for_participants(
+            companion,
+            extra_participants=scene.participants,
+            memory_manager_factory=get_memory_manager,
+        )
     return {"status": "cancelled", "scene": scene.to_dict()}
 
 
 @router.post("/social/scenes/{scene_id}/summon")
 async def summon_to_scene(scene_id: str, body: dict):
-    """召唤角色加入场景"""
+    """召唤角色加入场景（同步更新关联协作会话 metadata.participants）"""
     agent_id = body.get("agent_id")
     if not agent_id:
         raise HTTPException(status_code=400, detail="缺少 agent_id")
@@ -158,4 +186,12 @@ async def summon_to_scene(scene_id: str, body: dict):
     scene, reason = orch.add_participant(scene_id, agent_id)
     if not scene:
         raise HTTPException(status_code=400, detail=reason)
+    companion = _find_companion_collab_session(scene_id)
+    if companion is not None and isinstance(getattr(companion, "metadata", None), dict):
+        companion.metadata["participants"] = list(scene.participants)
+        if hasattr(companion, "save_meta"):
+            try:
+                companion.save_meta()
+            except Exception as exc:
+                logger.warning("[summon_to_scene] sync companion session meta failed: %s", exc)
     return {"status": "joined", "scene": scene.to_dict()}

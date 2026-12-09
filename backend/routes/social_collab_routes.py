@@ -13,17 +13,23 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import json
 import logging
+import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from backend.agent import get_agent
+from backend.agent import _skip_memory_context_var, get_agent
 from backend.agent_config import get_agent_manager
+from backend.llm_adapters.history_to_openai_std import (
+    _is_deferred_tool_image_user_entry,
+    _is_user_tool_result_entry,
+)
 from backend.llm_call_config import ModelResolutionError, resolve_call_model_config
 from backend.llm_client import use_call_config
 from backend.memory_manager import get_memory_manager
@@ -43,8 +49,12 @@ from backend.social_service import (
     classify_collab_event as _classify_collab_event,
     ensure_social_graph as _ensure_social_graph,
     flush_social_and_game_state as _flush_social_and_game_state,
+    notify_session_end_for_participants as _notify_session_end_for_participants,
 )
-from backend.sse_manager import get_sse_manager
+from backend.sse_manager import (
+    _current_agent_id_var,
+    get_sse_manager,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +62,21 @@ router = APIRouter(tags=["social-collab"])
 
 # 与 main.py 一致：协作副流订阅用的 SSE 管理器单例。
 sse_manager = get_sse_manager()
+
+# 并行盲答最大同时在途 LLM 路数：人多时（如 10 人评审）避免瞬间触发上游 429 限流，其余自动排队。
+PARALLEL_MAX_CONCURRENCY = 4
+
+# 并发盲答 / 独立泳道时启用严格副流归属过滤（ContextVar 保证 task-local 隔离，不触碰单例实例态）。
+_collab_strict_sidecar_var: ContextVar[bool] = ContextVar(
+    "_collab_strict_sidecar_var",
+    default=False,
+)
+
+# 独立泳道追问时指定需要隔离的 parallel_group_id（只看本角色自己在该泳道内的消息，过滤他角支线）。
+_collab_isolated_group_var: ContextVar[Optional[str]] = ContextVar(
+    "_collab_isolated_group_var",
+    default=None,
+)
 
 
 class ConsultRequest(BaseModel):
@@ -69,6 +94,220 @@ class CollabChatRequest(BaseModel):
     speakers: Optional[List[str]] = None    # 指定发言序列（None/空=按 turn_order；非空=只让这些人按这个顺序发言，允许重复）
     model: Optional[str] = None             # 指定模型
     session_id: Optional[str] = None        # 复用已有 session
+    mode: Literal["sequential", "parallel", "lane"] = "sequential"  # sequential=依次轮答 | parallel=并行盲答多视角 | lane=独立泳道单角色追问
+    parallel_group_id: Optional[str] = None # lane 模式下必填：归属哪一波并行泳道
+    clean_blind: bool = False               # 纯净盲审：跳过角色长期历史记忆（MEMORY.md）与跨会话感知注入
+
+def _resolve_agent_display_name(agent_id: Optional[str]) -> str:
+    if not agent_id:
+        return "其他角色"
+    try:
+        info = get_agent_manager().get_agent(agent_id)
+        if isinstance(info, dict) and info.get("name"):
+            return str(info["name"])
+    except Exception:
+        pass
+    return str(agent_id)
+
+
+def _extract_visible_speech_text(content: Any) -> str:
+    """提取角色发言的可见正文（剥离 thinking 块，遵守“不读心”原则）。"""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: List[str] = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text = str(block.get("text") or "").strip()
+                if text:
+                    parts.append(text)
+            elif isinstance(block, str) and block.strip():
+                parts.append(block.strip())
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _extract_tool_use_names(content: Any) -> List[str]:
+    if not isinstance(content, list):
+        return []
+    names: List[str] = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            name = str(block.get("name") or "").strip()
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def _copy_history_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    copied = dict(entry)
+    content = copied.get("content")
+    if isinstance(content, list):
+        copied["content"] = [dict(b) if isinstance(b, dict) else b for b in content]
+    return copied
+
+
+def _prefix_user_history_entry(
+    entry: Dict[str, Any],
+    prefix: str = "用户说：",
+) -> Dict[str, Any]:
+    """为协作历史中的普通 user 消息补齐归属前缀，避免与他角发言混淆。"""
+    copied = _copy_history_entry(entry)
+    content = copied.get("content")
+    if isinstance(content, str):
+        if content and not content.startswith(prefix) and not content.startswith("用户说："):
+            copied["content"] = f"{prefix}{content}"
+        return copied
+    if isinstance(content, list):
+        prefixed = False
+        new_blocks: List[Any] = []
+        for block in content:
+            if not prefixed and isinstance(block, dict) and block.get("type") == "text":
+                text = str(block.get("text") or "")
+                if text:
+                    nb = dict(block)
+                    if not text.startswith(prefix) and not text.startswith("用户说："):
+                        nb["text"] = f"{prefix}{text}"
+                    new_blocks.append(nb)
+                    prefixed = True
+                    continue
+            new_blocks.append(block)
+        if not prefixed:
+            new_blocks.insert(0, {"type": "text", "text": prefix})
+        copied["content"] = new_blocks
+    return copied
+
+
+def _project_collab_history_for_agent(
+    history: Optional[List[Dict[str, Any]]],
+    current_agent_id: str,
+    agent_name_resolver: Callable[[Optional[str]], str] = _resolve_agent_display_name,
+    isolated_parallel_group_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """将多人协作共享历史投影到 current_agent_id 的第一人称视角（纯只读）。
+
+    - 当前角色自己的 assistant 消息（entry.agent_id == current_agent_id）及其紧随的
+      配套 tool / user(tool_result) / deferred-image 条目：保持原样（自己说过的话与调用过的工具）。
+    - 当 isolated_parallel_group_id 非空（独立泳道追问模式）：
+      属于该 parallel_group_id 但归属其他角色的 assistant（含其 companion tool_result）
+      以及指向其他角色的泳道追问 user 消息会被彻底过滤，确保合流前严格盲隔离。
+    - 合并后的其他角色（或缺失 agent_id）assistant 消息：只提取可见正文（不泄露对方 thinking），
+      转为带说话人归属的 user 观测消息 `{other_name}说：{text}`，并吞掉其配套 tool_result
+      与延迟工具图片，防止下游出现孤儿 tool_result 或把别人发言错认成自己说的。
+    - 普通 user 消息：补齐「用户说：」归属前缀；合流后他角泳道的追问 user 消息补齐
+      「用户（单独追问{other_name}）说：」前缀，语义清晰。
+    - system 消息：原样保留。
+    """
+    if not history:
+        return []
+
+    projected: List[Dict[str, Any]] = []
+    n = len(history)
+    i = 0
+
+    while i < n:
+        entry = history[i]
+        if not isinstance(entry, dict):
+            i += 1
+            continue
+
+        role = entry.get("role")
+        entry_group = entry.get("parallel_group_id")
+        entry_lane = entry.get("lane_agent_id")
+        in_isolated_group = bool(isolated_parallel_group_id) and entry_group == isolated_parallel_group_id
+
+        if role == "assistant":
+            entry_agent_id = entry.get("agent_id")
+            is_self = bool(entry_agent_id) and entry_agent_id == current_agent_id
+
+            # 收集紧随该 assistant 的工具结果 / 延迟图片配套工件
+            j = i + 1
+            companions: List[Dict[str, Any]] = []
+            while j < n:
+                nxt = history[j]
+                if not isinstance(nxt, dict):
+                    j += 1
+                    continue
+                if nxt.get("role") == "tool" or _is_user_tool_result_entry(nxt):
+                    companions.append(nxt)
+                    j += 1
+                elif companions and _is_deferred_tool_image_user_entry(nxt):
+                    companions.append(nxt)
+                    j += 1
+                else:
+                    break
+
+            # 独立泳道隔离：同一未合流波次内，其他角色的发言与工具结果对本角色完全不可见
+            if in_isolated_group and not is_self:
+                i = j
+                continue
+
+            if is_self:
+                projected.append(_copy_history_entry(entry))
+                for comp in companions:
+                    projected.append(_copy_history_entry(comp))
+            else:
+                other_name = agent_name_resolver(entry_agent_id)
+                spoken = _extract_visible_speech_text(entry.get("content"))
+                if spoken:
+                    obs_text = f"{other_name}说：{spoken}"
+                else:
+                    tool_names = _extract_tool_use_names(entry.get("content"))
+                    obs_text = (
+                        f"{other_name}调用了工具：{'、'.join(tool_names)}"
+                        if tool_names
+                        else ""
+                    )
+                if obs_text:
+                    obs_entry: Dict[str, Any] = {
+                        "role": "user",
+                        "content": obs_text,
+                    }
+                    if entry.get("timestamp") is not None:
+                        obs_entry["timestamp"] = entry.get("timestamp")
+                    if entry.get("message_seq") is not None:
+                        obs_entry["message_seq"] = entry.get("message_seq")
+                    projected.append(obs_entry)
+
+                # 防御性检查：若 companion user(tool_result) 混有非 tool_result 正文块，不丢弃
+                for comp in companions:
+                    if _is_user_tool_result_entry(comp) and isinstance(comp.get("content"), list):
+                        leftover = [
+                            b for b in comp["content"]
+                            if not (isinstance(b, dict) and b.get("type") == "tool_result")
+                        ]
+                        if leftover:
+                            projected.append(_prefix_user_history_entry({
+                                "role": "user",
+                                "content": leftover,
+                                **({"timestamp": comp["timestamp"]} if comp.get("timestamp") is not None else {}),
+                            }))
+            i = j
+            continue
+
+        if role == "user":
+            # 孤立的 tool_result 不带归属前缀，直接透传交由下游清理；普通用户发言补前缀
+            if _is_user_tool_result_entry(entry):
+                projected.append(_copy_history_entry(entry))
+            elif in_isolated_group and entry_lane and entry_lane != current_agent_id:
+                # 独立泳道隔离：跳过用户发给其他角色泳道的单独追问
+                i += 1
+                continue
+            elif entry_lane and entry_lane != current_agent_id:
+                lane_owner_name = agent_name_resolver(entry_lane)
+                projected.append(
+                    _prefix_user_history_entry(entry, prefix=f"用户（单独追问{lane_owner_name}）说：")
+                )
+            else:
+                projected.append(_prefix_user_history_entry(entry))
+            i += 1
+            continue
+
+        projected.append(_copy_history_entry(entry))
+        i += 1
+
+    return projected
+
 
 async def _stream_collab_agent_turn(
     agent,
@@ -101,15 +340,18 @@ async def _stream_collab_agent_turn(
         logger.warning("[COLLAB-RESOLVE-FAIL] agent=%s override=%r err=%s", agent_id, requested_model, exc)
 
     # 2026-05-22 修：协作回合补传 conversation_history，对齐单聊路径（main.py:2117-2210）。
-    # 之前 agent.chat() 收到 conversation_history=None → build_messages 当作全新对话 →
-    # 角色每轮都"失忆"，只看到 full_message（当轮用户消息 + 同轮其他角色回复），
-    # 看不到上一轮的用户消息和回复。_persist_collab_messages 是落盘了，但下一轮没人读。
-    # 注：copy() 防止同步对话历史时被原地改坏；本回合"用户消息+同轮其他角色回复"
-    # 已被 collab_chat 拼进 user_message 里了，不需要再塞历史。
+    # 2026-12-08 修：做多角色第一人称视角投影（_project_collab_history_for_agent），
+    # 让当前角色自己的发言保持 assistant，其他角色的发言转为带发言人前缀的观测消息，
+    # 避免跨轮多条 assistant 合并导致串人设 / 混淆归属 / 暴露他人 thinking / 孤儿 tool_result。
     collab_history = None
     if collab_session is not None:
         try:
-            collab_history = collab_session.conversation_history.copy()
+            collab_history = _project_collab_history_for_agent(
+                collab_session.conversation_history,
+                current_agent_id=agent_id,
+                agent_name_resolver=_resolve_agent_display_name,
+                isolated_parallel_group_id=_collab_isolated_group_var.get(),
+            )
         except Exception as exc:
             logger.warning("[COLLAB-HISTORY-FAIL] session=%s err=%s", session_id, exc)
             collab_history = None
@@ -130,8 +372,11 @@ async def _stream_collab_agent_turn(
         AGENT_DONE = object()
         AGENT_ERROR = object()
         merged_queue: "asyncio.Queue[Any]" = asyncio.Queue()
+        strict_sidecar = _collab_strict_sidecar_var.get()
+        owned_tool_use_ids: set[str] = set()
 
         async def pump_agent():
+            agent_id_token = _current_agent_id_var.set(agent_id)
             try:
                 with use_call_config(collab_call_config):
                     async for event in agent.chat(
@@ -142,10 +387,14 @@ async def _stream_collab_agent_turn(
                         system_extra=system_extra,
                     ):
                         await merged_queue.put(("agent", event))
+            except asyncio.CancelledError as e:
+                merged_queue.put_nowait((AGENT_ERROR, e))
+                raise
             except Exception as e:
-                await merged_queue.put((AGENT_ERROR, e))
+                merged_queue.put_nowait((AGENT_ERROR, e))
             finally:
-                await merged_queue.put((AGENT_DONE, None))
+                _current_agent_id_var.reset(agent_id_token)
+                merged_queue.put_nowait((AGENT_DONE, None))
 
         async def pump_sidecar():
             try:
@@ -169,6 +418,10 @@ async def _stream_collab_agent_turn(
                 if kind is AGENT_ERROR:
                     raise item
                 if kind == "agent":
+                    if isinstance(item, dict) and item.get("type") in ("tool_call", "tool_call_started"):
+                        tid = item.get("tool_use_id") or item.get("id")
+                        if tid:
+                            owned_tool_use_ids.add(str(tid))
                     response_text += _collect_runtime_event(collected_segments, item, agent_id=agent_id)
                     payload = _build_runtime_transport_event(
                         item,
@@ -179,6 +432,17 @@ async def _stream_collab_agent_turn(
                         yield _encode_sse(payload)
                 elif kind == "sidecar":
                     if isinstance(item, dict):
+                        if strict_sidecar:
+                            ev_agent = item.get("agent_id")
+                            ev_tid = item.get("tool_use_id") or item.get("id")
+                            if ev_agent:
+                                if ev_agent != agent_id:
+                                    continue
+                            elif ev_tid:
+                                if str(ev_tid) not in owned_tool_use_ids:
+                                    continue
+                            else:
+                                continue
                         sidecar_payload = dict(item)
                         sidecar_payload.setdefault("agent_id", agent_id)
                         yield _encode_sse(sidecar_payload)
@@ -225,10 +489,14 @@ async def _stream_collab_agent_turn(
     try:
         async for chunk in _consume_with_sidecar():
             yield chunk
+    except asyncio.CancelledError:
+        raise
     except Exception:
         try:
             async for chunk in _consume_no_stream():
                 yield chunk
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             turn_state["error"] = str(exc)
             return
@@ -244,23 +512,51 @@ async def _stream_collab_agent_turn(
 async def _persist_collab_messages(
     session_id: str,
     user_message: str,
-    responses: Dict[str, str],
-    payloads: Dict[str, Dict[str, Any]],
+    responses: Union[Sequence[Tuple[str, str]], Dict[str, str]],
+    payloads: Union[Sequence[Optional[Dict[str, Any]]], Dict[str, Dict[str, Any]], None] = None,
+    parallel_group_id: Optional[str] = None,
+    lane_agent_id: Optional[str] = None,
 ) -> None:
     session_mgr = get_session_manager()
     collab_session = await session_mgr.get_session(session_id)
     if not collab_session:
         return
 
-    await session_mgr.append_message(session_id, "user", user_message)
-    for agent_id, response_text in responses.items():
-        payload = _resolve_runtime_message_payload(payloads.get(agent_id), response_text, agent_id)
-        # 协作消息走 OpenAI std 写盘
+    # 仅在独立泳道追问（lane_agent_id + parallel_group_id）时给 user 消息打上泳道归属，
+    # 刷新后才能还原到对应角色的列内部；首轮并行议题 user 消息仍留在主时间线（不带 group_id）。
+    user_extra_kwargs: Dict[str, Any] = {}
+    if parallel_group_id and lane_agent_id:
+        user_extra_kwargs["parallel_group_id"] = parallel_group_id
+        user_extra_kwargs["lane_agent_id"] = lane_agent_id
+    await session_mgr.append_message(session_id, "user", user_message, **user_extra_kwargs)
+
+    # 兼容新旧两种调用形态：
+    # - 新形态：有序序列 [(agent_id, response_text), ...]，支持同轮同一角色多次发言（如 a→b→a）
+    # - 旧形态：Dict[agent_id, response_text]
+    if isinstance(responses, dict):
+        ordered_items: List[Tuple[str, str]] = list(responses.items())
+    else:
+        ordered_items = list(responses)
+
+    for idx, (agent_id, response_text) in enumerate(ordered_items):
+        raw_payload: Optional[Dict[str, Any]] = None
+        if isinstance(payloads, dict):
+            raw_payload = payloads.get(agent_id)
+        elif isinstance(payloads, (list, tuple)) and idx < len(payloads):
+            raw_payload = payloads[idx]
+        payload = _resolve_runtime_message_payload(raw_payload, response_text, agent_id)
+        # 协作消息走 OpenAI std 写盘（仅并行盲答 / 独立泳道轮携带归属字段，保持旧桩兼容）
+        extra_kwargs: Dict[str, Any] = {}
+        if parallel_group_id:
+            extra_kwargs["parallel_group_id"] = parallel_group_id
+        if lane_agent_id:
+            extra_kwargs["lane_agent_id"] = lane_agent_id
         await session_mgr.append_assistant_structured(
             session_id,
             segments=payload.get("segments", []),
             text=response_text,
             agent_id=agent_id,
+            **extra_kwargs,
         )
 
 
@@ -618,131 +914,378 @@ async def collab_chat(body: CollabChatRequest):
                 turn_order.remove(body.from_agent)
                 turn_order.insert(0, body.from_agent)
 
-        # 收集各角色回复，注入后续角色上下文
-        accumulated_responses: Dict[str, str] = {}
-        accumulated_payloads: Dict[str, Dict[str, Any]] = {}
-
-        for idx, agent_id in enumerate(turn_order):
-            try:
-                # 获取角色信息
-                agent_info = agent_mgr.get_agent(agent_id)
-                if not agent_info:
-                    continue
-
-                agent_name = agent_info.get("name", agent_id)
-
-                # 构建场景上下文 system prompt
-                other_info = {}
-                for other_id in scene.participants:
-                    if other_id != agent_id:
-                        other_agents = agent_mgr.get_agent(other_id)
-                        other_name = other_agents.get("name", other_id) if other_agents else other_id
-                        # 从社交图获取关系信息
-                        graph = _ensure_social_graph()
-                        rel = graph.get_relationship(agent_id, other_id)
-                        other_info[other_id] = {
-                            "name": other_name,
-                            "bond_type": ", ".join(rel.bond_types) if rel else "未知",
-                            "affinity": rel.affinity if rel else 0,
-                            "what_you_know": "、".join(rel.get_knowledge(agent_id)) if rel else "",
-                        }
-
-                scene_prompt = orch.build_scene_system_prompt(
+        def _build_scene_prompt_for(agent_id: str, agent_name: str, *, blind_parallel: bool = False) -> str:
+            other_info = {}
+            graph = _ensure_social_graph()
+            for other_id in scene.participants:
+                if other_id != agent_id:
+                    other_agents = agent_mgr.get_agent(other_id)
+                    other_name = other_agents.get("name", other_id) if other_agents else other_id
+                    rel = graph.get_relationship(agent_id, other_id)
+                    other_info[other_id] = {
+                        "name": other_name,
+                        "bond_type": ", ".join(rel.bond_types) if rel else "未知",
+                        "affinity": rel.affinity if rel else 0,
+                        "what_you_know": "、".join(rel.get_knowledge(agent_id)) if rel else "",
+                    }
+            if blind_parallel:
+                return orch.build_scene_system_prompt(
                     scene=scene,
                     agent_id=agent_id,
                     agent_name=agent_name,
                     other_agents_info=other_info,
+                    blind_parallel=True,
                 )
+            return orch.build_scene_system_prompt(
+                scene=scene,
+                agent_id=agent_id,
+                agent_name=agent_name,
+                other_agents_info=other_info,
+            )
 
-                # 构建用户消息（包含之前角色的回复）
-                context_parts = []
-                context_parts.append(f"用户说：{body.message}")
-                for prev_id, prev_resp in accumulated_responses.items():
-                    prev_name = agent_mgr.get_agent(prev_id)
-                    prev_name = prev_name.get("name", prev_id) if prev_name else prev_id
-                    context_parts.append(f"{prev_name}说：{prev_resp}")
+        # 收集各角色回复（按真实发言顺序保留，允许同轮同一角色重复发言如 a→b→a），注入后续角色上下文
+        accumulated_turns: List[Tuple[str, str, Dict[str, Any]]] = []
+        parallel_group_id: Optional[str] = None
+        lane_agent_id: Optional[str] = None
+        parallel_order = list(dict.fromkeys(turn_order)) if body.mode == "parallel" else []
+        use_parallel = body.mode == "parallel" and len(parallel_order) >= 2
+        use_lane = (
+            not use_parallel
+            and body.mode == "lane"
+            and bool(body.parallel_group_id)
+            and len(turn_order) >= 1
+        )
 
-                full_message = "\n\n".join(context_parts)
+        if use_parallel:
+            # ===== 并行盲答模式：全部目标角色并发独立思考与流式输出，互不见本轮他人回复 =====
+            parallel_entries: List[Tuple[int, str, str]] = []
+            for aid in parallel_order:
+                info = agent_mgr.get_agent(aid)
+                if not info:
+                    continue
+                parallel_entries.append((len(parallel_entries), aid, info.get("name", aid)))
 
-                # 发送 SSE 事件：角色开始发言
+            if len(parallel_entries) >= 2:
+                parallel_group_id = f"pg_{uuid.uuid4().hex[:10]}"
+                total_parallel = len(parallel_entries)
+                blind_user_message = f"用户说：{body.message}"
+
                 yield _encode_sse({
-                    "type": "agent_start",
-                    "agent_id": agent_id,
-                    "agent_name": agent_name,
-                    "turn": idx + 1,
-                    "total_turns": len(turn_order),
+                    "type": "parallel_start",
+                    "parallel_group_id": parallel_group_id,
+                    "participants": [aid for _, aid, _ in parallel_entries],
+                    "total_turns": total_parallel,
                 })
 
-                # 调用角色 LLM
-                agent = get_agent(agent_id)
-                if not agent:
+                # 按确定顺序预先推送全部 agent_start，前端立即固定出左到右并列对比卡片
+                for slot_idx, aid, aname in parallel_entries:
+                    yield _encode_sse({
+                        "type": "agent_start",
+                        "agent_id": aid,
+                        "agent_name": aname,
+                        "turn": slot_idx + 1,
+                        "total_turns": total_parallel,
+                        "mode": "parallel",
+                        "parallel_group_id": parallel_group_id,
+                    })
+
+                out_queue: "asyncio.Queue[Tuple[str, Any]]" = asyncio.Queue()
+                results_by_slot: Dict[int, Tuple[str, str, Dict[str, Any]]] = {}
+                parallel_sem = asyncio.Semaphore(PARALLEL_MAX_CONCURRENCY)
+
+                async def _run_parallel_worker(slot_idx: int, aid: str, aname: str) -> None:
+                    strict_token = _collab_strict_sidecar_var.set(True)
+                    clean_token = _skip_memory_context_var.set(bool(body.clean_blind))
+                    try:
+                        async with parallel_sem:
+                            scene_prompt = _build_scene_prompt_for(aid, aname, blind_parallel=True)
+                            agent = get_agent(aid)
+                            if not agent:
+                                await out_queue.put(("chunk", _encode_sse({
+                                    "type": "agent_error",
+                                    "agent_id": aid,
+                                    "error": "角色不可用",
+                                    "parallel_group_id": parallel_group_id,
+                                })))
+                                return
+
+                            turn_state: Dict[str, Any] = {}
+                            async for chunk in _stream_collab_agent_turn(
+                                agent=agent,
+                                agent_id=aid,
+                                user_message=blind_user_message,
+                                session_id=session_id,
+                                system_extra=scene_prompt,
+                                requested_model=body.model,
+                                turn_state=turn_state,
+                            ):
+                                await out_queue.put(("chunk", chunk))
+
+                            if turn_state.get("error"):
+                                await out_queue.put(("chunk", _encode_sse({
+                                    "type": "agent_error",
+                                    "agent_id": aid,
+                                    "error": turn_state["error"],
+                                    "parallel_group_id": parallel_group_id,
+                                })))
+                                return
+
+                            response_text = turn_state.get("response_text", "")
+                            resolved_payload = _resolve_runtime_message_payload(
+                                turn_state.get("payload"),
+                                response_text,
+                                aid,
+                            )
+                            results_by_slot[slot_idx] = (aid, response_text, resolved_payload)
+                            await out_queue.put(("chunk", _encode_sse({
+                                "type": "agent_end",
+                                "agent_id": aid,
+                                "agent_name": aname,
+                                "parallel_group_id": parallel_group_id,
+                            })))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        await out_queue.put(("chunk", _encode_sse({
+                            "type": "agent_error",
+                            "agent_id": aid,
+                            "error": str(exc),
+                            "parallel_group_id": parallel_group_id,
+                        })))
+                    finally:
+                        _skip_memory_context_var.reset(clean_token)
+                        _collab_strict_sidecar_var.reset(strict_token)
+                        await out_queue.put(("done", slot_idx))
+
+                worker_tasks = [
+                    asyncio.create_task(_run_parallel_worker(slot_idx, aid, aname))
+                    for slot_idx, aid, aname in parallel_entries
+                ]
+                try:
+                    finished = 0
+                    while finished < len(worker_tasks):
+                        kind, payload_item = await out_queue.get()
+                        if kind == "done":
+                            finished += 1
+                            continue
+                        if kind == "chunk" and payload_item:
+                            yield payload_item
+                finally:
+                    for task in worker_tasks:
+                        if not task.done():
+                            task.cancel()
+                    if worker_tasks:
+                        await asyncio.gather(*worker_tasks, return_exceptions=True)
+
+                # 按原始左到右 slot 顺序落盘，确保刷新后重放顺序与并发展示一致
+                for slot_idx in range(total_parallel):
+                    if slot_idx in results_by_slot:
+                        accumulated_turns.append(results_by_slot[slot_idx])
+
+                yield _encode_sse({
+                    "type": "parallel_end",
+                    "parallel_group_id": parallel_group_id,
+                    "completed_agents": [aid for aid, _, _ in accumulated_turns],
+                })
+            else:
+                use_parallel = False
+
+        if use_lane:
+            # ===== 独立泳道单角色追问模式：仅该角色回应，历史严格隔离（看不见同波次他角支线）=====
+            lane_agent_id = turn_order[0]
+            parallel_group_id = body.parallel_group_id
+            agent_info = agent_mgr.get_agent(lane_agent_id)
+            if agent_info:
+                agent_name = agent_info.get("name", lane_agent_id)
+                strict_token = _collab_strict_sidecar_var.set(True)
+                isolated_token = _collab_isolated_group_var.set(parallel_group_id)
+                clean_token = _skip_memory_context_var.set(bool(body.clean_blind))
+                try:
+                    scene_prompt = _build_scene_prompt_for(lane_agent_id, agent_name, blind_parallel=True)
+                    yield _encode_sse({
+                        "type": "agent_start",
+                        "agent_id": lane_agent_id,
+                        "agent_name": agent_name,
+                        "turn": 1,
+                        "total_turns": 1,
+                        "mode": "lane",
+                        "parallel_group_id": parallel_group_id,
+                        "lane_agent_id": lane_agent_id,
+                    })
+
+                    agent = get_agent(lane_agent_id)
+                    if not agent:
+                        yield _encode_sse({
+                            "type": "agent_error",
+                            "agent_id": lane_agent_id,
+                            "error": "角色不可用",
+                            "parallel_group_id": parallel_group_id,
+                            "lane_agent_id": lane_agent_id,
+                        })
+                    else:
+                        turn_state: Dict[str, Any] = {}
+                        async for chunk in _stream_collab_agent_turn(
+                            agent=agent,
+                            agent_id=lane_agent_id,
+                            user_message=f"用户说：{body.message}",
+                            session_id=session_id,
+                            system_extra=scene_prompt,
+                            requested_model=body.model,
+                            turn_state=turn_state,
+                        ):
+                            yield chunk
+
+                        if turn_state.get("error"):
+                            yield _encode_sse({
+                                "type": "agent_error",
+                                "agent_id": lane_agent_id,
+                                "error": turn_state["error"],
+                                "parallel_group_id": parallel_group_id,
+                                "lane_agent_id": lane_agent_id,
+                            })
+                        else:
+                            response_text = turn_state.get("response_text", "")
+                            resolved_payload = _resolve_runtime_message_payload(
+                                turn_state.get("payload"),
+                                response_text,
+                                lane_agent_id,
+                            )
+                            accumulated_turns.append((lane_agent_id, response_text, resolved_payload))
+                            yield _encode_sse({
+                                "type": "agent_end",
+                                "agent_id": lane_agent_id,
+                                "agent_name": agent_name,
+                                "parallel_group_id": parallel_group_id,
+                                "lane_agent_id": lane_agent_id,
+                            })
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
                     yield _encode_sse({
                         "type": "agent_error",
-                        "agent_id": agent_id,
-                        "error": "角色不可用",
+                        "agent_id": lane_agent_id,
+                        "error": str(e),
+                        "parallel_group_id": parallel_group_id,
+                        "lane_agent_id": lane_agent_id,
                     })
-                    continue
+                finally:
+                    _skip_memory_context_var.reset(clean_token)
+                    _collab_isolated_group_var.reset(isolated_token)
+                    _collab_strict_sidecar_var.reset(strict_token)
 
-                turn_state: Dict[str, Any] = {}
-                async for chunk in _stream_collab_agent_turn(
-                    agent=agent,
-                    agent_id=agent_id,
-                    user_message=full_message,
-                    session_id=session_id,
-                    system_extra=scene_prompt,
-                    requested_model=body.model,
-                    turn_state=turn_state,
-                ):
-                    yield chunk
+        if not use_parallel and not use_lane:
+            clean_token = _skip_memory_context_var.set(bool(body.clean_blind))
+            try:
+                for idx, agent_id in enumerate(turn_order):
+                    try:
+                        # 获取角色信息
+                        agent_info = agent_mgr.get_agent(agent_id)
+                        if not agent_info:
+                            continue
 
-                if turn_state.get("error"):
-                    yield _encode_sse({
-                        "type": "agent_error",
-                        "agent_id": agent_id,
-                        "error": turn_state["error"],
-                    })
-                    continue
+                        agent_name = agent_info.get("name", agent_id)
+                        scene_prompt = _build_scene_prompt_for(agent_id, agent_name, blind_parallel=False)
 
-                response_text = turn_state.get("response_text", "")
-                accumulated_responses[agent_id] = response_text
-                accumulated_payloads[agent_id] = _resolve_runtime_message_payload(
-                    turn_state.get("payload"),
-                    response_text,
-                    agent_id,
-                )
+                        # 构建用户消息（按时间序包含本轮之前所有发言；同轮自己再次发言时标明“你刚才”）
+                        context_parts = []
+                        context_parts.append(f"用户说：{body.message}")
+                        for prev_id, prev_resp, _prev_payload in accumulated_turns:
+                            prev_agent = agent_mgr.get_agent(prev_id)
+                            prev_name = prev_agent.get("name", prev_id) if prev_agent else prev_id
+                            if prev_id == agent_id:
+                                context_parts.append(f"{prev_name}（你刚才）说：{prev_resp}")
+                            else:
+                                context_parts.append(f"{prev_name}说：{prev_resp}")
 
-                # 发送 SSE 事件：角色发言结束
-                yield _encode_sse({
-                    "type": "agent_end",
-                    "agent_id": agent_id,
-                    "agent_name": agent_name,
-                })
+                        full_message = "\n\n".join(context_parts)
 
-            except Exception as e:
-                yield _encode_sse({
-                    "type": "agent_error",
-                    "agent_id": agent_id,
-                    "error": str(e),
-                })
-                continue
+                        # 发送 SSE 事件：角色开始发言
+                        yield _encode_sse({
+                            "type": "agent_start",
+                            "agent_id": agent_id,
+                            "agent_name": agent_name,
+                            "turn": idx + 1,
+                            "total_turns": len(turn_order),
+                        })
+
+                        # 调用角色 LLM
+                        agent = get_agent(agent_id)
+                        if not agent:
+                            yield _encode_sse({
+                                "type": "agent_error",
+                                "agent_id": agent_id,
+                                "error": "角色不可用",
+                            })
+                            continue
+
+                        turn_state: Dict[str, Any] = {}
+                        async for chunk in _stream_collab_agent_turn(
+                            agent=agent,
+                            agent_id=agent_id,
+                            user_message=full_message,
+                            session_id=session_id,
+                            system_extra=scene_prompt,
+                            requested_model=body.model,
+                            turn_state=turn_state,
+                        ):
+                            yield chunk
+
+                        if turn_state.get("error"):
+                            yield _encode_sse({
+                                "type": "agent_error",
+                                "agent_id": agent_id,
+                                "error": turn_state["error"],
+                            })
+                            continue
+
+                        response_text = turn_state.get("response_text", "")
+                        resolved_payload = _resolve_runtime_message_payload(
+                            turn_state.get("payload"),
+                            response_text,
+                            agent_id,
+                        )
+                        accumulated_turns.append((agent_id, response_text, resolved_payload))
+
+                        # 发送 SSE 事件：角色发言结束
+                        yield _encode_sse({
+                            "type": "agent_end",
+                            "agent_id": agent_id,
+                            "agent_name": agent_name,
+                        })
+
+                    except Exception as e:
+                        yield _encode_sse({
+                            "type": "agent_error",
+                            "agent_id": agent_id,
+                            "error": str(e),
+                        })
+                        continue
+            finally:
+                _skip_memory_context_var.reset(clean_token)
 
         # ===== 收尾：持久化 + 关系更新 + 推进场景 =====
         # 关键：所有步骤必须容错，确保末尾的 [DONE] 一定被 yield，
         # 否则前端会收到 TypeError: network error（流被异常截断）。
         try:
-            if accumulated_responses:
+            if accumulated_turns:
                 try:
-                    await _persist_collab_messages(
-                        session_id=session_id,
-                        user_message=body.message,
-                        responses=accumulated_responses,
-                        payloads=accumulated_payloads,
-                    )
+                    persist_kwargs: Dict[str, Any] = {
+                        "session_id": session_id,
+                        "user_message": body.message,
+                        "responses": [(aid, text) for aid, text, _ in accumulated_turns],
+                        "payloads": [payload for _, _, payload in accumulated_turns],
+                    }
+                    if parallel_group_id:
+                        persist_kwargs["parallel_group_id"] = parallel_group_id
+                    if lane_agent_id:
+                        persist_kwargs["lane_agent_id"] = lane_agent_id
+                    await _persist_collab_messages(**persist_kwargs)
                 except Exception as e:
                     logger.error("[collab_chat] 持久化协作消息失败: %s", e, exc_info=True)
 
                 try:
-                    participants = [pid for pid in scene.participants if pid in accumulated_responses]
+                    spoke_ids = {aid for aid, _, _ in accumulated_turns}
+                    participants = [pid for pid in scene.participants if pid in spoke_ids]
                     if len(participants) >= 2:
                         event_type = _classify_collab_event(scene.scene_type)
                         description = (body.message or "")[:80]
@@ -754,14 +1297,31 @@ async def collab_chat(body: CollabChatRequest):
                     logger.error("[collab_chat] 关系/状态更新失败: %s", e, exc_info=True)
 
             # 推进场景（用 local scene_id；body.scene_id 在续聊时可能为空）
+            # 并行盲答 / 独立泳道阶段不把单人回复写入 scene.shared_context["dialogue_history"]，
+            # 防止未合流前通过 system prompt 里的“之前的对话”泄露给兄弟泳道。
             try:
-                last_response = list(accumulated_responses.values())[-1] if accumulated_responses else None
+                last_response = (
+                    None
+                    if (use_parallel or use_lane)
+                    else (accumulated_turns[-1][1] if accumulated_turns else None)
+                )
                 orch.advance_scene(scene_id, last_response)
                 updated_scene = orch.get_scene(scene_id)
+                is_still_active = updated_scene.is_active if updated_scene else False
+                if not is_still_active:
+                    try:
+                        ended_session = await session_mgr.get_session(session_id)
+                        _notify_session_end_for_participants(
+                            ended_session,
+                            extra_participants=scene.participants,
+                            memory_manager_factory=get_memory_manager,
+                        )
+                    except Exception as end_exc:
+                        logger.warning("[collab_chat] 场景自然结束记忆结算失败: %s", end_exc)
                 yield _encode_sse({
                     "type": "scene_update",
                     "scene_id": scene_id,
-                    "is_active": updated_scene.is_active if updated_scene else False,
+                    "is_active": is_still_active,
                     "phase": updated_scene.phase if updated_scene else "resolved",
                     # 2026-09-29：补 current_turn，前端 header 轮次才能随流实时走。
                     # advance_scene 原地更新 scene 对象；场景被 resolve 移出 _scenes 后
@@ -786,22 +1346,26 @@ async def collab_chat(body: CollabChatRequest):
 
 @router.delete("/social/collab-chat/{scene_id}")
 async def dismiss_collab_scene(scene_id: str):
-    """解散叙事场景（解决场景 + 删除关联 session）"""
+    """解散叙事场景（为所有参与角色结算记忆 + 解决场景 + 删除关联 session）"""
     orch = get_orchestrator()
     session_mgr = get_session_manager()
     scene = orch.get_scene(scene_id)
+    extra_participants = list(scene.participants) if scene else None
+
+    # 通过 metadata.collab_type + scene_id 查找关联 session（即便场景已先 resolve 也能完成收尾）
+    sessions_map = getattr(session_mgr, "_sessions", None) or {}
+    for sid, sess in list(sessions_map.items()):
+        meta = getattr(sess, "metadata", None) or {}
+        if meta.get("collab_type") == "scene" and meta.get("scene_id") == scene_id:
+            _notify_session_end_for_participants(
+                sess,
+                extra_participants=extra_participants,
+                memory_manager_factory=get_memory_manager,
+            )
+            await session_mgr.delete_session(sid)
+            break
+
     if scene:
-        # 通过 metadata.collab_type + scene_id 查找关联 session
-        for sid, sess in list(session_mgr._sessions.items()):
-            if (sess.metadata.get("collab_type") == "scene"
-                and sess.metadata.get("scene_id") == scene_id):
-                if sess.agent_id:
-                    get_memory_manager(agent_id=sess.agent_id).on_session_end(
-                        session_id=sess.id,
-                        metadata=sess.metadata or {},
-                    )
-                await session_mgr.delete_session(sid)
-                break
         # 解决场景
         orch.resolve_scene(scene_id)
     return {"status": "success", "scene_id": scene_id}

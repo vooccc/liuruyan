@@ -21,6 +21,7 @@
  */
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
+import type { CollabComposerMode } from '../api/chat'
 import type { CollabBubble } from '../components/CollabMessageItem'
 
 export interface CollabBucket {
@@ -32,6 +33,10 @@ export interface CollabBucket {
   /** agentId → 当前是否仍在 thinking（用于自动收链路 Hook） */
   thinkingState: Record<string, boolean>
   loadingHistory: boolean
+  /** 本场底部输入框发言模式：sequential=依次轮答 | parallel=并行盲答 */
+  collabMode: CollabComposerMode
+  /** 纯净盲审开关：开启后跳过角色历史记忆（MEMORY.md）与跨会话感知注入 */
+  cleanBlind: boolean
 }
 
 const emptyBucket = (): CollabBucket => ({
@@ -41,6 +46,8 @@ const emptyBucket = (): CollabBucket => ({
   bubbleSeq: 0,
   thinkingState: {},
   loadingHistory: false,
+  collabMode: 'sequential',
+  cleanBlind: false,
 })
 
 interface CollabStreamState {
@@ -58,6 +65,8 @@ interface CollabStreamActions {
   nextBubbleSeq: (key: string) => number
   setThinking: (key: string, agentId: string, value: boolean) => void
   setLoadingHistory: (key: string, value: boolean) => void
+  setCollabMode: (key: string, mode: CollabComposerMode) => void
+  setCleanBlind: (key: string, value: boolean) => void
   /** 把 fromKey 的 bucket 内容迁到 toKey（新建场景拿到 session_id 后用） */
   rekeyBucket: (fromKey: string, toKey: string) => void
   removeBucket: (key: string) => void
@@ -122,6 +131,18 @@ export const useCollabStreamStore = create<CollabStreamStore>()(
       set((state) => {
         if (!state.buckets[key]) state.buckets[key] = emptyBucket()
         state.buckets[key].loadingHistory = value
+      }),
+
+    setCollabMode: (key, mode) =>
+      set((state) => {
+        if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        state.buckets[key].collabMode = mode
+      }),
+
+    setCleanBlind: (key, value) =>
+      set((state) => {
+        if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        state.buckets[key].cleanBlind = value
       }),
 
     rekeyBucket: (fromKey, toKey) =>

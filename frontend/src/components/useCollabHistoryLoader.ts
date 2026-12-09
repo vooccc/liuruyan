@@ -60,7 +60,13 @@ export function useCollabHistoryLoader({
         if (cancelled || !session?.messages) return
 
         const historyBubbles: CollabBubble[] = []
-        const lines = session.messages as Array<{ role: string; content: string; segments?: ContentSegment[] }>
+        const lines = session.messages as Array<{
+          role: string
+          content: string
+          segments?: ContentSegment[]
+          parallel_group_id?: string
+          lane_agent_id?: string
+        }>
         for (let msgIndex = 0; msgIndex < lines.length; msgIndex += 1) {
           const message = lines[msgIndex]
           if (message.role === 'user') {
@@ -75,6 +81,8 @@ export function useCollabHistoryLoader({
               chainExpanded: false,
               // 会话内的可见行下标：编辑/删除操作按它定位后端消息（2026-09-30）
               sessionMessageIndex: msgIndex,
+              parallelGroupId: message.parallel_group_id || undefined,
+              laneAgentId: message.lane_agent_id || undefined,
             })
             continue
           }
@@ -106,6 +114,8 @@ export function useCollabHistoryLoader({
             chainExpanded: false,
             // 同一轮所有角色气泡共享这条助手消息的行下标（删除=删整轮发言）
             sessionMessageIndex: msgIndex,
+            parallelGroupId: message.parallel_group_id || undefined,
+            laneAgentId: message.lane_agent_id || undefined,
           })
         }
 

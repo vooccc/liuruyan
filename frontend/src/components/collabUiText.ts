@@ -53,7 +53,34 @@ export const COLLAB_UI_TEXT = {
   sceneEndedLabel: '已散会',
   /** 散会后输入框 placeholder */
   sceneEndedPlaceholder: '本场已散会，无法继续发言',
+  /** 自由模式 / 无叙事阶段时的输入框 placeholder */
+  freeInputPlaceholder: '在议事厅说点什么...',
+  /** 并行盲答模式输入框 placeholder */
+  parallelInputPlaceholder: '并行盲答：输入议题，各位将同时独立作答，互不见彼此答案...',
+  /** 并行盲答一键汇总提示词 */
+  parallelSynthesisPrompt:
+    '请综合上面各位刚才的独立盲答，提炼共同共识、核心分歧，并给出你的最终综合建议。',
+  /** 并行盲答一键互相点评提示词 */
+  parallelCritiquePrompt:
+    '现在你们可以看到彼此刚才的独立回答了。请针对其他人的观点做补充、质疑或修正，重点指出最有价值的分歧点。',
+  /** 并行盲答一键让未调工具的角色实地核查提示词（泳道内独立执行，不引用他人结论） */
+  parallelToolVerifyPrompt:
+    '你上一轮主要是从概念视角作答，还没有调用工具实地查证。请直接调用你可用的文件/代码/检索工具检查目标实际情况，再补充基于真实证据的独立判断与改进建议。',
+  /** 存在未合流泳道时，底部主输入框默认合流提示 */
+  parallelMergePlaceholder:
+    '在此输入将合流上方独立支线，双方互见彼此全部结论并进入公共讨论...',
+  /** 存在未合流泳道且用户显式选择再次盲答时的底部主输入框提示 */
+  parallelMergeForkPlaceholder:
+    '在此输入将先合流上方支线，再围绕新议题立即开启下一波独立盲答...',
 } as const
+
+export function formatCollabLanePlaceholder(agentName: string) {
+  return `向 ${agentName} 单独追问（仅 TA 可见）...`
+}
+
+export function formatCollabFollowUpPlaceholder(agentName: string) {
+  return `向 ${agentName} 追问、要求补充或指定核查方向...`
+}
 
 export function formatCollabEmptyDescription(agentNames: string[]) {
   return `输入消息后，${agentNames.join('、')} 会依次回应。`

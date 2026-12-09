@@ -48,6 +48,8 @@ describe('isCollabRuntimeEventType', () => {
     expect(isCollabRuntimeEventType('agent_end')).toBe(false)
     expect(isCollabRuntimeEventType('agent_error')).toBe(false)
     expect(isCollabRuntimeEventType('scene_update')).toBe(false)
+    expect(isCollabRuntimeEventType('parallel_start')).toBe(false)
+    expect(isCollabRuntimeEventType('parallel_end')).toBe(false)
   })
 
   it('对非字符串输入返回 false', () => {

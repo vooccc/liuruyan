@@ -30,6 +30,7 @@ import CollabEmptyState from './CollabEmptyState'
 import CollabHeaderBar from './CollabHeaderBar'
 import CollabInputComposer from './CollabInputComposer'
 import CollabMessageItem, { type CollabBubble } from './CollabMessageItem'
+import CollabParallelDeck from './CollabParallelDeck'
 import {
   applyEventToCollabBubble,
   buildCollabTextSegment,
@@ -41,6 +42,7 @@ import {
   COLLAB_SCENE_CONFIGS,
   COLLAB_UI_TEXT,
   formatCollabEmptyDescription,
+  formatCollabFollowUpPlaceholder,
   formatCollabInputPlaceholder,
   formatCollabPhaseChangeNotice,
 } from './collabUiText'
@@ -107,14 +109,27 @@ export function CollabChat({
   sidebarOpen,
   onToggleSidebar,
 }: CollabChatProps) {
-  // ── per-session bucket key ──
-  const sessionKey = deriveSessionKey(scene, existingSessionId)
+  // ── per-session bucket key（流首 session_info 到来后同步切到真实 session_id）──
+  const [resolvedSessionId, setResolvedSessionId] = useState<string | undefined>(existingSessionId)
+  useEffect(() => {
+    setResolvedSessionId(existingSessionId)
+  }, [existingSessionId, scene?.id])
+
+  const effectiveSessionId = existingSessionId || resolvedSessionId
+  const sessionKey = deriveSessionKey(scene, effectiveSessionId)
+  // ref 同步追踪当前权威 key：同一条流里 session_info 触发 rekey 后，紧随其后的
+  // agent_start / agent_content / finally(setIsChatting) 立即落到新 key，不写回旧临时桶。
+  const activeSessionKeyRef = useRef<string>(sessionKey)
+  activeSessionKeyRef.current = sessionKey
+  const getActiveSessionKey = useCallback(() => activeSessionKeyRef.current, [])
 
   // ── store selectors（只读 bucket 的快照）──
   const bubbles = useCollabStreamStore((s) => s.buckets[sessionKey]?.bubbles ?? EMPTY_BUBBLES)
   const isChatting = useCollabStreamStore((s) => s.buckets[sessionKey]?.isChatting ?? false)
   const hasSession = useCollabStreamStore((s) => s.buckets[sessionKey]?.hasSession ?? false)
   const loadingHistory = useCollabStreamStore((s) => s.buckets[sessionKey]?.loadingHistory ?? false)
+  const collabMode = useCollabStreamStore((s) => s.buckets[sessionKey]?.collabMode ?? 'sequential')
+  const cleanBlind = useCollabStreamStore((s) => s.buckets[sessionKey]?.cleanBlind ?? false)
 
   // ── store actions（稳定引用，不需 useMemo）──
   const setBubbles = useCollabStreamStore.getState().setBubbles
@@ -123,6 +138,8 @@ export function CollabChat({
   const setIsChatting = useCollabStreamStore.getState().setIsChatting
   const setHasSession = useCollabStreamStore.getState().setHasSession
   const setLoadingHistory = useCollabStreamStore.getState().setLoadingHistory
+  const setCollabMode = useCollabStreamStore.getState().setCollabMode
+  const setCleanBlind = useCollabStreamStore.getState().setCleanBlind
   const nextBubbleSeq = useCollabStreamStore.getState().nextBubbleSeq
   const ensureBucket = useCollabStreamStore.getState().ensureBucket
   const rekeyBucket = useCollabStreamStore.getState().rekeyBucket
@@ -131,6 +148,9 @@ export function CollabChat({
   // 发言序列（粘性）：用户在 SpeakerPicker 里指定的顺序。
   // 跨会话切换时需重置（不同场景参与者不同，老选择会 stale）——下面 useEffect 看 sceneKey 变化就清。
   const [speakers, setSpeakers] = useState<string[]>([])
+  // 定向追问（一次性覆盖）：点击卡片「追问」后填入，下一条消息仅让该角色串行独立回应，发完自动清空。
+  const [followUpAgentId, setFollowUpAgentId] = useState<string | null>(null)
+  const [focusSignal, setFocusSignal] = useState(0)
   // 场景实时状态：scene_update 事件回写（ref 供 handler 同步读 prev，state 驱动渲染）
   const [liveScene, setLiveScene] = useState<LiveSceneState | undefined>(undefined)
   const liveSceneRef = useRef<LiveSceneState | undefined>(undefined)
@@ -196,13 +216,16 @@ export function CollabChat({
   const userScrolledUpRef = useRef(false)
 
   const cfg = COLLAB_SCENE_CONFIGS[scene?.scene_type || 'free'] || COLLAB_SCENE_CONFIGS.free
+  const hasNarrativePhases = Boolean(scene && scene.scene_type !== 'free')
   const canDismissSession = hasSession && Boolean(scene)
   const activeParticipants = scene?.participants || []
   // 阶段/轮次以 scene_update 流内回写优先，App 快照兜底（快照只在打开会话时取一次）
   const activePhaseKey = liveScene?.phase ?? (scene?.phase || '')
   const activeTurn = liveScene?.currentTurn ?? scene?.current_turn ?? 0
   const sceneEnded = liveScene !== undefined && !liveScene.isActive
-  const phaseIdx = COLLAB_PHASE_STEPS.findIndex((step) => step.key === activePhaseKey)
+  const phaseIdx = hasNarrativePhases
+    ? COLLAB_PHASE_STEPS.findIndex((step) => step.key === activePhaseKey)
+    : -1
   const currentPhase = COLLAB_PHASE_STEPS[Math.max(0, phaseIdx)]
   const participantNames = activeParticipants.map((agentId) => (
     agents.find((agent) => agent.id === agentId)?.name || agentId
@@ -211,9 +234,105 @@ export function CollabChat({
   const subtitle = sceneEnded
     ? `${cfg.label} · ${COLLAB_UI_TEXT.sceneEndedLabel}`
     : `${cfg.label} · 第 ${activeTurn + 1} 轮`
+  const followUpAgent = useMemo(
+    () => (followUpAgentId ? agents.find((agent) => agent.id === followUpAgentId) ?? null : null),
+    [agents, followUpAgentId],
+  )
+  // 把同 parallelGroupId 的所有气泡（含首轮并行角色气泡 + 后续列内用户追问与角色回复）
+  // 聚合成同一个多泳道对比组：即便中途插入了 __system__ 报错/阶段通知气泡，
+  // 也不会把同一个 parallelGroupId 撕裂成两个卡片组。
+  // 最后一个非系统项若为并行组，标记为活跃未合流波次（可继续列内追问）。
+  const { renderItems, hasActiveParallelWave } = useMemo(() => {
+    type ParallelRenderItem = {
+      kind: 'parallel'
+      groupId: string
+      bubbles: CollabBubble[]
+      startIndex: number
+      isActiveWave: boolean
+    }
+    type RenderItem =
+      | { kind: 'single'; bubble: CollabBubble; index: number }
+      | ParallelRenderItem
+
+    const groupedById = new Map<string, ParallelRenderItem>()
+    const rawOut: RenderItem[] = []
+
+    for (let i = 0; i < bubbles.length; i += 1) {
+      const b = bubbles[i]
+      const gid = b.parallelGroupId
+      if (gid && b.agentId !== '__system__') {
+        const existing = groupedById.get(gid)
+        if (existing) {
+          existing.bubbles.push(b)
+        } else {
+          const entry: ParallelRenderItem = {
+            kind: 'parallel',
+            groupId: gid,
+            bubbles: [b],
+            startIndex: i,
+            isActiveWave: false,
+          }
+          groupedById.set(gid, entry)
+          rawOut.push(entry)
+        }
+        continue
+      }
+      rawOut.push({ kind: 'single', bubble: b, index: i })
+    }
+
+    const out: RenderItem[] = []
+    for (const item of rawOut) {
+      if (item.kind === 'parallel') {
+        const laneOwners = new Set(
+          item.bubbles
+            .map((entry) => (entry.agentId === '__user__' ? entry.laneAgentId : (entry.laneAgentId || entry.agentId)))
+            .filter((id): id is string => Boolean(id)),
+        )
+        if (laneOwners.size >= 2 || item.bubbles.some((entry) => Boolean(entry.laneAgentId))) {
+          out.push(item)
+        } else {
+          item.bubbles.forEach((entry, offset) => {
+            out.push({ kind: 'single', bubble: entry, index: item.startIndex + offset })
+          })
+        }
+      } else {
+        out.push(item)
+      }
+    }
+
+    let lastNonSystemIdx = -1
+    for (let idx = out.length - 1; idx >= 0; idx -= 1) {
+      const entry = out[idx]
+      if (entry.kind === 'single' && entry.bubble.agentId === '__system__') continue
+      lastNonSystemIdx = idx
+      break
+    }
+
+    let activeWave = false
+    if (lastNonSystemIdx >= 0) {
+      const lastItem = out[lastNonSystemIdx]
+      if (lastItem.kind === 'parallel') {
+        lastItem.isActiveWave = true
+        activeWave = !sceneEnded
+      }
+    }
+
+    return { renderItems: out, hasActiveParallelWave: activeWave }
+  }, [bubbles, sceneEnded])
+
   const inputPlaceholder = sceneEnded
     ? COLLAB_UI_TEXT.sceneEndedPlaceholder
-    : formatCollabInputPlaceholder(currentPhase.label)
+    : followUpAgent
+    ? formatCollabFollowUpPlaceholder(followUpAgent.name)
+    : hasActiveParallelWave
+    ? (collabMode === 'parallel'
+        ? COLLAB_UI_TEXT.parallelMergeForkPlaceholder
+        : COLLAB_UI_TEXT.parallelMergePlaceholder)
+    : collabMode === 'parallel'
+    ? COLLAB_UI_TEXT.parallelInputPlaceholder
+    : hasNarrativePhases
+    ? formatCollabInputPlaceholder(currentPhase.label)
+    : COLLAB_UI_TEXT.freeInputPlaceholder
   const collabThemeStyle = useMemo<CSSProperties>(() => ({
     ['--collab-accent' as string]: cfg.color,
     ['--collab-accent-soft' as string]: `${cfg.color}14`,
@@ -231,13 +350,13 @@ export function CollabChat({
   }, [sessionKey, existingSessionId, ensureBucket, setHasSession])
 
   const createBubbleId = useCallback((prefix: string) => {
-    const seq = nextBubbleSeq(sessionKey)
+    const seq = nextBubbleSeq(activeSessionKeyRef.current)
     return `${prefix}-${seq}`
-  }, [sessionKey, nextBubbleSeq])
+  }, [nextBubbleSeq])
 
   // 系统行（阶段推进 / 散会提示）：走 __system__ 通道，仅本场内存态，不落盘。
   const appendSystemNoticeBubble = useCallback((text: string) => {
-    appendBubble(sessionKey, {
+    appendBubble(activeSessionKeyRef.current, {
       id: createBubbleId('system-notice'),
       agentId: '__system__',
       agentName: COLLAB_UI_TEXT.systemName,
@@ -247,7 +366,7 @@ export function CollabChat({
       segments: [buildCollabTextSegment(text, '__system__')],
       chainExpanded: false,
     })
-  }, [appendBubble, createBubbleId, sessionKey])
+  }, [appendBubble, createBubbleId])
 
   useCollabHistoryLoader({
     existingSessionId,
@@ -316,7 +435,7 @@ export function CollabChat({
     updater: (bubble: CollabBubble) => CollabBubble,
   ) => {
     if (!agentId) return
-    updateBubbles(sessionKey, (prev) => {
+    updateBubbles(activeSessionKeyRef.current, (prev) => {
       const reverseIndex = [...prev].reverse().findIndex((bubble) => (
         bubble.agentId === agentId && bubble.isStreaming
       ))
@@ -324,27 +443,35 @@ export function CollabChat({
       const targetIndex = prev.length - 1 - reverseIndex
       return prev.map((bubble, index) => (index === targetIndex ? updater(bubble) : bubble))
     })
-  }, [sessionKey, updateBubbles])
+  }, [updateBubbles])
 
   const handleCollabEvent = useCallback((event: CollabChatEvent) => {
+    const currentKey = activeSessionKeyRef.current
+
     if (event.type === 'session_info') {
       if (event.session_id) {
         // 后端首次创建 session 时回吐真实 session_id；
-        // 我们把临时 key 'scene::xxx' 的 bucket 迁到真实 session_id 上。
-        // resources（abort / timers）也跟着迁。
+        // 把临时 key 'scene::xxx' 的 bucket 与资源迁到真实 session_id，
+        // 并同步更新 ref 与 state，让同流后续事件与 React selector 都命中新桶。
         realSessionIdRef.current = event.session_id
-        if (sessionKey !== event.session_id) {
-          rekeyBucket(sessionKey, event.session_id)
-          rekeyResources(sessionKey, event.session_id)
+        if (currentKey !== event.session_id) {
+          rekeyBucket(currentKey, event.session_id)
+          rekeyResources(currentKey, event.session_id)
+          activeSessionKeyRef.current = event.session_id
         }
         setHasSession(event.session_id, true)
+        setResolvedSessionId(event.session_id)
       }
+      return
+    }
+
+    if (event.type === 'parallel_start' || event.type === 'parallel_end') {
       return
     }
 
     if (event.type === 'agent_start') {
       const agent = agents.find((item) => item.id === event.agent_id)
-      appendBubble(sessionKey, {
+      appendBubble(currentKey, {
         id: createBubbleId(event.agent_id || 'agent'),
         agentId: event.agent_id || '',
         agentName: event.agent_name || agent?.name || event.agent_id || COLLAB_UI_TEXT.agentName,
@@ -354,6 +481,8 @@ export function CollabChat({
         isStreaming: true,
         segments: [buildCollabTextSegment('', event.agent_id)],
         chainExpanded: false,
+        parallelGroupId: event.parallel_group_id || undefined,
+        laneAgentId: event.lane_agent_id || undefined,
       })
       return
     }
@@ -365,7 +494,7 @@ export function CollabChat({
 
     if (event.type === 'agent_error') {
       const errMsg = event.error || COLLAB_UI_TEXT.unknownError
-      updateBubbles(sessionKey, (prev) => {
+      updateBubbles(currentKey, (prev) => {
         const reverseIndex = [...prev].reverse().findIndex((bubble) => (
           bubble.agentId === event.agent_id && bubble.isStreaming
         ))
@@ -381,6 +510,8 @@ export function CollabChat({
             isStreaming: false,
             segments: [buildCollabTextSegment(`${COLLAB_UI_TEXT.systemAvatar} ${errMsg}`, event.agent_id)],
             chainExpanded: false,
+            parallelGroupId: event.parallel_group_id || undefined,
+            laneAgentId: event.lane_agent_id || undefined,
           }]
         }
         const targetIndex = prev.length - 1 - reverseIndex
@@ -422,8 +553,9 @@ export function CollabChat({
       setLiveScene(next)
 
       // 阶段推进 / 散会：时间线插一条系统行，让"会开到哪了"在场内可见
+      // 自由模式无叙事阶段，不插阶段推进系统行。
       const prevPhaseKey = prev?.phase ?? scene?.phase
-      if (nextIsActive && next.phase && next.phase !== prevPhaseKey) {
+      if (hasNarrativePhases && nextIsActive && next.phase && next.phase !== prevPhaseKey) {
         appendSystemNoticeBubble(formatCollabPhaseChangeNotice(next.phase))
       }
       if (!nextIsActive) {
@@ -440,6 +572,7 @@ export function CollabChat({
     appendBubble,
     appendSystemNoticeBubble,
     createBubbleId,
+    hasNarrativePhases,
     rekeyBucket,
     scene?.phase,
     sessionKey,
@@ -453,8 +586,11 @@ export function CollabChat({
     isChatting,
     scene,
     speakers,
+    collabMode,
+    cleanBlind,
     sessionKey,
-    existingSessionId,
+    getActiveSessionKey,
+    existingSessionId: effectiveSessionId,
     userScrolledUpRef,
     createBubbleId,
     setInput,
@@ -464,6 +600,94 @@ export function CollabChat({
     buildTextSegment: buildCollabTextSegment,
     handleCollabEvent,
   })
+
+  // 并行盲答一键收敛动作：单次以串行模式点名汇总 / 全员互评，封口上方独立泳道
+  const handleParallelSynthesize = useCallback((agentId: string) => {
+    if (!agentId || isChatting || sceneEnded) return
+    setFollowUpAgentId(null)
+    setCollabMode(activeSessionKeyRef.current, 'sequential')
+    void sendWithText(COLLAB_UI_TEXT.parallelSynthesisPrompt, {
+      mode: 'sequential',
+      speakers: [agentId],
+    })
+  }, [isChatting, sceneEnded, sendWithText, setCollabMode])
+
+  const handleParallelCritique = useCallback((agentIds: string[]) => {
+    if (agentIds.length === 0 || isChatting || sceneEnded) return
+    setFollowUpAgentId(null)
+    setCollabMode(activeSessionKeyRef.current, 'sequential')
+    void sendWithText(COLLAB_UI_TEXT.parallelCritiquePrompt, {
+      mode: 'sequential',
+      speakers: agentIds,
+    })
+  }, [isChatting, sceneEnded, sendWithText, setCollabMode])
+
+  // 独立泳道内单角色追问（发进该角色专属列，上下文严格隔离，不触发合流）
+  const handleLaneSend = useCallback((groupId: string, agentId: string, message: string) => {
+    const trimmed = message.trim()
+    if (!groupId || !agentId || !trimmed || isChatting || sceneEnded) return
+    setFollowUpAgentId(null)
+    void sendWithText(trimmed, {
+      mode: 'lane',
+      speakers: [agentId],
+      parallelGroupId: groupId,
+      laneAgentId: agentId,
+    })
+  }, [isChatting, sceneEnded, sendWithText])
+
+  // 一键让某列 0 工具角色在自己的独立泳道内实地动手查证（互不见其他列）
+  const handleLaneToolVerify = useCallback((groupId: string, agentId: string) => {
+    if (!groupId || !agentId || isChatting || sceneEnded) return
+    setFollowUpAgentId(null)
+    void sendWithText(COLLAB_UI_TEXT.parallelToolVerifyPrompt, {
+      mode: 'lane',
+      speakers: [agentId],
+      parallelGroupId: groupId,
+      laneAgentId: agentId,
+    })
+  }, [isChatting, sceneEnded, sendWithText])
+
+  // 一键定向追问某位角色（主时间线普通气泡用：只影响下一条发送）
+  const handleStartFollowUp = useCallback((agentId: string) => {
+    if (!agentId || sceneEnded) return
+    setFollowUpAgentId(agentId)
+    setFocusSignal((prev) => prev + 1)
+  }, [sceneEnded])
+
+  const handleClearFollowUp = useCallback(() => {
+    setFollowUpAgentId(null)
+  }, [])
+
+  const handleComposerSend = useCallback(() => {
+    const message = input.trim()
+    if (!message || isChatting) return
+
+    if (followUpAgentId) {
+      const targetId = followUpAgentId
+      setInput('')
+      setFollowUpAgentId(null)
+      void sendWithText(message, {
+        mode: 'sequential',
+        speakers: [targetId],
+      })
+      return
+    }
+
+    if (collabMode === 'parallel') {
+      // 开启新一波并行独立泳道后，底部主输入框自动切回「依次轮答（合流）」默认态，
+      // 避免用户随后在底部大框输入总结指令时意外再分叉出第二波盲答。
+      setInput('')
+      setCollabMode(activeSessionKeyRef.current, 'sequential')
+      void sendWithText(message, { mode: 'parallel' })
+      return
+    }
+
+    void handleSend()
+  }, [collabMode, followUpAgentId, handleSend, input, isChatting, sendWithText, setCollabMode])
+
+  const handleCopyBubble = useCallback((bubble: CollabBubble) => {
+    copyBubbleContent(bubble.id, bubble.content)
+  }, [copyBubbleContent])
 
   // ── 消息编辑 / 删除（2026-09-30）──
   // 落盘模型（_persist_collab_messages）：一轮 = 一条 user 消息 + 每个角色各一条
@@ -548,32 +772,54 @@ export function CollabChat({
     setHistoryTick((t) => t + 1)
   }, [guardBusy, resolveSid, sendWithText, sessionKey, setBubbles])
 
-  // 滚动追随 bubbles 增长（注意：bubbles 是 store 切片，切群时引用换成新桶的）
+  // 滚动追随 bubbles 增长：rAF 合并同一帧内多次流式 chunk，避免高频同步触发布局回流
+  const scrollRafRef = useRef<number | null>(null)
   useEffect(() => {
-    if (!userScrolledUpRef.current) {
+    if (userScrolledUpRef.current) return
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      if (scrollRafRef.current !== null) return
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null
+        if (!userScrolledUpRef.current) {
+          scrollToBottom('auto')
+        }
+      })
+    } else {
       scrollToBottom('auto')
     }
   }, [bubbles, scrollToBottom])
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(scrollRafRef.current)
+      scrollRafRef.current = null
+    }
+  }, [])
 
   // 切群时滚动锁重置（视图态 only，bucket 状态自己持久）
   useEffect(() => {
     userScrolledUpRef.current = false
   }, [sessionKey])
 
-  // 切群时清发言序列：换场景后老选择里的参与者可能不在新场景里（stale）。
+  // 切群时清发言序列与定向追问：换场景后老选择里的参与者可能不在新场景里（stale）。
   // 后端会静默过滤非参与者，但前端竹签也会跟着 stale。门守在这里抢先重置。
   useEffect(() => {
     setSpeakers([])
-  }, [sessionKey])
+    setFollowUpAgentId(null)
+  }, [scene?.id, existingSessionId])
 
   // 参与者变动（召唤加人 / 离开）时，从序列里出入 stale id，但保留顺序与重复。
   useEffect(() => {
-    if (speakers.length === 0) return
     const set = new Set(activeParticipants)
-    const filtered = speakers.filter((id) => set.has(id))
-    if (filtered.length !== speakers.length) setSpeakers(filtered)
+    if (speakers.length > 0) {
+      const filtered = speakers.filter((id) => set.has(id))
+      if (filtered.length !== speakers.length) setSpeakers(filtered)
+    }
+    if (followUpAgentId && activeParticipants.length > 0 && !set.has(followUpAgentId)) {
+      setFollowUpAgentId(null)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeParticipants.join(',')])
+  }, [activeParticipants.join(','), followUpAgentId])
 
   // 组件 unmount 时清掉所有桶的 timers（CollabChat 不会真 unmount，
   // 这里只是兜底以防 App 重建）
@@ -608,13 +854,14 @@ export function CollabChat({
 
 
   const toggleBubbleChain = useCallback((bubbleId: string) => {
+    const currentKey = activeSessionKeyRef.current
     clearAutoCollapseTimer(bubbleId)
-    updateBubbles(sessionKey, (prev) => prev.map((bubble) => (
+    updateBubbles(currentKey, (prev) => prev.map((bubble) => (
       bubble.id === bubbleId
         ? { ...bubble, chainExpanded: !bubble.chainExpanded }
         : bubble
     )))
-  }, [clearAutoCollapseTimer, sessionKey, updateBubbles])
+  }, [clearAutoCollapseTimer, updateBubbles])
 
   const content = (
     <div
@@ -653,7 +900,33 @@ export function CollabChat({
             />
           ) : (
             <div className="collab-message-list">
-              {bubbles.map((bubble, index) => {
+              {renderItems.map((item) => {
+                if (item.kind === 'parallel') {
+                  return (
+                    <CollabParallelDeck
+                      key={`pg-${item.groupId}-${item.startIndex}`}
+                      groupId={item.groupId}
+                      bubbles={item.bubbles}
+                      agents={agents}
+                      isActiveWave={item.isActiveWave}
+                      isChatting={isChatting}
+                      sceneEnded={sceneEnded}
+                      copiedBubbleId={copiedBubbleId}
+                      onCopy={handleCopyBubble}
+                      onToggleChain={toggleBubbleChain}
+                      onLaneSend={handleLaneSend}
+                      onLaneToolVerify={handleLaneToolVerify}
+                      askStatesByAskId={askStates}
+                      onSubmitAskAnswer={handleSubmitAskAnswer}
+                      onEditSave={handleEditSave}
+                      onDelete={handleDeleteCollabMessage}
+                      onSynthesize={handleParallelSynthesize}
+                      onCritique={handleParallelCritique}
+                    />
+                  )
+                }
+
+                const { bubble, index } = item
                 const isMe = bubble.agentId === '__user__'
                 const isSystem = bubble.agentId === '__system__'
 
@@ -665,8 +938,9 @@ export function CollabChat({
                     isMe={isMe}
                     isSystem={isSystem}
                     copied={copiedBubbleId === bubble.id}
-                    onCopy={() => copyBubbleContent(bubble.id, bubble.content)}
-                    onToggleChain={() => toggleBubbleChain(bubble.id)}
+                    onCopy={handleCopyBubble}
+                    onToggleChain={toggleBubbleChain}
+                    onFollowUp={!isMe && !isSystem && !sceneEnded ? handleStartFollowUp : undefined}
                     askStatesByAskId={askStates}
                     onSubmitAskAnswer={handleSubmitAskAnswer}
                     onEditSave={handleEditSave}
@@ -705,9 +979,17 @@ export function CollabChat({
         participants={activeParticipants}
         agents={agents}
         speakers={speakers}
+        collabMode={collabMode}
+        cleanBlind={cleanBlind}
+        onCleanBlindChange={(next) => setCleanBlind(activeSessionKeyRef.current, next)}
+        hasActiveParallelWave={hasActiveParallelWave}
+        followUpAgent={followUpAgent}
+        onClearFollowUp={handleClearFollowUp}
+        focusSignal={focusSignal}
+        onCollabModeChange={(nextMode) => setCollabMode(activeSessionKeyRef.current, nextMode)}
         onSpeakersChange={setSpeakers}
         onInputChange={setInput}
-        onSend={handleSend}
+        onSend={handleComposerSend}
         onStop={handleStop}
       />
 

@@ -8,7 +8,6 @@ import { Settings } from 'lucide-react'
  */
 export type PrimaryView = 'companions' | 'roundtable' | 'settings'
 
-
 interface PrimaryRailProps {
   view: PrimaryView
   onChange: (next: PrimaryView) => void
@@ -49,7 +48,7 @@ export default function PrimaryRail({
     onChange(view === 'settings' ? lastNonSettingsViewRef.current : 'settings')
   }
 
-  // 键盘快捷键：Cmd/Ctrl + 1 / 2 / 3 / 4 / ,
+  // 键盘快捷键：Cmd/Ctrl + 1 / 2 / ,
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return
@@ -61,7 +60,7 @@ export default function PrimaryRail({
         onChange('roundtable')
       } else if (e.key === ',') {
         e.preventDefault()
-        onChange('settings')
+        onChange(view === 'settings' ? lastNonSettingsViewRef.current : 'settings')
       }
     }
     window.addEventListener('keydown', onKey)
@@ -101,7 +100,6 @@ export default function PrimaryRail({
           badge={roundtableRunningCount > 0 ? roundtableRunningCount : undefined}
           icon={<RoundtableIcon active={view === 'roundtable'} />}
         />
-        
       </nav>
 
       <div className="rail-footer">

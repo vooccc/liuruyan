@@ -5,7 +5,6 @@ import Sidebar from './components/Sidebar'
 import PrimaryRail, { type PrimaryView } from './components/PrimaryRail'
 import RoundtableList from './components/RoundtableList'
 import CollabEmptyState from './components/CollabEmptyState'
-
 import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, getActiveScenes, type SceneInfo, getGameNotifications, type ConsultStreamEvent } from './api/chat'
 import { API_BASE, waitForBackend } from './api/base'
 import { startPolling } from './lib/pollingLoop'
@@ -656,7 +655,6 @@ function AppInner() {
       setPrimaryView('settings')
       return
     }
-
     // 切换到议事厅：仅切视图，不改变当前 collab 状态
     setPrimaryView('roundtable')
     setSettingsInitialTab(undefined)
@@ -952,8 +950,7 @@ function AppInner() {
           </Suspense>
         )}
 
-        
-        {/* 主内容区（Chat / CollabChat）：always mounted；settings/workflow 模式 display:none */}
+        {/* 主内容区（Chat / CollabChat）：always mounted；settings 模式 display:none */}
         <div
           className="main-area"
           style={primaryView === 'settings' ? { display: 'none' } : undefined}

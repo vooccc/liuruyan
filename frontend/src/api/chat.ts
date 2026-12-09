@@ -2249,6 +2249,12 @@ export async function summonToScene(sceneId: string, agentId: string): Promise<{
 
 // ====== Phase 3: 协作对话 API ======
 
+/** 底部输入框可选的协作模式 */
+export type CollabComposerMode = 'sequential' | 'parallel'
+
+/** 协作发言模式：sequential=依次轮答 | parallel=并行盲答多视角 | lane=独立泳道单角色追问 */
+export type CollabMode = CollabComposerMode | 'lane'
+
 /** 协作对话 SSE 事件 */
 export interface CollabChatEvent {
   type: string
@@ -2270,6 +2276,13 @@ export interface CollabChatEvent {
   /** agent_start：本回合内的第几个发言（1-based，非场景轮次） */
   turn?: number
   total_turns?: number
+  /** 并行盲答模式标识与同轮并列分组 ID */
+  mode?: CollabMode
+  parallel_group_id?: string
+  /** 独立泳道单角色追问归属角色 ID */
+  lane_agent_id?: string
+  participants?: string[]
+  completed_agents?: string[]
   /** scene_update：推进后的场景轮次（0-based，与 SceneInfo.current_turn 同义） */
   current_turn?: number
   phase?: string
@@ -2293,17 +2306,46 @@ export async function* collabChat(
   sessionId?: string,
   signal?: AbortSignal,
   speakers?: string[],
+  mode?: CollabMode,
+  parallelGroupId?: string,
+  cleanBlind?: boolean,
 ): AsyncGenerator<CollabChatEvent> {
   const body: Record<string, unknown> = { scene_id: sceneId, message, from_agent: fromAgent, model }
   if (sessionId) body.session_id = sessionId
   if (speakers && speakers.length > 0) body.speakers = speakers
+  if (mode === 'parallel' || mode === 'lane') body.mode = mode
+  if (parallelGroupId) body.parallel_group_id = parallelGroupId
+  if (cleanBlind) body.clean_blind = true
   const res = await fetch(`${API_BASE}/social/collab-chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   })
-  if (!res.ok) throw new Error(`协作对话失败 (${res.status})`)
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const raw = await res.text()
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw)
+          if (typeof parsed?.detail === 'string') {
+            detail = parsed.detail
+          } else if (Array.isArray(parsed?.detail) && parsed.detail.length > 0) {
+            const first = parsed.detail[0]
+            const loc = Array.isArray(first?.loc) ? first.loc.join('.') : ''
+            const msg = typeof first?.msg === 'string' ? first.msg : ''
+            detail = [loc, msg].filter(Boolean).join(': ')
+          }
+        } catch {
+          detail = raw.slice(0, 160)
+        }
+      }
+    } catch {
+      // ignore body read error
+    }
+    throw new Error(detail ? `协作对话失败 (${res.status})：${detail}` : `协作对话失败 (${res.status})`)
+  }
   if (!res.body) return
 
   const reader = res.body.getReader()

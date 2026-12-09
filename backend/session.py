@@ -526,6 +526,8 @@ class Session:
         content: str,
         timestamp: str = None,
         client_id: Optional[str] = None,
+        parallel_group_id: Optional[str] = None,
+        lane_agent_id: Optional[str] = None,
     ) -> None:
         """追加消息到 transcript。client_id 端到端追踪，前端 dedup 用。"""
         if not self._details_loaded:
@@ -541,6 +543,8 @@ class Session:
             client_id=client_id,
             message_seq=message_seq,
             history_revision=history_revision,
+            parallel_group_id=parallel_group_id,
+            lane_agent_id=lane_agent_id,
         )
         # 同步更新内存
         entry: Dict = {
@@ -552,6 +556,10 @@ class Session:
         }
         if client_id:
             entry["client_id"] = client_id
+        if parallel_group_id:
+            entry["parallel_group_id"] = parallel_group_id
+        if lane_agent_id:
+            entry["lane_agent_id"] = lane_agent_id
         self.conversation_history.append(entry)
         self.message_count += 1
         self.history_revision = history_revision
@@ -564,6 +572,8 @@ class Session:
         text: str,
         client_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        parallel_group_id: Optional[str] = None,
+        lane_agent_id: Optional[str] = None,
     ) -> None:
         """以 Anthropic content blocks 格式追加 assistant 轮（v3）。
 
@@ -600,6 +610,8 @@ class Session:
             agent_id=agent_id,
             message_seq=assistant_message_seq,
             history_revision=history_revision,
+            parallel_group_id=parallel_group_id,
+            lane_agent_id=lane_agent_id,
         )
         # 同步更新内存历史
         mem_entry: Dict[str, Any] = {
@@ -613,6 +625,10 @@ class Session:
             mem_entry["client_id"] = client_id
         if agent_id:
             mem_entry["agent_id"] = agent_id
+        if parallel_group_id:
+            mem_entry["parallel_group_id"] = parallel_group_id
+        if lane_agent_id:
+            mem_entry["lane_agent_id"] = lane_agent_id
         self.conversation_history.append(mem_entry)
         self.message_count += 1
         self.history_revision = history_revision
@@ -1729,15 +1745,24 @@ class SessionManager:
         content: str,
         timestamp: str = None,
         client_id: Optional[str] = None,
+        parallel_group_id: Optional[str] = None,
+        lane_agent_id: Optional[str] = None,
     ) -> None:
-        """追加消息到会话。client_id 透传给 Session.append_message。"""
+        """追加消息到会话。client_id / 泳道归属字段透传给 Session.append_message。"""
         session = await self.get_session(session_id)
         if not session:
             return
 
         lock = self._get_session_lock(session_id)
         async with lock:
-            await session.append_message(role, content, timestamp, client_id=client_id)
+            await session.append_message(
+                role,
+                content,
+                timestamp,
+                client_id=client_id,
+                parallel_group_id=parallel_group_id,
+                lane_agent_id=lane_agent_id,
+            )
             # 自动更新标题（若当前标题为默认占位符，执行零延迟纯文本截断兜底）
             if role == "user" and is_default_session_title(session.title):
                 text_content = ""
@@ -1850,6 +1875,8 @@ class SessionManager:
         text: str,
         client_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        parallel_group_id: Optional[str] = None,
+        lane_agent_id: Optional[str] = None,
     ) -> None:
         """OpenAI ChatCompletion 标准格式追加 assistant 轮（详见 Session.append_assistant_structured）。"""
         session = await self.get_session(session_id)
@@ -1862,6 +1889,8 @@ class SessionManager:
                 text=text,
                 client_id=client_id,
                 agent_id=agent_id,
+                parallel_group_id=parallel_group_id,
+                lane_agent_id=lane_agent_id,
             )
             await _run_session_io(session.save_meta)
 

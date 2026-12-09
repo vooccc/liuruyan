@@ -1,8 +1,23 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
-import { type SceneInfo, collabChat, type ContentSegment, type CollabChatEvent } from '../api/chat'
+import {
+  type CollabMode,
+  type SceneInfo,
+  collabChat,
+  type ContentSegment,
+  type CollabChatEvent,
+} from '../api/chat'
 import type { CollabBubble } from './CollabMessageItem'
 import { COLLAB_UI_TEXT, formatCollabRequestErrorMessage } from './collabUiText'
 import { setAbortController, abortStream } from '../stores/collabStreamStore'
+
+export interface CollabSendOverrides {
+  mode?: CollabMode
+  speakers?: string[]
+  /** mode='lane' 时必填：写入对应泳道的 parallel_group_id */
+  parallelGroupId?: string
+  /** mode='lane' 时必填：写入对应泳道的角色 id */
+  laneAgentId?: string
+}
 
 interface UseCollabSubmitFlowParams {
   input: string
@@ -14,8 +29,14 @@ interface UseCollabSubmitFlowParams {
    * 允许同 id 重复，由后端按顺序逐个跑。
    */
   speakers: string[]
+  /** 当前会话的发言模式（粘性）：sequential=依次轮答 | parallel=并行盲答 */
+  collabMode: CollabMode
+  /** 纯净盲审开关：跳过角色历史记忆注入 */
+  cleanBlind?: boolean
   /** 当前 bucket key（CollabChat 计算）——所有 store 写入按这个 key 走 */
   sessionKey: string
+  /** 读取流内 rekey 后的最新权威 key（可选，未传时退回 sessionKey） */
+  getActiveSessionKey?: () => string
   /**
    * 已有 session 的稳定 id（用于 collab API 请求体）。
    * 新建场景未拿到 session_id 时为 undefined，sessionKey 会是临时 'scene::xxx'，
@@ -37,7 +58,10 @@ export function useCollabSubmitFlow({
   isChatting,
   scene,
   speakers,
+  collabMode,
+  cleanBlind = false,
   sessionKey,
+  getActiveSessionKey,
   existingSessionId,
   userScrolledUpRef,
   createBubbleId,
@@ -48,23 +72,35 @@ export function useCollabSubmitFlow({
   buildTextSegment,
   handleCollabEvent,
 }: UseCollabSubmitFlowParams) {
-  /** 按给定文本发起一轮协作（2026-09-30 抽出：编辑重发走这里，不经过 input 状态） */
-  const sendWithText = useCallback(async (rawText: string) => {
+  const resolveKey = useCallback(
+    () => (getActiveSessionKey ? getActiveSessionKey() : sessionKey),
+    [getActiveSessionKey, sessionKey],
+  )
+
+  /** 按给定文本发起一轮协作（支持单次覆盖 mode / speakers，如并行盲答后一键汇总/互评） */
+  const sendWithText = useCallback(async (rawText: string, overrides?: CollabSendOverrides) => {
     const message = rawText.trim()
     if (!message || isChatting) return
 
-    setIsChatting(sessionKey, true)
+    const effectiveMode = overrides?.mode ?? collabMode
+    const effectiveSpeakers = overrides?.speakers !== undefined ? overrides.speakers : speakers
+    const effectiveParallelGroupId = effectiveMode === 'lane' ? overrides?.parallelGroupId : undefined
+    const effectiveLaneAgentId = effectiveMode === 'lane' ? overrides?.laneAgentId : undefined
+    const startKey = resolveKey()
+
+    setIsChatting(startKey, true)
     userScrolledUpRef.current = false
 
     const controller = new AbortController()
-    // 闭包捕获本次发送时的 sessionKey 作为 abort key——
+    // 闭包捕获本次发送时的 key 作为 abort key——
     // 即使稍后 session_info 触发 rekey 把 bucket 迁到真实 session_id，
     // 我们也已通过 rekeyResources 把 controller 跟着迁过去了，
     // 后续 abortStream(realKey) 仍能 abort 这个 controller。
-    setAbortController(sessionKey, controller)
+    setAbortController(startKey, controller)
 
-    appendBubble(sessionKey, {
-      id: createBubbleId('user'),
+    const optimisticUserBubbleId = createBubbleId('user')
+    appendBubble(startKey, {
+      id: optimisticUserBubbleId,
       agentId: '__user__',
       agentName: COLLAB_UI_TEXT.userName,
       avatar: COLLAB_UI_TEXT.userAvatar,
@@ -72,6 +108,8 @@ export function useCollabSubmitFlow({
       isStreaming: false,
       segments: [buildTextSegment(message, '__user__')],
       chainExpanded: false,
+      parallelGroupId: effectiveParallelGroupId,
+      laneAgentId: effectiveLaneAgentId,
     })
 
     let eventCount = 0
@@ -83,7 +121,10 @@ export function useCollabSubmitFlow({
         undefined,
         existingSessionId || undefined,
         controller.signal,
-        speakers && speakers.length > 0 ? speakers : undefined,
+        effectiveSpeakers && effectiveSpeakers.length > 0 ? effectiveSpeakers : undefined,
+        effectiveMode,
+        effectiveParallelGroupId,
+        cleanBlind,
       )
 
       for await (const event of stream) {
@@ -92,7 +133,7 @@ export function useCollabSubmitFlow({
       }
 
       if (eventCount === 0) {
-        appendBubble(sessionKey, {
+        appendBubble(resolveKey(), {
           id: createBubbleId('system-empty'),
           agentId: '__system__',
           agentName: COLLAB_UI_TEXT.systemName,
@@ -111,8 +152,14 @@ export function useCollabSubmitFlow({
         // 服务端关连接 / 代理超时的良性抖动，不再向用户弹系统错误。
         console.warn('[CollabChat] 流结束后连接异常（已有回复，忽略）:', error)
       } else {
+        // 独立泳道请求若在首帧前就失败（如 422 / 网络断开），撤回未送达后端的乐观追问气泡，
+        // 避免泳道里残留“假追问”误导用户。
+        const currentKey = resolveKey()
+        if (effectiveMode === 'lane') {
+          updateBubbles(currentKey, (prev) => prev.filter((b) => b.id !== optimisticUserBubbleId))
+        }
         const errorText = formatCollabRequestErrorMessage(error?.message)
-        appendBubble(sessionKey, {
+        appendBubble(currentKey, {
           id: createBubbleId('system-error'),
           agentId: '__system__',
           agentName: COLLAB_UI_TEXT.systemName,
@@ -124,21 +171,25 @@ export function useCollabSubmitFlow({
         })
       }
     } finally {
-      setIsChatting(sessionKey, false)
-      // 注意不要直接清 abortController：rekey 后 sessionKey 可能已是临时 key，
-      // controller 已迁走。这里安全做法是只清掉本 key 上残留的 entry。
-      setAbortController(sessionKey, null)
+      const finalKey = resolveKey()
+      setIsChatting(finalKey, false)
+      setAbortController(finalKey, null)
+      if (finalKey !== startKey) {
+        setAbortController(startKey, null)
+      }
     }
   }, [
     appendBubble,
     buildTextSegment,
+    cleanBlind,
+    collabMode,
     createBubbleId,
     existingSessionId,
     handleCollabEvent,
     isChatting,
+    resolveKey,
     speakers,
     scene,
-    sessionKey,
     setIsChatting,
     userScrolledUpRef,
   ])
@@ -151,10 +202,11 @@ export function useCollabSubmitFlow({
   }, [input, isChatting, sendWithText, setInput])
 
   const handleStop = useCallback(() => {
-    abortStream(sessionKey)
-    setIsChatting(sessionKey, false)
-    updateBubbles(sessionKey, (prev) => prev.map((bubble) => ({ ...bubble, isStreaming: false })))
-  }, [sessionKey, setIsChatting, updateBubbles])
+    const activeKey = resolveKey()
+    abortStream(activeKey)
+    setIsChatting(activeKey, false)
+    updateBubbles(activeKey, (prev) => prev.map((bubble) => ({ ...bubble, isStreaming: false })))
+  }, [resolveKey, setIsChatting, updateBubbles])
 
   return { handleSend, handleStop, sendWithText }
 }

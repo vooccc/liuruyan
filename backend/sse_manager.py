@@ -13,11 +13,19 @@ SSE (Server-Sent Events) 事件总线
    - 终态后 5 分钟自动清理
 """
 import asyncio
+from contextvars import ContextVar
 import json
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Deque, Dict, List, Optional
+
+# Task-local 当前执行角色 ID：并发多角色（如议事厅并行盲答）共用同一 session_id 时，
+# 工具内部调用 sse_manager.send_event() 自动透传真实归属 agent_id，既保留实时进度又杜绝串台。
+_current_agent_id_var: ContextVar[Optional[str]] = ContextVar(
+    "_current_agent_id_var",
+    default=None,
+)
 
 
 # ─────────────────────────── 常量 ───────────────────────────
@@ -125,11 +133,15 @@ class SSEManager:
         ch.last_activity = time.time()
         stamped_event = dict(event)
 
-        # 补齐 type 与时间戳
+        # 补齐 type / 时间戳 / task-local 归属 agent_id
         if event_type and "type" not in stamped_event:
             stamped_event["type"] = event_type
         if "timestamp" not in stamped_event:
             stamped_event["timestamp"] = ch.last_activity
+        if not stamped_event.get("agent_id"):
+            active_agent_id = _current_agent_id_var.get()
+            if active_agent_id:
+                stamped_event["agent_id"] = active_agent_id
 
         # 分配单调 event_id
         event_id = ch.next_event_id

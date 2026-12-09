@@ -795,6 +795,9 @@ export function RuntimeToolBlock({
   if (expanded && !everExpanded) {
     setEverExpanded(true)
   }
+  // collab 变体在并发流式期间常有多个 read_file / codegraph 大结果先后折叠；
+  // 折叠后直接跳过大文本格式化与隐藏 DOM 挂载，杜绝每来一个 token 重算 9 份大文件导致界面卡顿。
+  const shouldComputeBody = variant === 'collab' ? Boolean(expanded) : everExpanded
 
   const toolName = segment.tool_name || segment.toolCall?.name || segment.name || '工具调用'
   const hasResult = Boolean(resultSegment)
@@ -811,11 +814,11 @@ export function RuntimeToolBlock({
     segment.arguments !== undefined ||
     segment.toolCall?.input !== undefined
   const toolArgs = segment.input ?? segment.arguments ?? segment.toolCall?.input ?? {}
-  const argsText = everExpanded ? JSON.stringify(toolArgs, null, 2) : ''
-  const resultContent = everExpanded ? (resultSegment?.result ?? resultSegment?.content ?? '') : ''
+  const argsText = shouldComputeBody ? JSON.stringify(toolArgs, null, 2) : ''
+  const resultContent = shouldComputeBody ? (resultSegment?.result ?? resultSegment?.content ?? '') : ''
   // 工具结果若是 JSON 编码后的 string（grep / list_dir 等常见），
   // 尝试 parse + re-stringify pretty 后展示，避免"一行挤一坨"。非 JSON 文本原样保留。
-  const resultText = !everExpanded
+  const resultText = !shouldComputeBody
     ? ''
     : (typeof resultContent === 'string'
       ? tryPrettyJSON(resultContent)
@@ -823,11 +826,11 @@ export function RuntimeToolBlock({
   // 结构化路径（仅 chat 变体使用）：对象走键值对渲染；字符串先试 parse。
   // 注意：普通计算而非 hook——本组件在 worker/collab 分支有提前 return，
   // 在这之后加 hook 会破坏 hooks 顺序。
-  const argsObj = everExpanded && isPlainObject(toolArgs) && Object.keys(toolArgs).length > 0
+  const argsObj = shouldComputeBody && isPlainObject(toolArgs) && Object.keys(toolArgs).length > 0
     ? (toolArgs as Record<string, unknown>)
     : null
   let resultObj: Record<string, unknown> | null = null
-  if (everExpanded) {
+  if (shouldComputeBody) {
     if (isPlainObject(resultContent)) {
       resultObj = resultContent as Record<string, unknown>
     } else if (
@@ -880,7 +883,7 @@ export function RuntimeToolBlock({
           className={`collab-chain-tool-body${expanded ? '' : ' is-collapsed'}`}
           aria-hidden={!expanded}
         >
-          {everExpanded && (
+          {shouldComputeBody && (
             <>
               {/* 2026-09-29 P1 打磨：对象参数走键值行（path 显示真实路径，不再是一坨
                   带转义反斜杠的原始 JSON），与 chat 变体的 StructuredKV 同款 */}

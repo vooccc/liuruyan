@@ -2,7 +2,7 @@
 
 背景（2026-09-30）：打包版后端由 Tauri 以 sidecar 方式拉起（binaries/liuruyan-backend），
 自身没有控制台。无控制台的父进程每 spawn 一个子进程，Windows 就给子进程新开一个
-控制台窗口——MCP stdio server、ACP agent、computer_use sidecar、quant 等在启动期和
+控制台窗口——MCP stdio server、ACP agent、computer_use sidecar 等在启动期和
 任务执行期反复拉子进程，表现为"不停地弹黑窗口"。
 
 做法：main.py 顶部调用 apply()，替换 asyncio.create_subprocess_exec / shell 与

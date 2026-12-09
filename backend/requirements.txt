@@ -46,7 +46,6 @@ pdfplumber>=0.11,<0.12  # PDF 表格 / 复杂版式提取升级（2026-05-12 Q2�
 python-docx>=1.0,<2.0  # read_file .docx 支持（2026-05-12 Q3）：提取文本内容 + 表格
 python-pptx>=1.0,<2.0  # read_file .pptx 支持（2026-05-12 Q3）：提取幻灯片文本内容 + 表格
 openpyxl>=3.1,<4.0  # read_file .xlsx 支持（2026-05-12 Q4）：每个 sheet 转 markdown 表格
-trafilatura>=2.0  # studio 资料收集/对标正文提取（@backend/studio/routes.py::_extract_article）：开源正文提取准确率第一，纯 Python 直出 markdown，替代脆弱的正则抓取；软依赖，未装/抓不到自动退回正则
 tree-sitter>=0.25,<1.0  # outline_file / read_file(symbol) / 写盘后即时语法自检（极轻 ~650KB 全套预编译 C 轮子，缺省可平滑降级）
 tree-sitter-typescript>=0.23
 tree-sitter-javascript>=0.23

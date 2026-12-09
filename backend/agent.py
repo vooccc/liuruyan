@@ -8,6 +8,7 @@ v2: 记忆系统改造
 - get_context_for_chat() 不再无限制加载
 """
 from typing import List, Dict, AsyncIterator, Optional, Any, Awaitable, Callable
+from contextvars import ContextVar
 import asyncio
 import json
 import logging
@@ -17,6 +18,13 @@ from datetime import datetime
 import re
 
 logger = logging.getLogger(__name__)
+
+# 任务级「纯净盲审」开关：为 True 时跳过历史记忆（MEMORY.md / 命名空间记忆）与跨会话感知注入，
+# 保证同进程并发会话互不串味、零单例实例态污染。
+_skip_memory_context_var: ContextVar[bool] = ContextVar(
+    "_skip_memory_context_var",
+    default=False,
+)
 
 from .config import get_config_loader
 from .memory_manager import (
@@ -598,8 +606,8 @@ class Agent:
         except Exception:
             pass  # 面具系统不是必需的
 
-        # 添加跨会话感知提示（Phase 1）
-        if session_id:
+        # 添加跨会话感知提示（Phase 1；纯净盲审模式下跳过，避免跨会话信息干扰）
+        if session_id and not _skip_memory_context_var.get():
             try:
                 from .session import get_session_manager
                 session_mgr = get_session_manager()
@@ -671,6 +679,8 @@ class Agent:
             session_id: 会话 ID；None 时读 llm_client 的会话 ContextVar
             user_message: 本轮用户消息原文；开篇未绑定时用于项目自动识别
         """
+        if _skip_memory_context_var.get():
+            return ""
         session_ns, workspace = self._resolve_session_namespace(
             session_id, user_message=user_message
         )
@@ -1329,6 +1339,12 @@ class Agent:
         """
         _agent_wd_token = None
         _agent_sid_token = None
+        _agent_id_token = None
+        try:
+            from .sse_manager import _current_agent_id_var
+            _agent_id_token = _current_agent_id_var.set(self.agent_id)
+        except Exception:
+            pass
         if session_id:
             try:
                 from .llm_client import _current_session_id_var
@@ -1475,6 +1491,12 @@ class Agent:
                 try:
                     from .llm_client import _current_session_id_var
                     _current_session_id_var.reset(_agent_sid_token)
+                except Exception:
+                    pass
+            if _agent_id_token is not None:
+                try:
+                    from .sse_manager import _current_agent_id_var
+                    _current_agent_id_var.reset(_agent_id_token)
                 except Exception:
                     pass
 
