@@ -149,6 +149,12 @@ export interface ChatSessionMessageMeta {
   messageCount?: number;
   historyRevision?: number;
   nextMessageSeq?: number;
+  /** 尾部游标分页状态：是否还有更早未从后端拉取的历史消息 */
+  hasMoreHistory?: boolean;
+  /** 当前已加载消息在后端完整会话中的起始全局下标（0 表示已到顶） */
+  loadedStartIndex?: number;
+  /** 后端完整会话的组装后消息总数 */
+  totalMessages?: number;
 }
 
 // ─────── Room slice ─────────
@@ -242,6 +248,12 @@ interface AppStoreActions {
    */
   setSessionChatMessages: (key: string, messages: ChatMessage[]) => void;
   hydrateSessionChatMessages: (key: string, messages: ChatMessage[], meta: ChatSessionMessageMeta) => void;
+  /** 向上翻页：将更早一页历史消息前置拼入现有 chatMessages，并更新分页游标 */
+  prependSessionChatMessages: (
+    key: string,
+    olderMessages: ChatMessage[],
+    metaPatch: Pick<ChatSessionMessageMeta, 'hasMoreHistory' | 'loadedStartIndex' | 'totalMessages'>,
+  ) => void;
   /** Token usage：覆盖式写入（payload 是累加后的总值） */
   setSessionTokenUsage: (key: string, usage: TokenUsageState | null) => void;
   /** 批量同步 listSessions 返回的 tokenUsage（浅比较跳过无变化项，合并成单次 Immer set） */
@@ -312,8 +324,14 @@ const initialState: AppStoreState = {
 
 // ─────── Store ─────────
 
-const _MAX_CACHED_CHAT_SESSIONS = 12;
+const _MAX_CACHED_CHAT_SESSIONS = 24;
 const _sessionTouchOrder: string[] = [];
+let _pinnedSessionKey: string | null = null;
+
+/** 锁定当前正在阅读的会话，防止侧栏悬停预取大量会话时把当前视口里的消息驱逐导致闪回欢迎页。 */
+export function setPinnedChatSessionId(key: string | null): void {
+  _pinnedSessionKey = key || null;
+}
 
 function _touchAndPruneChatMessages(
   sessions: Record<string, SessionState>,
@@ -326,7 +344,7 @@ function _touchAndPruneChatMessages(
   if (_sessionTouchOrder.length <= _MAX_CACHED_CHAT_SESSIONS) return;
   for (let i = 0; i < _sessionTouchOrder.length && _sessionTouchOrder.length > _MAX_CACHED_CHAT_SESSIONS; ) {
     const candidate = _sessionTouchOrder[i];
-    if (candidate === activeKey) {
+    if (candidate === activeKey || candidate === _pinnedSessionKey) {
       i += 1;
       continue;
     }
@@ -462,6 +480,30 @@ export const useAppStore = create<AppStore>()(
         }
         s.chatMessages = [...messages];
         s.messageMeta = { ...meta };
+        _touchAndPruneChatMessages(state.sessions, key);
+      }),
+
+    prependSessionChatMessages: (key, olderMessages, metaPatch) =>
+      set((state) => {
+        const s = state.sessions[key];
+        if (!s) return;
+        const existing = s.chatMessages || [];
+        const existingSeqs = new Set<number>();
+        for (const m of existing) {
+          if (typeof m.message_seq === 'number' && m.message_seq > 0) {
+            existingSeqs.add(m.message_seq);
+          }
+        }
+        const dedupOlder = olderMessages.filter((m) => (
+          !(typeof m.message_seq === 'number' && m.message_seq > 0 && existingSeqs.has(m.message_seq))
+        ));
+        if (dedupOlder.length > 0) {
+          s.chatMessages = [...dedupOlder, ...existing];
+        }
+        s.messageMeta = {
+          ...(s.messageMeta || {}),
+          ...metaPatch,
+        };
         _touchAndPruneChatMessages(state.sessions, key);
       }),
 

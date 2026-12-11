@@ -574,6 +574,9 @@ class Session:
         agent_id: Optional[str] = None,
         parallel_group_id: Optional[str] = None,
         lane_agent_id: Optional[str] = None,
+        credits_used: Optional[float] = None,
+        model: Optional[str] = None,
+        duration_ms: Optional[int] = None,
     ) -> None:
         """以 Anthropic content blocks 格式追加 assistant 轮（v3）。
 
@@ -612,6 +615,9 @@ class Session:
             history_revision=history_revision,
             parallel_group_id=parallel_group_id,
             lane_agent_id=lane_agent_id,
+            credits_used=credits_used,
+            model=model,
+            duration_ms=duration_ms,
         )
         # 同步更新内存历史
         mem_entry: Dict[str, Any] = {
@@ -629,6 +635,12 @@ class Session:
             mem_entry["parallel_group_id"] = parallel_group_id
         if lane_agent_id:
             mem_entry["lane_agent_id"] = lane_agent_id
+        if credits_used is not None:
+            mem_entry["credits_used"] = credits_used
+        if model:
+            mem_entry["model"] = str(model)
+        if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
+            mem_entry["duration_ms"] = duration_ms
         self.conversation_history.append(mem_entry)
         self.message_count += 1
         self.history_revision = history_revision
@@ -1877,6 +1889,9 @@ class SessionManager:
         agent_id: Optional[str] = None,
         parallel_group_id: Optional[str] = None,
         lane_agent_id: Optional[str] = None,
+        credits_used: Optional[float] = None,
+        model: Optional[str] = None,
+        duration_ms: Optional[int] = None,
     ) -> None:
         """OpenAI ChatCompletion 标准格式追加 assistant 轮（详见 Session.append_assistant_structured）。"""
         session = await self.get_session(session_id)
@@ -1891,6 +1906,9 @@ class SessionManager:
                 agent_id=agent_id,
                 parallel_group_id=parallel_group_id,
                 lane_agent_id=lane_agent_id,
+                credits_used=credits_used,
+                model=model,
+                duration_ms=duration_ms,
             )
             await _run_session_io(session.save_meta)
 
@@ -2015,59 +2033,96 @@ class SessionManager:
     async def _load_all_sessions(self) -> None:
         """扫两路归属结构加载所有磁盘会话：agents/<aid>/sessions/* 和 council/rooms/<rid>/sessions/*。
 
-        目录发现下沉到 io_pool，并把已命中的物理目录直接传给 ``_recover_session(known_session_dir=...)``，
-        彻底消除 O(S²) 重复全盘 probe 与事件循环阻塞。
+        使用单次 io_pool 批量 os.scandir + 直接读取 session.json，替代原先逐会话 N 次
+        executor 往返与冗余 exists/stat 系统调用，将数百会话冷启恢复耗时压低数倍。
         """
         loaded_ids = set(self._sessions.keys())
 
-        def _discover_unloaded() -> List[tuple[str, Path]]:
-            found: List[tuple[str, Path]] = []
+        def _discover_and_read_metas() -> List[tuple[str, Path, Optional[Dict[str, Any]], Optional[Exception]]]:
+            results: List[tuple[str, Path, Optional[Dict[str, Any]], Optional[Exception]]] = []
+
+            def _try_read_dir(sid: str, dir_path: str) -> None:
+                if sid in loaded_ids:
+                    return
+                meta_file = os.path.join(dir_path, "session.json")
+                try:
+                    with open(meta_file, "r", encoding="utf-8-sig") as f:
+                        meta = json.load(f)
+                    results.append((sid, Path(dir_path), meta, None))
+                except FileNotFoundError:
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    results.append((sid, Path(dir_path), None, exc))
+
+            def _scan_sessions_dir(sessions_path: str, include_workers: bool) -> None:
+                try:
+                    with os.scandir(sessions_path) as it:
+                        for entry in it:
+                            if not entry.is_dir():
+                                continue
+                            _try_read_dir(entry.name, entry.path)
+                            if include_workers:
+                                workers_path = os.path.join(entry.path, "workers")
+                                try:
+                                    with os.scandir(workers_path) as wit:
+                                        for wentry in wit:
+                                            if wentry.is_dir():
+                                                _try_read_dir(wentry.name, wentry.path)
+                                except OSError:
+                                    pass
+                except OSError:
+                    pass
+
             # 1. agents/<aid>/sessions/<sid>/
-            if self._agents_dir.exists():
-                for agent_dir in self._agents_dir.iterdir():
-                    if not agent_dir.is_dir():
-                        continue
-                    sessions_dir = agent_dir / "sessions"
-                    if not sessions_dir.exists():
-                        continue
-                    for sdir in sessions_dir.iterdir():
-                        if not sdir.is_dir():
-                            continue
-                        if sdir.name not in loaded_ids and (sdir / "session.json").exists():
-                            found.append((sdir.name, sdir))
-                        workers_dir = sdir / "workers"
-                        if workers_dir.exists():
-                            for wdir in workers_dir.iterdir():
-                                if (
-                                    wdir.is_dir()
-                                    and wdir.name not in loaded_ids
-                                    and (wdir / "session.json").exists()
-                                ):
-                                    found.append((wdir.name, wdir))
+            agents_path = str(self._agents_dir)
+            try:
+                with os.scandir(agents_path) as ait:
+                    for agent_entry in ait:
+                        if agent_entry.is_dir():
+                            _scan_sessions_dir(
+                                os.path.join(agent_entry.path, "sessions"),
+                                include_workers=True,
+                            )
+            except OSError:
+                pass
 
             # 2. council/rooms/<rid>/sessions/<sid>/
-            rooms_dir = paths.council_rooms_dir()
-            if rooms_dir.exists():
-                for room_dir in rooms_dir.iterdir():
-                    if not room_dir.is_dir():
-                        continue
-                    sessions_dir = room_dir / "sessions"
-                    if not sessions_dir.exists():
-                        continue
-                    for sdir in sessions_dir.iterdir():
-                        if (
-                            sdir.is_dir()
-                            and sdir.name not in loaded_ids
-                            and (sdir / "session.json").exists()
-                        ):
-                            found.append((sdir.name, sdir))
-            return found
+            rooms_path = str(paths.council_rooms_dir())
+            try:
+                with os.scandir(rooms_path) as rit:
+                    for room_entry in rit:
+                        if room_entry.is_dir():
+                            _scan_sessions_dir(
+                                os.path.join(room_entry.path, "sessions"),
+                                include_workers=False,
+                            )
+            except OSError:
+                pass
 
-        discovered = await _run_session_io(_discover_unloaded)
-        for sid, sdir in discovered:
+            return results
+
+        batch = await _run_session_io(_discover_and_read_metas)
+        for sid, sdir, meta, read_err in batch:
             if sid in self._sessions:
                 continue
-            await self._recover_session(sid, load_details=False, known_session_dir=sdir)
+            if read_err is not None:
+                logger.warning("[SESSION] Failed to recover session %s: %s", sid, read_err)
+                self._record_invalid_session(sid, f"recover failed: {read_err}")
+                continue
+            if meta is None:
+                continue
+            try:
+                session = Session.from_meta_dict(meta, session_dir=sdir)
+                repair_reason = self._repair_session_ownership(session)
+                if repair_reason:
+                    self._record_invalid_session(sid, repair_reason, session)
+                    continue
+                self._clear_invalid_session(sid)
+                self._sessions[sid] = session
+                self._get_profile(session.agent_id).register_session(session)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[SESSION] Failed to recover session %s: %s", sid, exc)
+                self._record_invalid_session(sid, f"recover failed: {exc}")
 
 
 # ====== 全局单例 ======

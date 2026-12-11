@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, Session } from '../api/chat'
 import { buildSessionMessages } from './chatSessionMessages'
+import { applyStreamEventToMessage } from './chatStreamMessage'
 
 function buildSession(messages: Message[]): Session {
   return {
@@ -191,5 +192,17 @@ describe('buildSessionMessages', () => {
     const result = buildSessionMessages(buildSession(serverMessages), cacheWithMiddleGap)
 
     expect(result.map((m) => m.content)).toEqual(['上一轮', '被中断', '继续', '已完成'])
+  })
+
+  it('流式 turn_usage 与服务端历史消息均保留 credits_used', () => {
+    const baseMsg: Message = { id: 1, role: 'assistant', content: '测试回复', isStreaming: true, client_id: 'a1' }
+    const afterUsage = applyStreamEventToMessage(baseMsg, { type: 'turn_usage', credits_used: 17.96 } as any)
+    expect(afterUsage.credits_used).toBe(17.96)
+
+    const serverMessages: Message[] = [
+      { id: 10, role: 'assistant', content: '测试回复', message_seq: 2, history_revision: 2, client_id: 'a1', credits_used: 17.96 },
+    ]
+    const hydrated = buildSessionMessages(buildSession(serverMessages), [afterUsage])
+    expect(hydrated[0].credits_used).toBe(17.96)
   })
 })

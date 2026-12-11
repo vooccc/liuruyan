@@ -21,12 +21,18 @@ interface RoundtableListProps {
   agents: Agent[]
   /** 当前在协作视图中打开的协作 session */
   activeCollabSessionId?: string
+  /** 当前议事厅视图是否处于激活显示状态（切回时立即拉新，避免显示删除残留） */
+  isActive?: boolean
+  /** 外部刷新信号（解散/外部删除后自增，强制立刻刷新列表） */
+  refreshSignal?: number
   /** 进行中（正在流式响应）的会话 ID 集合 */
   runningSessionIds?: Set<string>
   /** 点击某条协作 session */
   onOpenCollab: (sessionId: string, metadata: Record<string, unknown>) => void
   /** 创建新协作后的跳转回调（来自 CollabLauncher） */
   onCollabCreated?: (scene: SceneInfo, sessionId?: string) => void
+  /** 删除协作会话后的回调（供外层清理右侧 CollabChat 与 stream bucket） */
+  onCollabDeleted?: (sessionId: string, sceneId?: string) => void
   /** 定时外部刷新时机（毫秒） */
   refreshIntervalMs?: number
 }
@@ -51,9 +57,12 @@ interface CollabItem {
 export default function RoundtableList({
   agents,
   activeCollabSessionId,
+  isActive = true,
+  refreshSignal = 0,
   runningSessionIds,
   onOpenCollab,
   onCollabCreated,
+  onCollabDeleted,
   refreshIntervalMs = 10000,
 }: RoundtableListProps) {
   const [sessions, setSessions] = useState<Session[]>([])
@@ -83,6 +92,17 @@ export default function RoundtableList({
   useEffect(() => {
     return startPolling(() => refreshSessions(false), refreshIntervalMs)
   }, [refreshIntervalMs])
+
+  // 切回议事厅视图或外部触发刷新信号时立即拉取一次，杜绝删除后 10s 内列表残留
+  const hasMountedRefreshRef = useRef(false)
+  useEffect(() => {
+    if (!hasMountedRefreshRef.current) {
+      hasMountedRefreshRef.current = true
+      return
+    }
+    if (!isActive) return
+    void refreshSessions(true)
+  }, [isActive, refreshSignal])
 
   const items: CollabItem[] = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -125,10 +145,18 @@ export default function RoundtableList({
     e.stopPropagation()
     const ok = await confirmAction('删除协作', '确定删除此次协作记录？此操作不可恢复。', 'danger', '删除')
     if (!ok) return
+    const target = sessions.find((s) => s.id === sessionId)
+    const sceneId = typeof target?.metadata?.scene_id === 'string'
+      ? (target.metadata.scene_id as string)
+      : undefined
     try {
       await deleteSession(sessionId)
       setSessions((prev) => prev.filter((s) => s.id !== sessionId))
-    } catch {}
+      onCollabDeleted?.(sessionId, sceneId)
+    } catch {
+      // 删除失败（如已被另一端移除）时同步一次列表，防止残留死条目
+      void refreshSessions(true)
+    }
   }
 
   // 重命名状态与 Sidebar 同样的两变量双锅：id + draft

@@ -30,7 +30,7 @@ from backend.tool_overrides import (
     set_override,
 )
 from backend.tool_presets import PRESETS, expand_preset
-from backend.tools.builtin.clean_registry import registry
+from backend.tools import get_tool_registry
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,7 @@ async def get_tools_inventory():
     )
 
     tools_payload: List[Dict[str, Any]] = []
+    registry = get_tool_registry()
     # 每工具 token 估算（含 schema），agent / 档位估算都从它累加，保证口径一致
     per_tool_tokens: Dict[str, int] = {}
     for name, tool in registry.tools.items():
@@ -238,6 +239,7 @@ async def update_tool_description(tool_name: str, body: Dict[str, Any] = Body(..
     注意：只支持 builtin 工具。MCP/IDE 工具的 description 是外部来源，改了
     会被下次刷新覆盖，没意义，所以直接 400 拒绝。
     """
+    registry = get_tool_registry()
     if tool_name not in registry.tools:
         raise HTTPException(status_code=404, detail=f"tool '{tool_name}' not found")
     if _classify_source(tool_name) != "builtin":
@@ -257,16 +259,8 @@ async def update_tool_description(tool_name: str, body: Dict[str, Any] = Body(..
     return {"status": "success", **result}
 
 
-# ------------- 启动时应用持久化 override -------------
-# 模块在 main.py 装配 router 时被 import，此时 builtin 工具已全部完成 register。
-# MCP 工具是 lifespan 后动态注册的，但我们也不覆盖 MCP 工具，所以时机不冲突。
-try:
-    _applied = apply_overrides_to_registry()
-    if _applied:
-        logger.info("[TOOL-OVERRIDES] applied %s description override(s) at startup", _applied)
-except Exception as exc:  # noqa: BLE001
-    # 启动期不能因为 override 文件损坏整段挂掉
-    logger.warning("[TOOL-OVERRIDES] failed to apply overrides at startup: %s", exc)
+# 持久化 tool_overrides 随首次 get_tool_registry() 或 lifespan 后台预热自动应用，
+# 避免在 main.py 导入 router 时同步触发 65 个内置工具模块的冷启加载。
 
 
 @router.patch("/agents/{agent_id}/allowed_tools")
@@ -355,7 +349,11 @@ async def update_agent_allowed_tools(agent_id: str, body: Dict[str, Any] = Body(
         # 否则用户每次想保存都被一个无关的老条目挡住，体验崩。
         # 保留 = 不卡；新加的 = 必须能被识别（防拼错）
         added = [t for t in new_tools if str(t) not in old_set]
-        unknown_new = [t for t in added if t not in registry.tools]
+        if added:
+            registry = get_tool_registry()
+            unknown_new = [t for t in added if t not in registry.tools]
+        else:
+            unknown_new = []
         if unknown_new:
             raise HTTPException(
                 status_code=400,

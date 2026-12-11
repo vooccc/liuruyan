@@ -24,7 +24,9 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, Optional
 
-from backend.tools.builtin.clean_registry import registry
+def _get_registry():
+    from backend.tools.builtin.clean_registry import registry
+    return registry
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,11 @@ def apply_overrides_to_registry() -> int:
     """
     global _applied
     overrides = _load_overrides_file()
+    if not overrides:
+        with _lock:
+            _applied = True
+        return 0
+    registry = _get_registry()
     applied = 0
     with _lock:
         for name, payload in overrides.items():
@@ -112,6 +119,7 @@ def get_override_payload(name: str) -> Optional[Dict[str, Any]]:
 
 def set_override(name: str, description: Optional[str]) -> Dict[str, Any]:
     """description=None → 清除覆盖、恢复 baseline；非 None → 写入覆盖。"""
+    registry = _get_registry()
     if name not in registry.tools:
         raise KeyError(name)
     ts = datetime.now().isoformat(timespec="seconds")

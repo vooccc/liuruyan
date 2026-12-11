@@ -19,6 +19,7 @@ import {
 import { API_BASE } from '../api/base'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import { getRuntime } from '../runtime'
+import { renderBillingBadge } from './billingBadge'
 import {
   deleteAccount,
   getAccountQuota,
@@ -77,40 +78,6 @@ function getQuotaLevel(pct: number | null | undefined): 'ok' | 'warn' | 'danger'
   if (pct <= 15) return 'danger'
   if (pct <= 40) return 'warn'
   return 'ok'
-}
-
-function formatRateNum(rate: number): string {
-  return Number.isInteger(rate) ? String(rate) : String(Number(rate.toFixed(2)))
-}
-
-function renderMultiplierBadge(m: ModelCatalogItem) {
-  const rate = typeof m.multiplier === 'number' && Number.isFinite(m.multiplier) ? m.multiplier : null
-  const orig = typeof m.original_multiplier === 'number' && Number.isFinite(m.original_multiplier) ? m.original_multiplier : null
-  const status = m.billing_status
-  if (status === 'limited_free' || rate === 0) {
-    const tip = orig && orig > 0 ? `限时免费（原价 ${formatRateNum(orig)} 倍）` : '限时免费（0 倍消耗）'
-    return (
-      <span className="ca-tier-tag tag-pro" title={tip}>
-        限免中
-      </span>
-    )
-  }
-  if (rate === null) return null
-  const rateText = `${formatRateNum(rate)} 倍`
-  const cls = rate <= 0.3 ? 'tag-med' : rate >= 1 ? 'tag-claude' : 'tag-high'
-  const tip = orig && orig !== rate ? `原价 ${formatRateNum(orig)} 倍 · ${m.billing_status_note || ''}` : `积分消耗倍率 ${rateText}`
-  return (
-    <>
-      {status === 'discount' && (
-        <span className="ca-tier-tag tag-pro" title={tip}>
-          限时折扣
-        </span>
-      )}
-      <span className={`ca-tier-tag ${cls}`} title={tip}>
-        {rateText}
-      </span>
-    </>
-  )
 }
 
 export function RaccoonSection({ onAccountsChanged }: Props) {
@@ -769,7 +736,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                       <div className="ca-model-text-wrap">
                         <div className="ca-model-name-line">
                           <span className="ca-model-main-name">{m.name}</span>
-                          {renderMultiplierBadge(m)}
+                          {renderBillingBadge(m)}
                         </div>
                         <span className="ca-model-id-code">{m.id}</span>
                       </div>

@@ -129,6 +129,7 @@ class ComputeAccountsManager:
             pass
         self._enabled_models: Dict[str, Optional[List[str]]] = {}
         self._synced_models: Dict[str, List[Dict[str, Any]]] = {}
+        self._plugin_settings: Dict[str, Dict[str, Any]] = {}
         self._refresh_locks: Dict[str, asyncio.Lock] = {}
         self._store_mtime_ns: Optional[int] = None
         self._load(force=True)
@@ -180,6 +181,11 @@ class ComputeAccountsManager:
                                     k: list(v) if isinstance(v, list) else []
                                     for k, v in synced_map.items()
                                 }
+                            plugin_map = data.get("plugin_settings")
+                            if isinstance(plugin_map, dict):
+                                self._plugin_settings = {
+                                    k: dict(v) for k, v in plugin_map.items() if isinstance(v, dict)
+                                }
                             loaded = True
                             loaded_path = p
                             if has_accs:
@@ -207,6 +213,8 @@ class ComputeAccountsManager:
         payload = dict(self._accounts)
         payload["enabled_models"] = self._enabled_models
         payload["synced_models"] = self._synced_models
+        if getattr(self, "_plugin_settings", None):
+            payload["plugin_settings"] = self._plugin_settings
         for target_path in [ACCOUNTS_STORE_FILE, Path("memory") / "compute_accounts.json"]:
             try:
                 target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,6 +236,24 @@ class ComputeAccountsManager:
         else:
             self._enabled_models[provider_id] = list(models)
         self._save()
+
+    def get_plugin_settings(self, plugin_id: str) -> Dict[str, Any]:
+        """获取指定插件的持久化配置字典（仅返回浅拷贝）。"""
+        store = getattr(self, "_plugin_settings", None)
+        if not isinstance(store, dict):
+            return {}
+        val = store.get(plugin_id)
+        return dict(val) if isinstance(val, dict) else {}
+
+    def update_plugin_settings(self, plugin_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+        """增量更新并持久化指定插件配置。"""
+        if not isinstance(getattr(self, "_plugin_settings", None), dict):
+            self._plugin_settings = {}
+        current = dict(self._plugin_settings.get(plugin_id) or {})
+        current.update(patch)
+        self._plugin_settings[plugin_id] = current
+        self._save()
+        return dict(current)
 
     def get_synced_models(self, provider_id: str) -> Optional[List[Dict[str, Any]]]:
         """获取已从云端同步的模型列表"""

@@ -269,14 +269,24 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     onLoadingChange,
   })
 
-  // P1.1（架构重构 2026-05-23）：消息加载逻辑
-  const { isSessionLoading } = useChatSessionLoader({
+  // P1.1（架构重构 2026-05-23）：消息加载逻辑（含尾部游标分页 + IndexedDB SWR + 140ms 防闪门控）
+  const {
+    isSessionLoading,
+    showLoadingSkeleton,
+    hasRemoteMoreHistory,
+    remoteHiddenCount,
+    isLoadingOlderHistory,
+    loadOlderHistory,
+  } = useChatSessionLoader({
     currentSession,
     sessionIdRef,
     setIsLoading,
     syncTimelineItems,
     hasCachedMessages: messages.length > 0,
   })
+  const loadedStartOffset = useAppStore((state) => (
+    activeSessionId ? (state.sessions[activeSessionId]?.messageMeta?.loadedStartIndex ?? 0) : 0
+  ))
   const isEmptyStage = timelineItems.length === 0 && !isSessionLoading
 
   const handleSelectEmptyStarter = useCallback((starter: ChatEmptyStarterItem) => {
@@ -685,7 +695,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       clearEditMark()
       return
     }
-    await truncateSession(sid, countReconciledBefore(messages, idx))
+    await truncateSession(sid, loadedStartOffset + countReconciledBefore(messages, idx))
     // 截断已删掉服务端 [keep..) 的行。cache 里从被编辑条目起所有「从未对账
     // （无 message_seq）」的非 ephemeral 条目，对应的行要么刚被删、要么该轮
     // 停止/出错从未落盘，永远等不到配对——不立即清掉会被 buildSessionMessages
@@ -696,7 +706,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     syncTimelineItems(sid)
     await refreshSessionState(sid)
     clearEditMark()
-  }, [currentSession?.id, messages, clearEditMark, refreshSessionState, syncTimelineItems])
+  }, [currentSession?.id, messages, loadedStartOffset, clearEditMark, refreshSessionState, syncTimelineItems])
 
   // 内联编辑器「发送」：置标记 → 走正常发送流（override 文本，不碰输入框草稿）
   // → onBeforeSend 在 bail 分支全过后执行截断。await 返回后若标记还在，说明
@@ -871,7 +881,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     if (idx < 0) {
       throw new Error('未找到该消息')
     }
-    const result = await editSessionMessage(sid, idx, payload)
+    const result = await editSessionMessage(sid, loadedStartOffset + idx, payload)
     // refreshSessionState 会重拉 messages 并刷新 store，保证编辑后立即可见
     await refreshSessionState(sid)
     if (result.status === 'noop') {
@@ -885,7 +895,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         color: '#6b7280',
       })
     }
-  }, [currentSession?.id, isLoading, messages, refreshSessionState, addToast])
+  }, [currentSession?.id, isLoading, messages, loadedStartOffset, refreshSessionState, addToast])
 
   const handleRollbackToMessage = useCallback(async (message: MessageType) => {
     const sid = currentSession?.id
@@ -900,7 +910,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     )
     if (!confirmed) return
     try {
-      await truncateSession(sid, countReconciledBefore(messages, idx))
+      await truncateSession(sid, loadedStartOffset + countReconciledBefore(messages, idx))
       // 与 handleInlineEditSend 同款孤儿清理：截断后 [idx..) 的无 seq 条目
       // 对应的行已被删，不清会残留成幽灵消息。
       writeSessionChatMessages(sid, (prev) => prev.filter((m, i) => (
@@ -922,7 +932,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         color: '#ef4444',
       })
     }
-  }, [currentSession?.id, isLoading, messages, confirmAction, refreshSessionState, addToast, syncTimelineItems, clearEditMark])
+  }, [currentSession?.id, isLoading, messages, loadedStartOffset, confirmAction, refreshSessionState, addToast, syncTimelineItems, clearEditMark])
 
   // v5 (2026-05-26) 单条删除：对齐 Cherry "选哪条删哪条"。
   // - user 普通消息：仅删该行
@@ -940,7 +950,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     const confirmed = await confirmAction('删除此条消息', desc, 'danger', '确定删除')
     if (!confirmed) return
     try {
-      const result = await deleteSessionMessage(sid, idx)
+      const result = await deleteSessionMessage(sid, loadedStartOffset + idx)
       await refreshSessionState(sid)
       if (result.status === 'noop') {
         addToast({
@@ -965,7 +975,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         color: '#ef4444',
       })
     }
-  }, [currentSession?.id, isLoading, messages, confirmAction, refreshSessionState, addToast, clearEditMark])
+  }, [currentSession?.id, isLoading, messages, loadedStartOffset, confirmAction, refreshSessionState, addToast, clearEditMark])
 
   return (
     <div
@@ -1022,6 +1032,11 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         onDeleteMessage={handleDeleteMessage}
         isBusy={isLoading}
         isSessionLoading={isSessionLoading}
+        showLoadingSkeleton={showLoadingSkeleton}
+        hasRemoteMoreHistory={hasRemoteMoreHistory}
+        remoteHiddenCount={remoteHiddenCount}
+        isLoadingOlderHistory={isLoadingOlderHistory}
+        onLoadOlderHistory={loadOlderHistory}
         sessionId={currentSession?.id || null}
         userTitle={userTitle}
       />

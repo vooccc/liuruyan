@@ -1,4 +1,4 @@
-import { ChevronDown, CornerDownRight, Loader2, Wrench } from 'lucide-react'
+import { AlertCircle, ChevronDown, CornerDownRight, Loader2, Wrench } from 'lucide-react'
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import type { Agent, ContentSegment, EditMessagePayload } from '../api/chat'
 import AgentAvatar from './AgentAvatar'
@@ -6,6 +6,8 @@ import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import { ConversationMessageMeta, CopyMessageButton, DeleteMessageButton, InplaceEditButton } from './conversationUi'
 import AskUserQuestionCard, { type AskUserAnswer } from './AskUserQuestionCard'
 import InplaceMessageEditor from './InplaceMessageEditor'
+import UserMessageAttachments from './UserMessageAttachments'
+import { parseUserMessageAttachments } from './userAttachmentFooter'
 import { renderChatMarkdown, renderUserMessageHtml } from './chatMarkdown'
 import {
   RuntimeChainSegments,
@@ -13,7 +15,12 @@ import {
   type AskStatesByAskId,
 } from './runtimeBlocks'
 import { getRuntimeChainSummary, hasDetailedRuntimeChain } from './runtimeDisplay'
-import { summarizeCollabToolsGrouped } from './collabRuntime'
+import {
+  formatCollabDuration,
+  formatCollabModelShortName,
+  summarizeCollabToolsGrouped,
+} from './collabRuntime'
+import { COLLAB_UI_TEXT } from './collabUiText'
 
 export interface CollabBubble {
   id: string
@@ -44,6 +51,16 @@ export interface CollabBubble {
   parallelGroupId?: string
   /** 独立泳道归属角色 ID：标记该泳道追问（含用户追问和角色回复）归属于哪一列 */
   laneAgentId?: string
+  /** 该条角色回复实际使用的底层模型 ID（流式与历史落盘一致） */
+  model?: string
+  /** 该条角色回复执行耗时（毫秒） */
+  durationMs?: number
+  /** 该条角色回复消耗的算力积分（若上游提供） */
+  creditsUsed?: number
+  /** 该条角色回复中途异常报错（未落盘，支持单列原地重试） */
+  hasError?: boolean
+  /** 该条角色回复未输出有效正文（空回兜底，未落盘，支持单列原地重试） */
+  isEmptyReply?: boolean
 }
 
 interface CollabMessageItemProps {
@@ -146,17 +163,26 @@ function CollabMessageItem({
       }
     : null
 
+  // 用户消息拆出附件 footer（与单聊一致：缩略图/文件芯片渲染在正文上方，隐藏原始路径文本）
+  const parsedUserMessage = useMemo(() => {
+    if (!isMe) return null
+    return parseUserMessageAttachments(bubble.content)
+  }, [bubble.content, isMe])
+
   // P1 2026-09-29：正文从纯文本升级为 markdown（与单聊同一 renderChatMarkdown
   // 管线：GFM 表格、breaks、代码高亮、复制按钮）。useMemo 锁在 content 上：
   // 工具调用/状态更新流式到达时不重跑 markdown 编译，彻底消除并行流式卡顿。
   const bodyHtml = useMemo(() => {
     if (isMe) {
-      const rawUserText = bubble.content || ''
+      const rawUserText = parsedUserMessage ? parsedUserMessage.cleanedText : (bubble.content || '')
       return rawUserText.trim() ? renderUserMessageHtml(rawUserText) : ''
     }
     const rawBody = normalizeMarkdownContent(bubble.content || '')
     return rawBody.trim() ? renderChatMarkdown(rawBody) : ''
-  }, [bubble.content, isMe])
+  }, [bubble.content, isMe, parsedUserMessage])
+
+  const modelShortName = useMemo(() => formatCollabModelShortName(bubble.model), [bubble.model])
+  const durationLabel = useMemo(() => formatCollabDuration(bubble.durationMs), [bubble.durationMs])
 
   // 内联 ask 卡（P1 议事厅闭环）：提问必须常驻可见——链路面板会被自动折叠，
   // 塞面板里会把问题藏起来。扫描 tool_call 段的 awaiting/answered 载荷逐条出卡；
@@ -296,12 +322,15 @@ function CollabMessageItem({
               )}
             </div>
             <div className="collab-lane-user-body">
+              {parsedUserMessage && parsedUserMessage.attachments.length > 0 && (
+                <UserMessageAttachments attachments={parsedUserMessage.attachments} />
+              )}
               {bodyHtml ? (
                 <div
                   className="message-content collab-md-content"
                   dangerouslySetInnerHTML={{ __html: bodyHtml }}
                 />
-              ) : (
+              ) : parsedUserMessage && parsedUserMessage.attachments.length > 0 ? null : (
                 normalizeBubbleContent(bubble.content || '')
               )}
             </div>
@@ -365,6 +394,11 @@ function CollabMessageItem({
                   className="message-content collab-md-content"
                   dangerouslySetInnerHTML={{ __html: bodyHtml }}
                 />
+              ) : bubble.isEmptyReply && !bubble.isStreaming ? (
+                <div className="collab-empty-reply-notice" role="status">
+                  <AlertCircle size={13} />
+                  <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
+                </div>
               ) : (
                 <>
                   {normalizeBubbleContent(bubble.content || '')}
@@ -429,7 +463,34 @@ function CollabMessageItem({
             className={`collab-message-header ${isMe ? 'is-user' : 'is-agent'}`}
             nameClassName="collab-message-name"
             name={displayName}
-            trailing={bubble.isStreaming ? <Loader2 size={10} className="animate-spin collab-stream-loader" /> : undefined}
+            trailing={
+              bubble.isStreaming ? (
+                <span className="collab-meta-trailing">
+                  {modelShortName && (
+                    <span className="collab-model-chip" title={bubble.model}>
+                      {modelShortName}
+                    </span>
+                  )}
+                  <Loader2 size={10} className="animate-spin collab-stream-loader" />
+                </span>
+              ) : !isMe && (modelShortName || durationLabel) ? (
+                <span className="collab-meta-trailing">
+                  {modelShortName && (
+                    <span
+                      className="collab-model-chip"
+                      title={
+                        bubble.creditsUsed !== undefined
+                          ? `${bubble.model} · 消耗 ${bubble.creditsUsed} 积分`
+                          : bubble.model
+                      }
+                    >
+                      {modelShortName}
+                    </span>
+                  )}
+                  {durationLabel && <span className="collab-duration-chip">{durationLabel}</span>}
+                </span>
+              ) : undefined
+            }
           />
         )}
 
@@ -558,11 +619,19 @@ function CollabMessageItem({
               )}
 
               <div className={`collab-bubble-body${bubble.isStreaming && bodyHtml ? ' is-streaming' : ''}`}>
+                {isMe && parsedUserMessage && parsedUserMessage.attachments.length > 0 && (
+                  <UserMessageAttachments attachments={parsedUserMessage.attachments} />
+                )}
                 {bodyHtml ? (
                   <div
                     className="message-content collab-md-content"
                     dangerouslySetInnerHTML={{ __html: bodyHtml }}
                   />
+                ) : isMe && parsedUserMessage && parsedUserMessage.attachments.length > 0 ? null : !isMe && !isSystem && bubble.isEmptyReply && !bubble.isStreaming ? (
+                  <div className="collab-empty-reply-notice" role="status">
+                    <AlertCircle size={13} />
+                    <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
+                  </div>
                 ) : (
                   <>
                     {normalizeBubbleContent(bubble.content || '')}

@@ -66,6 +66,9 @@ export function useCollabHistoryLoader({
           segments?: ContentSegment[]
           parallel_group_id?: string
           lane_agent_id?: string
+          model?: string
+          duration_ms?: number
+          credits_used?: number
         }>
         for (let msgIndex = 0; msgIndex < lines.length; msgIndex += 1) {
           const message = lines[msgIndex]
@@ -116,6 +119,9 @@ export function useCollabHistoryLoader({
             sessionMessageIndex: msgIndex,
             parallelGroupId: message.parallel_group_id || undefined,
             laneAgentId: message.lane_agent_id || undefined,
+            model: message.model || undefined,
+            durationMs: typeof message.duration_ms === 'number' ? message.duration_ms : undefined,
+            creditsUsed: typeof message.credits_used === 'number' ? message.credits_used : undefined,
           })
         }
 

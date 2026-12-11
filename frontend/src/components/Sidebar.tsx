@@ -5,13 +5,16 @@ import {
   ChevronDown, ChevronRight, Smile, Upload, FolderOpen, Users, FileArchive,
   Terminal as TerminalIcon, Folder as FolderIcon,
 } from 'lucide-react'
-import { Session, listSessions, deleteSession, updateSessionTitle, Agent, Template, deleteAgent as apiDeleteAgent, updateAgent as apiUpdateAgent, updateAgentBackend, fetchTemplates, createSession, applyTemplateAvatarBackend, getSession } from '../api/chat'
+import { Session, listSessions, deleteSession, updateSessionTitle, Agent, Template, deleteAgent as apiDeleteAgent, updateAgent as apiUpdateAgent, updateAgentBackend, fetchTemplates, createSession, applyTemplateAvatarBackend, getSession, INITIAL_SESSION_PAGE_SIZE } from '../api/chat'
 import { API_BASE, waitForBackend } from '../api/base'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import AgentAvatar from './AgentAvatar'
 import { useResizableWidth, ResizeHandle } from './useResizableWidth'
 import { useAppStore } from '../stores/useAppStore'
 import { formatSessionFullTime, formatSessionRelativeTime } from '../utils/relativeTime'
+import { scheduleSessionPrefetch, cancelSessionPrefetch, prewarmTopSessions } from '../lib/sessionPrefetch'
+import { deleteSessionSnapshot } from '../services/sessionSnapshotCache'
+import ChatOverlayScrollbar from './ChatOverlayScrollbar'
 
 interface SidebarProps {
   currentSession: Session | null
@@ -25,6 +28,8 @@ interface SidebarProps {
    * 导致 Chat 漂浮头像 / 关系面板 / 议事厅卡片显示 stale mtime 与错位 agent。
    * 现在统一 source of truth 在 App.tsx，Sidebar 通过 onAgentsChange 把变更推上去。 */
   agents: Agent[]
+  /** 启动期由 App.tsx 预拉的会话列表，避免 Sidebar 挂载首帧重复打一次 GET /sessions */
+  initialSessions?: Session[]
   /** 同步 agents 变更给上层（接受新值或 prev=>next updater，签名与 React setState 一致）。 */
   onAgentsChange: React.Dispatch<React.SetStateAction<Agent[]>>
   onSelectSession: (session: Session | null) => void
@@ -65,14 +70,14 @@ function getEmotionIcon(emotion: string): string {
 
 export default function Sidebar({
   currentSession, currentAgentId, activeCollabSessionId,
-  agents, onAgentsChange,
+  agents, initialSessions, onAgentsChange,
   onSelectSession, onSelectAgent,
   runningSessionIds, onOpenWorkshop, onOpenCollab,
   onOpenExportImport,
 }: SidebarProps) {
   // agents 走 props（state 提升到 App.tsx，见 SidebarProps 注释）
   const setAgents = onAgentsChange
-  const [sessions, setSessions] = useState<Session[]>([])
+  const [sessions, setSessions] = useState<Session[]>(() => initialSessions ?? [])
   const sessionsRef = useRef<Session[]>(sessions)
   sessionsRef.current = sessions
   const [searchQuery, setSearchQuery] = useState('')
@@ -104,6 +109,8 @@ export default function Sidebar({
   const pickerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const sidebarRef = useRef<HTMLDivElement>(null)
+  const sessionListWrapperRef = useRef<HTMLDivElement | null>(null)
+  const sessionListContainerRef = useRef<HTMLDivElement | null>(null)
   const activeSessionIdRef = useRef<string | null>(currentSession?.id ?? null)
   activeSessionIdRef.current = currentSession?.id ?? null
   const { confirm: confirmAction, dialog: confirmDialog } = useConfirmDialog()
@@ -118,14 +125,33 @@ export default function Sidebar({
   })
 
   useEffect(() => {
-    // 等 sidecar 起来再拉 sessions / templates（agents 的拉取与 10s 轮询都在 App.tsx 里做，
-    // 不在这里重复，避免和 App.tsx 的 setAgents 写串）。
+    // 若 App.tsx 启动期已传入 initialSessions，首帧跳过重复 GET /sessions；
+    // templates 仅在打开头像选择器时才需要，延迟到主线程空闲再拉取。
+    let cancelled = false
+    const hasPrefetchedSessions = initialSessions !== undefined
+    let idleTimer: number | undefined
     ;(async () => {
       await waitForBackend()
-      loadSessions()
-      loadTemplates()
+      if (cancelled) return
+      if (!hasPrefetchedSessions) {
+        loadSessions()
+      }
+      idleTimer = window.setTimeout(() => {
+        if (!cancelled) void loadTemplates()
+      }, 600)
     })()
+    return () => {
+      cancelled = true
+      if (idleTimer !== undefined) window.clearTimeout(idleTimer)
+    }
   }, [])
+
+  // 会话列表就绪后在空闲期静默预热最顶部的 3 个常用会话（与当前会话去重）
+  useEffect(() => {
+    if (sessions.length > 0) {
+      prewarmTopSessions(sessions, currentSession?.id)
+    }
+  }, [sessions, currentSession?.id])
 
   // 监听后台标题自动生成 SSE 推送的 window 事件，实时刷新侧栏标题
   useEffect(() => {
@@ -212,8 +238,8 @@ export default function Sidebar({
       return
     }
 
-    // 后台静默拉取完整详情（与 useChatSessionLoader 共享 inFlightGetSession 请求，不重复打后端）。
-    void getSession(session.id)
+    // 后台静默拉取尾部页详情（与 useChatSessionLoader / hover 预取共享 inFlightGetSession 请求，不重复打后端）。
+    void getSession(session.id, { limit: INITIAL_SESSION_PAGE_SIZE })
       .then((liveSession) => {
         setSessions((prev) => prev.map((item) => (
           item.id === session.id
@@ -542,6 +568,7 @@ export default function Sidebar({
     try {
       await deleteSession(id)
       useAppStore.getState().clearSession(id)
+      void deleteSessionSnapshot(id)
       setSessions(prev => prev.filter(s => s.id !== id))
       if (currentSession?.id === id) onSelectSession(null)
     } catch (err: any) {
@@ -612,8 +639,9 @@ export default function Sidebar({
         </button>
       )}
 
-      {/* Agent + 会话列表 */}
-      <div className="agent-session-list">
+      {/* Agent + 会话列表（与右侧聊天区共用 macOS 悬浮自动淡隐滚动条） */}
+      <div className="agent-session-list-wrapper" ref={sessionListWrapperRef}>
+      <div className="agent-session-list" ref={sessionListContainerRef}>
         {filteredAgents.map(agent => {
           const agentSessions = getAgentSessions(agent.id)
           const isExpanded = expandedAgents.has(agent.id)
@@ -712,6 +740,8 @@ export default function Sidebar({
                       key={session.id}
                       className={`session-item ${(currentSession?.id === session.id || activeCollabSessionId === session.id) ? 'active' : ''} ${isCollab ? `session-item-collab session-item-collab-scene` : ''}`}
                       onClick={handleClick}
+                      onMouseEnter={!isCollab ? () => scheduleSessionPrefetch(session.id, session) : undefined}
+                      onMouseLeave={!isCollab ? () => cancelSessionPrefetch(session.id) : undefined}
                       title={fullTime ? `${session.title}\n更新于 ${fullTime}` : session.title}
                     >
                       {isCollab ? (
@@ -880,6 +910,8 @@ export default function Sidebar({
                             key={session.id}
                             className={`session-item ${currentSession?.id === session.id ? 'active' : ''}`}
                             onClick={handleClick}
+                            onMouseEnter={() => scheduleSessionPrefetch(session.id, session)}
+                            onMouseLeave={() => cancelSessionPrefetch(session.id)}
                             title={fullTime ? `${session.title}\n更新于 ${fullTime}` : session.title}
                           >
                             <MessageSquare size={14} className="session-icon" />
@@ -923,6 +955,12 @@ export default function Sidebar({
             })}
           </div>
         )}
+      </div>
+      <ChatOverlayScrollbar
+        containerRef={sessionListContainerRef}
+        wrapperRef={sessionListWrapperRef}
+        contentKey={`${agents.length}:${sessions.length}:${expandedAgents.size}:${showAllSessions.size}:${searchQuery}`}
+      />
       </div>
 
       {/* 右边缘拖拽调宽手柄（双击重置）— sidebar 收起按钮已处理到 main-header 左上 hamburger，

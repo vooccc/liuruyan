@@ -4,7 +4,7 @@ use lry_fast::{
     compact_tree, glob_search, grep_search, GlobRequest, GlobResult, GrepRequest, GrepResult,
     TreeRequest, TreeResult,
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::ShellExt;
 
 #[cfg(not(debug_assertions))]
@@ -21,7 +21,7 @@ use std::sync::{
     Mutex, OnceLock,
 };
 #[cfg(not(debug_assertions))]
-use tauri::{Manager, RunEvent};
+use tauri::RunEvent;
 
 /// 安全的外部 URL scheme 白名单。
 /// 拒绝 file:// / javascript: / data: 等可能被恶意角色注入用于钓鱼或脱沙箱的 scheme。
@@ -189,14 +189,27 @@ fn main() {
             fast_grep,
             fast_tree
         ])
-        .setup(|_app| {
+        .setup(|app| {
             // Dev 模式不 spawn 后端进程：dev 时开发者靠 启动.bat 拉起 venv Python backend，
             // 走打包产物会和 venv 抢 127.0.0.1:8001 端口（10048）。
             // Prod（打包安装包后）拉起随包分发的 onedir backend-dist/liuruyan-backend.exe。
             #[cfg(not(debug_assertions))]
             {
-                spawn_onedir_backend(_app);
+                spawn_onedir_backend(app);
             }
+
+            // 窗口默认 visible:false 防 WebView2 冷启白闪，正常由 index.html 首帧内联开场绘制后
+            // 立刻调用 getCurrentWindow().show() 显现；此处加 900ms 兜底守护，保证任意异常下
+            // 窗口都不会永久隐藏。
+            let reveal_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                if let Some(win) = reveal_handle.get_webview_window("main") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+            });
 
             Ok(())
         })

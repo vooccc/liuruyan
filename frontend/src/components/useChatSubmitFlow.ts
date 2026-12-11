@@ -4,6 +4,7 @@ import type { AskUserAnswer } from './AskUserQuestionCard'
 import {
   createSession,
   getSession,
+  INITIAL_SESSION_PAGE_SIZE,
   sendMessage,
   submitAskAnswer,
   type Agent,
@@ -13,7 +14,6 @@ import {
 import type { StreamEvent, ToolPermissionRequestEvent } from '../api/chat'
 import type { ChatStreamLikeEvent } from './chatExternalHandle'
 import type { ExecutionPermissionMode } from './chatInputModes'
-import { buildSessionMessages } from './chatSessionMessages'
 import {
   CHAT_SLASH_COMMANDS,
   CHAT_UI_TEXT,
@@ -24,6 +24,8 @@ import { readSessionChatMessages, writeSessionChatMessages, readSessionMessageMe
 import { registerStream, abortStream, removeStream, hasInFlightStream } from '../lib/streamRegistry'
 import { useAppStore } from '../stores/useAppStore'
 import { extractSpeakableText } from '../api/tts'
+import { mergeSessionPageWithExisting } from '../lib/sessionPrefetch'
+import { writeSessionSnapshot } from '../services/sessionSnapshotCache'
 import {
   feedTtsStreaming,
   flushTtsStreaming,
@@ -166,25 +168,45 @@ export function useChatSubmitFlow({
   }, [])
 
   const refreshSessionState = useCallback(async (sid: string) => {
-    const session = await getSession(sid)
     // P1.2（架构重构 2026-05-23）：meta 改走 store helper，不再依赖组件内 ref。
     const previousMeta = readSessionMessageMeta(sid)
     const previousMessages = readSessionChatMessages(sid)
-    const nextMeta = {
-      updatedAt: session.updatedAt,
-      messageCount: session.messageCount,
-      historyRevision: session.historyRevision,
-      nextMessageSeq: session.nextMessageSeq,
-    }
-    const previousTail = previousMessages[previousMessages.length - 1]
+    // 若当前会话只加载了尾部页（loadedStartIndex > 0），对账也只拉覆盖尾部窗口的分页，
+    // 避免 9MB 超长会话每发完一轮消息就全量重拉 8MB+ JSON。
+    const prevStart = previousMeta?.loadedStartIndex ?? 0
+    const refreshOptions = prevStart > 0
+      ? { limit: Math.max(INITIAL_SESSION_PAGE_SIZE, previousMessages.length + 6) }
+      : undefined
+    const session = await getSession(sid, refreshOptions)
     const serverMessages = session.messages || []
+    const previousTail = previousMessages[previousMessages.length - 1]
     const nextTail = serverMessages[serverMessages.length - 1]
+
+    // server 主动收缩消息（truncate / admin 删除）时的孤儿防线（2026-09-28）：
+    const nonEphemeralCacheCount = countPersistedMessages(previousMessages)
+    const serverTotal = typeof session.totalMessages === 'number'
+      ? session.totalMessages
+      : (typeof session.loadedStartIndex === 'number' ? session.loadedStartIndex : 0) + serverMessages.length
+    const prevTotal = typeof previousMeta?.totalMessages === 'number'
+      ? previousMeta.totalMessages
+      : prevStart + nonEphemeralCacheCount
+    const mergeBasis = (!hasInFlightStream(sid) && serverTotal < prevTotal)
+      ? previousMessages.filter((m) => m.ephemeral || hasReconciledMessageSeq(m))
+      : previousMessages
+
+    const { messages: nextMessages, meta: nextMeta } = mergeSessionPageWithExisting(
+      session,
+      mergeBasis,
+      previousMeta,
+    )
     const hasMeaningfulChange = (
       previousMeta?.updatedAt !== nextMeta.updatedAt
       || previousMeta?.messageCount !== nextMeta.messageCount
       || previousMeta?.historyRevision !== nextMeta.historyRevision
       || previousMeta?.nextMessageSeq !== nextMeta.nextMessageSeq
-      || previousMessages.length !== serverMessages.length
+      || previousMeta?.loadedStartIndex !== nextMeta.loadedStartIndex
+      || previousMeta?.hasMoreHistory !== nextMeta.hasMoreHistory
+      || previousMessages.length !== nextMessages.length
       || previousTail?.message_seq !== nextTail?.message_seq
       || previousTail?.history_revision !== nextTail?.history_revision
       || previousTail?.timestamp !== nextTail?.timestamp
@@ -195,23 +217,8 @@ export function useChatSubmitFlow({
       return session
     }
 
-    // server 主动收缩消息（truncate / admin 删除）时的孤儿防线（2026-09-28）：
-    // 「从未对账（无 message_seq）」的非 ephemeral cache 条目，其对应的
-    // transcript 行已被删掉（或该轮停止/出错根本没落盘），永远等不到
-    // client_id / signature 配对——buildSessionMessages 会把它们当
-    // in-flight/partial 原位保留成幽灵消息（用户编辑重发后看到两条一样的
-    // 消息即此根因，b66a3a8 删掉 serverShrunk 空重建分支后暴露）。
-    // 收缩时把这些孤儿滤掉再合并；已对账条目仍走原合并路径（seq 规则自然
-    // 丢弃服务端已不存在的）。 ephemeral 尾巴不参与计数也不滤。
-    // 注：不能退回 b66a3a8 之前「收缩即空缓存重建」的做法——backend 重启
-    // 瞬间的半量 / 空 messages 快照会把整屏清空（该提交修的就是这个）。
-    // 在途流（streamRegistry 有 entry）时不滤，避免误杀正在生成的乐观消息。
-    const nonEphemeralCacheCount = countPersistedMessages(previousMessages)
-    const mergeBasis = (!hasInFlightStream(sid) && serverMessages.length < nonEphemeralCacheCount)
-      ? previousMessages.filter((m) => m.ephemeral || hasReconciledMessageSeq(m))
-      : previousMessages
-    const nextMessages = buildSessionMessages(session, mergeBasis)
     useAppStore.getState().hydrateSessionChatMessages(sid, nextMessages, nextMeta)
+    void writeSessionSnapshot(sid, nextMessages, nextMeta)
     syncTimelineItems(sid)
     return session
   }, [syncTimelineItems])

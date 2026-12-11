@@ -124,6 +124,14 @@ def build_runtime_transport_event(
             "type": "error",
             "error": event.get("error"),
         }
+    elif etype == "turn_usage":
+        credits_used = event.get("credits_used")
+        if credits_used is None:
+            return None
+        payload = {
+            "type": "turn_usage",
+            "credits_used": credits_used,
+        }
     else:
         return None
 

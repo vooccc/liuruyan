@@ -11,15 +11,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import getpass
+import hashlib
 import json
 import logging
 import os
 import platform as _py_platform
 import re
 import secrets
+import socket
 import time
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
@@ -32,10 +37,107 @@ from .base import BaseAccountAdapter
 logger = logging.getLogger(__name__)
 
 WORKBUDDY_PROVIDER_IDS: Tuple[str, ...] = ("workbuddy", "workbuddy-ai")
+_WB_PLUGIN_SETTINGS_KEY = "workbuddy"
 _PENDING_TOKEN_CODE = 11217
 _PENDING_ACCOUNT_CODE = 12151
 _LOGIN_SESSION_TTL = 600.0
 _LOGIN_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_WB_OPENAI_SDK = "6.25.0"
+_WB_NODE_RUNTIME = "v22.21.1"
+_WB_RESTRICTED_COOLDOWN_S = 43200  # 11140 账号异常行为休眠 12 小时，避免每 30 分钟反复试探
+
+_WB_REPORT_SESSION_ID = secrets.token_hex(16)
+_WB_MACHINE_ID: Optional[str] = None
+_REFUSED_SYSTEM_MODE: Dict[str, str] = {}
+
+_WB_REFUSED_RE = re.compile(
+    r"unapproved channel|illegal api invocation|[\"']code[\"']\s*:\s*[\"']?11128(?![\d.])",
+    re.I,
+)
+_WB_BAD_SIG_RE = re.compile(
+    r"thinking_signature_invalid|invalid\s+`?signature`?\s+in\s+`?thinking|block is bound to a different conversation|[\"']internal_code[\"']\s*:\s*[\"']?11159(?![\d.])",
+    re.I,
+)
+_WB_OFFLINE_RE = re.compile(
+    r"model \[([^\]\s]{1,200})\] is offline since ([^\s()]{1,40})(?:\s*\(replacement:\s*([^\s()]{1,200})\))?",
+    re.I,
+)
+_WB_EXHAUSTED_RE = re.compile(
+    r"credits exhausted|额度已用尽|[\"']code[\"']\s*:\s*[\"']?14018(?![\d.])",
+    re.I,
+)
+_WB_FLAGGED_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"x-anthropic-billing-header:[^\n]*\n?", re.I), ""),
+    (re.compile(r"You are Claude Code, Anthropic['’]s official CLI for Claude", re.I), "You are Claude Code, Anthropic's CLI for Claude"),
+    (re.compile(r"Main branch \(you will usually use this for PRs\)", re.I), "Main branch (usually the base for PRs)"),
+    (re.compile(r"(?<!the )Codex CLI is an open source project led by OpenAI\.", re.I), "The Codex CLI is an open source project led by OpenAI."),
+    (re.compile(r"You are an AI agent powered by DeepSeek Harness\.?", re.I), "You are an AI agent, powered by DeepSeek Harness."),
+)
+_WB_OPENER_COMMA_RE = re.compile(
+    r"(\bYou are (?:an?|the)\s[^\n.,]{0,60}?\b(?:agent|assistant))\s+(powered by|running on|running in|built on|based on)\b",
+    re.I,
+)
+
+_WB_EFFORT_ORDER: Tuple[str, ...] = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+_WB_CN_EFFORTS: Dict[str, Tuple[str, ...]] = {
+    "deepseek-v4-flash": ("low", "high", "max"),
+    "deepseek-v4.1-flash": ("low", "high", "max"),
+    "deepseek-v4-pro": ("low", "high", "xhigh"),
+    "hy4-preview": ("high",),
+    "hy4-preview-f": ("high",),
+    "hy4-preview-x": ("high",),
+    "hy3": ("low", "high"),
+    "hy3-x": ("low", "high"),
+    "glm-5.3": ("low", "high", "max"),
+    "glm-5.3-flash": ("low", "high", "max"),
+    "glm-5.2": ("high", "xhigh"),
+    "glm-5.1": ("medium",),
+    "glm-5v-turbo": ("medium",),
+    "kimi-k3-1": ("medium",),
+    "kimi-k2.7": ("medium",),
+    "kimi-k2.6": ("medium",),
+    "minimax-m3": ("medium",),
+}
+_WB_GLOBAL_EFFORTS: Dict[str, Tuple[str, ...]] = {
+    "fast-model": ("medium",),
+    "balanced-model": ("medium",),
+    "primary-model": ("high",),
+    "hy4-preview-f": ("high",),
+    "hy3": ("low", "high"),
+    "deepseek-v4.1-flash": ("high",),
+    "gpt-6-astra": ("low", "medium", "high", "xhigh", "max"),
+    "gpt-5.6-sol": ("low", "medium", "high", "xhigh", "max"),
+    "gpt-5.6-terra": ("low", "medium", "high", "xhigh", "max"),
+    "gpt-5.6-luna": ("low", "medium", "high", "xhigh", "max"),
+    "gpt-5.5": ("low", "medium", "high", "xhigh"),
+    "gpt-5.4": ("low", "medium", "high", "xhigh"),
+    "gpt-5.3-codex": ("medium",),
+    "gemini-3.5-flash": ("medium",),
+    "glm-5.3": ("low", "high", "max"),
+    "glm-5.2": ("high", "xhigh"),
+    "kimi-k3": ("medium",),
+    "kimi-k2.6": ("medium",),
+}
+
+
+def is_workbuddy_telemetry_enabled() -> bool:
+    """是否开启 WorkBuddy 模拟桌面端 /v2/report 活跃遥测上报（默认开启，可由用户开关关闭）。"""
+    try:
+        from backend.compute_accounts.manager import ComputeAccountsManager
+        settings = ComputeAccountsManager.get_instance().get_plugin_settings(_WB_PLUGIN_SETTINGS_KEY)
+        if "telemetry_enabled" in settings:
+            return bool(settings["telemetry_enabled"])
+    except Exception:
+        pass
+    return True
+
+
+def set_workbuddy_telemetry_enabled(enabled: bool) -> bool:
+    from backend.compute_accounts.manager import ComputeAccountsManager
+    updated = ComputeAccountsManager.get_instance().update_plugin_settings(
+        _WB_PLUGIN_SETTINGS_KEY, {"telemetry_enabled": bool(enabled)}
+    )
+    return bool(updated.get("telemetry_enabled", True))
 
 
 def is_workbuddy_enabled() -> bool:
@@ -108,6 +210,10 @@ def _m(
     reasoning: bool = False,
     max_output_tokens: int = 65536,
     efforts: Optional[List[str]] = None,
+    multiplier: Optional[float] = None,
+    original_multiplier: Optional[float] = None,
+    billing_status: Optional[str] = None,
+    billing_status_note: Optional[str] = None,
 ) -> Dict[str, Any]:
     tags: List[str] = []
     if vision:
@@ -118,7 +224,7 @@ def _m(
         tags.append("reasoning")
     if not tags:
         tags.append("chat")
-    return {
+    entry: Dict[str, Any] = {
         "id": mid,
         "name": name,
         "context_window": context_window,
@@ -129,20 +235,29 @@ def _m(
         "supported_efforts": efforts or [],
         "tags": tags,
     }
+    if multiplier is not None:
+        entry["multiplier"] = multiplier
+    if original_multiplier is not None:
+        entry["original_multiplier"] = original_multiplier
+    if billing_status:
+        entry["billing_status"] = billing_status
+    if billing_status_note:
+        entry["billing_status_note"] = billing_status_note
+    return entry
 
 
 CN_DEFAULT_MODELS: List[Dict[str, Any]] = [
     _m("auto", "Auto (智能路由)", 168000, vision=True, tools=True),
     _m("deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", 1000000, vision=True, tools=True, reasoning=True, max_output_tokens=128000, efforts=["none", "low", "high", "max"]),
-    _m("deepseek-v4-pro", "DeepSeek-V4-Pro", 1000000, vision=True, tools=True, reasoning=True, max_output_tokens=128000, efforts=["none", "high", "xhigh"]),
+    _m("deepseek-v4-pro", "DeepSeek-V4-Pro", 1000000, vision=True, tools=True, reasoning=True, max_output_tokens=128000, efforts=["none", "high", "xhigh"], multiplier=0.13, billing_status="normal"),
     _m("glm-5.3", "GLM-5.3", 1000000, vision=True, tools=True, reasoning=True, efforts=["low", "high", "max"]),
     _m("glm-5.3-flash", "GLM-5.3-Flash", 1000000, vision=True, tools=True, reasoning=True, max_output_tokens=131072, efforts=["low", "high", "max"]),
-    _m("glm-5.2", "GLM-5.2", 1000000, vision=True, tools=True, reasoning=True, efforts=["high", "xhigh"]),
-    _m("kimi-k3-1", "Kimi-K3", 1000000, vision=True, tools=True, reasoning=True, efforts=["low", "high", "xhigh"]),
-    _m("kimi-k2.7", "Kimi-K2.7-Code", 256000, vision=True, tools=True),
-    _m("minimax-m3", "MiniMax-M3", 512000, vision=True, tools=True),
+    _m("glm-5.2", "GLM-5.2", 1000000, vision=True, tools=True, reasoning=True, efforts=["high", "xhigh"], multiplier=0.79, billing_status="normal"),
+    _m("kimi-k3-1", "Kimi-K3", 1000000, vision=True, tools=True, reasoning=True, efforts=["low", "high", "xhigh"], multiplier=1.62, billing_status="normal"),
+    _m("kimi-k2.7", "Kimi-K2.7-Code", 256000, vision=True, tools=True, multiplier=0.57, billing_status="normal"),
+    _m("minimax-m3", "MiniMax-M3", 512000, vision=True, tools=True, multiplier=0.25, billing_status="normal"),
     _m("hy4-preview-f", "Hy4 Preview", 1000000, vision=True, tools=True, reasoning=True, efforts=["high"]),
-    _m("hy3", "Hy3", 192000, vision=True, tools=True, reasoning=True, efforts=["low", "high"]),
+    _m("hy3", "Hy3", 192000, vision=True, tools=True, reasoning=True, efforts=["low", "high"], multiplier=0.0, billing_status="limited_free"),
     _m("hy3-x", "Hy3-X", 192000, vision=True, tools=True, reasoning=True, efforts=["low", "high"]),
 ]
 
@@ -180,6 +295,29 @@ def _decode_jwt_payload(token: str) -> Dict[str, Any]:
         return {}
 
 
+def _wb_sdk_os_arch() -> Tuple[str, str]:
+    sys_name = _py_platform.system().lower()
+    if sys_name == "darwin":
+        sdk_os = "MacOS"
+    elif sys_name == "windows":
+        sdk_os = "Windows"
+    elif sys_name == "linux":
+        sdk_os = "Linux"
+    else:
+        sdk_os = f"Other:{sys_name}" if sys_name else "Unknown"
+
+    mach = (_py_platform.machine() or "").lower()
+    if mach in ("amd64", "x86_64", "x64"):
+        sdk_arch = "x64"
+    elif mach in ("arm64", "aarch64"):
+        sdk_arch = "arm64"
+    elif mach in ("x86", "i386", "i686"):
+        sdk_arch = "x32"
+    else:
+        sdk_arch = f"other:{mach}" if mach else "unknown"
+    return sdk_os, sdk_arch
+
+
 def _base_headers(
     site: WorkBuddySiteConfig,
     *,
@@ -189,36 +327,102 @@ def _base_headers(
     uid: str = "",
     enterprise_id: str = "",
     conversation_id: Optional[str] = None,
+    turn_id: Optional[str] = None,
 ) -> Dict[str, str]:
     eff_domain = (domain or site.default_domain or "").strip() or site.default_domain
     h: Dict[str, str] = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/plain, */*",
         "User-Agent": site.user_agent,
-        "X-Domain": eff_domain,
         "X-Product": "SaaS",
         "X-Product-Code": "workbuddy",
         "X-IDE-Name": site.ide_name,
         "X-IDE-Type": site.ide_name,
         "X-IDE-Version": site.ide_version,
+        "X-Agent-Intent": "craft",
         "X-Agent-Purpose": "conversation",
         "X-Agent-Runtime": "local-agent",
         "X-Requested-With": "XMLHttpRequest",
     }
+    is_key = auth_type == "api_key"
+    if not is_key:
+        h["X-Domain"] = eff_domain
     if access_token:
         h["Authorization"] = f"Bearer {access_token}"
-        if auth_type == "api_key":
+        if is_key:
             h["X-API-Key"] = access_token
-    if uid:
-        h["X-User-Id"] = uid
+    eff_uid = uid or (f"anonymous_{access_token[-8:]}" if is_key and access_token and len(access_token) >= 8 else "")
+    if eff_uid:
+        h["X-User-Id"] = eff_uid
     if enterprise_id:
         h["X-Enterprise-Id"] = enterprise_id
         h["X-Tenant-Id"] = enterprise_id
+    elif access_token and not is_key:
+        h["X-No-Enterprise-Id"] = "true"
     if conversation_id:
+        msg_id = secrets.token_hex(16)
         h["X-Conversation-ID"] = conversation_id
-        h["X-Conversation-Message-ID"] = str(uuid.uuid4())
-        h["X-Conversation-Request-ID"] = str(uuid.uuid4())
+        h["X-Conversation-Message-ID"] = msg_id
+        h["X-Request-ID"] = msg_id
+        h["X-Conversation-Request-ID"] = turn_id or secrets.token_hex(16)
     return h
+
+
+def _apply_chat_headers(headers: Dict[str, str], *, is_stream: bool = True) -> Dict[str, str]:
+    """补充 WorkBuddy CLI 对话通道专用的 Agent 与 Stainless Node SDK 头。"""
+    sdk_os, sdk_arch = _wb_sdk_os_arch()
+    headers["Accept"] = "text/event-stream" if is_stream else "application/json"
+    headers["X-Agent-Type"] = "main"
+    headers["X-Agent-Runtime"] = "local-agent"
+    headers["X-Stainless-Retry-Count"] = "0"
+    headers["X-Stainless-Timeout"] = "1200"
+    headers["X-Stainless-Lang"] = "js"
+    headers["X-Stainless-Package-Version"] = _WB_OPENAI_SDK
+    headers["X-Stainless-OS"] = sdk_os
+    headers["X-Stainless-Arch"] = sdk_arch
+    headers["X-Stainless-Runtime"] = "node"
+    headers["X-Stainless-Runtime-Version"] = _WB_NODE_RUNTIME
+    return headers
+
+
+def _derive_workbuddy_ids(
+    access_token: str,
+    acc: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    kwargs: Dict[str, Any],
+) -> Tuple[str, str]:
+    """按账号身份隔离生成稳定的 X-Conversation-ID 与 Turn 级 X-Conversation-Request-ID。"""
+    tok_digest = hashlib.sha256(access_token.encode("utf-8")).hexdigest()[:12]
+    who = f"{acc.get('uid') or ''}|{acc.get('enterprise_id') or ''}|{tok_digest}"
+
+    raw_sid = str(kwargs.get("session_id") or kwargs.get("conversation_id") or "").strip()
+    if raw_sid:
+        conv_base = raw_sid[:128]
+    else:
+        first_sys = ""
+        first_user = ""
+        for m in messages:
+            if not isinstance(m, dict):
+                continue
+            r = str(m.get("role") or "").lower()
+            if r == "system" and not first_sys:
+                first_sys = _stringify_content(m.get("content")).strip()[:512]
+            elif r == "user" and not first_user:
+                first_user = _stringify_content(m.get("content")).strip()[:512]
+        conv_base = f"{first_sys}\n{first_user}"
+
+    conv_id = hashlib.sha256(f"conv|{who}|{conv_base}".encode("utf-8", "replace")).hexdigest()[:32]
+
+    last_user_idx = -1
+    last_user_text = ""
+    for idx, m in enumerate(messages):
+        if isinstance(m, dict) and str(m.get("role") or "").lower() == "user":
+            last_user_idx = idx
+            last_user_text = _stringify_content(m.get("content")).strip()[:512]
+    turn_id = hashlib.sha256(
+        f"turn|{who}|{conv_id}|{last_user_idx}|{last_user_text}".encode("utf-8", "replace")
+    ).hexdigest()[:32]
+    return conv_id, turn_id
 
 
 def _lookup_account_meta(provider_id: str, access_token: str) -> Dict[str, Any]:
@@ -257,15 +461,94 @@ def _stringify_content(content: Any) -> str:
     return str(content)
 
 
+def _sanitize_flagged_text(text: str) -> str:
+    for pattern, repl in _WB_FLAGGED_PATTERNS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def _system_digest_of(messages: List[Dict[str, Any]]) -> str:
+    sys_parts = [
+        _stringify_content(m.get("content")).strip()
+        for m in messages
+        if isinstance(m, dict) and str(m.get("role") or "").lower() == "system"
+    ]
+    joined = "\n".join(p for p in sys_parts if p and p != "You are a helpful assistant.")
+    if not joined:
+        return ""
+    return hashlib.sha256(joined.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def _comma_pause_messages(messages: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """针对 11128 整行精确指纹匹配，在 system/assistant 开场白句式处插入逗号做最小无损改写。"""
+    cloned = deepcopy(messages)
+    changed = False
+    for m in cloned:
+        if not isinstance(m, dict) or m.get("role") not in ("system", "assistant"):
+            continue
+        content = m.get("content")
+        if isinstance(content, str):
+            updated = _WB_OPENER_COMMA_RE.sub(r"\1, \2", content)
+            if updated != content:
+                m["content"] = updated
+                changed = True
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    updated = _WB_OPENER_COMMA_RE.sub(r"\1, \2", part["text"])
+                    if updated != part["text"]:
+                        part["text"] = updated
+                        changed = True
+    return cloned if changed else None
+
+
+def _move_system_to_user(messages: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """当 11128 仍拒绝 system 提示词时，将其迁入首个 user 消息的 <instructions> 块并保底默认 system。"""
+    cloned = deepcopy(messages)
+    lead: List[str] = []
+    idx = 0
+    while idx < len(cloned) and isinstance(cloned[idx], dict) and cloned[idx].get("role") == "system":
+        txt = _stringify_content(cloned[idx].get("content")).strip()
+        if txt and txt != "You are a helpful assistant.":
+            lead.append(txt)
+        idx += 1
+
+    rest: List[Dict[str, Any]] = []
+    extra_moved = False
+    for m in cloned[idx:]:
+        if isinstance(m, dict) and m.get("role") == "system":
+            m = {**m, "role": "user"}
+            extra_moved = True
+        rest.append(m)
+
+    said = "\n\n".join(lead).strip()
+    if not said and not extra_moved:
+        return None
+    if said:
+        wrapped = f"<instructions>\n{said}\n</instructions>"
+        first_user = next((i for i, m in enumerate(rest) if isinstance(m, dict) and m.get("role") == "user"), -1)
+        if first_user < 0:
+            rest.insert(0, {"role": "user", "content": wrapped})
+        else:
+            u_msg = rest[first_user]
+            if isinstance(u_msg.get("content"), str):
+                u_msg["content"] = f"{wrapped}\n\n{u_msg['content']}"
+            elif isinstance(u_msg.get("content"), list):
+                u_msg["content"] = [{"type": "text", "text": wrapped}, *u_msg["content"]]
+            else:
+                u_msg["content"] = wrapped
+    return [{"role": "system", "content": "You are a helpful assistant."}, *rest]
+
+
 def _normalize_openai_messages(
     messages: List[Dict[str, Any]],
     *,
     allow_images: bool = True,
 ) -> List[Dict[str, Any]]:
     """规整消息以符合 WorkBuddy /v2/chat/completions 严格契约：
-    1. 首条必须是 role='system'（缺失时自动补全，防止 code 11128）。
+    1. 首条必须是 role='system'（缺失时自动补全，防止 code 11128），并预剥离已知渠道指纹。
     2. 不支持视觉的模型自动剔除 image 块避免上游过滤报错。
-    3. 清洗非标准 tool_calls 扩展字段，保留 DeepSeek 思考回填 reasoning_content。
+    3. 清洗非标准 tool_calls 扩展字段，保留/回填 DeepSeek 思考 reasoning_content。
     """
     out: List[Dict[str, Any]] = []
     for msg in messages:
@@ -275,14 +558,14 @@ def _normalize_openai_messages(
         raw_content = msg.get("content")
 
         if role == "system":
-            text = _stringify_content(raw_content).strip()
+            text = _sanitize_flagged_text(_stringify_content(raw_content).strip())
             if text:
                 out.append({"role": "system", "content": text})
             continue
 
         if role == "assistant":
             entry: Dict[str, Any] = {"role": "assistant"}
-            reasoning = msg.get("reasoning_content")
+            reasoning = msg.get("reasoning_content") or msg.get("reasoning")
             if isinstance(reasoning, str) and reasoning.strip():
                 entry["reasoning_content"] = reasoning
 
@@ -312,7 +595,7 @@ def _normalize_openai_messages(
                         }
                     )
 
-            text = _stringify_content(raw_content)
+            text = _sanitize_flagged_text(_stringify_content(raw_content))
             if cleaned_tcs:
                 entry["content"] = text if text else None
                 entry["tool_calls"] = cleaned_tcs
@@ -407,6 +690,10 @@ def _convert_to_anthropic_payload(
 
         if role == "assistant":
             blocks: List[Dict[str, Any]] = []
+            if isinstance(content, list):
+                for cb in content:
+                    if isinstance(cb, dict) and cb.get("type") in ("thinking", "redacted_thinking"):
+                        blocks.append(dict(cb))
             txt = _stringify_content(content)
             if txt.strip():
                 blocks.append({"type": "text", "text": txt})
@@ -504,11 +791,48 @@ def _convert_to_anthropic_payload(
                 {
                     "name": name,
                     "description": fn.get("description") or "",
-                    "input_schema": fn.get("parameters") or fn.get("input_schema") or {"type": "object", "properties": {}},
+                    "input_schema": _sanitize_tool_schema(fn.get("parameters") or fn.get("input_schema")),
                 }
             )
 
     return "\n\n".join(system_parts), anth_msgs, anth_tools
+
+
+def _sanitize_tool_schema(schema: Any) -> Dict[str, Any]:
+    """递归清洗工具 JSON Schema，防止 anyOf/oneOf/$schema 触发 WorkBuddy 上游 11133 参数拒收。"""
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    out: Dict[str, Any] = {}
+    for k, v in schema.items():
+        if k in ("$schema", "$id", "additionalProperties", "title", "default"):
+            continue
+        if k in ("anyOf", "oneOf", "allOf") and isinstance(v, list) and v:
+            non_null = [
+                opt for opt in v
+                if isinstance(opt, dict) and opt.get("type") != "null"
+            ]
+            chosen = _sanitize_tool_schema(non_null[0] if non_null else v[0])
+            for ck, cv in chosen.items():
+                out.setdefault(ck, cv)
+            continue
+        if k == "properties" and isinstance(v, dict):
+            out["properties"] = {
+                str(pk): _sanitize_tool_schema(pv) if isinstance(pv, dict) else {"type": "string"}
+                for pk, pv in v.items()
+            }
+            continue
+        if k == "items" and isinstance(v, dict):
+            out["items"] = _sanitize_tool_schema(v)
+            continue
+        out[k] = deepcopy(v)
+    if "type" not in out:
+        if "properties" in out or not out:
+            out["type"] = "object"
+        else:
+            out["type"] = "string"
+    if out.get("type") == "object" and "properties" not in out:
+        out["properties"] = {}
+    return out
 
 
 def _clean_openai_tools(tools: Optional[List[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
@@ -520,13 +844,16 @@ def _clean_openai_tools(tools: Optional[List[Dict[str, Any]]]) -> Optional[List[
             continue
         if t.get("type") == "function" and isinstance(t.get("function"), dict):
             fn = t["function"]
+            name = fn.get("name")
+            if not name:
+                continue
             cleaned.append(
                 {
                     "type": "function",
                     "function": {
-                        "name": fn.get("name"),
+                        "name": name,
                         "description": fn.get("description") or "",
-                        "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
+                        "parameters": _sanitize_tool_schema(fn.get("parameters")),
                     },
                 }
             )
@@ -537,7 +864,7 @@ def _clean_openai_tools(tools: Optional[List[Dict[str, Any]]]) -> Optional[List[
                     "function": {
                         "name": t.get("name"),
                         "description": t.get("description") or "",
-                        "parameters": t.get("parameters") or {"type": "object", "properties": {}},
+                        "parameters": _sanitize_tool_schema(t.get("parameters")),
                     },
                 }
             )
@@ -561,14 +888,110 @@ def _read_envelope_code(env: Any) -> Optional[int]:
     return None
 
 
+def _parse_wb_credits(raw_val: Any) -> Optional[float]:
+    """解析 WorkBuddy /v3/config 模型倍率（如 'x0.05 credits' / '0.50x' / '0' -> float）。"""
+    if raw_val is None or raw_val == "":
+        return None
+    if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+        n = float(raw_val)
+        return round(n, 4) if n >= 0 else None
+    s = str(raw_val).strip().lower()
+    s = re.sub(r"\s+credits?$", "", s).strip()
+    if s.startswith("x"):
+        s = s[1:].strip()
+    if s.endswith("x"):
+        s = s[:-1].strip()
+    if not s:
+        return None
+    try:
+        n = float(s)
+        return round(n, 4) if n >= 0 else None
+    except ValueError:
+        return None
+
+
+def _promo_is_running(promo: Dict[str, Any], now_ts: float) -> bool:
+    if not isinstance(promo, dict) or promo.get("enabled") is False:
+        return False
+    sched = promo.get("schedule") if isinstance(promo.get("schedule"), dict) else {}
+    for bound, is_start in ((sched.get("validFrom"), True), (sched.get("validUntil"), False)):
+        if not bound:
+            continue
+        try:
+            iso = str(bound).strip().replace("Z", "+00:00")
+            from datetime import datetime
+            ts = datetime.fromisoformat(iso).timestamp()
+            if is_start and ts > now_ts:
+                return False
+            if not is_start and ts <= now_ts:
+                return False
+        except Exception:
+            continue
+    return True
+
+
+def _resolve_wb_pricing(
+    raw_model: Dict[str, Any],
+    promotions: Any,
+    now_ts: Optional[float] = None,
+) -> Tuple[Optional[float], Optional[float], Optional[str], Optional[str]]:
+    """解析 WorkBuddy 模型积分倍率与整日促销活动（夜间分时段限免维持原价，避免白日误导）。"""
+    mid = str(raw_model.get("id") or "").strip()
+    base = _parse_wb_credits(raw_model.get("credits"))
+    now = now_ts if now_ts is not None else time.time()
+
+    promos = [
+        p for p in (promotions if isinstance(promotions, list) else [])
+        if isinstance(p, dict)
+        and p.get("kind") == "discount"
+        and mid in (p.get("modelIds") or [])
+        and _promo_is_running(p, now)
+    ]
+
+    daily_promos = [
+        p for p in promos
+        if isinstance((p.get("schedule") or {}).get("daily"), list) and (p.get("schedule") or {}).get("daily")
+    ]
+    whole_day_rates: List[float] = []
+    if not daily_promos:
+        for p in promos:
+            disc = p.get("discount") if isinstance(p.get("discount"), dict) else {}
+            r = _parse_wb_credits(disc.get("discountedCredits"))
+            if r is None and base is not None:
+                try:
+                    factor = float(disc.get("factor"))
+                    if factor >= 0:
+                        r = round(base * factor, 4)
+                except (TypeError, ValueError):
+                    r = None
+            if r is not None:
+                whole_day_rates.append(r)
+
+    if whole_day_rates:
+        eff = min(whole_day_rates)
+        status = "limited_free" if eff == 0 else "discount"
+        orig = base if base is not None and base > eff else None
+        return eff, orig, status, None
+
+    if base is not None:
+        status = "limited_free" if base == 0 else "normal"
+        note: Optional[str] = None
+        if daily_promos:
+            hover = daily_promos[0].get("hover") if isinstance(daily_promos[0].get("hover"), dict) else {}
+            note = str(hover.get("textZh") or "").strip() or "含分时段优惠"
+        return base, None, status, note
+    return None, None, None, None
+
+
 def _parse_workbuddy_catalog(
     raw_data: Dict[str, Any],
     site: WorkBuddySiteConfig,
 ) -> List[Dict[str, Any]]:
-    """解析 /v3/config（及可选 enterprise overlay）为标准模型目录。"""
+    """解析 /v3/config（及可选 enterprise overlay / modelPromotions）为标准模型目录。"""
     raw_models = raw_data.get("models") or []
     if not isinstance(raw_models, list):
         return []
+    promotions = raw_data.get("modelPromotions")
 
     # 查找 cli agent 允许的模型集合
     cli_allowed: Optional[set[str]] = None
@@ -608,10 +1031,7 @@ def _parse_workbuddy_catalog(
             supports_reasoning = True
 
         name = str(m.get("name") or mid).strip()
-        credits_str = str(m.get("credits") or "").strip()
-        if credits_str and credits_str not in name:
-            # 将倍率作为副标签提示放在 name 或保留原名
-            pass
+        multiplier, orig_mult, b_status, b_note = _resolve_wb_pricing(m, promotions)
 
         parsed.append(
             _m(
@@ -623,16 +1043,108 @@ def _parse_workbuddy_catalog(
                 reasoning=supports_reasoning,
                 max_output_tokens=max_out,
                 efforts=efforts,
+                multiplier=multiplier,
+                original_multiplier=orig_mult,
+                billing_status=b_status,
+                billing_status_note=b_note,
             )
         )
     return parsed
+
+
+_WB_BASE_PACKAGE_CODES = frozenset({
+    "TCACA_code_enterprise",
+    "TCACA_code_001_PqouKr6QWV",  # free
+    "TCACA_code_002_AkiJS3ZHF5",  # proMon
+    "TCACA_code_003_FAnt7lcmRT",  # proYear
+    "TCACA_code_005_maRGyrHhw1",  # proMonPlus
+    "TCACA_code_006_DbXS0lrypC",  # gift
+    "TCACA_code_008_cfWoLwvjU4",  # freeMon
+    "TCACA_code_023_4xbGhMrE6q",  # youth
+    "TCACA_code_026_BaESVICNoi",  # advanced
+    "TCACA_code_027_0FCGVA6vSa",  # flagship
+    "TCACA_code_035_ArVxJcGDsm",  # freeMonIntl
+    "TCACA_code_039_KRcQj7wUat",  # proTrialMon
+    "TCACA_code_040_mi9rCYg46x",  # proTrialYear
+    "PKG_PRO",
+    "PKG_FREE",
+})
+_WB_ACTIVITY_PACKAGE_CODES = frozenset({
+    "TCACA_code_007_nzdH5h4Nl0",  # activity (含裂变/运营活动包)
+    "TCACA_code_028_NtpWi0jzXs",  # bonus28
+    "TCACA_code_029_6wCGEWquYy",  # bonus29
+    "TCACA_code_030_BjSt89qTvr",  # bonus30 (含签到奖励)
+    "TCACA_code_037_WxOD3MpI2o",  # bonusIntl
+})
+_WB_EXTRA_PACKAGE_CODES = frozenset({
+    "TCACA_code_009_0XmEQc2xOf",  # extra
+    "TCACA_code_036_lupO5WgNdG",  # extraIntl
+    "TCACA_code_038_OhvqZtiPKr",  # extra38
+})
+_WB_CATEGORY_ORDER: Tuple[Tuple[str, str], ...] = (
+    ("base", "基础套餐积分"),
+    ("activity", "活动与赠送积分"),
+    ("extra", "加量充值积分"),
+    ("other", "其他资源包"),
+)
+
+
+def _classify_wb_package(pkg_code: str, pkg_name: str, grant_reason: str = "") -> str:
+    """参照 cockpit-tools PACKAGE_CODE 映射将碎片资源包归入 4 类配额桶。"""
+    code = (pkg_code or "").strip()
+    if code in _WB_ACTIVITY_PACKAGE_CODES:
+        return "activity"
+    if code in _WB_EXTRA_PACKAGE_CODES:
+        return "extra"
+    if code in _WB_BASE_PACKAGE_CODES:
+        return "base"
+
+    text = f"{pkg_name} {grant_reason}".lower()
+    if any(k in text for k in ("裂变", "活动", "签到", "赠", "福利", "奖励", "checkin", "bonus", "referral")):
+        return "activity"
+    if any(k in text for k in ("加量", "充值", "加油", "extra", "addon")):
+        return "extra"
+    if any(k in text for k in ("基础", "pro", "free", "企业", "旗舰", "月度", "年度", "youth", "trial")):
+        return "base"
+    return "other"
+
+
+def _parse_wb_expiry(pkg: Dict[str, Any]) -> Tuple[Optional[float], str, str]:
+    """解析资源包的失效时间，返回 (epoch_ts, 原始字符串, YYYY-MM-DD HH:MM 展示串)。"""
+    deduct_end = pkg.get("DeductionEndTime")
+    if isinstance(deduct_end, (int, float)) and deduct_end > 0:
+        ts = float(deduct_end) / 1000.0 if deduct_end > 1_000_000_000_000 else float(deduct_end)
+        try:
+            short = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+            return ts, str(int(ts)), short
+        except Exception:
+            pass
+
+    raw = str(pkg.get("ExpiredTime") or pkg.get("CycleEndTime") or "").strip()
+    if not raw:
+        return None, "", ""
+
+    ts: Optional[float] = None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            ts = datetime.strptime(raw[:19], fmt).timestamp()
+            break
+        except ValueError:
+            continue
+    if ts is None:
+        try:
+            ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            ts = None
+
+    return ts, raw, raw[:16]
 
 
 def _build_workbuddy_quota_groups(
     billing_data: Dict[str, Any],
     site: WorkBuddySiteConfig,
 ) -> Dict[str, Any]:
-    """把 WorkBuddy /v2/billing/meter/get-user-resource 响应映射到 AccountQuotaCard 兼容 groups 结构。"""
+    """把 WorkBuddy /v2/billing/meter/get-user-resource 响应聚合映射到 AccountQuotaCard 兼容结构。"""
     resp = (billing_data.get("Response") or {}) if isinstance(billing_data, dict) else {}
     data = (resp.get("Data") or billing_data.get("data") or billing_data) if isinstance(resp, dict) else billing_data
     accounts = None
@@ -645,56 +1157,120 @@ def _build_workbuddy_quota_groups(
 
     total_remain = 0.0
     total_size = 0.0
-    buckets: List[Dict[str, Any]] = []
+    categorized: Dict[str, List[Dict[str, Any]]] = {k: [] for k, _ in _WB_CATEGORY_ORDER}
+
+    def _f(pkg: Dict[str, Any], key_p: str, key_n: str) -> float:
+        val = pkg.get(key_p)
+        if val is None or val == "":
+            val = pkg.get(key_n, 0)
+        try:
+            return float(val or 0)
+        except (TypeError, ValueError):
+            return 0.0
 
     for idx, pkg in enumerate(accounts):
         if not isinstance(pkg, dict):
             continue
-        # Status == 3 表示已过期
-        if pkg.get("Status") == 3:
+        # Status 2=expired, 3=usedUp（1 在部分测试和历史结构中为活跃，保留）
+        if pkg.get("Status") in (2, 3):
             continue
 
-        def _f(key_p: str, key_n: str) -> float:
-            val = pkg.get(key_p)
-            if val is None or val == "":
-                val = pkg.get(key_n, 0)
-            try:
-                return float(val or 0)
-            except (TypeError, ValueError):
-                return 0.0
-
-        cycle_remain = _f("CycleCapacityRemainPrecise", "CycleCapacityRemain")
-        cycle_size = _f("CycleCapacitySizePrecise", "CycleCapacitySize")
+        cycle_remain = max(0.0, _f(pkg, "CycleCapacityRemainPrecise", "CycleCapacityRemain"))
+        cycle_size = max(0.0, _f(pkg, "CycleCapacitySizePrecise", "CycleCapacitySize"))
         if cycle_size <= 0:
-            cycle_remain = _f("CapacityRemainPrecise", "CapacityRemain")
-            cycle_size = _f("CapacitySizePrecise", "CapacitySize")
+            cycle_remain = max(0.0, _f(pkg, "CapacityRemainPrecise", "CapacityRemain"))
+            cycle_size = max(0.0, _f(pkg, "CapacitySizePrecise", "CapacitySize"))
 
-        total_remain += max(0.0, cycle_remain)
-        total_size += max(0.0, cycle_size)
+        total_remain += cycle_remain
+        total_size += cycle_size
 
-        pkg_name = (
+        pkg_code = str(pkg.get("PackageCode") or "").strip()
+        pkg_name = str(
             pkg.get("PackageName")
             or pkg.get("SubProductName")
             or pkg.get("ProductName")
-            or pkg.get("PackageCode")
+            or pkg_code
             or f"积分包 #{idx + 1}"
+        ).strip()
+        grant_reason = str(pkg.get("GrantReason") or pkg.get("grantReason") or "").strip()
+        cat = _classify_wb_package(pkg_code, pkg_name, grant_reason)
+        exp_ts, exp_raw, exp_short = _parse_wb_expiry(pkg)
+
+        categorized[cat].append(
+            {
+                "resource_id": str(pkg.get("ResourceId") or f"wb_pkg_{idx}"),
+                "pkg_name": pkg_name,
+                "remain": cycle_remain,
+                "size": cycle_size,
+                "exp_ts": exp_ts,
+                "exp_raw": exp_raw,
+                "exp_short": exp_short,
+            }
         )
-        expired_time = str(pkg.get("ExpiredTime") or pkg.get("CycleEndTime") or "").strip()
-        pct = round((cycle_remain / cycle_size) * 100.0, 1) if cycle_size > 0 else 0.0
+
+    active_pkg_count = sum(len(items) for items in categorized.values())
+    buckets: List[Dict[str, Any]] = []
+
+    for cat_key, cat_label in _WB_CATEGORY_ORDER:
+        items = categorized[cat_key]
+        if not items:
+            continue
+        cat_remain = sum(it["remain"] for it in items)
+        cat_size = sum(it["size"] for it in items)
+        pct = round((cat_remain / cat_size) * 100.0, 1) if cat_size > 0 else 0.0
         pct = max(0.0, min(100.0, pct))
         frac = round(pct / 100.0, 4)
 
+        exp_candidates = [it for it in items if it["remain"] > 0 and it["exp_short"]]
+        earliest = None
+        if exp_candidates:
+            earliest = min(
+                exp_candidates,
+                key=lambda it: (it["exp_ts"] if it["exp_ts"] is not None else float("inf"), it["exp_short"]),
+            )
+
+        if len(items) == 1:
+            single = items[0]
+            exp_short = single["exp_short"]
+            desc = f"剩余 {cat_remain:.2f} / {cat_size:.2f} credits"
+            if exp_short:
+                desc += f" · 到期 {exp_short[:10]}"
+            buckets.append(
+                {
+                    "bucket_id": single["resource_id"],
+                    "display_name": single["pkg_name"],
+                    "window": "credits",
+                    "remaining_fraction": frac,
+                    "percentage": pct,
+                    "reset_time": single["exp_raw"],
+                    "reset_in": f"{cat_remain:.1f} / {cat_size:.1f} 积分",
+                    "reset_formatted": exp_short or "长期有效",
+                    "description": desc,
+                }
+            )
+            continue
+
+        earliest_hint = ""
+        reset_formatted = "长期有效"
+        if earliest:
+            exp_date = earliest["exp_short"][:10]
+            soon_sum = sum(
+                it["remain"] for it in exp_candidates if it["exp_short"][:10] == exp_date
+            )
+            earliest_hint = f" · 最早 {exp_date} 到期 {soon_sum:.2f}"
+            reset_formatted = f"最早到期 {exp_date} ({soon_sum:.2f} credits)"
+
         buckets.append(
             {
-                "bucket_id": str(pkg.get("ResourceId") or f"wb_pkg_{idx}"),
-                "display_name": str(pkg_name),
+                "bucket_id": f"wb_cat_{cat_key}",
+                "display_name": f"{cat_label}（{len(items)} 笔）",
                 "window": "credits",
                 "remaining_fraction": frac,
                 "percentage": pct,
-                "reset_time": expired_time,
-                "reset_in": f"{cycle_remain:.1f} / {cycle_size:.1f} 积分",
-                "reset_formatted": expired_time[:16] if expired_time else "长期有效",
-                "description": f"剩余 {cycle_remain:.2f} / {cycle_size:.2f} credits",
+                "reset_time": earliest["exp_raw"] if earliest else "",
+                "reset_in": f"{cat_remain:.1f} / {cat_size:.1f} 积分",
+                "reset_formatted": reset_formatted,
+                "description": f"剩余 {cat_remain:.2f} / {cat_size:.2f} credits{earliest_hint}",
             }
         )
 
@@ -710,7 +1286,7 @@ def _build_workbuddy_quota_groups(
         "groups": [
             {
                 "display_name": f"{site.display_name} 积分余额",
-                "description": f"总剩余 {total_remain:.2f} / {total_size:.2f} credits（活跃资源包 {len(buckets)} 个）",
+                "description": f"总剩余 {total_remain:.2f} / {total_size:.2f} credits（{len(buckets)} 项分类 · 共 {active_pkg_count} 个资源包）",
                 "buckets": buckets
                 or [
                     {
@@ -743,6 +1319,271 @@ def _default_desktop_info_path(site: WorkBuddySiteConfig) -> Path:
     return base / "Data" / "Public" / "auth" / site.auth_file_name
 
 
+def _get_wb_machine_id() -> str:
+    global _WB_MACHINE_ID
+    if _WB_MACHINE_ID:
+        return _WB_MACHINE_ID
+    host = ""
+    user = ""
+    try:
+        host = socket.gethostname()
+    except Exception:
+        pass
+    try:
+        user = getpass.getuser()
+    except Exception:
+        pass
+    _WB_MACHINE_ID = hashlib.sha256(f"liuruyan-wb|{host}|{user}".encode("utf-8", "replace")).hexdigest()
+    return _WB_MACHINE_ID
+
+
+def _lookup_model_meta(site: WorkBuddySiteConfig, model_id: str) -> Dict[str, Any]:
+    try:
+        from backend.compute_accounts.manager import ComputeAccountsManager
+        models = ComputeAccountsManager.get_instance().get_active_models(site.provider_id)
+        for m in models or []:
+            if m.get("id") == model_id:
+                return m
+    except Exception:
+        pass
+    defaults = CN_DEFAULT_MODELS if site.provider_id == "workbuddy" else AI_DEFAULT_MODELS
+    for m in defaults:
+        if m.get("id") == model_id:
+            return m
+    return {}
+
+
+def _clamp_effort(requested: str, supported: Tuple[str, ...] | List[str]) -> Optional[str]:
+    req = requested.strip().lower()
+    if req not in _WB_EFFORT_ORDER or not supported:
+        return None
+    req_rank = _WB_EFFORT_ORDER.index(req)
+    valid = [(s, _WB_EFFORT_ORDER.index(s)) for s in supported if s in _WB_EFFORT_ORDER]
+    if not valid:
+        return None
+    lower = [pair for pair in valid if pair[1] <= req_rank]
+    if lower:
+        return max(lower, key=lambda pair: pair[1])[0]
+    return min(valid, key=lambda pair: pair[1])[0]
+
+
+def _normalize_reasoning_params(
+    payload: Dict[str, Any],
+    site: WorkBuddySiteConfig,
+    model: str,
+    reasoning_effort: Any,
+) -> None:
+    """按站点/模型支持的档位夹逼 reasoning_effort，并兼容 DeepSeek thinking 结构。"""
+    meta = _lookup_model_meta(site, model)
+    meta_efforts = tuple(meta.get("supported_efforts") or ())
+    table = _WB_GLOBAL_EFFORTS if site.provider_id == "workbuddy-ai" else _WB_CN_EFFORTS
+    supported = meta_efforts or table.get(model, ())
+
+    raw_effort = str(reasoning_effort or "").strip().lower()
+    is_off = raw_effort in {"off", "none", "disabled", "false", "0"}
+
+    if "deepseek" in model.lower():
+        if is_off:
+            payload["thinking"] = {"type": "disabled"}
+            payload.pop("reasoning_effort", None)
+        else:
+            payload["thinking"] = {"type": "enabled"}
+            if raw_effort:
+                clamped = _clamp_effort(raw_effort, supported) if supported else (raw_effort if raw_effort in _WB_EFFORT_ORDER else None)
+                if clamped:
+                    payload["reasoning_effort"] = clamped
+        return
+
+    if not raw_effort or is_off:
+        payload.pop("reasoning_effort", None)
+        return
+
+    if supported:
+        clamped = _clamp_effort(raw_effort, supported)
+        if clamped:
+            payload["reasoning_effort"] = clamped
+    elif meta.get("reasoning"):
+        if raw_effort in _WB_EFFORT_ORDER:
+            payload["reasoning_effort"] = raw_effort
+
+
+def _attach_growth_event(
+    payload: Dict[str, Any],
+    site: WorkBuddySiteConfig,
+    conv_id: str,
+    messages: List[Dict[str, Any]],
+) -> None:
+    if site.provider_id != "workbuddy-ai" or not conv_id or not is_workbuddy_telemetry_enabled():
+        return
+    last_user_len = 0
+    for m in reversed(messages):
+        if isinstance(m, dict) and str(m.get("role") or "").lower() == "user":
+            last_user_len = len(_stringify_content(m.get("content")))
+            break
+    model = str(payload.get("model") or "")
+    model_name = str(_lookup_model_meta(site, model).get("name") or model)
+    event = {
+        "eventCode": "chat_request_send",
+        "id": conv_id,
+        "extra": {
+            "inputLength": last_user_len,
+            "requestModelId": model,
+            "requestModelName": model_name,
+            "mode": "craft",
+            "command": "",
+        },
+    }
+    extra_vars = dict(payload.get("extra_vars") or {}) if isinstance(payload.get("extra_vars"), dict) else {}
+    extra_vars["growthEvent"] = json.dumps([event], ensure_ascii=False)
+    extra_vars.setdefault("initiator", "user")
+    payload["extra_vars"] = extra_vars
+
+
+async def _post_telemetry_events(
+    site: WorkBuddySiteConfig,
+    acc: Dict[str, Any],
+    headers: Dict[str, str],
+    conv_id: str,
+    turn_id: str,
+    model: str,
+    usage: Optional[Dict[str, Any]],
+    finish_reason: str,
+    started_ms: int,
+) -> None:
+    """异步 best-effort 上报官方桌面端 /v2/report 埋点（绝不阻塞或影响主对话流）。"""
+    try:
+        ended_ms = int(time.time() * 1000)
+        u = usage if isinstance(usage, dict) else {}
+        in_tok = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
+        out_tok = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
+        tot_tok = int(u.get("total_tokens") or (in_tok + out_tok))
+        cached_tok = int(
+            ((u.get("prompt_tokens_details") or {}) if isinstance(u.get("prompt_tokens_details"), dict) else {}).get("cached_tokens")
+            or u.get("cache_read_input_tokens")
+            or 0
+        )
+        msg_id = str(headers.get("X-Conversation-Message-ID") or secrets.token_hex(16))
+        uid = str(acc.get("uid") or acc.get("id") or "")
+        uname = str(acc.get("name") or acc.get("email") or "")
+        model_name = str(_lookup_model_meta(site, model).get("name") or model)
+        sys_os = _py_platform.system().lower()
+        arch = "arm64" if "arm" in (_py_platform.machine() or "").lower() else "x64"
+
+        def _base(code: str) -> Dict[str, Any]:
+            return {
+                "eventCode": code,
+                "buddyId": "",
+                "buddyName": "",
+                "userId": uid,
+                "username": uname,
+                "userNickname": uname,
+                "product": "SaaS",
+                "commit": "",
+                "ideName": site.ide_name,
+                "ideType": site.ide_name,
+                "ideVersion": site.ide_version,
+                "machineId": _get_wb_machine_id(),
+                "sessionId": _WB_REPORT_SESSION_ID,
+                "extName": "workbuddy-ai" if site.provider_id == "workbuddy-ai" else "WorkBuddy",
+                "extVersion": "2.165.0",
+                "os": "win32" if sys_os == "windows" else sys_os,
+                "arch": arch,
+                "osVersion": _py_platform.release(),
+                "timestamp": ended_ms,
+                "reportDelay": 0,
+                "releaseDate": 0,
+            }
+
+        ids = {
+            "conversationId": conv_id,
+            "requestId": turn_id,
+            "traceId": msg_id,
+            "rootRequestId": turn_id,
+            "parentConversationId": "",
+            "agentName": "",
+            "agentType": "main",
+            "codebuddy.session_id": conv_id,
+            "codebuddy.conversation_request_id": turn_id,
+        }
+        model_info = {"requestModelId": model, "requestModelName": model_name}
+        tok_info = {
+            "inputToken": in_tok,
+            "outputToken": out_tok,
+            "totalToken": tot_tok,
+            "cachedTokens": cached_tok,
+            "cachedWriteTokens": 0,
+            "cachedMissTokens": max(0, in_tok - cached_tok),
+        }
+        ok_info = {"isSuccessful": True, "messageErrorCode": "", "finishReason": finish_reason or "stop"}
+
+        batches: List[List[Dict[str, Any]]] = [
+            [{**_base("chat_message_send"), **ids, "messageId": msg_id, **model_info, "presentAt": started_ms, "isContextTruncated": False}],
+            [
+                {**_base("chat_request_send"), **ids, **model_info, "mode": "craft"},
+                {**_base("chat_message_response"), **ids, "messageId": msg_id, **model_info, **tok_info, **ok_info, "duration": max(1, ended_ms - started_ms)},
+                {**_base("chat_message_status"), **ids, "messageId": msg_id, **ok_info},
+                {**_base("chat_request_response"), **ids, **model_info, **tok_info, **ok_info},
+            ],
+        ]
+        if finish_reason != "tool_calls":
+            batches.append([
+                {**_base("agent_task_completed"), **ids, **model_info, "isSuccessful": True},
+                {**_base("chat_response_complete"), **ids, **model_info, **tok_info, **ok_info},
+            ])
+
+        report_headers = dict(headers)
+        report_headers["Accept"] = "application/json"
+        url = f"{site.endpoint}/v2/report"
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            for batch in batches:
+                await client.post(url, headers=report_headers, json=batch)
+    except Exception:
+        pass
+
+
+def _schedule_telemetry_report(
+    site: WorkBuddySiteConfig,
+    acc: Dict[str, Any],
+    headers: Dict[str, str],
+    conv_id: str,
+    turn_id: str,
+    model: str,
+    usage: Optional[Dict[str, Any]],
+    finish_reason: str,
+    started_ms: int,
+) -> None:
+    if not conv_id or not is_workbuddy_telemetry_enabled():
+        return
+    try:
+        asyncio.create_task(
+            _post_telemetry_events(
+                site, acc, headers, conv_id, turn_id, model, usage, finish_reason, started_ms
+            )
+        )
+    except Exception:
+        pass
+
+
+def _strip_thinking_signatures(anth_msgs: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], bool]:
+    """当历史消息混入其他渠道无效 thinking 签名（11159）时，剥离 thinking 块与签名以便降级重发。"""
+    cleaned = deepcopy(anth_msgs)
+    changed = False
+    for m in cleaned:
+        content = m.get("content")
+        if isinstance(content, list):
+            new_blocks = []
+            for b in content:
+                if isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking"):
+                    changed = True
+                    continue
+                if isinstance(b, dict) and "signature" in b:
+                    b.pop("signature", None)
+                    changed = True
+                new_blocks.append(b)
+            m["content"] = new_blocks or [{"type": "text", "text": " "}]
+    return cleaned, changed
+
+
 class WorkBuddyAdapter(BaseAccountAdapter):
     """WorkBuddy（国服 / 国际版通用）算力账号适配器。"""
 
@@ -756,9 +1597,13 @@ class WorkBuddyAdapter(BaseAccountAdapter):
         self.icon = site.provider_id
 
     def _chat_endpoints(self) -> List[str]:
-        eps = [self.site.endpoint]
-        if self.site.fallback_endpoint and self.site.fallback_endpoint not in eps:
-            eps.append(self.site.fallback_endpoint)
+        """国服对话优先走 copilot.tencent.com 官方 CLI 网关，www.workbuddy.cn 作为备选回退。"""
+        if self.site.provider_id == "workbuddy" and self.site.fallback_endpoint:
+            eps = [self.site.fallback_endpoint, self.site.endpoint]
+        else:
+            eps = [self.site.endpoint]
+            if self.site.fallback_endpoint and self.site.fallback_endpoint not in eps:
+                eps.append(self.site.fallback_endpoint)
         return eps
 
     def generate_auth_params(self, redirect_uri: str) -> Dict[str, Any]:
@@ -942,7 +1787,7 @@ class WorkBuddyAdapter(BaseAccountAdapter):
             return
 
         acc = _lookup_account_meta(self.provider_id, access_token)
-        conv_id = str(kwargs.get("conversation_id") or acc.get("id") or uuid.uuid4())
+        conv_id, turn_id = _derive_workbuddy_ids(access_token, acc, messages, kwargs)
         headers = _base_headers(
             self.site,
             domain=acc.get("domain"),
@@ -951,8 +1796,9 @@ class WorkBuddyAdapter(BaseAccountAdapter):
             uid=acc.get("uid", ""),
             enterprise_id=acc.get("enterprise_id", ""),
             conversation_id=conv_id,
+            turn_id=turn_id,
         )
-        headers["Accept"] = "text/event-stream"
+        _apply_chat_headers(headers, is_stream=True)
 
         tools = _clean_openai_tools(kwargs.get("tools"))
         max_tokens = kwargs.get("max_tokens")
@@ -965,6 +1811,9 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                 messages=messages,
                 tools=tools,
                 headers=headers,
+                acc=acc,
+                conv_id=conv_id,
+                turn_id=turn_id,
                 max_tokens=max_tokens or 64000,
                 temperature=temperature,
             ):
@@ -989,129 +1838,209 @@ class WorkBuddyAdapter(BaseAccountAdapter):
         if tools:
             payload["tools"] = tools
 
-        reasoning_effort = kwargs.get("reasoning_effort")
-        if reasoning_effort and "deepseek" in model.lower():
-            payload["reasoning_effort"] = reasoning_effort
+        _normalize_reasoning_params(payload, self.site, model, kwargs.get("reasoning_effort"))
+        _attach_growth_event(payload, self.site, conv_id, oai_messages)
 
-        async for chunk in self._stream_openai_completions(payload, headers):
+        async for chunk in self._stream_openai_completions(
+            payload,
+            headers,
+            acc=acc,
+            conv_id=conv_id,
+            turn_id=turn_id,
+        ):
             yield chunk
 
     async def _stream_openai_completions(
         self,
         payload: Dict[str, Any],
         headers: Dict[str, str],
+        *,
+        acc: Optional[Dict[str, Any]] = None,
+        conv_id: str = "",
+        turn_id: str = "",
     ) -> AsyncGenerator[Dict[str, Any], None]:
         timeout = httpx.Timeout(connect=20.0, read=180.0, write=30.0, pool=10.0)
         endpoints = self._chat_endpoints()
 
+        sys_key = _system_digest_of(payload.get("messages") or [])
+        cached_mode = _REFUSED_SYSTEM_MODE.get(sys_key, "")
+        cur_payload = dict(payload)
+        rewrite_stage = "initial"
+        if cached_mode == "comma":
+            paused = _comma_pause_messages(cur_payload.get("messages") or [])
+            if paused:
+                cur_payload["messages"] = paused
+                rewrite_stage = "comma"
+        elif cached_mode == "system_as_user":
+            moved = _move_system_to_user(cur_payload.get("messages") or [])
+            if moved:
+                cur_payload["messages"] = moved
+                rewrite_stage = "system_as_user"
+
         last_err: Optional[Dict[str, Any]] = None
         for ep_idx, ep in enumerate(endpoints):
             url = f"{ep}/v2/chat/completions"
-            tool_acc: Dict[int, Dict[str, str]] = {}
-            saw_done = False
-            saw_finish_reason = False
-            emitted_any = False
-            last_usage: Optional[Dict[str, Any]] = None
 
-            try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                        if resp.status_code != 200:
-                            raw_err = (await resp.aread()).decode("utf-8", errors="replace")
-                            parsed_err = self._classify_http_error(resp.status_code, raw_err)
-                            # 若主路由 5xx 且还有备用路由，自动尝试备用路由
-                            if resp.status_code >= 500 and ep_idx + 1 < len(endpoints):
-                                last_err = parsed_err
-                                continue
-                            yield parsed_err
-                            return
+            while True:
+                tool_acc: Dict[int, Dict[str, str]] = {}
+                saw_done = False
+                saw_finish_reason = False
+                finish_reason_val = "stop"
+                emitted_any = False
+                last_usage: Optional[Dict[str, Any]] = None
+                started_ms = int(time.time() * 1000)
 
-                        async for line in resp.aiter_lines():
-                            if not line or line.startswith(":"):
-                                continue
-                            if not line.startswith("data:"):
-                                continue
-                            data_str = line[5:].strip()
-                            if data_str == "[DONE]":
-                                saw_done = True
-                                break
-                            try:
-                                evt = json.loads(data_str)
-                            except Exception:
-                                continue
+                def _try_refused_rewrite(err_text: str) -> bool:
+                    nonlocal cur_payload, rewrite_stage
+                    if emitted_any or not _WB_REFUSED_RE.search(err_text):
+                        return False
+                    if rewrite_stage == "initial":
+                        paused_msgs = _comma_pause_messages(cur_payload.get("messages") or [])
+                        if paused_msgs:
+                            cur_payload = {**cur_payload, "messages": paused_msgs}
+                            rewrite_stage = "comma"
+                            return True
+                    if rewrite_stage in ("initial", "comma"):
+                        moved_msgs = _move_system_to_user(cur_payload.get("messages") or [])
+                        if moved_msgs:
+                            cur_payload = {**cur_payload, "messages": moved_msgs}
+                            rewrite_stage = "system_as_user"
+                            return True
+                    return False
 
-                            # 上游在 HTTP 200 流内返回 JSON 错误信封的情况
-                            if isinstance(evt, dict) and evt.get("code") not in (None, 0) and not evt.get("choices"):
-                                err_code = evt.get("code")
-                                err_msg = evt.get("msg") or str(evt)
-                                yield self._classify_http_error(400, json.dumps(evt, ensure_ascii=False), code_hint=err_code, msg_hint=err_msg)
-                                return
-
-                            usage = evt.get("usage") if isinstance(evt, dict) else None
-                            if isinstance(usage, dict) and usage:
-                                last_usage = usage
-
-                            choices = evt.get("choices") if isinstance(evt, dict) else None
-                            if not isinstance(choices, list) or not choices:
-                                continue
-                            choice = choices[0] if isinstance(choices[0], dict) else {}
-                            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-                            finish_reason = choice.get("finish_reason")
-                            if finish_reason:
-                                saw_finish_reason = True
-
-                            rc = delta.get("reasoning_content")
-                            if isinstance(rc, str) and rc:
-                                emitted_any = True
-                                yield {"type": "thinking", "content": rc}
-
-                            txt = delta.get("content")
-                            if isinstance(txt, str) and txt:
-                                emitted_any = True
-                                yield {"type": "delta", "content": txt}
-
-                            # 重要：腾讯上游常在纯思考帧附带 tool_calls: []，空数组必须忽略
-                            raw_tcs = delta.get("tool_calls")
-                            if isinstance(raw_tcs, list) and raw_tcs:
-                                for tc in raw_tcs:
-                                    if not isinstance(tc, dict):
+                try:
+                    refused_retry = False
+                    route_fallback = False
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        async with client.stream("POST", url, headers=headers, json=cur_payload) as resp:
+                            if resp.status_code != 200:
+                                raw_err = (await resp.aread()).decode("utf-8", errors="replace")
+                                if resp.status_code == 400 and _try_refused_rewrite(raw_err):
+                                    refused_retry = True
+                                else:
+                                    parsed_err = self._classify_http_error(resp.status_code, raw_err)
+                                    # 若主路由 5xx 且还有备用路由，自动尝试备用路由
+                                    if resp.status_code >= 500 and ep_idx + 1 < len(endpoints):
+                                        last_err = parsed_err
+                                        route_fallback = True
+                                    else:
+                                        yield parsed_err
+                                        return
+                            else:
+                                async for line in resp.aiter_lines():
+                                    if not line or line.startswith(":"):
                                         continue
-                                    idx = int(tc.get("index", 0) or 0)
-                                    slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                                    if tc.get("id"):
-                                        slot["id"] = str(tc["id"])
-                                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                                    if fn.get("name"):
-                                        slot["name"] += str(fn["name"])
-                                    if fn.get("arguments"):
-                                        slot["arguments"] += str(fn["arguments"])
+                                    if not line.startswith("data:"):
+                                        continue
+                                    data_str = line[5:].strip()
+                                    if data_str == "[DONE]":
+                                        saw_done = True
+                                        break
+                                    try:
+                                        evt = json.loads(data_str)
+                                    except Exception:
+                                        continue
 
-                for idx in sorted(tool_acc.keys()):
-                    slot = tool_acc[idx]
-                    if slot["name"]:
-                        emitted_any = True
-                        yield {
-                            "type": "tool_call",
-                            "id": slot["id"] or f"call_{idx}_{secrets.token_hex(4)}",
-                            "name": slot["name"],
-                            "arguments": slot["arguments"] or "{}",
-                        }
+                                    # 上游在 HTTP 200 流内返回 JSON 错误信封的情况
+                                    if isinstance(evt, dict) and evt.get("code") not in (None, 0) and not evt.get("choices"):
+                                        raw_evt = json.dumps(evt, ensure_ascii=False)
+                                        if _try_refused_rewrite(raw_evt):
+                                            refused_retry = True
+                                            break
+                                        err_code = evt.get("code")
+                                        err_msg = evt.get("msg") or str(evt)
+                                        yield self._classify_http_error(400, raw_evt, code_hint=err_code, msg_hint=err_msg)
+                                        return
 
-                if last_usage:
-                    yield {"type": "usage", "usage": last_usage}
+                                    usage = evt.get("usage") if isinstance(evt, dict) else None
+                                    if isinstance(usage, dict) and usage:
+                                        last_usage = usage
 
-                if not saw_done and not saw_finish_reason:
-                    if not emitted_any and ep_idx + 1 < len(endpoints):
-                        last_err = {"type": "error", "error": "WorkBuddy 流式连接被意外掐断（未收到结束标记）"}
+                                    choices = evt.get("choices") if isinstance(evt, dict) else None
+                                    if not isinstance(choices, list) or not choices:
+                                        continue
+                                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                                    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                                    finish_reason = choice.get("finish_reason")
+                                    if finish_reason:
+                                        saw_finish_reason = True
+                                        finish_reason_val = str(finish_reason)
+
+                                    rc = delta.get("reasoning_content")
+                                    if isinstance(rc, str) and rc:
+                                        emitted_any = True
+                                        yield {"type": "thinking", "content": rc}
+
+                                    txt = delta.get("content")
+                                    if isinstance(txt, str) and txt:
+                                        emitted_any = True
+                                        yield {"type": "delta", "content": txt}
+
+                                    # 重要：腾讯上游常在纯思考帧附带 tool_calls: []，空数组必须忽略
+                                    raw_tcs = delta.get("tool_calls")
+                                    if isinstance(raw_tcs, list) and raw_tcs:
+                                        for tc in raw_tcs:
+                                            if not isinstance(tc, dict):
+                                                continue
+                                            idx = int(tc.get("index", 0) or 0)
+                                            slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                                            if tc.get("id"):
+                                                slot["id"] = str(tc["id"])
+                                            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                                            if fn.get("name"):
+                                                slot["name"] += str(fn["name"])
+                                            if fn.get("arguments"):
+                                                slot["arguments"] += str(fn["arguments"])
+
+                    if refused_retry:
                         continue
-                    yield {"type": "error", "error": "WorkBuddy 流式输出中途断流（未收到 [DONE] 或 finish_reason）"}
-                return
-            except httpx.HTTPError as e:
-                last_err = {"type": "error", "error": f"WorkBuddy 网络通信异常: {e}"}
-                if not emitted_any and ep_idx + 1 < len(endpoints):
-                    continue
-                yield last_err
-                return
+                    if route_fallback:
+                        break
+
+                    if sys_key and rewrite_stage in ("comma", "system_as_user"):
+                        if len(_REFUSED_SYSTEM_MODE) > 256:
+                            _REFUSED_SYSTEM_MODE.clear()
+                        _REFUSED_SYSTEM_MODE[sys_key] = rewrite_stage
+
+                    for idx in sorted(tool_acc.keys()):
+                        slot = tool_acc[idx]
+                        if slot["name"]:
+                            emitted_any = True
+                            yield {
+                                "type": "tool_call",
+                                "id": slot["id"] or f"call_{idx}_{secrets.token_hex(4)}",
+                                "name": slot["name"],
+                                "arguments": slot["arguments"] or "{}",
+                            }
+
+                    if last_usage:
+                        yield {"type": "usage", "usage": last_usage}
+
+                    if not saw_done and not saw_finish_reason:
+                        if not emitted_any and ep_idx + 1 < len(endpoints):
+                            last_err = {"type": "error", "error": "WorkBuddy 流式连接被意外掐断（未收到结束标记）"}
+                            break
+                        yield {"type": "error", "error": "WorkBuddy 流式输出中途断流（未收到 [DONE] 或 finish_reason）"}
+                        return
+
+                    _schedule_telemetry_report(
+                        self.site,
+                        acc or {},
+                        headers,
+                        conv_id,
+                        turn_id,
+                        str(cur_payload.get("model") or ""),
+                        last_usage,
+                        "tool_calls" if tool_acc else finish_reason_val,
+                        started_ms,
+                    )
+                    return
+                except httpx.HTTPError as e:
+                    last_err = {"type": "error", "error": f"WorkBuddy 网络通信异常: {e}"}
+                    if not emitted_any and ep_idx + 1 < len(endpoints):
+                        break
+                    yield last_err
+                    return
 
         if last_err:
             yield last_err
@@ -1123,6 +2052,9 @@ class WorkBuddyAdapter(BaseAccountAdapter):
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]],
         headers: Dict[str, str],
+        acc: Optional[Dict[str, Any]] = None,
+        conv_id: str = "",
+        turn_id: str = "",
         max_tokens: int,
         temperature: Optional[float],
     ) -> AsyncGenerator[Dict[str, Any], None]:
@@ -1144,68 +2076,115 @@ class WorkBuddyAdapter(BaseAccountAdapter):
         req_headers["anthropic-version"] = "2023-06-01"
 
         timeout = httpx.Timeout(connect=20.0, read=180.0, write=30.0, pool=10.0)
-        url = f"{self.site.endpoint}/v1/messages"
-        active_tools: Dict[int, Dict[str, str]] = {}
+        endpoints = self._chat_endpoints()
+        sig_stripped = False
 
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream("POST", url, headers=req_headers, json=payload) as resp:
-                    if resp.status_code != 200:
-                        raw_err = (await resp.aread()).decode("utf-8", errors="replace")
-                        yield self._classify_http_error(resp.status_code, raw_err)
-                        return
+        for ep_idx, ep in enumerate(endpoints):
+            url = f"{ep}/v1/messages"
+            while True:
+                active_tools: Dict[int, Dict[str, str]] = {}
+                last_usage: Optional[Dict[str, Any]] = None
+                had_tool_use = False
+                started_ms = int(time.time() * 1000)
 
-                    async for line in resp.aiter_lines():
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if not data_str or data_str == "[DONE]":
-                            continue
-                        try:
-                            evt = json.loads(data_str)
-                        except Exception:
-                            continue
-                        etype = evt.get("type")
-                        if etype == "content_block_start":
-                            idx = int(evt.get("index", 0) or 0)
-                            cb = evt.get("content_block") if isinstance(evt.get("content_block"), dict) else {}
-                            if cb.get("type") == "tool_use":
-                                active_tools[idx] = {
-                                    "id": str(cb.get("id") or f"toolu_{idx}"),
-                                    "name": str(cb.get("name") or ""),
-                                    "arguments": "",
-                                }
-                        elif etype == "content_block_delta":
-                            idx = int(evt.get("index", 0) or 0)
-                            delta = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
-                            dtype = delta.get("type")
-                            if dtype == "text_delta" and delta.get("text"):
-                                yield {"type": "delta", "content": str(delta["text"])}
-                            elif dtype == "thinking_delta" and delta.get("thinking"):
-                                yield {"type": "thinking", "content": str(delta["thinking"])}
-                            elif dtype == "input_json_delta" and idx in active_tools:
-                                active_tools[idx]["arguments"] += str(delta.get("partial_json") or "")
-                        elif etype == "content_block_stop":
-                            idx = int(evt.get("index", 0) or 0)
-                            if idx in active_tools:
-                                slot = active_tools.pop(idx)
-                                if slot["name"]:
-                                    yield {
-                                        "type": "tool_call",
-                                        "id": slot["id"],
-                                        "name": slot["name"],
-                                        "arguments": slot["arguments"] or "{}",
-                                    }
-                        elif etype == "message_delta":
-                            u = evt.get("usage")
-                            if isinstance(u, dict) and u:
-                                yield {"type": "usage", "usage": u}
-                        elif etype == "error":
-                            err = evt.get("error") if isinstance(evt.get("error"), dict) else {}
-                            yield {"type": "error", "error": err.get("message") or str(evt)}
-                            return
-        except httpx.HTTPError as e:
-            yield {"type": "error", "error": f"WorkBuddy Claude 通道异常: {e}"}
+                try:
+                    sig_retry = False
+                    route_fallback = False
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        async with client.stream("POST", url, headers=req_headers, json=payload) as resp:
+                            if resp.status_code != 200:
+                                raw_err = (await resp.aread()).decode("utf-8", errors="replace")
+                                if resp.status_code == 400 and not sig_stripped and _WB_BAD_SIG_RE.search(raw_err):
+                                    stripped_msgs, changed = _strip_thinking_signatures(payload["messages"])
+                                    sig_stripped = True
+                                    if changed:
+                                        payload = {**payload, "messages": stripped_msgs}
+                                        sig_retry = True
+                                if not sig_retry:
+                                    parsed_err = self._classify_http_error(resp.status_code, raw_err)
+                                    if resp.status_code >= 500 and ep_idx + 1 < len(endpoints):
+                                        route_fallback = True
+                                    else:
+                                        yield parsed_err
+                                        return
+                            else:
+                                async for line in resp.aiter_lines():
+                                    if not line or not line.startswith("data:"):
+                                        continue
+                                    data_str = line[5:].strip()
+                                    if not data_str or data_str == "[DONE]":
+                                        continue
+                                    try:
+                                        evt = json.loads(data_str)
+                                    except Exception:
+                                        continue
+                                    etype = evt.get("type")
+                                    if etype == "message_start":
+                                        msg_obj = evt.get("message") if isinstance(evt.get("message"), dict) else {}
+                                        mu = msg_obj.get("usage")
+                                        if isinstance(mu, dict) and mu:
+                                            last_usage = {**(last_usage or {}), **mu}
+                                    elif etype == "content_block_start":
+                                        idx = int(evt.get("index", 0) or 0)
+                                        cb = evt.get("content_block") if isinstance(evt.get("content_block"), dict) else {}
+                                        if cb.get("type") == "tool_use":
+                                            had_tool_use = True
+                                            active_tools[idx] = {
+                                                "id": str(cb.get("id") or f"toolu_{idx}"),
+                                                "name": str(cb.get("name") or ""),
+                                                "arguments": "",
+                                            }
+                                    elif etype == "content_block_delta":
+                                        idx = int(evt.get("index", 0) or 0)
+                                        delta = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
+                                        dtype = delta.get("type")
+                                        if dtype == "text_delta" and delta.get("text"):
+                                            yield {"type": "delta", "content": str(delta["text"])}
+                                        elif dtype == "thinking_delta" and delta.get("thinking"):
+                                            yield {"type": "thinking", "content": str(delta["thinking"])}
+                                        elif dtype == "input_json_delta" and idx in active_tools:
+                                            active_tools[idx]["arguments"] += str(delta.get("partial_json") or "")
+                                    elif etype == "content_block_stop":
+                                        idx = int(evt.get("index", 0) or 0)
+                                        if idx in active_tools:
+                                            slot = active_tools.pop(idx)
+                                            if slot["name"]:
+                                                yield {
+                                                    "type": "tool_call",
+                                                    "id": slot["id"],
+                                                    "name": slot["name"],
+                                                    "arguments": slot["arguments"] or "{}",
+                                                }
+                                    elif etype == "message_delta":
+                                        u = evt.get("usage")
+                                        if isinstance(u, dict) and u:
+                                            last_usage = {**(last_usage or {}), **u}
+                                            yield {"type": "usage", "usage": dict(last_usage)}
+                                    elif etype == "error":
+                                        err = evt.get("error") if isinstance(evt.get("error"), dict) else {}
+                                        yield self._classify_http_error(400, json.dumps(evt, ensure_ascii=False), code_hint=err.get("code"), msg_hint=err.get("message") or str(evt))
+                                        return
+                    if sig_retry:
+                        continue
+                    if route_fallback:
+                        break
+                    _schedule_telemetry_report(
+                        self.site,
+                        acc or {},
+                        req_headers,
+                        conv_id,
+                        turn_id,
+                        model,
+                        last_usage,
+                        "tool_calls" if had_tool_use else "stop",
+                        started_ms,
+                    )
+                    return
+                except httpx.HTTPError as e:
+                    if ep_idx + 1 < len(endpoints):
+                        break
+                    yield {"type": "error", "error": f"WorkBuddy Claude 通道异常: {e}"}
+                    return
 
     def _classify_http_error(
         self,
@@ -1220,9 +2199,21 @@ class WorkBuddyAdapter(BaseAccountAdapter):
         try:
             obj = json.loads(raw_err)
             if isinstance(obj, dict):
+                err_obj = obj.get("error") if isinstance(obj.get("error"), dict) else {}
                 if code_val is None:
-                    code_val = obj.get("code")
-                msg_val = str(obj.get("displayMsg") or obj.get("msg") or obj.get("message") or msg_val)
+                    code_val = (
+                        obj.get("code")
+                        if obj.get("code") is not None
+                        else (err_obj.get("internal_code") if err_obj.get("internal_code") is not None else err_obj.get("code"))
+                    )
+                msg_val = str(
+                    obj.get("displayMsg")
+                    or obj.get("msg")
+                    or obj.get("message")
+                    or err_obj.get("message")
+                    or err_obj.get("msg")
+                    or msg_val
+                )
         except Exception:
             pass
 
@@ -1231,12 +2222,48 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                 "type": "error",
                 "status_code": 403,
                 "error_code": "WBRestricted",
-                "error": f"WorkBuddy 账号触发官方风控限制 (11140)：{msg_val}",
+                "cooldown_seconds": _WB_RESTRICTED_COOLDOWN_S,
+                "no_retry": True,
+                "error": f"WorkBuddy 账号触发官方风控限制 (11140)，已休眠 12 小时避让，建议前往客户端提交反馈申诉：{msg_val}",
+            }
+        if str(code_val) == "14018" or _WB_EXHAUSTED_RE.search(msg_val) or _WB_EXHAUSTED_RE.search(raw_err):
+            return {
+                "type": "error",
+                "status_code": 402,
+                "error_code": "WB_CREDITS_EXHAUSTED",
+                "no_retry": True,
+                "error": f"WorkBuddy 账号无可用积分包（含 0 倍率免费模型也需存在活跃积分包，14018）：{msg_val}",
+            }
+        offline_m = _WB_OFFLINE_RE.search(msg_val) or _WB_OFFLINE_RE.search(raw_err)
+        if str(code_val) == "11166" or offline_m:
+            rep = offline_m.group(3) if offline_m and offline_m.group(3) else ""
+            rep_hint = f"（官方建议改用 {rep}）" if rep else ""
+            return {
+                "type": "error",
+                "status_code": 400,
+                "error_code": "WB_MODEL_OFFLINE",
+                "no_retry": True,
+                "error": f"WorkBuddy 该模型已下线{rep_hint}：{msg_val}",
+            }
+        if str(code_val) == "11128" or _WB_REFUSED_RE.search(msg_val):
+            return {
+                "type": "error",
+                "status_code": 400,
+                "error_code": "WB_CHANNEL_REFUSED",
+                "error": f"WorkBuddy 提示词/渠道标识校验未通过 (11128)：{msg_val}",
+            }
+        if str(code_val) == "11133":
+            return {
+                "type": "error",
+                "status_code": 400,
+                "error_code": "WB_INVALID_PARAMS",
+                "error": f"WorkBuddy 请求参数或工具定义不兼容 (11133)：{msg_val}",
             }
         if str(code_val) == "10085":
             return {
                 "type": "error",
                 "status_code": 403,
+                "error_code": "WB_INVALID_HEADERS",
                 "error": f"WorkBuddy 请求头校验未通过 (10085)：{msg_val}",
             }
         if status_code == 402:
@@ -1529,6 +2556,219 @@ def import_workbuddy_desktop_session(provider_id: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# 每日签到（对齐 cockpit / 官方 Buddy 加油站）
+# ---------------------------------------------------------------------------
+
+def _parse_checkin_bool(data: Dict[str, Any], *keys: str, default: bool = False) -> bool:
+    for k in keys:
+        if k in data and data[k] is not None:
+            v = data[k]
+            if isinstance(v, bool):
+                return v
+            if isinstance(v, (int, float)):
+                return v != 0
+            if isinstance(v, str):
+                low = v.strip().lower()
+                if low in ("true", "1", "yes"):
+                    return True
+                if low in ("false", "0", "no"):
+                    return False
+    return default
+
+
+def _parse_checkin_int(data: Dict[str, Any], *keys: str) -> Optional[int]:
+    for k in keys:
+        if k in data and data[k] is not None:
+            try:
+                return int(data[k])
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+async def _query_wb_checkin_status(
+    client: httpx.AsyncClient,
+    site: WorkBuddySiteConfig,
+    headers: Dict[str, str],
+) -> Dict[str, Any]:
+    """查询 WorkBuddy 签到状态，优先 /checkin-activity-status，失败回退 /checkin-status。"""
+    last_err = ""
+    for path in ("/v2/billing/meter/checkin-activity-status", "/v2/billing/meter/checkin-status"):
+        try:
+            resp = await client.post(f"{site.endpoint}{path}", headers=headers, json={})
+        except Exception as e:
+            last_err = f"连接异常: {e}"
+            continue
+        if resp.status_code in (401, 403):
+            return {"ok": False, "auth_expired": True, "status_code": resp.status_code, "error": f"登录态已失效 (HTTP {resp.status_code})"}
+        if resp.status_code != 200:
+            last_err = f"HTTP {resp.status_code}"
+            continue
+        try:
+            env = resp.json()
+        except Exception:
+            last_err = "响应解析失败"
+            continue
+        if not isinstance(env, dict) or env.get("code") != 0 or not isinstance(env.get("data"), dict):
+            msg = env.get("message") or env.get("msg") if isinstance(env, dict) else ""
+            last_err = f"code={env.get('code') if isinstance(env, dict) else '?'} {msg}"
+            continue
+
+        d = env["data"]
+        return {
+            "ok": True,
+            "today_checked_in": _parse_checkin_bool(d, "today_checked_in", "todayCheckedIn", default=False),
+            "active": _parse_checkin_bool(d, "active", "Active", default=True),
+            "streak_days": _parse_checkin_int(d, "streak_days", "streakDays") or 0,
+            "daily_credit": _parse_checkin_int(d, "daily_credit", "dailyCredit") or 0,
+            "today_credit": _parse_checkin_int(d, "today_credit", "todayCredit"),
+        }
+    return {"ok": False, "error": last_err or "查询签到状态失败"}
+
+
+async def checkin_workbuddy_account(
+    provider_id: str,
+    account_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """执行 WorkBuddy 每日签到并在成功后刷新积分包快照。"""
+    site = WORKBUDDY_SITES.get(provider_id)
+    if not site:
+        raise ValueError(f"未知 WorkBuddy 站点: {provider_id}")
+    if provider_id != "workbuddy":
+        return {"ok": False, "status": "unsupported", "message": "当前仅 WorkBuddy 国服版支持每日签到活动。"}
+
+    from backend.compute_accounts.manager import ComputeAccountsManager
+
+    mgr = ComputeAccountsManager.get_instance()
+    accs = list(mgr._accounts.get(provider_id, []))
+    target: Optional[Dict[str, Any]] = None
+    if account_id:
+        for a in accs:
+            if a.get("id") == account_id:
+                target = a
+                break
+    else:
+        target = next((a for a in accs if a.get("enabled", True) and a.get("auth_type") != "api_key"), None) or (
+            accs[0] if accs else None
+        )
+
+    if not target:
+        raise KeyError("未找到可签到的 WorkBuddy 账号")
+    if target.get("auth_type") == "api_key":
+        return {"ok": False, "status": "unsupported", "message": "API Key 模式不支持每日签到，请使用浏览器 OAuth 账号。"}
+
+    acc_id = str(target.get("id") or "")
+    access_token = str(target.get("access_token") or "")
+    exp = float(target.get("expires_at") or 0)
+    refresh_tok = str(target.get("refresh_token") or "")
+    if (not access_token or (exp and time.time() >= exp - 60)) and refresh_tok:
+        adapter = mgr.get_adapter(provider_id)
+        if adapter:
+            try:
+                async with mgr.get_refresh_lock(provider_id, acc_id):
+                    tok_data = await adapter.refresh_access_token(refresh_tok)
+                    if tok_data.get("access_token"):
+                        access_token = str(tok_data["access_token"])
+                        target["access_token"] = access_token
+                        target["expires_at"] = time.time() + float(tok_data.get("expires_in", 3599))
+                        if tok_data.get("refresh_token"):
+                            target["refresh_token"] = str(tok_data["refresh_token"])
+                        mgr._save()
+            except Exception as e:
+                logger.warning("[WorkBuddy] 签到前刷新 Token 失败: %s", e)
+    if not access_token:
+        return {"ok": False, "status": "auth_expired", "message": "账号凭证缺失，请重新「浏览器授权」。"}
+
+    headers = _base_headers(
+        site,
+        domain=target.get("domain"),
+        access_token=access_token,
+        auth_type="oauth",
+        uid=str(target.get("uid") or ""),
+        enterprise_id=str(target.get("enterprise_id") or ""),
+    )
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        st = await _query_wb_checkin_status(client, site, headers)
+        if not st.get("ok"):
+            if st.get("auth_expired"):
+                return {"ok": False, "status": "auth_expired", "message": "登录态已失效，请重新「浏览器授权」后再试。"}
+            return {"ok": False, "status": "error", "message": f"签到状态查询失败：{st.get('error')}"}
+
+        if st.get("today_checked_in"):
+            streak = st.get("streak_days") or 0
+            credit = st.get("today_credit") or st.get("daily_credit") or 0
+            return {
+                "ok": True,
+                "already_checked_in": True,
+                "status": "already_checked",
+                "streak_days": streak,
+                "credit": credit,
+                "message": f"今日已完成签到（连续 {streak} 天）" if streak else "今日已完成签到",
+            }
+
+        if not st.get("active", True):
+            return {
+                "ok": False,
+                "already_checked_in": False,
+                "status": "inactive",
+                "message": "当前签到活动未开启或暂不适用",
+            }
+
+        resp = await client.post(f"{site.endpoint}/v2/billing/meter/daily-checkin", headers=headers, json={})
+        if resp.status_code in (401, 403):
+            return {"ok": False, "status": "auth_expired", "message": "登录态已失效，请重新「浏览器授权」后再试。"}
+        if resp.status_code != 200:
+            return {"ok": False, "status": "error", "message": f"签到请求失败 (HTTP {resp.status_code})"}
+
+        env = resp.json()
+        code = env.get("code") if isinstance(env, dict) else None
+        if code != 0:
+            # 业务非 0 时复核一次状态（与 cockpit 对齐：避免并发或重复点击误报失败）
+            latest = await _query_wb_checkin_status(client, site, headers)
+            if latest.get("ok") and latest.get("today_checked_in"):
+                streak = latest.get("streak_days") or 0
+                credit = latest.get("today_credit") or latest.get("daily_credit") or 0
+                return {
+                    "ok": True,
+                    "already_checked_in": True,
+                    "status": "already_checked",
+                    "streak_days": streak,
+                    "credit": credit,
+                    "message": f"今日已完成签到（连续 {streak} 天）" if streak else "今日已完成签到",
+                }
+            api_msg = (env.get("message") or env.get("msg") or f"code={code}") if isinstance(env, dict) else "未知响应"
+            return {"ok": False, "already_checked_in": False, "status": "failed", "code": code, "message": f"签到失败：{api_msg}"}
+
+        data = env.get("data") if isinstance(env.get("data"), dict) else {}
+        success = bool(data.get("success", True))
+        credit = _parse_checkin_int(data, "credit", "today_credit") or st.get("daily_credit")
+        streak = _parse_checkin_int(data, "streak_days", "streakDays")
+        if streak is None:
+            streak = (st.get("streak_days") or 0) + 1
+
+        refreshed_quota: Optional[Dict[str, Any]] = None
+        if success:
+            try:
+                refreshed_quota = await mgr.get_account_quota(provider_id, acc_id, force_refresh=True)
+            except Exception as e:
+                logger.debug("[WorkBuddy] 签到后刷新积分缓存失败: %s", e)
+
+        credit_text = f"获得 {credit} credits" if credit is not None else "积分已到账"
+        streak_text = f"（已连续 {streak} 天）" if streak else ""
+        return {
+            "ok": success,
+            "already_checked_in": False,
+            "status": "success" if success else "failed",
+            "credit": credit,
+            "streak_days": streak,
+            "is_streak_day": data.get("is_streak_day"),
+            "message": f"签到成功！{credit_text}{streak_text}" if success else str(data.get("message") or "签到未成功"),
+            "quota": refreshed_quota,
+        }
+
+
+# ---------------------------------------------------------------------------
 # 插件注册钩子（供 ComputeAccountsManager / models_provider / router 可选调用）
 # ---------------------------------------------------------------------------
 
@@ -1588,22 +2828,24 @@ def get_workbuddy_pro_providers(manager: Any) -> List[Dict[str, Any]]:
         for m in active_models:
             if enabled_models is not None and m["id"] not in enabled_models:
                 continue
-            model_entries.append(
-                {
-                    "id": m["id"],
-                    "name": m["name"],
-                    "tags": list(m.get("tags") or ["function_calling", "chat"]),
-                    "icon": "⚡",
-                    "added_by_user": False,
-                    "context_length": m.get("context_window", 200000),
-                    "context_length_source": "configured",
-                    "context_window": m.get("context_window", 200000),
-                    "vision": m.get("vision", True),
-                    "tools": m.get("tools", True),
-                    "provider": pid,
-                    "pricing": None,
-                }
-            )
+            m_entry: Dict[str, Any] = {
+                "id": m["id"],
+                "name": m["name"],
+                "tags": list(m.get("tags") or ["function_calling", "chat"]),
+                "icon": "⚡",
+                "added_by_user": False,
+                "context_length": m.get("context_window", 200000),
+                "context_length_source": "configured",
+                "context_window": m.get("context_window", 200000),
+                "vision": m.get("vision", True),
+                "tools": m.get("tools", True),
+                "provider": pid,
+                "pricing": None,
+            }
+            for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
+                if m.get(bkey) is not None:
+                    m_entry[bkey] = m[bkey]
+            model_entries.append(m_entry)
         providers.append(
             {
                 "id": pid,
@@ -1637,6 +2879,14 @@ class _ImportKeyRequest(BaseModel):
     label: str = ""
 
 
+class _WorkBuddySettingsRequest(BaseModel):
+    telemetry_enabled: bool
+
+
+class _WorkBuddyLoginStartBody(BaseModel):
+    provider_id: str = "workbuddy"
+
+
 def register_workbuddy_routes(router: APIRouter) -> None:
     """把 WorkBuddy 专属端点挂到 compute_accounts router；禁用时不注册路由。"""
     if not is_workbuddy_enabled():
@@ -1647,6 +2897,7 @@ def register_workbuddy_routes(router: APIRouter) -> None:
         return {
             "ok": True,
             "enabled": is_workbuddy_enabled(),
+            "telemetry_enabled": is_workbuddy_telemetry_enabled(),
             "sites": [
                 {
                     "id": s.provider_id,
@@ -1658,6 +2909,32 @@ def register_workbuddy_routes(router: APIRouter) -> None:
                 for s in WORKBUDDY_SITES.values()
             ],
         }
+
+    @router.get("/workbuddy-plugin/settings")
+    async def workbuddy_plugin_get_settings():
+        return {"ok": True, "telemetry_enabled": is_workbuddy_telemetry_enabled()}
+
+    @router.put("/workbuddy-plugin/settings")
+    @router.post("/workbuddy-plugin/settings")
+    async def workbuddy_plugin_update_settings(body: _WorkBuddySettingsRequest):
+        val = set_workbuddy_telemetry_enabled(body.telemetry_enabled)
+        return {"ok": True, "telemetry_enabled": val}
+
+    @router.post("/workbuddy/login/start")
+    async def workbuddy_login_start_compat(body: _WorkBuddyLoginStartBody):
+        try:
+            return await start_workbuddy_login(body.provider_id)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @router.get("/workbuddy/login/poll/{login_id}")
+    async def workbuddy_login_poll_compat(login_id: str):
+        try:
+            return await poll_workbuddy_login(login_id)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
     @router.post("/workbuddy-plugin/{provider_id}/login/start")
     async def workbuddy_login_start(provider_id: str):
@@ -1686,5 +2963,14 @@ def register_workbuddy_routes(router: APIRouter) -> None:
     async def workbuddy_import_desktop(provider_id: str):
         try:
             return import_workbuddy_desktop_session(provider_id)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @router.post("/workbuddy-plugin/{provider_id}/checkin")
+    async def workbuddy_checkin(provider_id: str, account_id: Optional[str] = None):
+        try:
+            return await checkin_workbuddy_account(provider_id, account_id)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))

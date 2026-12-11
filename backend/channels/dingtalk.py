@@ -112,7 +112,57 @@ class DingTalkChannel(ChannelAdapter):
                 _sdk_logger.propagate = False
 
             credential = Credential(self._client_id, self._client_secret)
-            self._client = DingTalkStreamClient(
+
+            # 2026-12-11 修复：dingtalk_stream.DingTalkStreamClient.start() 内部直接同步调
+            # self.open_connection()（无 timeout 的 requests.post + socket.connect），在
+            # WSS 断线重连时会把整个 FastAPI asyncio 事件循环卡死 5–9 秒，连 /health 与
+            # 切会话 /sessions/{id} 都会被一起卡住；同时其 logger.exception('unknown exception', e)
+            # 少写了 %s 导致每次超时刷屏 `--- Logging error ---`。
+            # 这里用轻量包装子类把 open_connection 下沉到工作线程，补上退避重连与安全日志。
+            class _NonBlockingDingTalkStreamClient(DingTalkStreamClient):
+                async def start(self) -> None:  # type: ignore[override]
+                    import json as _json
+                    from urllib.parse import quote_plus as _quote_plus
+                    import websockets as _websockets
+
+                    await asyncio.to_thread(self.pre_start)
+                    backoff_sec = 5
+                    while True:
+                        try:
+                            connection = await asyncio.to_thread(self.open_connection)
+                            if not connection:
+                                self.logger.warning(
+                                    'open connection failed, retrying in %ss', backoff_sec
+                                )
+                                await asyncio.sleep(backoff_sec)
+                                backoff_sec = min(backoff_sec * 2, 30)
+                                continue
+
+                            self.logger.info('endpoint is %s', connection)
+                            uri = f'{connection["endpoint"]}?ticket={_quote_plus(connection["ticket"])}'
+                            async with _websockets.connect(uri) as websocket:
+                                self.websocket = websocket
+                                backoff_sec = 5
+                                keepalive_task = asyncio.create_task(self.keepalive(websocket))
+                                try:
+                                    async for raw_message in websocket:
+                                        json_message = _json.loads(raw_message)
+                                        asyncio.create_task(self.background_task(json_message))
+                                finally:
+                                    keepalive_task.cancel()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            self.logger.warning(
+                                'stream disconnected (%s: %s), retrying in %ss',
+                                type(exc).__name__,
+                                exc,
+                                backoff_sec,
+                            )
+                            await asyncio.sleep(backoff_sec)
+                            backoff_sec = min(backoff_sec * 2, 30)
+
+            self._client = _NonBlockingDingTalkStreamClient(
                 credential,
                 logger=_sdk_logger,
             )
@@ -198,8 +248,8 @@ class DingTalkChannel(ChannelAdapter):
                 title = "柳如烟"  # 卡片标题；后续可按 agent 动态
                 handler = _DingTalkInboundHandler(adapter=self)
                 # 用 client 的 SDK helper 直接调（reply_markdown 在 ChatbotHandler 上）
-                # ChatbotHandler.reply_markdown 内部调 SDK reply API
-                handler.reply_markdown(title, full_text, incoming)
+                # ChatbotHandler.reply_markdown 内部调同步 requests.post，下沉到工作线程防阻塞事件循环
+                await asyncio.to_thread(handler.reply_markdown, title, full_text, incoming)
             except Exception as e:
                 raise ChannelSendError(
                     f"DingTalkChannel reply_markdown failed: {e}"

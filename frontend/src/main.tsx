@@ -5,13 +5,28 @@ import type { WorkshopMode } from './components/CharacterWorkshop'
 
 const CharacterWorkshop = lazy(() => import('./components/CharacterWorkshop'))
 const MemoryPanel = lazy(() => import('./components/MemoryPanel'))
-// 字体：全部走可变字体（variable），一个文件覆盖 100-900 全字重。
-// 换掉原先思源黑体的 300/400/500/700 四档静态字重 —— 那是 408 个 woff2 分片、
-// 13.6MB 全打进 Tauri 安装包，且没有 600 档，导致标题 font-weight:600 时
-// 中文被吸附到 700、比英文粗一档。可变字体同时解决体积和字重对齐两个问题。
-import '@fontsource-variable/inter'
-import '@fontsource-variable/noto-sans-sc'
-import '@fontsource-variable/jetbrains-mono'
+// 字体策略（2026-12 启动提速）：index.css 的 --font-sans / --font-mono 已优先命中
+// Windows / macOS / iOS / Android 系统原生字体（Segoe UI + 微软雅黑 + Consolas / PingFang）。
+// 此前顶层同步 import 三个 @fontsource-variable/* 会把 114 条、114.7KB 的 @font-face 塞进
+// 首屏阻塞式 index.css。现改为仅在缺少系统 CJK 字体的非主流精简环境（如精简 Linux 容器）下，
+// 于浏览器空闲期按需异步加载兜底字体，彻底移出首屏渲染关键路径。
+function maybeLoadFallbackFonts() {
+  if (typeof navigator === 'undefined') return
+  const ua = navigator.userAgent || ''
+  const hasNativeFonts = /Windows|Macintosh|Mac OS X|iPhone|iPad|Android/i.test(ua)
+  if (hasNativeFonts) return
+  const load = () => {
+    void import('@fontsource-variable/inter')
+    void import('@fontsource-variable/noto-sans-sc')
+    void import('@fontsource-variable/jetbrains-mono')
+  }
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    window.requestIdleCallback(load, { timeout: 2500 })
+  } else {
+    setTimeout(load, 800)
+  }
+}
+maybeLoadFallbackFonts()
 import './index.css'
 import './styles/typewriter.css'
 import { initDevTelemetry } from './lib/devTelemetry'

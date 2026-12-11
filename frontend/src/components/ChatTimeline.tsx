@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useRef, useState, type Dispatch, type Mut
 import { ChevronUp, ChevronDown } from 'lucide-react'
 import type { Agent, EditMessagePayload, Message as MessageType } from '../api/chat'
 import ChatMessageItem from './ChatMessageItem'
+import ChatOverlayScrollbar from './ChatOverlayScrollbar'
+import ChatTurnOutline from './ChatTurnOutline'
 import ChatWelcomePanel from './ChatWelcomePanel'
 import { isRitualMarker, type ChatTimelineItem } from './chatExternalHandle'
 import { renderChatMarkdown } from './chatMarkdown'
@@ -39,8 +41,39 @@ interface ChatTimelineProps {
   /** 当前会话是否在 streaming / busy；为 true 时编辑/回滚按钮 disabled */
   isBusy?: boolean
   isSessionLoading?: boolean
+  /** 140ms 防闪门控后的骨架屏显示标志；未传时默认跟随 isSessionLoading */
+  showLoadingSkeleton?: boolean
+  /** 后端尾部游标分页：是否还有更早未拉取的历史页 */
+  hasRemoteMoreHistory?: boolean
+  /** 后端尚未拉取的更早历史消息条数 */
+  remoteHiddenCount?: number
+  /** 是否正在向上翻页拉取更早历史 */
+  isLoadingOlderHistory?: boolean
+  /** 触发拉取更早一页历史消息 */
+  onLoadOlderHistory?: () => Promise<boolean> | void
   sessionId?: string | null
   userTitle?: string | null
+}
+
+/** 切会话超 180ms 才露出的极简品牌线稿过渡态（与主界面 Rail/欢迎水印同源，避免通用灰块骨架的割裂感） */
+function ChatSessionLoadingState() {
+  return (
+    <div className="chat-session-loading" role="status" aria-live="polite">
+      <svg
+        className="chat-session-loading-mark"
+        viewBox="0 0 64 42"
+        width="40"
+        height="26"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle className="chat-session-loading-ring" cx="24" cy="21" r="14" />
+        <circle className="chat-session-loading-ring" cx="40" cy="21" r="14" />
+        <circle className="chat-session-loading-core" cx="32" cy="21" r="2.2" />
+      </svg>
+      <span className="chat-session-loading-hint">正在加载会话记录…</span>
+    </div>
+  )
 }
 
 function formatTime(timestamp?: string) {
@@ -77,6 +110,11 @@ function ChatTimeline({
   onDeleteMessage,
   isBusy,
   isSessionLoading = false,
+  showLoadingSkeleton,
+  hasRemoteMoreHistory = false,
+  remoteHiddenCount = 0,
+  isLoadingOlderHistory = false,
+  onLoadOlderHistory,
   sessionId,
   userTitle,
 }: ChatTimelineProps) {
@@ -84,6 +122,10 @@ function ChatTimeline({
   // 本质上用 scrollTop 单调性替代了程序滚动锁：我们程序滚动总是向下推
   // （scrollTop 增加），用户上滑总是 scrollTop 减少，方向完美区分两者。
   const lastScrollTopRef = useRef(0)
+  const wrapperRef = useRef<HTMLDivElement | null>(null)
+  const pendingJumpMsgIdRef = useRef<number | null>(null)
+  const jumpFlashTimerRef = useRef<number | null>(null)
+  const lastFlashedElRef = useRef<HTMLElement | null>(null)
 
   // 微信级首屏性能优化：长会话默认只挂载最新 25 条，上滑按需平滑展开。
   // 状态按 sessionId 绑定：切换会话时在渲染期同步落回 INITIAL_VISIBLE_COUNT，
@@ -142,9 +184,29 @@ function ChatTimeline({
   }, [sessionId, timelineItems.length])
 
   const totalCount = timelineItems.length
-  const hasMoreHistory = totalCount > visibleCount
-  const hiddenCount = Math.max(0, totalCount - visibleCount)
-  const visibleItems = hasMoreHistory ? timelineItems.slice(-visibleCount) : timelineItems
+  const hasLocalMoreHistory = totalCount > visibleCount
+  const localHiddenCount = Math.max(0, totalCount - visibleCount)
+  const hasMoreHistory = hasLocalMoreHistory || hasRemoteMoreHistory
+  const hiddenCount = localHiddenCount + (hasRemoteMoreHistory ? remoteHiddenCount : 0)
+  const visibleItems = hasLocalMoreHistory ? timelineItems.slice(-visibleCount) : timelineItems
+
+  // 140ms 防闪门控：切到冷会话的前 140ms 暂留上一屏消息（轻柔压暗），
+  // 避免 20–50ms 就能返回的会话瞬间闪成纯白再跳出内容。
+  const lastNonEmptyVisibleRef = useRef<ChatTimelineItem[]>([])
+  if (visibleItems.length > 0) {
+    lastNonEmptyVisibleRef.current = visibleItems
+  } else if (!isSessionLoading) {
+    lastNonEmptyVisibleRef.current = []
+  }
+
+  const effectiveShowSkeleton = showLoadingSkeleton ?? isSessionLoading
+  const isSoftSwitching = Boolean(
+    timelineItems.length === 0
+    && isSessionLoading
+    && !effectiveShowSkeleton
+    && lastNonEmptyVisibleRef.current.length > 0,
+  )
+  const renderItems = isSoftSwitching ? lastNonEmptyVisibleRef.current : visibleItems
 
   // v6 标记式修改：被标记消息在完整 timeline 里的下标（含 ritual marker 一起数，
   // visibleItems 是它的后缀、相对顺序一致，直接比下标即可）。下标之后的条目压暗。
@@ -153,32 +215,67 @@ function ChatTimeline({
     : -1
 
   const handleLoadMoreHistory = useCallback(() => {
-    if (isLoadingMoreRef.current) return
+    if (isLoadingMoreRef.current || isLoadingOlderHistory) return
     isLoadingMoreRef.current = true
 
     const container = messagesContainerRef.current
     const prevScrollHeight = container?.scrollHeight || 0
     const prevScrollTop = container?.scrollTop || 0
 
-    setWindowState((curr) => {
-      const baseCount = curr.sessionId === sessionId ? curr.visibleCount : INITIAL_VISIBLE_COUNT
-      return {
-        sessionId,
-        visibleCount: Math.min(timelineItems.length, baseCount + LOAD_MORE_STEP),
-        showScrollBottom: curr.sessionId === sessionId ? curr.showScrollBottom : false,
-      }
-    })
+    const restoreScrollAnchor = () => {
+      requestAnimationFrame(() => {
+        if (container) {
+          const newScrollHeight = container.scrollHeight
+          container.scrollTop = prevScrollTop + (newScrollHeight - prevScrollHeight)
+        }
+        setTimeout(() => {
+          isLoadingMoreRef.current = false
+        }, 100)
+      })
+    }
 
-    requestAnimationFrame(() => {
-      if (container) {
-        const newScrollHeight = container.scrollHeight
-        container.scrollTop = prevScrollTop + (newScrollHeight - prevScrollHeight)
-      }
-      setTimeout(() => {
-        isLoadingMoreRef.current = false
-      }, 100)
-    })
-  }, [timelineItems.length, messagesContainerRef, sessionId])
+    if (hasLocalMoreHistory) {
+      setWindowState((curr) => {
+        const baseCount = curr.sessionId === sessionId ? curr.visibleCount : INITIAL_VISIBLE_COUNT
+        return {
+          sessionId,
+          visibleCount: Math.min(timelineItems.length, baseCount + LOAD_MORE_STEP),
+          showScrollBottom: curr.sessionId === sessionId ? curr.showScrollBottom : false,
+        }
+      })
+      restoreScrollAnchor()
+      return
+    }
+
+    if (hasRemoteMoreHistory && onLoadOlderHistory) {
+      Promise.resolve(onLoadOlderHistory())
+        .then(() => {
+          setWindowState((curr) => {
+            const baseCount = curr.sessionId === sessionId ? curr.visibleCount : INITIAL_VISIBLE_COUNT
+            return {
+              sessionId,
+              visibleCount: baseCount + LOAD_MORE_STEP,
+              showScrollBottom: curr.sessionId === sessionId ? curr.showScrollBottom : false,
+            }
+          })
+          restoreScrollAnchor()
+        })
+        .catch(() => {
+          isLoadingMoreRef.current = false
+        })
+      return
+    }
+
+    isLoadingMoreRef.current = false
+  }, [
+    hasLocalMoreHistory,
+    hasRemoteMoreHistory,
+    isLoadingOlderHistory,
+    onLoadOlderHistory,
+    timelineItems.length,
+    messagesContainerRef,
+    sessionId,
+  ])
 
   const handleScrollToBottom = useCallback(() => {
     const container = messagesContainerRef.current
@@ -192,10 +289,117 @@ function ChatTimeline({
     setShowScrollBottom(false)
   }, [messagesContainerRef, userScrolledUpRef, setShowScrollBottom])
 
+  const handleOverlayScrollUp = useCallback(() => {
+    userScrolledUpRef.current = true
+  }, [userScrolledUpRef])
+
+  const scrollToTurnElement = useCallback((messageId: number): boolean => {
+    const container = messagesContainerRef.current
+    if (!container) return false
+    const targetEl = container.querySelector<HTMLElement>(`[data-turn-msg-id="${messageId}"]`)
+    if (!targetEl) return false
+
+    const containerRect = container.getBoundingClientRect()
+    const targetRect = targetEl.getBoundingClientRect()
+    const targetTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top) - 16)
+
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: targetTop, behavior: 'smooth' })
+    } else {
+      container.scrollTop = targetTop
+    }
+
+    if (lastFlashedElRef.current && lastFlashedElRef.current !== targetEl) {
+      lastFlashedElRef.current.classList.remove('chat-turn-jump-flash')
+    }
+    targetEl.classList.remove('chat-turn-jump-flash')
+    void targetEl.offsetWidth
+    targetEl.classList.add('chat-turn-jump-flash')
+    lastFlashedElRef.current = targetEl
+
+    if (jumpFlashTimerRef.current !== null) {
+      window.clearTimeout(jumpFlashTimerRef.current)
+    }
+    jumpFlashTimerRef.current = window.setTimeout(() => {
+      jumpFlashTimerRef.current = null
+      targetEl.classList.remove('chat-turn-jump-flash')
+      if (lastFlashedElRef.current === targetEl) {
+        lastFlashedElRef.current = null
+      }
+    }, 1100)
+
+    return true
+  }, [messagesContainerRef])
+
+  // 切会话时清空未完成的跳转任务，组件卸载时清理高亮定时器
+  useEffect(() => {
+    pendingJumpMsgIdRef.current = null
+  }, [sessionId])
+
+  useEffect(() => () => {
+    if (jumpFlashTimerRef.current !== null) {
+      window.clearTimeout(jumpFlashTimerRef.current)
+      jumpFlashTimerRef.current = null
+    }
+  }, [])
+
+  // 若点击的历史轮次原本在 25 条滑动窗口外，等窗口扩展并挂载后立即完成平滑定位
+  useEffect(() => {
+    const pendingId = pendingJumpMsgIdRef.current
+    if (pendingId === null) return
+    const rafId = window.requestAnimationFrame(() => {
+      if (scrollToTurnElement(pendingId)) {
+        pendingJumpMsgIdRef.current = null
+      }
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [visibleCount, timelineItems.length, scrollToTurnElement])
+
+  const handleJumpToTurn = useCallback((messageId: number, timelineIndex: number) => {
+    if (timelineIndex < totalCount - 2) {
+      userScrolledUpRef.current = true
+    }
+
+    if (scrollToTurnElement(messageId)) {
+      pendingJumpMsgIdRef.current = null
+      return
+    }
+
+    pendingJumpMsgIdRef.current = messageId
+    const neededVisibleCount = Math.min(totalCount, Math.max(INITIAL_VISIBLE_COUNT, totalCount - timelineIndex + 4))
+    setWindowState((curr) => {
+      const baseCount = curr.sessionId === sessionId ? curr.visibleCount : INITIAL_VISIBLE_COUNT
+      return {
+        sessionId,
+        visibleCount: Math.max(baseCount, neededVisibleCount),
+        showScrollBottom: curr.sessionId === sessionId ? curr.showScrollBottom : false,
+      }
+    })
+  }, [scrollToTurnElement, sessionId, totalCount, userScrolledUpRef])
+
+  const handleOutlineLoadOlderHistory = useCallback(() => {
+    if (!hasRemoteMoreHistory || !onLoadOlderHistory || isLoadingOlderHistory) return
+    const container = messagesContainerRef.current
+    const prevScrollHeight = container?.scrollHeight || 0
+    const prevScrollTop = container?.scrollTop || 0
+
+    return Promise.resolve(onLoadOlderHistory()).then((loaded) => {
+      requestAnimationFrame(() => {
+        if (container) {
+          const delta = container.scrollHeight - prevScrollHeight
+          if (delta > 0) {
+            container.scrollTop = prevScrollTop + delta
+          }
+        }
+      })
+      return Boolean(loaded)
+    })
+  }, [hasRemoteMoreHistory, isLoadingOlderHistory, messagesContainerRef, onLoadOlderHistory])
+
   return (
-    <div className="chat-timeline-wrapper">
+    <div ref={wrapperRef} className="chat-timeline-wrapper">
       <div
-        className="messages-container"
+        className={`messages-container${isSoftSwitching ? ' messages-container--switching' : ''}`}
         ref={messagesContainerRef}
         onWheel={(event) => {
           // 用户主动上滑 = 强意图信号。阈值放到 -5 容忍触控板细微；
@@ -240,10 +444,8 @@ function ChatTimeline({
           }
         }}
       >
-        {timelineItems.length === 0 && isSessionLoading && (
-          <div className="chat-history-load-more-row" role="status" aria-live="polite">
-            <span className="chat-session-loading-hint">正在加载会话记录…</span>
-          </div>
+        {timelineItems.length === 0 && isSessionLoading && !isSoftSwitching && effectiveShowSkeleton && (
+          <ChatSessionLoadingState />
         )}
 
         {timelineItems.length === 0 && !isSessionLoading && (
@@ -254,20 +456,27 @@ function ChatTimeline({
           />
         )}
 
-        {hasMoreHistory && (
+        {!isSoftSwitching && hasMoreHistory && (
           <div className="chat-history-load-more-row">
             <button
               type="button"
               className="chat-history-load-more-btn"
               onClick={handleLoadMoreHistory}
+              disabled={isLoadingOlderHistory}
             >
               <ChevronUp size={13} />
-              <span>查看更早的历史记录 · 剩余 {hiddenCount} 条</span>
+              <span>
+                {isLoadingOlderHistory
+                  ? '正在加载更早的历史记录…'
+                  : (hiddenCount > 0
+                      ? `查看更早的历史记录 · 剩余 ${hiddenCount} 条`
+                      : '查看更早的历史记录')}
+              </span>
             </button>
           </div>
         )}
 
-        {visibleItems.map((item, visibleIdx) => {
+        {renderItems.map((item, visibleIdx) => {
           if (isRitualMarker(item)) {
             return (
               <div key={item.id} className={`chat-ritual-marker-row chat-ritual-marker-${item.phase.replace('consult_', '')}`}>
@@ -281,8 +490,8 @@ function ChatTimeline({
           const message = item
           const sourceAgent = message.role === 'assistant' ? getMessageSourceAgent(message) : null
           // v6 标记式修改：'target' = 被标记条目；'after' = 标记之后（发送时被替换）
-          const absoluteIdx = hasMoreHistory ? totalCount - visibleItems.length + visibleIdx : visibleIdx
-          const editMark = editingIndex >= 0
+          const absoluteIdx = hasLocalMoreHistory ? totalCount - visibleItems.length + visibleIdx : visibleIdx
+          const editMark = (!isSoftSwitching && editingIndex >= 0)
             ? (absoluteIdx === editingIndex ? 'target' as const
               : absoluteIdx > editingIndex ? 'after' as const
               : null)
@@ -325,6 +534,26 @@ function ChatTimeline({
 
         <div ref={messagesEndRef} />
       </div>
+
+      <ChatOverlayScrollbar
+        containerRef={messagesContainerRef}
+        wrapperRef={wrapperRef}
+        contentKey={`${sessionId ?? ''}:${renderItems.length}:${isSoftSwitching ? 1 : 0}`}
+        onUserScrollUp={handleOverlayScrollUp}
+      />
+
+      {!isSoftSwitching && timelineItems.length > 0 && (
+        <ChatTurnOutline
+          timelineItems={timelineItems}
+          visibleStartIndex={localHiddenCount}
+          containerRef={messagesContainerRef}
+          hasRemoteMoreHistory={hasRemoteMoreHistory}
+          remoteHiddenCount={remoteHiddenCount}
+          isLoadingOlderHistory={isLoadingOlderHistory}
+          onLoadOlderHistory={onLoadOlderHistory ? handleOutlineLoadOlderHistory : undefined}
+          onJumpToTurn={handleJumpToTurn}
+        />
+      )}
 
       <div className={`chat-scroll-bottom-container ${showScrollBottom ? 'visible' : ''}`}>
         <div className="chat-scroll-bottom-inner">

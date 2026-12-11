@@ -2,6 +2,7 @@
 Anthropic provider client.
 Supports streaming output, tool use, and heartbeat detection.
 """
+import importlib.util
 import os
 import json
 import logging
@@ -12,11 +13,24 @@ from enum import StrEnum
 
 logger = logging.getLogger(__name__)
 
-try:
-    from anthropic import AsyncAnthropic
-    HAS_ANTHROPIC = True
-except ImportError:
-    HAS_ANTHROPIC = False
+# 延迟导入 anthropic SDK（顶层 import 耗时 ~900ms，拖慢后端冷启与 /health 就绪）。
+# 保留模块级 AsyncAnthropic 符号占位以 100% 兼容 unittest.mock.patch("backend.anthropic_client.AsyncAnthropic")。
+HAS_ANTHROPIC: bool = importlib.util.find_spec("anthropic") is not None
+AsyncAnthropic: Any = None
+
+
+def _resolve_async_anthropic() -> Any:
+    global AsyncAnthropic, HAS_ANTHROPIC
+    if AsyncAnthropic is not None:
+        return AsyncAnthropic
+    try:
+        from anthropic import AsyncAnthropic as _RealAsyncAnthropic
+        AsyncAnthropic = _RealAsyncAnthropic
+        HAS_ANTHROPIC = True
+        return AsyncAnthropic
+    except ImportError:
+        HAS_ANTHROPIC = False
+        return None
 
 from .tools import get_tool_registry
 from .tool_id_contract import ensure_tool_id
@@ -248,7 +262,10 @@ class AnthropicClient:
         merge_anthropic_beta_into_headers(headers, self.model)
         if headers:
             client_kwargs["default_headers"] = headers
-        return AsyncAnthropic(**client_kwargs)
+        sdk_cls = _resolve_async_anthropic()
+        if sdk_cls is None:
+            raise ImportError("请安装 anthropic 包: pip install anthropic")
+        return sdk_cls(**client_kwargs)
 
     def _switch_auth_mode(self, auth_mode: str):
         self.auth_mode = auth_mode

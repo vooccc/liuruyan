@@ -181,6 +181,11 @@ export function buildSessionMessages(session: Session, previousMessages: Message
       ...normalizedMessage,
       id: reused?.id || buildStableMessageId(normalizedMessage, index),
       segments: mergeRuntimeOnlySegments(normalizedMessage.segments, reused?.segments),
+      ...(typeof message.credits_used === 'number'
+        ? { credits_used: message.credits_used }
+        : typeof reused?.credits_used === 'number'
+          ? { credits_used: reused.credits_used }
+          : {}),
     }
     if (reused) cacheToOutput.set(reused, output)
     return output

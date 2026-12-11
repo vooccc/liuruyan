@@ -6,6 +6,7 @@ LLM 客户端 - 支持多种后端提供商
 import asyncio
 import contextvars
 import logging
+import math
 import os
 import json
 import re
@@ -21,7 +22,7 @@ load_dotenv()
 
 from .anthropic_client import LLMError, LLMErrorCode
 from .tools import get_tool_registry
-from .tools.builtin.clean_registry import format_tool_result_for_display
+from .tools.builtin.registry_core import format_tool_result_for_display
 from .tool_loop_guard import (
     ToolLoopGuard,
     ToolLoopStop,
@@ -1113,6 +1114,24 @@ class LLMClient:
             return None
 
     @staticmethod
+    def _extract_credit_usage(usage_obj) -> Optional[float]:
+        """提取上游（如 Liuruyan）返回的单次积分消耗（credit/credits），未返回则返回 None。"""
+        if not usage_obj:
+            return None
+        for key in ("credit", "credits"):
+            raw = LLMClient._usage_field(usage_obj, key, None)
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(val) or val < 0:
+                continue
+            return round(val, 6)
+        return None
+
+    @staticmethod
     def _extract_openai_round_token_usage(usage_obj) -> dict | None:
         """从 OpenAI usage 对象提取本轮 token 增量给 mw 10 用。
 
@@ -1416,8 +1435,12 @@ class LLMClient:
                 yield {"type": "content", "text": ev.text}
             elif ev.type == "reasoning_delta":
                 yield {"type": "thinking", "text": ev.text}
-            # tool_call_* / usage / round_end / error 等其他事件类型本路径
-            # 不消费（无工具调用 / 无 token 算账）
+            elif ev.type == "usage":
+                round_credits = self._extract_credit_usage(ev.payload)
+                if round_credits is not None:
+                    yield {"type": "turn_usage", "credits_used": round_credits}
+            # tool_call_* / round_end / error 等其他事件类型本路径
+            # 不消费（无工具调用）
 
     async def _chat_complete(self, messages: List[Dict[str, str]]) -> str:
         """非流式输出。
@@ -1901,6 +1924,9 @@ class LLMClient:
         # LeadAgent chain_hook 写 state["last_round_token_usage"] 让 mw 10 emit
         # token_usage_recorded 事件做 trace journal 标记（v1 仍真算账）
         round_token_usage = self._extract_openai_round_token_usage(final_usage)
+        round_credits = self._extract_credit_usage(final_usage)
+        if round_credits is not None:
+            yield {"type": "turn_usage", "credits_used": round_credits}
 
         # ── 分类决策 ──────────────────────────────────────────────────
         if (finish_reason in ("tool_calls", "function_call") or current_tool_calls) and current_tool_calls:
@@ -2478,6 +2504,9 @@ class LLMClient:
 
             # 空响应非流式回退
             fb_msg = await _send_completion_raw(tools, extras={"tool_choice": "auto"})
+            fb_credits = self._extract_credit_usage(fb_msg.get("usage"))
+            if fb_credits is not None:
+                yield {"type": "turn_usage", "credits_used": fb_credits}
             ctl = {"action": None, "retry_count": invalid_retry[0], "retry_limit": invalid_retry_limit}
             async for ev in self._dispatch_completion_fallback(messages, fb_msg, guard=guard, chain_hook=chain_hook, stream=stream, ctl=ctl):
                 yield ev
@@ -2501,6 +2530,9 @@ class LLMClient:
             try:
                 strip_tools = has_tool_msgs and getattr(self._get_api_client(), "name", "") != "google_antigravity" and not has_native_tcs
                 fb_msg = await _send_completion_raw(None if strip_tools else (tools or None))
+                fb_credits = self._extract_credit_usage(fb_msg.get("usage"))
+                if fb_credits is not None:
+                    yield {"type": "turn_usage", "credits_used": fb_credits}
                 ctl = {"action": None, "retry_count": invalid_retry[0], "retry_limit": invalid_retry_limit}
                 async for ev in self._dispatch_completion_fallback(messages, fb_msg, guard=guard, chain_hook=chain_hook, stream=stream, ctl=ctl):
                     yield ev
@@ -2527,6 +2559,7 @@ class LLMClient:
                         logger.error("[llm_client] chain_hook (error path) failed: %s", traceback.format_exc())
                 yield loop_control("return")
 
+        turn_credits: Optional[float] = None
         async for event in run_tool_loop(
             log_tag="llm_client",
             tool_format="openai",
@@ -2548,6 +2581,10 @@ class LLMClient:
             handle_no_tool_calls=_handle_no_tools,
             handle_exception=_handle_exc,
         ):
+            if event.get("type") == "turn_usage" and event.get("credits_used") is not None:
+                turn_credits = round((turn_credits or 0.0) + float(event["credits_used"]), 4)
+                yield {"type": "turn_usage", "credits_used": turn_credits}
+                continue
             yield event
 
 

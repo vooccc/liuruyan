@@ -13,14 +13,24 @@ import {
   type CollabChatEvent,
   type SceneInfo,
   type EditMessagePayload,
+  type Model,
+  MODELS_CATALOG_CHANGED_EVENT,
   dismissCollabScene,
+  deleteSession,
   isCollabRuntimeEventType,
+  listModels,
   submitAskAnswer,
   deleteSessionMessage,
   editSessionMessage,
   truncateSession,
   getSession,
 } from '../api/chat'
+import {
+  getActiveModel,
+  setActiveModel,
+  type ActiveModelView,
+} from '../api/providers'
+import { AGENT_ACTIVE_MODEL_CHANGED_EVENT } from './useChatModelManager'
 import type { AskUserAnswer } from './AskUserQuestionCard'
 import type { AskStateEntry, AskStatesByAskId } from './runtimeBlocks'
 import { useConfirmDialog } from './ConfirmDialog'
@@ -34,6 +44,8 @@ import CollabParallelDeck from './CollabParallelDeck'
 import {
   applyEventToCollabBubble,
   buildCollabTextSegment,
+  extractCollabMentions,
+  formatCollabModelShortName,
   hasCollabDetailedChain,
   normalizeCollabSegments,
 } from './collabRuntime'
@@ -49,6 +61,7 @@ import {
 import { useCollabChainAutoCollapse } from './useCollabChainAutoCollapse'
 import { useCollabHistoryLoader } from './useCollabHistoryLoader'
 import { useCollabSubmitFlow } from './useCollabSubmitFlow'
+import { useChatAttachments } from './useChatAttachments'
 import {
   useCollabStreamStore,
   abortStream,
@@ -61,6 +74,8 @@ interface CollabChatProps {
   scene?: SceneInfo
   agents: Agent[]
   onClose?: () => void
+  /** 解散并删除当前协作会话后的回调（供外层同步清理列表与活跃态） */
+  onDismissed?: (sessionId?: string, sceneId?: string) => void
   existingSessionId?: string
   embedded?: boolean
   /** Sidebar 开关状态 + toggle 回调（embedded 模式下透传给 CollabHeaderBar 渲染 hamburger）。 */
@@ -104,6 +119,7 @@ export function CollabChat({
   scene,
   agents,
   onClose,
+  onDismissed,
   existingSessionId,
   embedded = false,
   sidebarOpen,
@@ -111,8 +127,10 @@ export function CollabChat({
 }: CollabChatProps) {
   // ── per-session bucket key（流首 session_info 到来后同步切到真实 session_id）──
   const [resolvedSessionId, setResolvedSessionId] = useState<string | undefined>(existingSessionId)
+  const realSessionIdRef = useRef<string | undefined>(existingSessionId)
   useEffect(() => {
     setResolvedSessionId(existingSessionId)
+    realSessionIdRef.current = existingSessionId
   }, [existingSessionId, scene?.id])
 
   const effectiveSessionId = existingSessionId || resolvedSessionId
@@ -143,14 +161,28 @@ export function CollabChat({
   const nextBubbleSeq = useCollabStreamStore.getState().nextBubbleSeq
   const ensureBucket = useCollabStreamStore.getState().ensureBucket
   const rekeyBucket = useCollabStreamStore.getState().rekeyBucket
+  const removeBucket = useCollabStreamStore.getState().removeBucket
 
   const [input, setInput] = useState('')
+  const {
+    attachments,
+    attachmentsRef,
+    hasUploadingRef,
+    handleChooseFiles,
+    removeAttachment,
+    clearAttachments,
+  } = useChatAttachments()
+  const hasUploadingAttachments = attachments.some((att) => att.status === 'uploading')
   // 发言序列（粘性）：用户在 SpeakerPicker 里指定的顺序。
   // 跨会话切换时需重置（不同场景参与者不同，老选择会 stale）——下面 useEffect 看 sceneKey 变化就清。
   const [speakers, setSpeakers] = useState<string[]>([])
   // 定向追问（一次性覆盖）：点击卡片「追问」后填入，下一条消息仅让该角色串行独立回应，发完自动清空。
   const [followUpAgentId, setFollowUpAgentId] = useState<string | null>(null)
   const [focusSignal, setFocusSignal] = useState(0)
+  // 议事厅内角色大模型列表与实时生效模型（支持顶栏托盘一键调配 & 泳道模型标签点击即换）
+  const [availableModels, setAvailableModels] = useState<Model[]>([])
+  const [agentModels, setAgentModels] = useState<Record<string, ActiveModelView>>({})
+  const [savingModelAgentId, setSavingModelAgentId] = useState<string | null>(null)
   // 场景实时状态：scene_update 事件回写（ref 供 handler 同步读 prev，state 驱动渲染）
   const [liveScene, setLiveScene] = useState<LiveSceneState | undefined>(undefined)
   const liveSceneRef = useRef<LiveSceneState | undefined>(undefined)
@@ -175,7 +207,6 @@ export function CollabChat({
   // 从 session_info 事件捕获——sessionKey 在首轮流里还是 'scene::xxx' 临时值，
   // 后端 pending ask 注册表认的是 collab session 的真实 id。
   const [askStates, setAskStates] = useState<AskStatesByAskId>({})
-  const realSessionIdRef = useRef<string | undefined>(undefined)
   const setAskState = useCallback((askId: string, entry: AskStateEntry) => {
     setAskStates((prev) => ({ ...prev, [askId]: entry }))
   }, [])
@@ -219,6 +250,111 @@ export function CollabChat({
   const hasNarrativePhases = Boolean(scene && scene.scene_type !== 'free')
   const canDismissSession = hasSession && Boolean(scene)
   const activeParticipants = scene?.participants || []
+  const participantsKey = activeParticipants.join(',')
+
+  // 加载全量可用模型目录（订阅模型设置变更事件，实时同步）
+  useEffect(() => {
+    let cancelled = false
+    const loadCatalog = async () => {
+      try {
+        const data = await listModels()
+        if (!cancelled) {
+          setAvailableModels(data?.custom_models_display || [])
+        }
+      } catch {
+        // 离线或单测未配置模型时不阻塞主流程
+      }
+    }
+    void loadCatalog()
+    const onCatalogChanged = () => {
+      void loadCatalog()
+    }
+    window.addEventListener(MODELS_CATALOG_CHANGED_EVENT, onCatalogChanged)
+    return () => {
+      cancelled = true
+      window.removeEventListener(MODELS_CATALOG_CHANGED_EVENT, onCatalogChanged)
+    }
+  }, [])
+
+  // 加载当前场景各参与角色的生效模型（订阅人设工坊 / 议事厅内模型变更事件）
+  useEffect(() => {
+    if (!participantsKey) {
+      setAgentModels({})
+      return
+    }
+    const ids = participantsKey.split(',').filter(Boolean)
+    let cancelled = false
+    const refreshAgentModels = async () => {
+      const entries = await Promise.all(
+        ids.map(async (aid) => {
+          try {
+            const view = await getActiveModel('effective', aid)
+            return [aid, view] as const
+          } catch {
+            return null
+          }
+        }),
+      )
+      if (cancelled) return
+      setAgentModels((prev) => {
+        const next = { ...prev }
+        for (const item of entries) {
+          if (item && item[1]) next[item[0]] = item[1]
+        }
+        return next
+      })
+    }
+    void refreshAgentModels()
+    const onAgentModelChanged = () => {
+      void refreshAgentModels()
+    }
+    window.addEventListener(AGENT_ACTIVE_MODEL_CHANGED_EVENT, onAgentModelChanged)
+    return () => {
+      cancelled = true
+      window.removeEventListener(AGENT_ACTIVE_MODEL_CHANGED_EVENT, onAgentModelChanged)
+    }
+  }, [participantsKey])
+
+  const handleChangeAgentModel = useCallback(async (agentId: string, model: string, providerId: string) => {
+    if (!agentId) return
+    setSavingModelAgentId(agentId)
+    const agentName = agents.find((a) => a.id === agentId)?.name || agentId
+    try {
+      const saved = await setActiveModel({
+        scope: 'agent',
+        agent_id: agentId,
+        provider_id: providerId || undefined,
+        model,
+      })
+      const effectiveView = model
+        ? { provider_id: saved?.provider_id || providerId, model: saved?.model || model }
+        : await getActiveModel('effective', agentId).catch(() => saved)
+      if (effectiveView) {
+        setAgentModels((prev) => ({ ...prev, [agentId]: effectiveView }))
+      }
+      window.dispatchEvent(new CustomEvent(AGENT_ACTIVE_MODEL_CHANGED_EVENT, { detail: { agentId } }))
+      const shortLabel = formatCollabModelShortName(effectiveView?.model || model) || '全局默认'
+      addToast({
+        type: 'info',
+        title: model ? `已切换 ${agentName} 的模型` : `已恢复 ${agentName} 跟随全局默认`,
+        desc: `下一轮回复 / 单列重试立即生效：${shortLabel}`,
+        icon: '✓',
+        urgency: 'low',
+        color: '#2563eb',
+      })
+    } catch (err: any) {
+      addToast({
+        type: 'info',
+        title: `切换 ${agentName} 模型失败`,
+        desc: String(err?.message || err || '未知错误'),
+        icon: '⚠️',
+        urgency: 'medium',
+        color: '#ef4444',
+      })
+    } finally {
+      setSavingModelAgentId((prev) => (prev === agentId ? null : prev))
+    }
+  }, [addToast, agents])
   // 阶段/轮次以 scene_update 流内回写优先，App 快照兜底（快照只在打开会话时取一次）
   const activePhaseKey = liveScene?.phase ?? (scene?.phase || '')
   const activeTurn = liveScene?.currentTurn ?? scene?.current_turn ?? 0
@@ -249,6 +385,7 @@ export function CollabChat({
       bubbles: CollabBubble[]
       startIndex: number
       isActiveWave: boolean
+      wavePrompt?: string
     }
     type RenderItem =
       | { kind: 'single'; bubble: CollabBubble; index: number }
@@ -256,6 +393,7 @@ export function CollabChat({
 
     const groupedById = new Map<string, ParallelRenderItem>()
     const rawOut: RenderItem[] = []
+    let lastTimelineUserPrompt: string | undefined
 
     for (let i = 0; i < bubbles.length; i += 1) {
       const b = bubbles[i]
@@ -271,11 +409,15 @@ export function CollabChat({
             bubbles: [b],
             startIndex: i,
             isActiveWave: false,
+            wavePrompt: lastTimelineUserPrompt,
           }
           groupedById.set(gid, entry)
           rawOut.push(entry)
         }
         continue
+      }
+      if (b.agentId === '__user__' && b.content) {
+        lastTimelineUserPrompt = b.content
       }
       rawOut.push({ kind: 'single', bubble: b, index: i })
     }
@@ -471,7 +613,7 @@ export function CollabChat({
 
     if (event.type === 'agent_start') {
       const agent = agents.find((item) => item.id === event.agent_id)
-      appendBubble(currentKey, {
+      const freshBubble: CollabBubble = {
         id: createBubbleId(event.agent_id || 'agent'),
         agentId: event.agent_id || '',
         agentName: event.agent_name || agent?.name || event.agent_id || COLLAB_UI_TEXT.agentName,
@@ -483,12 +625,56 @@ export function CollabChat({
         chainExpanded: false,
         parallelGroupId: event.parallel_group_id || undefined,
         laneAgentId: event.lane_agent_id || undefined,
-      })
+        model: event.model || undefined,
+        hasError: false,
+        isEmptyReply: false,
+      }
+      if (event.retry_lane && event.parallel_group_id && event.agent_id) {
+        // 单列原地重试：替换该列最后一条失败/空回气泡，保持列位不变且不产生多余残片
+        updateBubbles(currentKey, (prev) => {
+          const reverseIdx = [...prev].reverse().findIndex((bubble) => (
+            bubble.parallelGroupId === event.parallel_group_id
+            && bubble.agentId === event.agent_id
+          ))
+          if (reverseIdx < 0) return [...prev, freshBubble]
+          const targetIdx = prev.length - 1 - reverseIdx
+          const existing = prev[targetIdx]
+          return prev.map((bubble, index) => (
+            index === targetIdx
+              ? {
+                  ...freshBubble,
+                  id: existing.id,
+                  model: freshBubble.model || existing.model,
+                }
+              : bubble
+          ))
+        })
+        return
+      }
+      appendBubble(currentKey, freshBubble)
+      return
+    }
+
+    if (event.type === 'turn_usage') {
+      if (event.agent_id && typeof event.credits_used === 'number') {
+        const credits = event.credits_used
+        updateLatestStreamingBubble(event.agent_id, (bubble) => ({
+          ...bubble,
+          creditsUsed: credits,
+        }))
+      }
       return
     }
 
     if (event.type === 'agent_end') {
-      updateLatestStreamingBubble(event.agent_id, (bubble) => ({ ...bubble, isStreaming: false }))
+      updateLatestStreamingBubble(event.agent_id, (bubble) => ({
+        ...bubble,
+        isStreaming: false,
+        model: event.model || bubble.model,
+        durationMs: typeof event.duration_ms === 'number' ? event.duration_ms : bubble.durationMs,
+        creditsUsed: typeof event.credits_used === 'number' ? event.credits_used : bubble.creditsUsed,
+        isEmptyReply: Boolean(event.empty_reply),
+      }))
       return
     }
 
@@ -512,6 +698,9 @@ export function CollabChat({
             chainExpanded: false,
             parallelGroupId: event.parallel_group_id || undefined,
             laneAgentId: event.lane_agent_id || undefined,
+            model: event.model || undefined,
+            durationMs: typeof event.duration_ms === 'number' ? event.duration_ms : undefined,
+            hasError: true,
           }]
         }
         const targetIndex = prev.length - 1 - reverseIndex
@@ -522,6 +711,9 @@ export function CollabChat({
             ...bubble,
             content: errorText,
             isStreaming: false,
+            hasError: true,
+            model: event.model || bubble.model,
+            durationMs: typeof event.duration_ms === 'number' ? event.duration_ms : bubble.durationMs,
             segments: normalizeCollabSegments([
               ...bubble.segments,
               {
@@ -622,16 +814,23 @@ export function CollabChat({
     })
   }, [isChatting, sceneEnded, sendWithText, setCollabMode])
 
-  // 独立泳道内单角色追问（发进该角色专属列，上下文严格隔离，不触发合流）
-  const handleLaneSend = useCallback((groupId: string, agentId: string, message: string) => {
+  // 独立泳道内单角色追问（发进该角色专属列，上下文严格隔离，不触发合流；支持随列传附件）
+  const handleLaneSend = useCallback((
+    groupId: string,
+    agentId: string,
+    message: string,
+    laneAttachments?: string[],
+  ) => {
     const trimmed = message.trim()
-    if (!groupId || !agentId || !trimmed || isChatting || sceneEnded) return
+    const readyAtts = (laneAttachments || []).filter(Boolean)
+    if (!groupId || !agentId || (!trimmed && readyAtts.length === 0) || isChatting || sceneEnded) return
     setFollowUpAgentId(null)
     void sendWithText(trimmed, {
       mode: 'lane',
       speakers: [agentId],
       parallelGroupId: groupId,
       laneAgentId: agentId,
+      attachments: readyAtts.length > 0 ? readyAtts : undefined,
     })
   }, [isChatting, sceneEnded, sendWithText])
 
@@ -640,6 +839,38 @@ export function CollabChat({
     if (!groupId || !agentId || isChatting || sceneEnded) return
     setFollowUpAgentId(null)
     void sendWithText(COLLAB_UI_TEXT.parallelToolVerifyPrompt, {
+      mode: 'lane',
+      speakers: [agentId],
+      parallelGroupId: groupId,
+      laneAgentId: agentId,
+    })
+  }, [isChatting, sceneEnded, sendWithText])
+
+  // 单列出错或空回时一键原地重试（保持严格盲隔离，不污染其他已完成列）
+  const handleLaneRetry = useCallback((
+    groupId: string,
+    agentId: string,
+    retryText: string,
+    retryAttachments?: string[],
+  ) => {
+    if (!groupId || !agentId || isChatting || sceneEnded) return
+    if (!retryText.trim() && !(retryAttachments && retryAttachments.length > 0)) return
+    setFollowUpAgentId(null)
+    void sendWithText(retryText, {
+      mode: 'lane',
+      speakers: [agentId],
+      parallelGroupId: groupId,
+      laneAgentId: agentId,
+      attachments: retryAttachments,
+      retryLane: true,
+    })
+  }, [isChatting, sceneEnded, sendWithText])
+
+  // 某列调完工具但正文过短时，基于已跑完的工具结果直接续写完整结论
+  const handleLaneContinueConclusion = useCallback((groupId: string, agentId: string) => {
+    if (!groupId || !agentId || isChatting || sceneEnded) return
+    setFollowUpAgentId(null)
+    void sendWithText(COLLAB_UI_TEXT.parallelContinueConclusionPrompt, {
       mode: 'lane',
       speakers: [agentId],
       parallelGroupId: groupId,
@@ -660,15 +891,23 @@ export function CollabChat({
 
   const handleComposerSend = useCallback(() => {
     const message = input.trim()
-    if (!message || isChatting) return
+    const readyAttachments = attachmentsRef.current.slice()
+    if ((!message && readyAttachments.length === 0) || isChatting || hasUploadingRef.current) return
+
+    const attachmentOverrides = readyAttachments.length > 0 ? { attachments: readyAttachments } : undefined
+    const mentionedSpeakers = !followUpAgentId
+      ? extractCollabMentions(message, activeParticipants, agents)
+      : []
 
     if (followUpAgentId) {
       const targetId = followUpAgentId
       setInput('')
+      if (readyAttachments.length > 0) clearAttachments()
       setFollowUpAgentId(null)
       void sendWithText(message, {
         mode: 'sequential',
         speakers: [targetId],
+        ...attachmentOverrides,
       })
       return
     }
@@ -676,14 +915,57 @@ export function CollabChat({
     if (collabMode === 'parallel') {
       // 开启新一波并行独立泳道后，底部主输入框自动切回「依次轮答（合流）」默认态，
       // 避免用户随后在底部大框输入总结指令时意外再分叉出第二波盲答。
+      // 若消息里用 @点名 了特定角色：≥2 位不同角色则仅让这几位并行盲答；仅 1 位则直接由该角色单独回应。
       setInput('')
+      if (readyAttachments.length > 0) clearAttachments()
       setCollabMode(activeSessionKeyRef.current, 'sequential')
-      void sendWithText(message, { mode: 'parallel' })
+      if (mentionedSpeakers.length > 0) {
+        const uniqueMentioned = Array.from(new Set(mentionedSpeakers))
+        void sendWithText(message, {
+          mode: uniqueMentioned.length >= 2 ? 'parallel' : 'sequential',
+          speakers: uniqueMentioned,
+          ...attachmentOverrides,
+        })
+      } else {
+        void sendWithText(message, { mode: 'parallel', ...attachmentOverrides })
+      }
+      return
+    }
+
+    if (mentionedSpeakers.length > 0) {
+      // 群聊 @点名：本轮仅触发被 @ 的参与者按提及顺序回应，不改动粘性「指定发言」设置。
+      setInput('')
+      if (readyAttachments.length > 0) clearAttachments()
+      void sendWithText(message, {
+        mode: 'sequential',
+        speakers: mentionedSpeakers,
+        ...attachmentOverrides,
+      })
+      return
+    }
+
+    if (readyAttachments.length > 0) {
+      setInput('')
+      clearAttachments()
+      void sendWithText(message, attachmentOverrides)
       return
     }
 
     void handleSend()
-  }, [collabMode, followUpAgentId, handleSend, input, isChatting, sendWithText, setCollabMode])
+  }, [
+    activeParticipants,
+    agents,
+    attachmentsRef,
+    clearAttachments,
+    collabMode,
+    followUpAgentId,
+    handleSend,
+    hasUploadingRef,
+    input,
+    isChatting,
+    sendWithText,
+    setCollabMode,
+  ])
 
   const handleCopyBubble = useCallback((bubble: CollabBubble) => {
     copyBubbleContent(bubble.id, bubble.content)
@@ -801,12 +1083,12 @@ export function CollabChat({
     userScrolledUpRef.current = false
   }, [sessionKey])
 
-  // 切群时清发言序列与定向追问：换场景后老选择里的参与者可能不在新场景里（stale）。
-  // 后端会静默过滤非参与者，但前端竹签也会跟着 stale。门守在这里抢先重置。
+  // 切群时清发言序列、定向追问与未发送附件草稿：换场景后防串场。
   useEffect(() => {
     setSpeakers([])
     setFollowUpAgentId(null)
-  }, [scene?.id, existingSessionId])
+    clearAttachments()
+  }, [scene?.id, existingSessionId, clearAttachments])
 
   // 参与者变动（召唤加人 / 离开）时，从序列里出入 stale id，但保留顺序与重复。
   useEffect(() => {
@@ -846,11 +1128,37 @@ export function CollabChat({
   }, [onClose, sessionKey])
 
   const handleDismiss = useCallback(async () => {
-    abortStream(sessionKey)
-    clearAllCollapseTimers(sessionKey)
-    if (scene) await dismissCollabScene(scene.id)
-    onClose?.()
-  }, [onClose, scene, sessionKey])
+    const ok = await confirmAction(
+      '解散并删除协作',
+      '确定解散当前协作并删除会话记录？此操作不可恢复。',
+      'danger',
+      '解散并删除',
+    )
+    if (!ok) return
+
+    const sid = resolveSid() || effectiveSessionId
+    const keysToClean = new Set<string>([sessionKey])
+    if (sid) keysToClean.add(sid)
+    if (scene?.id) keysToClean.add(`scene::${scene.id}`)
+    for (const key of keysToClean) {
+      abortStream(key)
+      clearAllCollapseTimers(key)
+      removeBucket(key)
+    }
+    realSessionIdRef.current = undefined
+    setResolvedSessionId(undefined)
+
+    if (scene) {
+      await dismissCollabScene(scene.id)
+    } else if (sid) {
+      await deleteSession(sid).catch(() => {})
+    }
+    if (onDismissed) {
+      onDismissed(sid, scene?.id)
+    } else {
+      onClose?.()
+    }
+  }, [confirmAction, effectiveSessionId, onClose, onDismissed, removeBucket, resolveSid, scene, sessionKey])
 
 
   const toggleBubbleChain = useCallback((bubbleId: string) => {
@@ -908,6 +1216,7 @@ export function CollabChat({
                       groupId={item.groupId}
                       bubbles={item.bubbles}
                       agents={agents}
+                      wavePrompt={item.wavePrompt}
                       isActiveWave={item.isActiveWave}
                       isChatting={isChatting}
                       sceneEnded={sceneEnded}
@@ -916,6 +1225,12 @@ export function CollabChat({
                       onToggleChain={toggleBubbleChain}
                       onLaneSend={handleLaneSend}
                       onLaneToolVerify={handleLaneToolVerify}
+                      onLaneRetry={handleLaneRetry}
+                      onLaneContinueConclusion={handleLaneContinueConclusion}
+                      availableModels={availableModels}
+                      agentModels={agentModels}
+                      savingModelAgentId={savingModelAgentId}
+                      onChangeAgentModel={handleChangeAgentModel}
                       askStatesByAskId={askStates}
                       onSubmitAskAnswer={handleSubmitAskAnswer}
                       onEditSave={handleEditSave}
@@ -976,12 +1291,21 @@ export function CollabChat({
         placeholder={inputPlaceholder}
         sendLabel={COLLAB_UI_TEXT.sendLabel}
         stopLabel={COLLAB_UI_TEXT.stopLabel}
+        sessionId={effectiveSessionId || null}
         participants={activeParticipants}
         agents={agents}
+        availableModels={availableModels}
+        agentModels={agentModels}
+        savingModelAgentId={savingModelAgentId}
+        onChangeAgentModel={handleChangeAgentModel}
         speakers={speakers}
         collabMode={collabMode}
         cleanBlind={cleanBlind}
         onCleanBlindChange={(next) => setCleanBlind(activeSessionKeyRef.current, next)}
+        attachments={attachments}
+        hasUploadingAttachments={hasUploadingAttachments}
+        onChooseFiles={handleChooseFiles}
+        onRemoveAttachment={removeAttachment}
         hasActiveParallelWave={hasActiveParallelWave}
         followUpAgent={followUpAgent}
         onClearFollowUp={handleClearFollowUp}

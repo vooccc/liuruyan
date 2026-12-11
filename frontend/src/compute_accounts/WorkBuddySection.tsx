@@ -4,9 +4,10 @@
  *
  * 拆除方式：删除本文件并移除 ComputeAccountsPanel.tsx 中的条件挂载即可。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
+  CalendarCheck,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -28,6 +29,7 @@ import {
 import { API_BASE } from '../api/base'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import { getRuntime } from '../runtime'
+import { renderBillingBadge } from './billingBadge'
 import {
   deleteAccount,
   getEnabledModels,
@@ -80,19 +82,30 @@ const SITES: Record<WorkBuddySiteId, WorkBuddySiteMeta> = {
 
 const PREFIX = `${API_BASE}/api/compute-accounts`
 
+async function parseApiError(res: Response, fallback: string): Promise<string> {
+  const errText = await res.text()
+  if (!errText) return `${fallback} (${res.status})`
+  try {
+    const parsed = JSON.parse(errText)
+    if (typeof parsed?.detail === 'string' && parsed.detail) return parsed.detail
+    if (typeof parsed?.error === 'string' && parsed.error) return parsed.error
+  } catch {
+    // raw text
+  }
+  return errText
+}
+
 async function startWorkBuddyLogin(providerId: WorkBuddySiteId): Promise<{
   ok: boolean
   login_id: string
   auth_url: string
   expires_in: number
 }> {
-  const res = await fetch(`${PREFIX}/workbuddy/login/start`, {
+  const res = await fetch(`${PREFIX}/workbuddy-plugin/${providerId}/login/start`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider_id: providerId }),
   })
   if (!res.ok) {
-    throw new Error(await res.text())
+    throw new Error(await parseApiError(res, '发起授权失败'))
   }
   return res.json()
 }
@@ -104,9 +117,9 @@ async function pollWorkBuddyLogin(loginId: string): Promise<{
   error?: string
   message?: string
 }> {
-  const res = await fetch(`${PREFIX}/workbuddy/login/poll/${encodeURIComponent(loginId)}`)
+  const res = await fetch(`${PREFIX}/workbuddy-plugin/login/poll/${encodeURIComponent(loginId)}`)
   if (!res.ok) {
-    throw new Error(await res.text())
+    throw new Error(await parseApiError(res, '查询授权状态失败'))
   }
   return res.json()
 }
@@ -116,19 +129,13 @@ async function importWorkBuddyApiKey(
   apiKey: string,
   label: string
 ): Promise<{ ok: boolean; account: WorkBuddyAccountItem }> {
-  const res = await fetch(`${PREFIX}/${providerId}/import-key`, {
+  const res = await fetch(`${PREFIX}/workbuddy-plugin/${providerId}/import-key`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ api_key: apiKey, label }),
   })
   if (!res.ok) {
-    const errText = await res.text()
-    try {
-      const parsed = JSON.parse(errText)
-      throw new Error(parsed.detail || errText)
-    } catch {
-      throw new Error(errText)
-    }
+    throw new Error(await parseApiError(res, '导入 API Key 失败'))
   }
   return res.json()
 }
@@ -138,18 +145,12 @@ async function importLocalDesktopInfo(providerId: WorkBuddySiteId): Promise<{
   account?: WorkBuddyAccountItem
   detail?: string
 }> {
-  const res = await fetch(`${PREFIX}/${providerId}/import-local`, {
+  const res = await fetch(`${PREFIX}/workbuddy-plugin/${providerId}/import-desktop`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
   })
   if (!res.ok) {
-    const errText = await res.text()
-    try {
-      const parsed = JSON.parse(errText)
-      throw new Error(parsed.detail || errText)
-    } catch {
-      throw new Error(errText)
-    }
+    throw new Error(await parseApiError(res, '读取本机登录态失败'))
   }
   return res.json()
 }
@@ -165,6 +166,48 @@ async function fetchWorkBuddyQuota(
   const res = await fetch(`${PREFIX}/${providerId}/quota?${params.toString()}`)
   if (!res.ok) {
     throw new Error(`查询积分失败 (${res.status})`)
+  }
+  return res.json()
+}
+
+async function fetchWorkBuddySettings(): Promise<{ telemetry_enabled: boolean }> {
+  const res = await fetch(`${PREFIX}/workbuddy-plugin/settings`)
+  if (!res.ok) throw new Error(`读取设置失败 (${res.status})`)
+  return res.json()
+}
+
+async function updateWorkBuddySettings(telemetry_enabled: boolean): Promise<{ telemetry_enabled: boolean }> {
+  const res = await fetch(`${PREFIX}/workbuddy-plugin/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ telemetry_enabled }),
+  })
+  if (!res.ok) throw new Error(`保存设置失败 (${res.status})`)
+  return res.json()
+}
+
+interface WorkBuddyCheckinResult {
+  ok: boolean
+  already_checked_in?: boolean
+  status?: string
+  credit?: number | null
+  streak_days?: number | null
+  message: string
+  quota?: AccountQuotaResult | null
+}
+
+async function checkinWorkBuddyAccount(
+  providerId: WorkBuddySiteId,
+  accountId: string
+): Promise<WorkBuddyCheckinResult> {
+  const params = new URLSearchParams()
+  params.set('account_id', accountId)
+  const res = await fetch(`${PREFIX}/workbuddy-plugin/${providerId}/checkin?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  })
+  if (!res.ok) {
+    throw new Error(await parseApiError(res, '每日签到失败'))
   }
   return res.json()
 }
@@ -189,7 +232,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
   const [models, setModels] = useState<ModelCatalogItem[]>([])
   const [enabledKeys, setEnabledKeys] = useState<Set<string>>(new Set())
   const [modelsLoading, setModelsLoading] = useState(false)
-  const [modelsExpanded, setModelsExpanded] = useState(false)
+  const [modelsExpanded, setModelsExpanded] = useState(true)
   const [modelSearch, setModelSearch] = useState('')
   const [syncingModels, setSyncingModels] = useState(false)
   const [statusNotice, setStatusNotice] = useState<string | null>(null)
@@ -221,6 +264,11 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [quotaMap, setQuotaMap] = useState<Record<string, AccountQuotaResult>>({})
   const [quotaLoadingId, setQuotaLoadingId] = useState<string | null>(null)
+  const [checkingInId, setCheckingInId] = useState<string | null>(null)
+  const [checkinBanner, setCheckinBanner] = useState<{ ok: boolean; message: string } | null>(null)
+  const [telemetryEnabled, setTelemetryEnabled] = useState(true)
+  const [savingTelemetry, setSavingTelemetry] = useState(false)
+  const autoSyncedSitesRef = useRef<Set<WorkBuddySiteId>>(new Set())
 
   const flashNotice = useCallback((msg: string) => {
     setStatusNotice(msg)
@@ -259,6 +307,20 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         if (a.quota) nextQuota[a.id] = a.quota
       }
       setQuotaMap((prev) => ({ ...prev, ...nextQuota }))
+
+      // 兼容旧版缓存目录：若已有账号且目录尚未写入消耗倍率，后台静默同步一次 /v3/config（不覆盖用户已勾选的模型）
+      const hasAnyMultiplier = mdlList.some((m) => typeof m.multiplier === 'number')
+      if (accs.length > 0 && !hasAnyMultiplier && !autoSyncedSitesRef.current.has(targetSite)) {
+        autoSyncedSitesRef.current.add(targetSite)
+        void syncChannelModels(targetSite)
+          .then((synced) => {
+            if (synced.ok && Array.isArray(synced.models) && synced.models.length > 0) {
+              setModels(synced.models)
+              window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
+            }
+          })
+          .catch(() => {})
+      }
     } catch (e: any) {
       console.error('[WorkBuddy] 加载站点数据失败', e)
     } finally {
@@ -270,6 +332,36 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
   useEffect(() => {
     void loadSiteData(site)
   }, [site, loadSiteData])
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchWorkBuddySettings()
+      .then((res) => {
+        if (!cancelled && typeof res.telemetry_enabled === 'boolean') {
+          setTelemetryEnabled(res.telemetry_enabled)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const handleToggleTelemetry = async (checked: boolean) => {
+    const prev = telemetryEnabled
+    setTelemetryEnabled(checked)
+    setSavingTelemetry(true)
+    try {
+      const res = await updateWorkBuddySettings(checked)
+      setTelemetryEnabled(Boolean(res.telemetry_enabled))
+      flashNotice(res.telemetry_enabled ? '已开启 /v2/report 客户端遥测上报' : '已关闭客户端遥测上报')
+    } catch (e: any) {
+      setTelemetryEnabled(prev)
+      setImportError(e?.message || '保存遥测开关失败')
+    } finally {
+      setSavingTelemetry(false)
+    }
+  }
 
   // OAuth 轮询定时器
   useEffect(() => {
@@ -419,6 +511,22 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       }))
     } finally {
       setQuotaLoadingId(null)
+    }
+  }
+
+  const handleCheckin = async (accId: string) => {
+    setCheckingInId(accId)
+    setCheckinBanner(null)
+    try {
+      const res = await checkinWorkBuddyAccount(site, accId)
+      setCheckinBanner({ ok: Boolean(res.ok), message: res.message })
+      if (res.quota) {
+        setQuotaMap((prev) => ({ ...prev, [accId]: res.quota! }))
+      }
+    } catch (e: any) {
+      setCheckinBanner({ ok: false, message: e?.message || '每日签到失败' })
+    } finally {
+      setCheckingInId(null)
     }
   }
 
@@ -588,6 +696,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                   setSite(sid)
                   setShowKeyForm(false)
                   setLoginSession(null)
+                  setCheckinBanner(null)
                 }}
               >
                 <Globe size={13} />
@@ -597,9 +706,29 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
             )
           })}
         </div>
-        <span className="ca-wb-site-hint">
-          实验插件 · 设环境变量 LIURUYAN_DISABLE_WORKBUDDY=1 可停用
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <label
+            className="ca-pool-switch-wrap"
+            title="默认开启：每次对话结束后异步发送标准 /v2/report 桌面端活跃上报（仅匿名设备哈希与 token 计数，不含聊天原文）以降低异常风控概率；关闭后不再上报。"
+          >
+            <input
+              type="checkbox"
+              checked={telemetryEnabled}
+              onChange={(e) => void handleToggleTelemetry(e.target.checked)}
+              disabled={savingTelemetry}
+              className="ca-pool-switch-input"
+            />
+            <span className="ca-pool-switch-slider">
+              <span className="ca-pool-switch-knob" />
+            </span>
+            <span className={`ca-pool-switch-label ${telemetryEnabled ? 'on' : 'off'}`}>
+              客户端遥测上报（{telemetryEnabled ? '开' : '关'}）
+            </span>
+          </label>
+          <span className="ca-wb-site-hint">
+            设 LIURUYAN_DISABLE_WORKBUDDY=1 可停用
+          </span>
+        </div>
       </div>
 
       {/* 浏览器 OAuth 轮询状态卡 */}
@@ -719,6 +848,15 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         </div>
       )}
 
+      {checkinBanner && (
+        <div
+          className={`ca-test-alert ${checkinBanner.ok ? 'ok' : 'err'}`}
+        >
+          {checkinBanner.ok ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+          <span className="ca-test-alert-text">{checkinBanner.message}</span>
+        </div>
+      )}
+
       {/* 账号节点列表 */}
       {!accountsLoading && accounts.length > 0 && (
         <div className="ca-section-head">
@@ -731,30 +869,32 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
 
       <div className="ca-account-cards-stack">
         {accountsLoading ? (
-          <div className="ca-loading-state">
+          <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-            <span>正在加载 {siteMeta.label} 算力池...</span>
+            <span>正在加载 {siteMeta.label} 算力池…</span>
           </div>
         ) : accounts.length === 0 ? (
-          <div className="ca-empty-state">
-            <div className="ca-empty-icon-wrap">
-              <Sparkles size={24} style={{ color: 'var(--ca-accent)' }} />
+          <div className="ca-card-section ca-empty-account-card">
+            <div className="ca-empty-card-inner">
+              <div className="ca-empty-avatar-icon ca-logo-workbuddy">
+                <Sparkles size={24} />
+              </div>
+              <div className="ca-empty-card-text">
+                <h3>尚未关联 {siteMeta.label} 账号</h3>
+                <p>
+                  推荐使用「浏览器授权」完成腾讯 WorkBuddy 登录，或在官网申请 API Key 直接导入。近期官方对高频并发有风控校验，建议使用非主力测试账号。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleStartOAuth}
+                disabled={startingLogin}
+                className="ca-btn ca-btn-primary ca-btn-md"
+              >
+                <UserPlus size={14} />
+                立即关联 {siteMeta.label}
+              </button>
             </div>
-            <h3 className="ca-empty-title">尚未关联 {siteMeta.label} 账号</h3>
-            <p className="ca-empty-desc">
-              推荐使用「浏览器授权」完成腾讯 WorkBuddy 登录，或在官网申请 API Key 直接导入。
-              <br />
-              （提示：近期官方对高频并发有风控校验，建议使用非主力测试账号。）
-            </p>
-            <button
-              type="button"
-              onClick={handleStartOAuth}
-              disabled={startingLogin}
-              className="ca-btn ca-btn-primary"
-            >
-              <UserPlus size={14} />
-              立即关联 {siteMeta.label}
-            </button>
           </div>
         ) : (
           accounts.map((acc, idx) => {
@@ -768,16 +908,16 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
             return (
               <article
                 key={acc.id}
-                className={`ca-account-master-card ${isPrimary && isInPool ? 'primary' : ''} ${!isInPool ? 'disabled-in-pool' : ''}`}
+                className={`ca-account-master-card ${!isInPool ? 'is-disabled' : ''} ${isPrimary && isInPool ? 'is-primary' : ''}`}
               >
-                <div className="ca-account-card-top">
-                  <div className="ca-account-identity-main">
-                    <div className="ca-avatar-placeholder">
-                      {(acc.name || acc.email || 'W')[0].toUpperCase()}
+                <div className="ca-account-card-header">
+                  <div className="ca-account-card-left">
+                    <div className="ca-account-avatar-char">
+                      {(acc.name || acc.email || 'W').charAt(0).toUpperCase()}
                     </div>
-                    <div className="ca-account-meta-col">
-                      <div className="ca-account-name-row">
-                        <span className="ca-account-name">{acc.name || acc.email}</span>
+                    <div className="ca-account-identity-info">
+                      <div className="ca-account-title-row">
+                        <span className="ca-account-display-name">{acc.name || acc.email}</span>
                         {isInPool ? (
                           isPrimary ? (
                             <span className="ca-role-badge primary">
@@ -796,11 +936,11 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                               ) : (
                                 <Star size={10} />
                               )}
-                              备用节点
+                              {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
                             </button>
                           )
                         ) : (
-                          <span className="ca-role-badge paused">已暂停</span>
+                          <span className="ca-role-badge paused">已暂停调度</span>
                         )}
                         {isCooling && <span className="ca-role-badge cooling">冷却避让中</span>}
                       </div>
@@ -812,6 +952,23 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                   </div>
 
                   <div className="ca-account-card-right">
+                    {!isApiKey && site === 'workbuddy' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCheckin(acc.id)}
+                        disabled={checkingInId === acc.id}
+                        className="ca-btn ca-btn-secondary ca-btn-xs"
+                        title="执行 WorkBuddy 官方每日签到（连续签到可领额外积分）"
+                      >
+                        {checkingInId === acc.id ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <CalendarCheck size={11} />
+                        )}
+                        {checkingInId === acc.id ? '签到中…' : '每日签到'}
+                      </button>
+                    )}
+
                     {!isApiKey && (
                       <button
                         type="button"
@@ -980,13 +1137,13 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               </div>
             </div>
 
-            <div className="ca-models-compact-list">
+            <div className="ca-models-grid-compact">
               {filteredModels.map((m) => {
                 const checked = enabledKeys.has(m.id)
                 return (
                   <div
                     key={m.id}
-                    className={`ca-model-compact-row ${checked ? 'checked' : ''}`}
+                    className={`ca-model-row-card ${checked ? 'selected' : ''}`}
                     onClick={() => {
                       const next = new Set(enabledKeys)
                       if (next.has(m.id)) next.delete(m.id)
@@ -995,11 +1152,24 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                     }}
                   >
                     <div className="ca-model-row-left">
-                      <span className={`ca-custom-checkbox ${checked ? 'active' : ''}`}>
-                        {checked && <Check size={11} strokeWidth={3} />}
-                      </span>
-                      <div className="ca-model-name-block">
-                        <span className="ca-model-display-name">{m.name}</span>
+                      <label className="ca-custom-checkbox" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const next = new Set(enabledKeys)
+                            if (next.has(m.id)) next.delete(m.id)
+                            else next.add(m.id)
+                            void saveModelSelection(next)
+                          }}
+                        />
+                        <span className="ca-checkmark-box" />
+                      </label>
+                      <div className="ca-model-text-wrap">
+                        <div className="ca-model-name-line">
+                          <span className="ca-model-main-name">{m.name}</span>
+                          {renderBillingBadge(m)}
+                        </div>
                         <span className="ca-model-id-code">{m.id}</span>
                       </div>
                     </div>
@@ -1008,6 +1178,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                         {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
                       </span>
                       {m.vision && <span className="ca-spec-pill">多模态</span>}
+                      {m.reasoning && <span className="ca-spec-pill">推理</span>}
                       {m.tools && <span className="ca-spec-pill">工具</span>}
                     </div>
                   </div>

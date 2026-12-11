@@ -1,17 +1,23 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 
 /**
- * 官方品牌几何智核（Vesica Piscis 双环流光）
+ * 官方品牌几何智核（Vesica Piscis · 精密光棱版）
  *
- * 与 public/favicon.svg 品牌规范一脉相承：
- * - 双圆相交神圣几何（Vesica Piscis）：象征双脑协同、多模型协作与辩证统一
- * - 金属暖金渐变双环：交错微动光轨
- * - 冰蓝智核（AI Core）：中心能量核呼吸绽放与微光晕
+ * 与 public/favicon.svg 品牌规范严格一致：
+ * - 标准双圆相交神圣几何（r=23, cx=38.5 / 61.5, 圆心距 D=R=23）
+ * - clipPath 精确裁切杏仁形冰蓝折射透镜（AI Core）
+ * - 金属暖金双环入场向心绘出，等待期沿完整闭合环滑行高光流光（周长 144.51 严格对齐，零断裂跳帧）
+ * - 中心星核使用 transform-box: fill-box; transform-origin: center 精确居中呼吸
  */
-export function VesicaLoadingLogo({ size = 76 }: { size?: number }) {
+export function VesicaLoadingLogo({ size = 88 }: { size?: number }) {
+  const uid = useId().replace(/:/g, '')
+  const goldId = `vesicaGold-${uid}`
+  const specId = `vesicaSpec-${uid}`
+  const lensId = `vesicaLens-${uid}`
+  const clipId = `vesicaClip-${uid}`
+
   return (
     <div className="vesica-wrapper" style={{ width: size, height: size }}>
-      <div className="vesica-bloom" />
       <svg
         className="vesica-svg"
         viewBox="0 0 100 100"
@@ -20,57 +26,93 @@ export function VesicaLoadingLogo({ size = 76 }: { size?: number }) {
         aria-label="柳如烟品牌智核"
       >
         <defs>
-          {/* 金属暖金渐变 */}
-          <linearGradient id="appLoadingGoldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#f6e2bb" />
-            <stop offset="45%" stopColor="#c4a77d" />
-            <stop offset="100%" stopColor="#805d39" />
+          <linearGradient id={goldId} x1="12%" y1="4%" x2="88%" y2="96%">
+            <stop offset="0%" className="vesica-gold-stop-a" />
+            <stop offset="50%" className="vesica-gold-stop-b" />
+            <stop offset="100%" className="vesica-gold-stop-c" />
           </linearGradient>
 
-          {/* 冰蓝智核能量渐变 */}
-          <radialGradient id="appLoadingCoreGlowGrad" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="35%" stopColor="#c9e4ff" />
-            <stop offset="70%" stopColor="#5aa8e6" />
-            <stop offset="100%" stopColor="#2a6ea8" stopOpacity="0" />
+          <linearGradient id={specId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+            <stop offset="100%" stopColor="#f7dfb3" stopOpacity="0.2" />
+          </linearGradient>
+
+          <radialGradient id={lensId} cx="50%" cy="44%" r="60%">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.96" />
+            <stop offset="40%" stopColor="#c6e4ff" className="vesica-lens-mid" />
+            <stop offset="82%" stopColor="#5aa8e6" className="vesica-lens-edge" />
+            <stop offset="100%" stopColor="#2a6ea8" stopOpacity="0.18" />
           </radialGradient>
+
+          <clipPath id={clipId}>
+            <circle cx="38.5" cy="50" r="23" />
+          </clipPath>
         </defs>
 
-        {/* 左环：逆时针流转 */}
-        <circle
-          className="vesica-ring-left"
-          cx="40"
-          cy="50"
-          r="22"
-          stroke="url(#appLoadingGoldStroke)"
-          strokeWidth="4.5"
-        />
+        {/* 标准 Vesica Piscis 杏仁棱镜交集 */}
+        <g className="vesica-lens" clipPath={`url(#${clipId})`}>
+          <circle cx="61.5" cy="50" r="23" fill={`url(#${lensId})`} />
+        </g>
 
-        {/* 右环：顺时针流转 */}
-        <circle
-          className="vesica-ring-right"
-          cx="60"
-          cy="50"
-          r="22"
-          stroke="url(#appLoadingGoldStroke)"
-          strokeWidth="4.5"
-        />
+        {/* 左环 + 表面高光流光 */}
+        <g className="vesica-ring-group-left">
+          <circle
+            className="vesica-ring-draw"
+            cx="38.5"
+            cy="50"
+            r="23"
+            stroke={`url(#${goldId})`}
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+          <circle
+            className="vesica-spec-left"
+            cx="38.5"
+            cy="50"
+            r="23"
+            stroke={`url(#${specId})`}
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+        </g>
 
-        {/* 中心相交高亮智核 */}
-        <circle
-          className="vesica-core-dot"
-          cx="50"
-          cy="50"
-          r="6.5"
-          fill="url(#appLoadingCoreGlowGrad)"
-        />
-        <circle cx="50" cy="50" r="2.5" fill="#ffffff" />
+        {/* 右环 + 对称高光流光 */}
+        <g className="vesica-ring-group-right">
+          <circle
+            className="vesica-ring-draw"
+            cx="61.5"
+            cy="50"
+            r="23"
+            stroke={`url(#${goldId})`}
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+          <circle
+            className="vesica-spec-right"
+            cx="61.5"
+            cy="50"
+            r="23"
+            stroke={`url(#${specId})`}
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+        </g>
 
-        {/* 四向辅助微锚点（科技感节点） */}
-        <circle cx="50" cy="18" r="1.8" fill="#c4a77d" opacity="0.85" />
-        <circle cx="50" cy="82" r="1.8" fill="#c4a77d" opacity="0.85" />
-        <circle cx="18" cy="50" r="1.5" fill="#c4a77d" opacity="0.6" />
-        <circle cx="82" cy="50" r="1.5" fill="#c4a77d" opacity="0.6" />
+        {/* 中心星核（精确居中无偏移） */}
+        <g className="vesica-core-dot">
+          <circle cx="50" cy="50" r="5" fill="#5aa8e6" opacity="0.28" />
+          <circle cx="50" cy="50" r="2.4" fill="#ffffff" />
+        </g>
+
+        {/* 四向精密微锚点（呼应 favicon.svg） */}
+        <g className="vesica-anchors" stroke={`url(#${goldId})`} strokeLinecap="round">
+          <line x1="50" y1="15.5" x2="50" y2="20" strokeWidth="1.1" opacity="0.45" />
+          <line x1="50" y1="80" x2="50" y2="84.5" strokeWidth="1.1" opacity="0.45" />
+          <circle cx="50" cy="12" r="1.4" fill={`url(#${goldId})`} stroke="none" opacity="0.8" />
+          <circle cx="50" cy="88" r="1.4" fill={`url(#${goldId})`} stroke="none" opacity="0.8" />
+          <circle cx="9.5" cy="50" r="1.2" fill={`url(#${goldId})`} stroke="none" opacity="0.55" />
+          <circle cx="90.5" cy="50" r="1.2" fill={`url(#${goldId})`} stroke="none" opacity="0.55" />
+        </g>
       </svg>
     </div>
   )
@@ -81,45 +123,45 @@ export interface AppLoadingProps {
   title?: string
   /** 状态副标题；若不传，则自动按启动阶段流转 */
   subtitle?: string
-  /** 是否展示底部的细微 Shimmer 流光进度条 */
+  /** 是否展示底部的 1.5px 精密进度轨 */
   showProgress?: boolean
-  /** 图标尺寸，默认 76px */
+  /** 可选真实进度百分比（0-100）；不传时使用克制的不确定流光 */
+  progress?: number
+  /** 图标尺寸，默认 88px */
   logoSize?: number
 }
 
 const DEFAULT_SUBTITLES = [
-  '正在初始化智能协同中枢...',
-  '加载本地会话与模型管道...',
-  '工作空间即将就绪...',
-  '正在准备本地运行环境...',
-  '首次启动正在校验运行时，请稍候...',
+  '连接本地协同引擎',
+  '加载角色与会话脉络',
+  '工作空间即将就绪',
+  '正在校验本地运行环境',
 ]
 
 export function AppLoading({
   title = '柳 如 烟',
   subtitle,
   showProgress = true,
-  logoSize = 76,
+  progress,
+  logoSize = 88,
 }: AppLoadingProps) {
   const [phase, setPhase] = useState(0)
 
   useEffect(() => {
-    // 若外部指定了固定文本（如组件懒加载时的提示），则不自动流转
     if (subtitle) return
 
-    const t1 = setTimeout(() => setPhase(1), 1200)
-    const t2 = setTimeout(() => setPhase(2), 2800)
-    const t3 = setTimeout(() => setPhase(3), 5000)
-    const t4 = setTimeout(() => setPhase(4), 9000)
+    const t1 = setTimeout(() => setPhase(1), 1400)
+    const t2 = setTimeout(() => setPhase(2), 3400)
+    const t3 = setTimeout(() => setPhase(3), 6500)
     return () => {
       clearTimeout(t1)
       clearTimeout(t2)
       clearTimeout(t3)
-      clearTimeout(t4)
     }
   }, [subtitle])
 
   const currentSub = subtitle ?? DEFAULT_SUBTITLES[phase]
+  const hasDeterminateProgress = typeof progress === 'number'
 
   return (
     <div className="app-loading" role="status" aria-live="polite">
@@ -129,11 +171,21 @@ export function AppLoading({
       {title ? <h2 className="loading-brand-title">{title}</h2> : null}
 
       <p className="loading-status-text">
-        <span className="loading-status-indicator" />
-        <span>{currentSub}</span>
+        <span key={currentSub} className="loading-status-swap">{currentSub}</span>
       </p>
 
-      {showProgress && <div className="loading-progress-bar" />}
+      {showProgress && (
+        <div
+          className={`loading-progress-bar ${hasDeterminateProgress ? 'is-determinate' : ''}`}
+        >
+          {hasDeterminateProgress ? (
+            <div
+              className="loading-progress-fill"
+              style={{ width: `${Math.max(0, Math.min(100, progress))}%` }}
+            />
+          ) : null}
+        </div>
+      )}
     </div>
   )
 }

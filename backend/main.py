@@ -1,7 +1,7 @@
 """
 柳如烟智能体 - FastAPI 后端入口（多智能体版）
 """
-from fastapi import FastAPI, HTTPException, Body, Request, UploadFile, File, Depends
+from fastapi import FastAPI, HTTPException, Body, Request, UploadFile, File, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -266,7 +266,8 @@ async def lifespan(app: FastAPI):
 
     logger.info("[v2:subagent] legacy scheduler bootstrap skipped")
 
-    # MCP 子系统装配：先挂 SSE/tool_bridge，再异步后台 bootstrap，避免外部 stdio MCP 握手拖慢启动
+    # MCP 子系统装配：先挂 SSE（轻量无 tool_registry 依赖），把 tool_bridge 挂载与
+    # MCP server 握手下沉到后台任务，避免冷启时阻塞 uvicorn 端口绑定。
     _mcp_flag = (os.getenv("LIURUYAN_MCP", "1") or "1").strip().lower()
     _mcp_enabled = _mcp_flag not in ("0", "false", "no", "off")
     _mcp_boot_task: Optional[asyncio.Task] = None
@@ -274,15 +275,17 @@ async def lifespan(app: FastAPI):
     if _mcp_enabled:
         try:
             from backend.mcp.controller import get_controller as _get_mcp_controller
-            from backend.mcp.tool_bridge import attach_to_controller as _attach_mcp_bridge
             from backend.mcp.sse_bridge import attach_to_controller as _attach_mcp_sse
             from backend.mcp.watcher import get_watcher as _get_mcp_watcher
-            # 先同步挂 SSE 与 tool_bridge，保证前端连上就能接收实时状态变化
+            # 先同步挂 SSE，保证前端连上就能接收实时状态变化
             _attach_mcp_sse()
-            _attach_mcp_bridge()
 
             async def _bootstrap_mcp_async() -> None:
                 try:
+                    # 礼让首屏 /health + /config + /sessions 请求通过后再启动重型 tool_bridge 与 MCP 握手
+                    await asyncio.sleep(0.15)
+                    from backend.mcp.tool_bridge import attach_to_controller as _attach_mcp_bridge
+                    await asyncio.to_thread(_attach_mcp_bridge)
                     await _get_mcp_controller().bootstrap()
                     await _get_mcp_watcher().start()
                     logger.info("[MCP] bootstrap done (+ sse bridge + config watcher)")
@@ -295,16 +298,27 @@ async def lifespan(app: FastAPI):
         except Exception as e:  # noqa: BLE001
             logger.warning("[MCP] setup failed (non-fatal): %s", e, exc_info=True)
 
-    # ACP delegate tool 注册（方向 B：LLM 调外部 ACP agent 如 Claude Code）
-    # 默认 ON；LIURUYAN_ACP_DELEGATE=0 关闭。失败 non-fatal（不影响主对话）
-    _acp_delegate_flag = (os.getenv("LIURUYAN_ACP_DELEGATE", "1") or "1").strip().lower()
-    if _acp_delegate_flag not in ("0", "false", "no", "off"):
+    # 重型子系统后台预热：65 个内置工具注册（含 ACP delegate 与 tool_overrides）以及
+    # anthropic SDK（~900ms）不再阻塞 uvicorn 绑定端口；首屏 API 响应后在后台线程静默热身，
+    # 若用户极快发出第一条消息也会经 get_tool_registry() / _resolve_async_anthropic() 同步完成。
+    async def _warmup_heavy_subsystems() -> None:
         try:
-            from backend.acp.tools import register_delegate_acp_agent_tool
-            register_delegate_acp_agent_tool()
-            logger.info("[ACP] delegate_acp_agent tool registered")
+            await asyncio.sleep(0.25)
+
+            def _do_warmup() -> None:
+                from backend.tools import get_tool_registry
+                get_tool_registry()
+                from backend.anthropic_client import _resolve_async_anthropic
+                _resolve_async_anthropic()
+
+            await asyncio.to_thread(_do_warmup)
+            logger.info("[WARMUP] tool registry + anthropic SDK warmed in background")
+        except asyncio.CancelledError:
+            raise
         except Exception as e:  # noqa: BLE001
-            logger.warning("[ACP] delegate tool registration failed (non-fatal): %s", e)
+            logger.warning("[WARMUP] background warmup failed (non-fatal): %s", e)
+
+    _warmup_task = asyncio.create_task(_warmup_heavy_subsystems())
 
     # Computer Use 策略持久化恢复（M4b）：从 ~/.liuruyan/computer_use_policy.json 加载
     # 用户上次设的开关 + 限流。文件不存在时保持默认（enabled=False，必须显式开）。
@@ -325,6 +339,9 @@ async def lifespan(app: FastAPI):
         if not _maintenance_task.done():
             _maintenance_task.cancel()
             await asyncio.gather(_maintenance_task, return_exceptions=True)
+        if not _warmup_task.done():
+            _warmup_task.cancel()
+            await asyncio.gather(_warmup_task, return_exceptions=True)
         # MCP 关停：先停未完成的后台 bootstrap，再安全停 watcher / controller
         if _mcp_enabled:
             if _mcp_boot_task is not None and not _mcp_boot_task.done():
@@ -1523,6 +1540,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
                 while True:
                     full_response = ""
                     collected_segments: List[Dict[str, Any]] = []
+                    collected_credits_used: Optional[float] = None
                     persistence_done = False
 
                     async def persist_if_needed(extra_note: Optional[str] = None) -> None:
@@ -1575,6 +1593,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
                                 recall_message_span=recall_message_span if is_first_turn else None,
                                 user_client_id=request.user_client_id if is_first_turn else None,
                                 assistant_client_id=request.client_id if is_first_turn else None,
+                                credits_used=collected_credits_used,
                             ))
                         except Exception as save_exc:
                             logger.error("[CHAT-PERSIST] finalize failed: %s", save_exc)
@@ -1722,6 +1741,11 @@ async def chat(request: ChatRequest, http_request: Request = None):
                                     logger.warning("[CHAT] AGENT_ERROR 路径 yield 用户可见事件失败（不致命）: %s", _emit_exc)
                                 continue
                             if kind == "agent":
+                                if isinstance(item, dict) and item.get("type") == "turn_usage" and item.get("credits_used") is not None:
+                                    try:
+                                        collected_credits_used = round(float(item["credits_used"]), 4)
+                                    except (TypeError, ValueError):
+                                        pass
                                 payload = _build_runtime_transport_event(item, agent_id=agent_id)
                                 if payload is None:
                                     continue
@@ -1983,6 +2007,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
             if ws_dir:
                 from backend.tools.builtin.file_tools import _current_working_directory_var
                 _wd_token = _current_working_directory_var.set(ws_dir)
+        collected_credits_nonstream: Optional[float] = None
         try:
             # use_call_config 注入 per-request cfg；call_config=None 时 no-op。
             with use_call_config(call_config):
@@ -1995,6 +2020,11 @@ async def chat(request: ChatRequest, http_request: Request = None):
                     defer_refine=True,
                     user_message_already_in_history=prefilled_user_message,
                 ):
+                    if isinstance(event, dict) and event.get("type") == "turn_usage" and event.get("credits_used") is not None:
+                        try:
+                            collected_credits_nonstream = round(float(event["credits_used"]), 4)
+                        except (TypeError, ValueError):
+                            pass
                     response_text += _collect_runtime_event(collected_segments, event, agent_id=agent_id)
         finally:
             if _wd_token is not None:
@@ -2122,9 +2152,13 @@ async def chat(request: ChatRequest, http_request: Request = None):
             recall_message_span=recall_message_span,
             user_client_id=request.user_client_id,
             assistant_client_id=request.client_id,
+            credits_used=collected_credits_nonstream,
         )
 
-        return {"content": response_text, "segments": save_obj["segments"]}
+        nonstream_resp: Dict[str, Any] = {"content": response_text, "segments": save_obj["segments"]}
+        if collected_credits_nonstream is not None:
+            nonstream_resp["credits_used"] = collected_credits_nonstream
+        return nonstream_resp
 
 
 
@@ -2227,6 +2261,15 @@ def _build_session_response_messages(history: List[Dict], updated_at: str) -> Li
             lane_agent_id = msg.get("lane_agent_id")
             if lane_agent_id:
                 message_dict["lane_agent_id"] = lane_agent_id
+            credits_used = msg.get("credits_used")
+            if credits_used is not None:
+                message_dict["credits_used"] = credits_used
+            model = msg.get("model")
+            if isinstance(model, str) and model.strip():
+                message_dict["model"] = model.strip()
+            duration_ms = msg.get("duration_ms")
+            if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
+                message_dict["duration_ms"] = duration_ms
             messages.append(message_dict)
             i += 1
             continue
@@ -2266,19 +2309,104 @@ def _build_session_response_messages(history: List[Dict], updated_at: str) -> Li
     return messages
 
 
+def _is_v3_tool_result_user_entry(entry: Dict[str, Any]) -> bool:
+    """判定是否为紧跟 assistant(tool_use) 的 v3 user(tool_result) 折叠行。"""
+    return (
+        entry.get("role") == "user"
+        and isinstance(entry.get("content"), list)
+        and any(
+            isinstance(b, dict) and b.get("type") == "tool_result"
+            for b in entry["content"]
+        )
+    )
+
+
+def _index_session_message_spans(history: List[Dict]) -> List[tuple[int, int]]:
+    """O(N) 扫描每条组装后前端消息对应的 raw history [start, end) 区间。
+
+    严格与 `_build_session_response_messages` 的配对逻辑一致：
+    - v3 assistant + 紧随其后的 user(tool_result) 合并为一个 span，分页绝不拆散配对
+    - 孤儿 user(tool_result) 跳过，不占消息位
+    - 其余消息各自占 1 行
+    """
+    spans: List[tuple[int, int]] = []
+    i = 0
+    n = len(history)
+    while i < n:
+        msg = history[i]
+        role = msg.get("role")
+        content = msg.get("content", "")
+        if role == "assistant" and isinstance(content, list):
+            if i + 1 < n and _is_v3_tool_result_user_entry(history[i + 1]):
+                spans.append((i, i + 2))
+                i += 2
+            else:
+                spans.append((i, i + 1))
+                i += 1
+            continue
+        if _is_v3_tool_result_user_entry(msg):
+            i += 1
+            continue
+        spans.append((i, i + 1))
+        i += 1
+    return spans
+
+
 def _build_session_response_payload(
     history: List[Dict],
     session_meta: Dict[str, Any],
+    *,
+    limit: Optional[int] = None,
+    before_index: Optional[int] = None,
 ) -> bytes:
-    """在工作线程组装并序列化 /sessions/{id} 响应，释放主事件循环。"""
-    messages = _build_session_response_messages(history, session_meta.get("updatedAt", ""))
-    payload = {"session": {**session_meta, "messages": messages}}
+    """在工作线程组装并序列化 /sessions/{id} 响应，释放主事件循环。
+
+    支持尾部游标分页（limit / before_index）：
+    - 未传 limit 且未传 before_index 时保持全量返回，100% 向后兼容；
+    - 传入 limit 时仅对目标窗口内的 raw history 切片执行 segments 转换与 JSON 序列化，
+      将 9MB 超长会话的首屏负载与序列化耗时压低 ~85%。
+    """
+    updated_at = session_meta.get("updatedAt", "")
+    if limit is None and before_index is None:
+        messages = _build_session_response_messages(history, updated_at)
+        total_messages = len(messages)
+        start_idx = 0
+    else:
+        spans = _index_session_message_spans(history)
+        total_messages = len(spans)
+        end_idx = (
+            total_messages
+            if before_index is None
+            else max(0, min(before_index, total_messages))
+        )
+        effective_limit = max(1, min(limit or 30, 500))
+        start_idx = max(0, end_idx - effective_limit)
+        if start_idx < end_idx:
+            raw_start = spans[start_idx][0]
+            raw_end = spans[end_idx - 1][1]
+            messages = _build_session_response_messages(history[raw_start:raw_end], updated_at)
+        else:
+            messages = []
+
+    payload = {
+        "session": {
+            **session_meta,
+            "messages": messages,
+            "hasMoreHistory": start_idx > 0,
+            "loadedStartIndex": start_idx,
+            "totalMessages": total_messages,
+        }
+    }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 @app.get("/sessions/{session_id}")
-async def get_session(session_id: str):
-    """获取指定会话详情"""
+async def get_session(
+    session_id: str,
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    before_index: Optional[int] = Query(default=None, ge=0),
+):
+    """获取指定会话详情（可选 limit / before_index 尾部游标分页）"""
     session_mgr = get_session_manager()
     session = await session_mgr.get_session(session_id)
     if not session:
@@ -2317,21 +2445,47 @@ async def get_session(session_id: str):
         _build_session_response_payload,
         list(session.conversation_history),
         session_meta,
+        limit=limit,
+        before_index=before_index,
     )
     return Response(content=payload_bytes, media_type="application/json")
 
 
 @app.delete("/sessions/{session_id}")
 async def delete_session(session_id: str):
-    """删除指定会话（连带清理本会话的任务）"""
+    """删除指定会话（连带清理本会话的任务与关联协作场景）"""
     session_mgr = get_session_manager()
     session = await session_mgr.get_session(session_id)
+    scene_id = None
+    extra_participants = None
     if session:
+        meta = getattr(session, "metadata", None) or {}
+        if meta.get("collab_type") == "scene" and isinstance(meta.get("scene_id"), str):
+            scene_id = meta.get("scene_id")
+            try:
+                scene = get_orchestrator().get_scene(scene_id)
+                if scene:
+                    extra_participants = list(scene.participants)
+            except Exception:
+                pass
         _notify_session_end_for_participants(
             session,
+            extra_participants=extra_participants,
             memory_manager_factory=get_memory_manager,
         )
     if await session_mgr.delete_session(session_id):
+        if scene_id:
+            try:
+                orch = get_orchestrator()
+                if orch.get_scene(scene_id):
+                    orch.resolve_scene(scene_id)
+            except Exception as exc:
+                logger.warning(
+                    "[SESSION] failed to resolve collab scene %s for %s: %s",
+                    scene_id,
+                    session_id,
+                    exc,
+                )
         try:
             from backend.tools.builtin.task_tools import get_task_manager
             removed = get_task_manager().clear_all(session_id=session_id)
@@ -3420,6 +3574,7 @@ async def _finalize_chat_turn(
     recall_message_span: Optional[List[int]],
     user_client_id: Optional[str] = None,
     assistant_client_id: Optional[str] = None,
+    credits_used: Optional[float] = None,
 ) -> None:
     """Persist one completed chat turn and run all session-level post-processing.
 
@@ -3450,6 +3605,7 @@ async def _finalize_chat_turn(
             text=assistant_text,
             client_id=assistant_client_id,
             agent_id=agent_id,
+            credits_used=credits_used,
         )
     else:
         # 兼容降级：调用方没传 segments → 走旧字符串路径

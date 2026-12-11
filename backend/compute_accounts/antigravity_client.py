@@ -42,7 +42,7 @@ class AntigravityApiClient:
         target_model = req.model or self.model
         had_tool_call = False
         extra_kwargs: Dict[str, Any] = {}
-        if self.provider_id == "raccoon":
+        if self.provider_id in ("raccoon", "workbuddy", "workbuddy-ai"):
             sid = getattr(ctx, "session_id", None)
             if sid:
                 extra_kwargs["session_id"] = sid

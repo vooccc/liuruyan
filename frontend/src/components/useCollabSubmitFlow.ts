@@ -8,6 +8,7 @@ import {
 } from '../api/chat'
 import type { CollabBubble } from './CollabMessageItem'
 import { COLLAB_UI_TEXT, formatCollabRequestErrorMessage } from './collabUiText'
+import { buildUserMessageWithAttachments } from './userAttachmentFooter'
 import { setAbortController, abortStream } from '../stores/collabStreamStore'
 
 export interface CollabSendOverrides {
@@ -17,6 +18,10 @@ export interface CollabSendOverrides {
   parallelGroupId?: string
   /** mode='lane' 时必填：写入对应泳道的角色 id */
   laneAgentId?: string
+  /** 本轮随消息上传的附件绝对路径列表 */
+  attachments?: string[]
+  /** mode='lane' 时为 true 表示单列原地重试（不新增重复用户气泡） */
+  retryLane?: boolean
 }
 
 interface UseCollabSubmitFlowParams {
@@ -77,15 +82,19 @@ export function useCollabSubmitFlow({
     [getActiveSessionKey, sessionKey],
   )
 
-  /** 按给定文本发起一轮协作（支持单次覆盖 mode / speakers，如并行盲答后一键汇总/互评） */
+  /** 按给定文本发起一轮协作（支持单次覆盖 mode / speakers / attachments / retryLane） */
   const sendWithText = useCallback(async (rawText: string, overrides?: CollabSendOverrides) => {
     const message = rawText.trim()
-    if (!message || isChatting) return
+    const effectiveAttachments = (overrides?.attachments || [])
+      .map((p) => String(p || '').trim())
+      .filter(Boolean)
+    if ((!message && effectiveAttachments.length === 0) || isChatting) return
 
     const effectiveMode = overrides?.mode ?? collabMode
     const effectiveSpeakers = overrides?.speakers !== undefined ? overrides.speakers : speakers
     const effectiveParallelGroupId = effectiveMode === 'lane' ? overrides?.parallelGroupId : undefined
     const effectiveLaneAgentId = effectiveMode === 'lane' ? overrides?.laneAgentId : undefined
+    const isRetryLane = effectiveMode === 'lane' && Boolean(overrides?.retryLane)
     const startKey = resolveKey()
 
     setIsChatting(startKey, true)
@@ -98,19 +107,26 @@ export function useCollabSubmitFlow({
     // 后续 abortStream(realKey) 仍能 abort 这个 controller。
     setAbortController(startKey, controller)
 
-    const optimisticUserBubbleId = createBubbleId('user')
-    appendBubble(startKey, {
-      id: optimisticUserBubbleId,
-      agentId: '__user__',
-      agentName: COLLAB_UI_TEXT.userName,
-      avatar: COLLAB_UI_TEXT.userAvatar,
-      content: message,
-      isStreaming: false,
-      segments: [buildTextSegment(message, '__user__')],
-      chainExpanded: false,
-      parallelGroupId: effectiveParallelGroupId,
-      laneAgentId: effectiveLaneAgentId,
-    })
+    let optimisticUserBubbleId: string | null = null
+    if (!isRetryLane) {
+      optimisticUserBubbleId = createBubbleId('user')
+      const optimisticBaseText = message || COLLAB_UI_TEXT.attachmentOnlyDefaultPrompt
+      const optimisticContent = effectiveAttachments.length > 0
+        ? buildUserMessageWithAttachments(optimisticBaseText, effectiveAttachments)
+        : optimisticBaseText
+      appendBubble(startKey, {
+        id: optimisticUserBubbleId,
+        agentId: '__user__',
+        agentName: COLLAB_UI_TEXT.userName,
+        avatar: COLLAB_UI_TEXT.userAvatar,
+        content: optimisticContent,
+        isStreaming: false,
+        segments: [buildTextSegment(optimisticContent, '__user__')],
+        chainExpanded: false,
+        parallelGroupId: effectiveParallelGroupId,
+        laneAgentId: effectiveLaneAgentId,
+      })
+    }
 
     let eventCount = 0
     try {
@@ -125,6 +141,8 @@ export function useCollabSubmitFlow({
         effectiveMode,
         effectiveParallelGroupId,
         cleanBlind,
+        effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
+        isRetryLane || undefined,
       )
 
       for await (const event of stream) {
@@ -155,8 +173,9 @@ export function useCollabSubmitFlow({
         // 独立泳道请求若在首帧前就失败（如 422 / 网络断开），撤回未送达后端的乐观追问气泡，
         // 避免泳道里残留“假追问”误导用户。
         const currentKey = resolveKey()
-        if (effectiveMode === 'lane') {
-          updateBubbles(currentKey, (prev) => prev.filter((b) => b.id !== optimisticUserBubbleId))
+        if (effectiveMode === 'lane' && optimisticUserBubbleId) {
+          const removeId = optimisticUserBubbleId
+          updateBubbles(currentKey, (prev) => prev.filter((b) => b.id !== removeId))
         }
         const errorText = formatCollabRequestErrorMessage(error?.message)
         appendBubble(currentKey, {
@@ -191,6 +210,7 @@ export function useCollabSubmitFlow({
     speakers,
     scene,
     setIsChatting,
+    updateBubbles,
     userScrolledUpRef,
   ])
 

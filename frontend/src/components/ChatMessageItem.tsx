@@ -192,6 +192,7 @@ function ChatMessageItem({
   })()
   return (
     <div
+      data-turn-msg-id={message.role === 'user' ? message.id : undefined}
       className={`message-row ${message.role}${message.isStreaming ? ' is-streaming' : ''}${
         editMark === 'target' ? ' is-edit-target' : ''
       }${editMark === 'after' ? ' is-edit-dimmed' : ''}`}
@@ -317,29 +318,45 @@ function ChatMessageItem({
           )}
         </div>
 
-        {!message.isStreaming && message.content && !isInplaceEditing && (
-          <div className="message-actions">
-            {/* v6.1 按钮合并：原「修改并重新提问」（RotateCcw，截断重发）并入
-                内联编辑器的「发送」按钮；PenLine 成为唯一编辑入口 ——
-                user 消息编辑器内可选「保存」（只改文字）或「发送」（截断重发）。
-                顺序：回滚（左）→ 编辑 → 删除 → 复制（右），破坏性从左到右递减。 */}
-            {onRollback && (
-              <RollbackMessageButton onRollback={onRollback} disabled={isBusy} />
+        {!message.isStreaming && !isInplaceEditing && (message.content || (message.role === 'assistant' && typeof message.credits_used === 'number' && Number.isFinite(message.credits_used))) && (
+          <div className="message-footer">
+            {message.content && (
+              <div className="message-actions">
+                {/* v6.1 按钮合并：原「修改并重新提问」（RotateCcw，截断重发）并入
+                    内联编辑器的「发送」按钮；PenLine 成为唯一编辑入口 ——
+                    user 消息编辑器内可选「保存」（只改文字）或「发送」（截断重发）。
+                    顺序：回滚（左）→ 编辑 → 删除 → 复制（右），破坏性从左到右递减。 */}
+                {onRollback && (
+                  <RollbackMessageButton onRollback={onRollback} disabled={isBusy} />
+                )}
+                {onInplaceEdit && (message.role === 'user' || message.role === 'assistant') && (
+                  <InplaceEditButton
+                    onInplaceEdit={() => setIsInplaceEditing(true)}
+                    active={isInplaceEditing}
+                    disabled={isBusy}
+                    title={message.role === 'user'
+                      ? '编辑消息：保存 = 只改文字；发送 = 替换之后对话重新提问'
+                      : undefined}
+                  />
+                )}
+                {onDelete && (
+                  <DeleteMessageButton onDelete={onDelete} disabled={isBusy} />
+                )}
+                <CopyMessageButton copied={copied} onCopy={onCopy} />
+              </div>
             )}
-            {onInplaceEdit && (message.role === 'user' || message.role === 'assistant') && (
-              <InplaceEditButton
-                onInplaceEdit={() => setIsInplaceEditing(true)}
-                active={isInplaceEditing}
-                disabled={isBusy}
-                title={message.role === 'user'
-                  ? '编辑消息：保存 = 只改文字；发送 = 替换之后对话重新提问'
-                  : undefined}
-              />
+            {message.role === 'assistant' && typeof message.credits_used === 'number' && Number.isFinite(message.credits_used) && (
+              <span
+                className="message-credit-cost"
+                title={`本轮回复共消耗 ${message.credits_used.toFixed(2)} credits`}
+              >
+                <span>共消耗</span>
+                <svg className="message-credit-diamond" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 1.5L13.5 8L8 14.5L2.5 8L8 1.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                </svg>
+                <span>{message.credits_used.toFixed(2)}</span>
+              </span>
             )}
-            {onDelete && (
-              <DeleteMessageButton onDelete={onDelete} disabled={isBusy} />
-            )}
-            <CopyMessageButton copied={copied} onCopy={onCopy} />
           </div>
         )}
       </div>

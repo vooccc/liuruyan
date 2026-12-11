@@ -4,33 +4,68 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns,
+  FastForward,
   Loader2,
   Maximize2,
   MessageSquareDiff,
   Minimize2,
+  Paperclip,
   Pin,
+  RotateCcw,
   Rows,
   Sparkles,
   Wrench,
 } from 'lucide-react'
-import type { Agent, EditMessagePayload } from '../api/chat'
+import {
+  uploadChatFile,
+  type Agent,
+  type EditMessagePayload,
+  type Model,
+} from '../api/chat'
+import type { ActiveModelView } from '../api/providers'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import type { AskUserAnswer } from './AskUserQuestionCard'
+import ChatAttachmentChips from './ChatAttachmentChips'
+import { extractDraggedFiles, hasDraggedFiles } from './ChatInputComposer'
+import { CollabSingleAgentModelPopover } from './CollabAgentModelSwitcher'
 import type { AskStatesByAskId } from './runtimeBlocks'
 import CollabMessageItem, { type CollabBubble } from './CollabMessageItem'
-import { summarizeCollabToolsGrouped } from './collabRuntime'
+import {
+  formatCollabDuration,
+  formatCollabModelShortName,
+  summarizeCollabToolsGrouped,
+} from './collabRuntime'
 import { formatCollabLanePlaceholder } from './collabUiText'
+import type { ChatAttachment } from './useChatAttachments'
+import { parseUserMessageAttachments } from './userAttachmentFooter'
+
+const LANE_IMG_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|heic|heif)$/i
+const LANE_AUDIO_RE = /\.(mp3|wav|m4a|ogg|flac|aac|opus|wma|aiff|mpga|amr|webm)$/i
+
+function laneLooksLikeImage(file: File): boolean {
+  if (file.type && /^image\//i.test(file.type)) return true
+  return LANE_IMG_RE.test(file.name)
+}
+
+function laneLooksLikeAudio(file: File): boolean {
+  if (file.type && /^audio\//i.test(file.type)) return true
+  return LANE_AUDIO_RE.test(file.name)
+}
 
 const PARALLEL_COL_ACCENTS = [
   '#b8956a', // 暖金
@@ -67,6 +102,13 @@ interface ParallelLane {
   totalTools: number
   activeCallingLabel: string | null
   isStreaming: boolean
+  model?: string
+  durationMs?: number
+  creditsUsed?: number
+  hasError: boolean
+  isEmptyReply: boolean
+  latestAgentTextLen: number
+  lastLaneUserPrompt?: string
   originalIndex: number
 }
 
@@ -74,6 +116,8 @@ interface CollabParallelDeckProps {
   groupId: string
   bubbles: CollabBubble[]
   agents: Agent[]
+  /** 开启本波并行盲答的原始用户提问文本（含附件 footer），用于首轮单列原地重试 */
+  wavePrompt?: string
   /** 是否为当前尚未合流的活跃波次：true 显示各列轻量追问框与底部收敛条；false 封口为已合流只读对照记录 */
   isActiveWave: boolean
   isChatting: boolean
@@ -81,10 +125,19 @@ interface CollabParallelDeckProps {
   copiedBubbleId: string | null
   onCopy: (bubble: CollabBubble) => void
   onToggleChain: (bubbleId: string) => void
-  /** 在某一列泳道内直接发送独立追问（仅该角色可见，不污染其他列） */
-  onLaneSend: (groupId: string, agentId: string, message: string) => void
+  /** 在某一列泳道内直接发送独立追问（仅该角色可见，不污染其他列；支持附带图片/文件附件） */
+  onLaneSend: (groupId: string, agentId: string, message: string, attachments?: string[]) => void
   /** 一键让某列 0 工具角色在自己的独立泳道内动手查证 */
   onLaneToolVerify: (groupId: string, agentId: string) => void
+  /** 单列出错或空回时一键原地重试（保持盲隔离，不重复落盘首轮 user 消息） */
+  onLaneRetry?: (groupId: string, agentId: string, retryText: string, attachments?: string[]) => void
+  /** 角色调完工具但正文极短时一键基于已有工具结果续写完整结论 */
+  onLaneContinueConclusion?: (groupId: string, agentId: string) => void
+  /** 可选模型目录与各角色当前生效模型，支持在泳道顶栏点击模型标签原地切换该角色大模型 */
+  availableModels?: Model[]
+  agentModels?: Record<string, ActiveModelView>
+  savingModelAgentId?: string | null
+  onChangeAgentModel?: (agentId: string, model: string, providerId: string) => void
   askStatesByAskId?: AskStatesByAskId
   onSubmitAskAnswer?: (
     askId: string,
@@ -108,6 +161,7 @@ function CollabParallelDeck({
   groupId,
   bubbles,
   agents,
+  wavePrompt,
   isActiveWave,
   isChatting,
   sceneEnded,
@@ -116,6 +170,12 @@ function CollabParallelDeck({
   onToggleChain,
   onLaneSend,
   onLaneToolVerify,
+  onLaneRetry,
+  onLaneContinueConclusion,
+  availableModels = [],
+  agentModels,
+  savingModelAgentId = null,
+  onChangeAgentModel,
   askStatesByAskId,
   onSubmitAskAnswer,
   onEditSave,
@@ -129,13 +189,32 @@ function CollabParallelDeck({
   const [comparePinnedOnly, setComparePinnedOnly] = useState(false)
   const [highlightedAgentId, setHighlightedAgentId] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [laneAttachments, setLaneAttachments] = useState<Record<string, ChatAttachment[]>>({})
+  const [dragOverAgentId, setDragOverAgentId] = useState<string | null>(null)
+  const [modelPickerState, setModelPickerState] = useState<{
+    agentId: string
+    agentName: string
+    anchorEl: HTMLElement
+  } | null>(null)
 
   const railRef = useRef<HTMLDivElement>(null)
   const colRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const laneFileInputsRef = useRef<Record<string, HTMLInputElement | null>>({})
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingJumpAgentIdRef = useRef<string | null>(null)
 
   useEffect(() => () => {
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    setLaneAttachments((prev) => {
+      Object.values(prev).forEach((list) => {
+        list.forEach((att) => {
+          if (att.thumbUrl) {
+            try { URL.revokeObjectURL(att.thumbUrl) } catch { /* ignore */ }
+          }
+        })
+      })
+      return prev
+    })
   }, [])
 
   const lanes = useMemo<ParallelLane[]>(() => {
@@ -161,6 +240,9 @@ function CollabParallelDeck({
           totalTools: 0,
           activeCallingLabel: null,
           isStreaming: false,
+          hasError: false,
+          isEmptyReply: false,
+          latestAgentTextLen: 0,
           originalIndex: order.length,
         }
         order.push(ownerId)
@@ -168,9 +250,19 @@ function CollabParallelDeck({
       }
 
       lane.turns.push(bubble)
-      if (bubble.agentId !== '__user__') {
+      if (bubble.agentId === '__user__') {
+        if (bubble.content) lane.lastLaneUserPrompt = bubble.content
+      } else {
         lane.agentTurnCount += 1
         if (bubble.isStreaming) lane.isStreaming = true
+        if (bubble.model) lane.model = bubble.model
+        if (typeof bubble.durationMs === 'number') lane.durationMs = bubble.durationMs
+        if (typeof bubble.creditsUsed === 'number') {
+          lane.creditsUsed = Number(((lane.creditsUsed || 0) + bubble.creditsUsed).toFixed(4))
+        }
+        lane.hasError = Boolean(bubble.hasError)
+        lane.isEmptyReply = Boolean(bubble.isEmptyReply)
+        lane.latestAgentTextLen = (bubble.content || '').trim().length
         const summary = summarizeCollabToolsGrouped(bubble.segments)
         lane.totalTools += summary.total
         if (summary.callingLabels.length > 0) {
@@ -230,18 +322,139 @@ function CollabParallelDeck({
     setDrafts((prev) => ({ ...prev, [agentId]: value }))
   }
 
+  const handleChooseLaneFiles = async (agentId: string, files: FileList | File[] | null) => {
+    if (!files || files.length === 0 || !canInteractLanes || isChatting) return
+    const fileArray = Array.from(files)
+    const placeholders: ChatAttachment[] = fileArray.map((f) => {
+      const isImg = laneLooksLikeImage(f)
+      const isAud = !isImg && laneLooksLikeAudio(f)
+      return {
+        id: `latt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: f.name,
+        size: f.size,
+        mime: f.type || undefined,
+        status: 'uploading' as const,
+        isImage: isImg,
+        isAudio: isAud,
+        thumbUrl: isImg ? URL.createObjectURL(f) : undefined,
+      }
+    })
+    setLaneAttachments((prev) => ({
+      ...prev,
+      [agentId]: [...(prev[agentId] || []), ...placeholders],
+    }))
+
+    await Promise.all(fileArray.map(async (file, idx) => {
+      const attId = placeholders[idx].id
+      try {
+        const result = await uploadChatFile(file)
+        setLaneAttachments((prev) => ({
+          ...prev,
+          [agentId]: (prev[agentId] || []).map((a) => (
+            a.id === attId ? { ...a, status: 'ok' as const, path: result.path } : a
+          )),
+        }))
+      } catch (err: any) {
+        const errorMsg = err?.message || String(err)
+        setLaneAttachments((prev) => ({
+          ...prev,
+          [agentId]: (prev[agentId] || []).map((a) => (
+            a.id === attId ? { ...a, status: 'failed' as const, error: errorMsg } : a
+          )),
+        }))
+      }
+    }))
+  }
+
+  const handleRemoveLaneAttachment = (agentId: string, attId: string) => {
+    setLaneAttachments((prev) => {
+      const list = prev[agentId] || []
+      const target = list.find((a) => a.id === attId)
+      if (target?.thumbUrl) {
+        try { URL.revokeObjectURL(target.thumbUrl) } catch { /* ignore */ }
+      }
+      return {
+        ...prev,
+        [agentId]: list.filter((a) => a.id !== attId),
+      }
+    })
+  }
+
+  const clearLaneAttachments = (agentId: string) => {
+    setLaneAttachments((prev) => {
+      const list = prev[agentId] || []
+      list.forEach((a) => {
+        if (a.thumbUrl) {
+          try { URL.revokeObjectURL(a.thumbUrl) } catch { /* ignore */ }
+        }
+      })
+      if (!prev[agentId]) return prev
+      const next = { ...prev }
+      delete next[agentId]
+      return next
+    })
+  }
+
   const handleSubmitLane = (agentId: string) => {
     if (!canInteractLanes || isChatting) return
     const text = (drafts[agentId] || '').trim()
-    if (!text) return
+    const currentAtts = laneAttachments[agentId] || []
+    if (currentAtts.some((a) => a.status === 'uploading')) return
+    const readyPaths = currentAtts
+      .filter((a) => a.status === 'ok' && Boolean(a.path))
+      .map((a) => a.path as string)
+    if (!text && readyPaths.length === 0) return
     setDrafts((prev) => ({ ...prev, [agentId]: '' }))
-    onLaneSend(groupId, agentId, text)
+    if (currentAtts.length > 0) clearLaneAttachments(agentId)
+    onLaneSend(groupId, agentId, text, readyPaths.length > 0 ? readyPaths : undefined)
   }
 
   const handleLaneKeyDown = (agentId: string, event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       handleSubmitLane(agentId)
+    }
+  }
+
+  const handleLanePaste = (agentId: string, event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canInteractLanes || isChatting) return
+    const items = event.clipboardData?.items
+    if (!items || items.length === 0) return
+    const files: File[] = []
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]
+      if (item.kind === 'file') {
+        const f = item.getAsFile()
+        if (f) files.push(f)
+      }
+    }
+    if (files.length === 0) return
+    event.preventDefault()
+    void handleChooseLaneFiles(agentId, files)
+  }
+
+  const handleLaneDragOver = (agentId: string, event: ReactDragEvent<HTMLDivElement>) => {
+    if (!canInteractLanes || isChatting || !hasDraggedFiles(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    if (dragOverAgentId !== agentId) setDragOverAgentId(agentId)
+  }
+
+  const handleLaneDragLeave = (agentId: string, event: ReactDragEvent<HTMLDivElement>) => {
+    const related = event.relatedTarget as Node | null
+    if (related && event.currentTarget.contains(related)) return
+    if (dragOverAgentId === agentId) setDragOverAgentId(null)
+  }
+
+  const handleLaneDrop = (agentId: string, event: ReactDragEvent<HTMLDivElement>) => {
+    setDragOverAgentId(null)
+    if (!canInteractLanes || isChatting || !hasDraggedFiles(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const files = extractDraggedFiles(event.dataTransfer)
+    if (files.length > 0) {
+      void handleChooseLaneFiles(agentId, files)
     }
   }
 
@@ -256,12 +469,45 @@ function CollabParallelDeck({
     })
   }
 
+  const scrollRailToAgent = (agentId: string): boolean => {
+    const target = colRefs.current[agentId]
+    const rail = railRef.current
+    if (!target || !rail || !useHorizontalRail) return false
+    // 仅横向平滑滑动轨道把目标列居中，不触发外层聊天容器纵向跳动，避免把顶部导航条顶出视野
+    const railRect = rail.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    const deltaLeft = targetRect.left - railRect.left - (rail.clientWidth - targetRect.width) / 2
+    const rawNextScrollLeft = Math.max(0, rail.scrollLeft + deltaLeft)
+    const maxScrollLeft = rail.scrollWidth > rail.clientWidth
+      ? rail.scrollWidth - rail.clientWidth
+      : null
+    const nextScrollLeft = maxScrollLeft !== null
+      ? Math.min(maxScrollLeft, rawNextScrollLeft)
+      : rawNextScrollLeft
+    if (typeof rail.scrollTo === 'function') {
+      rail.scrollTo({ left: nextScrollLeft, behavior: 'smooth' })
+    } else {
+      rail.scrollLeft = nextScrollLeft
+    }
+    return true
+  }
+
+  useEffect(() => {
+    const pendingId = pendingJumpAgentIdRef.current
+    if (!pendingId || !useHorizontalRail) return
+    if (scrollRailToAgent(pendingId)) {
+      pendingJumpAgentIdRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveComparePinnedOnly, useHorizontalRail, displayedLanes])
+
   const handleJumpToLane = (agentId: string) => {
     if (activeFocusedId) {
       setFocusedAgentId(agentId)
       return
     }
-    if (effectiveComparePinnedOnly && !validPinnedIds.includes(agentId)) {
+    const exitingPinnedCompare = effectiveComparePinnedOnly && !validPinnedIds.includes(agentId)
+    if (exitingPinnedCompare) {
       setComparePinnedOnly(false)
     }
     setHighlightedAgentId(agentId)
@@ -270,19 +516,10 @@ function CollabParallelDeck({
       setHighlightedAgentId(null)
     }, 1200)
 
-    const target = colRefs.current[agentId]
-    const rail = railRef.current
-    if (target && rail && useHorizontalRail) {
-      // 仅横向平滑滑动轨道把目标列居中，不触发外层聊天容器纵向跳动，避免把顶部导航条顶出视野
-      const railRect = rail.getBoundingClientRect()
-      const targetRect = target.getBoundingClientRect()
-      const deltaLeft = targetRect.left - railRect.left - (rail.clientWidth - targetRect.width) / 2
-      const nextScrollLeft = Math.max(0, rail.scrollLeft + deltaLeft)
-      if (typeof rail.scrollTo === 'function') {
-        rail.scrollTo({ left: nextScrollLeft, behavior: 'smooth' })
-      } else {
-        rail.scrollLeft = nextScrollLeft
-      }
+    if (exitingPinnedCompare || !scrollRailToAgent(agentId)) {
+      pendingJumpAgentIdRef.current = exitingPinnedCompare ? agentId : null
+    } else {
+      pendingJumpAgentIdRef.current = null
     }
   }
 
@@ -407,16 +644,23 @@ function CollabParallelDeck({
             {lanes.map((lane) => {
               const isPinned = validPinnedIds.includes(lane.agentId)
               const avatarEntity = { avatar: lane.avatar, avatar_url: lane.avatarUrl }
+              const dockModelShort = formatCollabModelShortName(lane.model)
+              const dockDuration = formatCollabDuration(lane.durationMs)
+              const dockTitleParts = [`定位到 ${lane.agentName} 的独立支线`]
+              if (dockModelShort) dockTitleParts.push(dockModelShort)
+              if (dockDuration) dockTitleParts.push(dockDuration)
+              if (lane.hasError) dockTitleParts.push('本轮出错，可单列重试')
+              else if (lane.isEmptyReply) dockTitleParts.push('本轮未输出正文，可单列重试')
               return (
                 <div
                   key={lane.agentId}
-                  className={`collab-dock-chip-wrap${isPinned ? ' is-pinned' : ''}`}
+                  className={`collab-dock-chip-wrap${isPinned ? ' is-pinned' : ''}${lane.hasError || lane.isEmptyReply ? ' is-issue' : ''}`}
                 >
                   <button
                     type="button"
                     className="collab-dock-chip"
                     onClick={() => handleJumpToLane(lane.agentId)}
-                    title={`定位到 ${lane.agentName} 的独立支线`}
+                    title={dockTitleParts.join(' · ')}
                   >
                     <span className="collab-dock-avatar">
                       <AgentAvatar
@@ -431,6 +675,8 @@ function CollabParallelDeck({
                     <span className="collab-dock-name">{lane.agentName}</span>
                     {lane.isStreaming ? (
                       <span className="collab-dock-dot is-live" aria-hidden />
+                    ) : lane.hasError || lane.isEmptyReply ? (
+                      <span className="collab-dock-dot is-error" aria-hidden />
                     ) : (
                       <span className="collab-dock-dot is-done" aria-hidden />
                     )}
@@ -509,11 +755,47 @@ function CollabParallelDeck({
           const isFocused = activeFocusedId === lane.agentId
           const isPinned = validPinnedIds.includes(lane.agentId)
           const isHighlighted = highlightedAgentId === lane.agentId
+          const hasLaneIssue = !lane.isStreaming && (lane.hasError || lane.isEmptyReply)
+          const retrySourceText = lane.lastLaneUserPrompt || wavePrompt || ''
+          const showRetryBar = canInteractLanes
+            && hasLaneIssue
+            && Boolean(onLaneRetry)
+            && Boolean(retrySourceText.trim())
           const showVerifyChip = canInteractLanes
+            && !hasLaneIssue
             && lane.totalTools === 0
             && !lane.isStreaming
             && !isChatting
+          const showContinueChip = canInteractLanes
+            && !hasLaneIssue
+            && lane.totalTools > 0
+            && lane.latestAgentTextLen > 0
+            && lane.latestAgentTextLen < 100
+            && !lane.isStreaming
+            && !isChatting
+            && Boolean(onLaneContinueConclusion)
+          const configuredModel = agentModels?.[lane.agentId]?.model
+          const displayModelFull = configuredModel || lane.model
+          const modelShort = formatCollabModelShortName(displayModelFull)
+          const durationLabel = formatCollabDuration(lane.durationMs)
+          const canSwitchModel = Boolean(onChangeAgentModel) && !isChatting && !sceneEnded
+          const currentLaneAtts = laneAttachments[lane.agentId] || []
+          const laneHasUploading = currentLaneAtts.some((a) => a.status === 'uploading')
+          const laneReadyAttCount = currentLaneAtts.filter((a) => a.status === 'ok' && Boolean(a.path)).length
+          const canSendLane = !isChatting && !laneHasUploading && (Boolean(draft.trim()) || laneReadyAttCount > 0)
           const capHeight = !isFocused && !stacked
+
+          const handleTriggerLaneRetry = () => {
+            if (!onLaneRetry || isChatting || !retrySourceText.trim()) return
+            const parsed = parseUserMessageAttachments(retrySourceText)
+            const attPaths = parsed.attachments.map((att) => att.path)
+            onLaneRetry(
+              groupId,
+              lane.agentId,
+              parsed.cleanedText,
+              attPaths.length > 0 ? attPaths : undefined,
+            )
+          }
 
           return (
             <div
@@ -525,7 +807,7 @@ function CollabParallelDeck({
               data-lane-agent={lane.agentId}
               style={PARALLEL_COL_STYLES[lane.originalIndex % PARALLEL_COL_STYLES.length]}
             >
-              <div className={`collab-lane-card${isFocused ? ' is-focused' : ''}`}>
+              <div className={`collab-lane-card${isFocused ? ' is-focused' : ''}${hasLaneIssue ? ' has-issue' : ''}`}>
                 <div className="collab-lane-header">
                   <div className="collab-compact-identity">
                     <span className="collab-compact-avatar">
@@ -538,17 +820,66 @@ function CollabParallelDeck({
                         plainClassName="collab-avatar-fallback"
                       />
                     </span>
-                    <span className="collab-compact-name" title={lane.agentName}>
-                      {lane.agentName}
-                    </span>
-                    {lane.agentTurnCount > 1 && (
-                      <span className="collab-lane-turn-badge">{lane.agentTurnCount} 轮</span>
-                    )}
-                    {isManyLanes && isPinned && !isFocused && (
-                      <span className="collab-lane-pin-tag" title="已钉选">
-                        <Pin size={10} />
-                      </span>
-                    )}
+                    <div className="collab-lane-identity-text">
+                      <div className="collab-lane-identity-row">
+                        <span className="collab-compact-name" title={lane.agentName}>
+                          {lane.agentName}
+                        </span>
+                        {lane.agentTurnCount > 1 && (
+                          <span className="collab-lane-turn-badge">{lane.agentTurnCount} 轮</span>
+                        )}
+                        {isManyLanes && isPinned && !isFocused && (
+                          <span className="collab-lane-pin-tag" title="已钉选">
+                            <Pin size={10} />
+                          </span>
+                        )}
+                      </div>
+                      {(modelShort || canSwitchModel || (!lane.isStreaming && durationLabel)) && (
+                        <div className="collab-lane-submeta">
+                          {canSwitchModel ? (
+                            <button
+                              type="button"
+                              className={`collab-lane-model-chip is-interactive${modelPickerState?.agentId === lane.agentId ? ' is-open' : ''}`}
+                              disabled={savingModelAgentId === lane.agentId}
+                              onClick={(event) => {
+                                const el = event.currentTarget
+                                setModelPickerState((prev) => (
+                                  prev?.agentId === lane.agentId
+                                    ? null
+                                    : { agentId: lane.agentId, agentName: lane.agentName, anchorEl: el }
+                                ))
+                              }}
+                              title={
+                                `${displayModelFull || '默认模型'}${lane.creditsUsed !== undefined ? ` · 消耗 ${lane.creditsUsed} 积分` : ''}\n点击原地切换 ${lane.agentName} 的大模型`
+                              }
+                            >
+                              <span>
+                                {savingModelAgentId === lane.agentId
+                                  ? '切换中…'
+                                  : (modelShort || '切换模型')}
+                              </span>
+                              <ChevronDown size={10} />
+                            </button>
+                          ) : modelShort ? (
+                            <span
+                              className="collab-lane-model-chip"
+                              title={
+                                lane.creditsUsed !== undefined
+                                  ? `${displayModelFull} · 消耗 ${lane.creditsUsed} 积分`
+                                  : displayModelFull
+                              }
+                            >
+                              {modelShort}
+                            </span>
+                          ) : null}
+                          {!lane.isStreaming && durationLabel && (
+                            <span className="collab-lane-duration" title="本轮响应耗时">
+                              {durationLabel}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="collab-compact-header-right">
@@ -603,26 +934,98 @@ function CollabParallelDeck({
 
                 {canInteractLanes && (
                   <div className="collab-lane-footer">
-                    {showVerifyChip && (
-                      <div className="collab-lane-quick-row">
+                    {showRetryBar && (
+                      <div className="collab-lane-recovery-bar" role="status">
+                        <span className="collab-lane-recovery-text">
+                          <AlertCircle size={12.5} />
+                          <span>{lane.hasError ? '本轮出错（未写入历史）' : '本轮未输出正文（未写入历史）'}</span>
+                        </span>
                         <button
                           type="button"
-                          className="collab-card-action-btn is-verify"
-                          onClick={() => onLaneToolVerify(groupId, lane.agentId)}
+                          className="collab-card-action-btn is-retry"
+                          onClick={handleTriggerLaneRetry}
                           disabled={isChatting}
-                          title={`让 ${lane.agentName} 在本条独立支线内直接调用工具实地查证（互不见其他列）`}
+                          title={`单独重跑 ${lane.agentName} 的这一列（仍保持盲隔离，不影响其他已完成列）`}
                         >
-                          <Wrench size={12} />
-                          <span>动手查证</span>
+                          <RotateCcw size={12} />
+                          <span>重试本列</span>
                         </button>
                       </div>
                     )}
-                    <div className="collab-lane-composer">
+                    {(showVerifyChip || showContinueChip) && (
+                      <div className="collab-lane-quick-row">
+                        {showVerifyChip && (
+                          <button
+                            type="button"
+                            className="collab-card-action-btn is-verify"
+                            onClick={() => onLaneToolVerify(groupId, lane.agentId)}
+                            disabled={isChatting}
+                            title={`让 ${lane.agentName} 在本条独立支线内直接调用工具实地查证（互不见其他列）`}
+                          >
+                            <Wrench size={12} />
+                            <span>动手查证</span>
+                          </button>
+                        )}
+                        {showContinueChip && onLaneContinueConclusion && (
+                          <button
+                            type="button"
+                            className="collab-card-action-btn is-continue"
+                            onClick={() => onLaneContinueConclusion(groupId, lane.agentId)}
+                            disabled={isChatting}
+                            title={`基于 ${lane.agentName} 刚才已执行的工具结果直接续写完整结论（无需重复调工具）`}
+                          >
+                            <FastForward size={12} />
+                            <span>续写结论</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {currentLaneAtts.length > 0 && (
+                      <div className="collab-lane-attachment-strip">
+                        <ChatAttachmentChips
+                          attachments={currentLaneAtts}
+                          onRemove={(attId) => handleRemoveLaneAttachment(lane.agentId, attId)}
+                        />
+                      </div>
+                    )}
+                    <div
+                      className={`collab-lane-composer${dragOverAgentId === lane.agentId ? ' is-drag-over' : ''}`}
+                      onDragEnter={(event) => handleLaneDragOver(lane.agentId, event)}
+                      onDragOver={(event) => handleLaneDragOver(lane.agentId, event)}
+                      onDragLeave={(event) => handleLaneDragLeave(lane.agentId, event)}
+                      onDrop={(event) => handleLaneDrop(lane.agentId, event)}
+                    >
+                      <input
+                        ref={(node) => {
+                          laneFileInputsRef.current[lane.agentId] = node
+                        }}
+                        type="file"
+                        multiple
+                        className="collab-file-input-hidden"
+                        onChange={(event) => {
+                          const files = event.target.files
+                          if (files && files.length > 0) {
+                            void handleChooseLaneFiles(lane.agentId, files)
+                          }
+                          event.target.value = ''
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="collab-lane-attach-btn"
+                        disabled={isChatting}
+                        onClick={() => laneFileInputsRef.current[lane.agentId]?.click()}
+                        title={`给 ${lane.agentName} 上传图片或文件附件（也支持直接粘贴截图 / 拖拽到此列）`}
+                        aria-label={`给 ${lane.agentName} 上传附件`}
+                      >
+                        <Paperclip size={13} />
+                      </button>
                       <textarea
                         rows={1}
                         value={draft}
                         onChange={(event) => handleDraftChange(lane.agentId, event.target.value)}
                         onKeyDown={(event) => handleLaneKeyDown(lane.agentId, event)}
+                        onPaste={(event) => handleLanePaste(lane.agentId, event)}
                         placeholder={formatCollabLanePlaceholder(lane.agentName)}
                         disabled={isChatting}
                         className="collab-lane-input"
@@ -632,8 +1035,8 @@ function CollabParallelDeck({
                         type="button"
                         className="collab-lane-send-btn"
                         onClick={() => handleSubmitLane(lane.agentId)}
-                        disabled={isChatting || !draft.trim()}
-                        title={`发送给 ${lane.agentName}（独立支线）`}
+                        disabled={!canSendLane}
+                        title={laneHasUploading ? '附件上传中…' : `发送给 ${lane.agentName}（独立支线）`}
                         aria-label={`发送给 ${lane.agentName}`}
                       >
                         <ArrowUp size={13.5} strokeWidth={2.4} />
@@ -655,20 +1058,17 @@ function CollabParallelDeck({
               <span>合流收尾</span>
             </span>
             <div className="collab-parallel-synth-picks">
-              {laneAgentIds.map((aid) => {
-                const name = agents.find((a) => a.id === aid)?.name || aid
-                return (
-                  <button
-                    key={aid}
-                    type="button"
-                    className="collab-parallel-action-btn"
-                    onClick={() => onSynthesize(aid)}
-                    title={`合流上方独立支线，让 ${name} 综合双方全部调研并给出最终建议`}
-                  >
-                    让 {name} 汇总
-                  </button>
-                )
-              })}
+              {lanes.map((lane) => (
+                <button
+                  key={lane.agentId}
+                  type="button"
+                  className="collab-parallel-action-btn"
+                  onClick={() => onSynthesize(lane.agentId)}
+                  title={`合流上方独立支线，让 ${lane.agentName} 综合各方全部调研并给出最终建议`}
+                >
+                  让 {lane.agentName} 汇总
+                </button>
+              ))}
             </div>
           </div>
 
@@ -676,12 +1076,30 @@ function CollabParallelDeck({
             type="button"
             className="collab-parallel-action-btn is-critique"
             onClick={() => onCritique(laneAgentIds)}
-            title="合流上方独立支线，让双方互见彼此全部调研后互相点评与挑刺"
+            title="合流上方独立支线，让各方互见彼此全部调研后互相点评与挑刺"
           >
             <MessageSquareDiff size={12.5} />
             <span>互相点评</span>
           </button>
         </footer>
+      )}
+      {modelPickerState && onChangeAgentModel && (
+        <CollabSingleAgentModelPopover
+          agentId={modelPickerState.agentId}
+          agentName={modelPickerState.agentName}
+          anchorEl={modelPickerState.anchorEl}
+          models={availableModels}
+          currentModel={
+            agentModels?.[modelPickerState.agentId]?.model
+            || lanes.find((l) => l.agentId === modelPickerState.agentId)?.model
+          }
+          currentProvider={agentModels?.[modelPickerState.agentId]?.provider_id}
+          saving={savingModelAgentId === modelPickerState.agentId}
+          onSelect={(aid, modelId, providerId) => {
+            onChangeAgentModel(aid, modelId, providerId)
+          }}
+          onClose={() => setModelPickerState(null)}
+        />
       )}
     </section>
   )

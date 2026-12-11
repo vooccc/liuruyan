@@ -1,4 +1,5 @@
 import type {
+  Agent,
   CollabChatEvent,
   ContentSegment,
   Message as MessageType,
@@ -63,13 +64,27 @@ const COLLAB_TOOL_LABELS: Record<string, string> = {
   list_directory: '浏览目录',
   execute_command: '执行命令',
   run_command: '执行命令',
+  command_status: '命令状态',
   write_file: '写入文件',
+  edit: '编辑文件',
   edit_file: '编辑文件',
+  multi_edit: '编辑文件',
+  notebook_edit: '编辑文件',
   replace_file: '编辑文件',
   web_search: '联网检索',
   fetch_url: '抓取网页',
+  web_extract: '抓取网页',
+  browser_preview: '预览页面',
   code_intelligence: '符号分析',
   get_diagnostics: '代码诊断',
+  check_typescript: '代码诊断',
+  ide_get_diagnostics: '代码诊断',
+  git_status: 'Git 检查',
+  git_diff: 'Git 检查',
+  git_log: 'Git 检查',
+  git_blame: 'Git 检查',
+  read_logs: '查看日志',
+  read_frontend_events: '查看日志',
   task_create: '创建任务',
   task_update: '更新任务',
   task_list: '查看任务',
@@ -77,7 +92,11 @@ const COLLAB_TOOL_LABELS: Record<string, string> = {
   todo_write: '更新清单',
   memory_search: '检索记忆',
   recall_memory: '检索记忆',
+  recall_project_memory: '项目记忆',
+  session_search: '检索会话',
   memory_save: '写入记忆',
+  save_project_memory: '写入记忆',
+  create_memory: '写入记忆',
   spawn_subagent: '子代理',
   delegate_acp_agent: '外部代理',
   ask_user_question: '向你确认',
@@ -152,6 +171,122 @@ export function summarizeCollabToolsGrouped(segments: ContentSegment[]): CollabG
       return { label, count: entry.count, calling: entry.calling }
     }),
   }
+}
+
+/** 将原始模型 ID（如 anthropic/claude-sonnet-4-6 或 deepseek-chat）整理成紧凑展示标签 */
+export function formatCollabModelShortName(rawModel?: string): string {
+  const trimmed = (rawModel || '').trim()
+  if (!trimmed) return ''
+  const slashIdx = trimmed.lastIndexOf('/')
+  const base = slashIdx >= 0 && slashIdx < trimmed.length - 1
+    ? trimmed.slice(slashIdx + 1)
+    : trimmed
+  return base.replace(/:free$/i, '')
+}
+
+/** 格式化单轮耗时（毫秒 → 简洁人类可读字符串） */
+export function formatCollabDuration(durationMs?: number): string {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return ''
+  if (durationMs < 1000) return `${Math.max(100, Math.round(durationMs / 100) * 100)}ms`
+  const sec = durationMs / 1000
+  if (sec < 60) return `${sec.toFixed(1)}s`
+  const mins = Math.floor(sec / 60)
+  const remSec = Math.round(sec % 60)
+  return remSec > 0 ? `${mins}m${remSec}s` : `${mins}m`
+}
+
+export interface ActiveCollabMention {
+  /** `@` 在原字符串中的下标 */
+  atIndex: number
+  /** 光标结束下标（用于替换 `[atIndex, cursor]`） */
+  endIndex: number
+  /** `@` 后面正在输入的过滤词 */
+  query: string
+}
+
+const MENTION_PREFIX_BOUNDARY_RE = /[\s，。！？、,.;:([（【"'`]/
+const ASCII_WORD_CHAR_RE = /[A-Za-z0-9_-]/
+
+/** 检测输入框当前光标处是否处于 `@角色` 自动补全态（避免把邮箱 foo@bar.com 误判为提及） */
+export function findActiveCollabMention(text: string, cursorPos: number): ActiveCollabMention | null {
+  const safeCursor = Math.max(0, Math.min(cursorPos, text.length))
+  const before = text.slice(0, safeCursor)
+  const atIndex = before.lastIndexOf('@')
+  if (atIndex < 0) return null
+  if (atIndex > 0 && !MENTION_PREFIX_BOUNDARY_RE.test(before[atIndex - 1])) {
+    return null
+  }
+  const query = before.slice(atIndex + 1)
+  if (/\s/.test(query) || query.includes('@')) return null
+  return { atIndex, endIndex: safeCursor, query }
+}
+
+/**
+ * 从群聊消息正文里按出现顺序解析 `@角色` 点名列表（仅匹配当前场景参与者）。
+ *
+ * - 支持 `@角色名` 与 `@agentId`（忽略大小写）；
+ * - 名称按长度降序匹配，防止前缀短名截断长名（如「如烟」vs「如烟大帝」）；
+ * - 忽略邮箱地址等前面紧贴字母/数字的 `@`；
+ * - 保留多次点名顺序（如 `@风浪 ... @沈微澜 ... @风浪` → `['fenglang', 'shenweilan', 'fenglang']`）。
+ */
+export function extractCollabMentions(
+  text: string,
+  participants: string[],
+  agents: Agent[],
+): string[] {
+  if (!text || participants.length === 0 || !text.includes('@')) return []
+
+  const candidates: Array<{ token: string; tokenLower: string; agentId: string; isAsciiTail: boolean }> = []
+  const seenToken = new Set<string>()
+  for (const pid of participants) {
+    const agent = agents.find((a) => a.id === pid)
+    const rawTokens = [agent?.name?.trim(), pid.trim()].filter((v): v is string => Boolean(v))
+    for (const token of rawTokens) {
+      const lower = token.toLowerCase()
+      if (seenToken.has(lower)) continue
+      seenToken.add(lower)
+      candidates.push({
+        token,
+        tokenLower: lower,
+        agentId: pid,
+        isAsciiTail: ASCII_WORD_CHAR_RE.test(token[token.length - 1] || ''),
+      })
+    }
+  }
+  candidates.sort((a, b) => b.token.length - a.token.length)
+  if (candidates.length === 0) return []
+
+  const lowerText = text.toLowerCase()
+  const mentioned: string[] = []
+  let idx = 0
+
+  while (idx < text.length) {
+    const atPos = text.indexOf('@', idx)
+    if (atPos < 0) break
+    if (atPos > 0 && !MENTION_PREFIX_BOUNDARY_RE.test(text[atPos - 1])) {
+      idx = atPos + 1
+      continue
+    }
+    const restLower = lowerText.slice(atPos + 1)
+    let matched: (typeof candidates)[number] | null = null
+    for (const cand of candidates) {
+      if (!restLower.startsWith(cand.tokenLower)) continue
+      const afterPos = atPos + 1 + cand.token.length
+      if (cand.isAsciiTail && afterPos < text.length && ASCII_WORD_CHAR_RE.test(text[afterPos])) {
+        continue
+      }
+      matched = cand
+      break
+    }
+    if (matched) {
+      mentioned.push(matched.agentId)
+      idx = atPos + 1 + matched.token.length
+    } else {
+      idx = atPos + 1
+    }
+  }
+
+  return mentioned
 }
 
 export function normalizeCollabStreamEvent(event: CollabChatEvent): ChatStreamLikeEvent | null {

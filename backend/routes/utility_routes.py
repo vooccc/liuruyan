@@ -355,37 +355,36 @@ async def check_github_update():
     repo = "vooccc/liuruyan"
     api_url = f"https://api.github.com/repos/{repo}/releases/latest"
 
-    # 自动探测挂接本地网络代理 (Clash / v2rayN)
-    proxy_url = None
-    for port in [7897, 7890, 10809, 1080]:
-        s = socket.socket()
-        s.settimeout(0.15)
-        try:
-            s.connect(("127.0.0.1", port))
-            proxy_url = f"http://127.0.0.1:{port}"
-            break
-        except Exception:
-            pass
-        finally:
-            s.close()
-
-    handlers = []
-    if proxy_url:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
-
-    opener = urllib.request.build_opener(*handlers)
-    req = urllib.request.Request(
-        api_url,
-        headers={
-            "User-Agent": "Liuruyan-Desktop-App",
-            "Accept": "application/vnd.github.v3+json",
-        },
-    )
-
     try:
         loop = asyncio.get_running_loop()
 
         def _fetch():
+            # 自动探测本地代理端口也放到工作线程，彻底杜绝主事件循环上同步 socket.connect 阻塞
+            proxy_url = None
+            for port in [7897, 7890, 10809, 1080]:
+                s = socket.socket()
+                s.settimeout(0.15)
+                try:
+                    s.connect(("127.0.0.1", port))
+                    proxy_url = f"http://127.0.0.1:{port}"
+                    break
+                except Exception:
+                    pass
+                finally:
+                    s.close()
+
+            handlers = []
+            if proxy_url:
+                handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+
+            opener = urllib.request.build_opener(*handlers)
+            req = urllib.request.Request(
+                api_url,
+                headers={
+                    "User-Agent": "Liuruyan-Desktop-App",
+                    "Accept": "application/vnd.github.v3+json",
+                },
+            )
             with opener.open(req, timeout=10) as resp:
                 return json.loads(resp.read().decode("utf-8"))
 

@@ -111,6 +111,13 @@ export function finalizeLastThinkingSegment(message: MessageType, completedAt: n
 }
 
 export function applyStreamEventToMessage(message: MessageType, event: ChatStreamLikeEvent): MessageType {
+  if ((event as { type?: string }).type === 'turn_usage') {
+    const credits = (event as { credits_used?: unknown }).credits_used
+    if (typeof credits === 'number' && Number.isFinite(credits)) {
+      return { ...message, credits_used: credits }
+    }
+    return message
+  }
   const updated: MessageType = { ...message }
   const segments = ensureMessageSegments(updated)
   const agentId = event.agent_id

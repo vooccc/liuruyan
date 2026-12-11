@@ -7,25 +7,302 @@
     <link rel="alternate icon" type="image/png" href="/favicon.png" />
     <!-- PWA 支持：让"添加到主屏"后启动接近原生应用体验 -->
     <link rel="manifest" href="/manifest.json" />
-    <meta name="theme-color" content="#faf8f5" />
+    <meta name="theme-color" content="#fbfbfb" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="柳如烟" />
     <link rel="apple-touch-icon" href="/favicon.png" />
     <title>柳如烟</title>
     <script>
-      // 在 React mount 之前根据 localStorage.theme 预设 --bg-color，
-      // 避免 CSS :root 默认暗色 apply 之后又被 React 的 theme effect 覆盖成亮色
-      // 这段视觉跳变（light 主题用户看到的"闪黑屏"）。
-      // 默认开箱使用亮色，只有当用户显式选择 dark 时才切暗色。
+      // 在任何外部 CSS / JS 加载之前同步应用主题底色与 data-theme，
+      // 严格对齐 theme.ts（light=#fbfbfb / dark=#0d1117），彻底消除“纯白 → 米白 → 净白”或闪黑屏。
       (function () {
         try {
-          var t = localStorage.getItem('theme') || 'light';
-          var bg = t === 'dark' ? '#0d1117' : '#faf8f5';
-          document.documentElement.style.setProperty('--bg-color', bg);
-        } catch (e) { /* localStorage 禁用时 fallback CSS :root 默认 */ }
+          var t = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
+          var bg = t === 'dark' ? '#0d1117' : '#fbfbfb';
+          var root = document.documentElement;
+          root.setAttribute('data-theme', t);
+          root.style.setProperty('--bg-color', bg);
+          root.style.backgroundColor = bg;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', bg);
+        } catch (e) { /* localStorage 禁用时 fallback 默认浅色 */ }
       })();
     </script>
+    <style id="boot-splash-style">
+      html, body {
+        margin: 0;
+        padding: 0;
+        background-color: var(--bg-color, #fbfbfb);
+      }
+
+      #boot-splash {
+        --bs-bg: #fbfbfb;
+        --bs-text: #1f1f1f;
+        --bs-sub: #6b6b6b;
+        --bs-gold-a: #d5b583;
+        --bs-gold-b: #a07c49;
+        --bs-gold-c: #6f5129;
+        --bs-gold-soft: rgba(154, 120, 70, 0.14);
+        --bs-gold-track: rgba(143, 112, 64, 0.16);
+        --bs-blue-glow: rgba(74, 152, 224, 0.14);
+        --bs-lens-mid-op: 0.82;
+        --bs-lens-edge-op: 0.52;
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: var(--bs-bg);
+        color: var(--bs-text);
+        font-family: 'Segoe UI', 'Microsoft YaHei UI', -apple-system, BlinkMacSystemFont, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+        overflow: hidden;
+        transition:
+          opacity 0.42s cubic-bezier(0.4, 0, 0.2, 1),
+          transform 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+          filter 0.42s ease;
+      }
+
+      html[data-theme="dark"] #boot-splash {
+        --bs-bg: #0d1117;
+        --bs-text: #e6edf3;
+        --bs-sub: #8b949e;
+        --bs-gold-a: #f8e6c2;
+        --bs-gold-b: #c4a77d;
+        --bs-gold-c: #7d5f3e;
+        --bs-gold-soft: rgba(196, 167, 125, 0.16);
+        --bs-gold-track: rgba(196, 167, 125, 0.22);
+        --bs-blue-glow: rgba(90, 168, 230, 0.24);
+        --bs-lens-mid-op: 0.90;
+        --bs-lens-edge-op: 0.68;
+      }
+
+      #boot-splash.is-hidden {
+        display: none;
+      }
+
+      #boot-splash.is-exiting {
+        opacity: 0;
+        transform: scale(1.028);
+        filter: blur(4px);
+        pointer-events: none;
+      }
+
+      .bs-ambient {
+        position: absolute;
+        width: 360px;
+        height: 360px;
+        border-radius: 50%;
+        background: radial-gradient(
+          circle at 50% 48%,
+          var(--bs-gold-soft) 0%,
+          var(--bs-blue-glow) 28%,
+          transparent 68%
+        );
+        filter: blur(20px);
+        pointer-events: none;
+        opacity: 0;
+        animation:
+          bsAmbientIn 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+          bsAmbientBreath 6s ease-in-out 1.05s infinite alternate;
+      }
+
+      .bs-logo-box {
+        position: relative;
+        width: 92px;
+        height: 92px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 10px;
+      }
+
+      .bs-svg {
+        width: 88px;
+        height: 88px;
+        overflow: visible;
+      }
+
+      /* 方案 A · 精密光棱：r=23 周长 144.51，严格对齐零断裂 */
+      .bs-ring-l-g {
+        transform-origin: 50px 50px;
+        animation: bsConvergeL 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+      .bs-ring-r-g {
+        transform-origin: 50px 50px;
+        animation: bsConvergeR 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+      .bs-ring-draw {
+        stroke-dasharray: 145;
+        stroke-dashoffset: 145;
+        animation: bsDrawRing 0.76s cubic-bezier(0.25, 0.9, 0.3, 1) forwards;
+      }
+      .bs-spec-l {
+        stroke-dasharray: 28 117;
+        stroke-dashoffset: 0;
+        opacity: 0;
+        animation:
+          bsSpecFade 0.5s ease 0.7s forwards,
+          bsSpecOrbitL 4.2s linear 0.7s infinite;
+      }
+      .bs-spec-r {
+        stroke-dasharray: 28 117;
+        stroke-dashoffset: 72;
+        opacity: 0;
+        animation:
+          bsSpecFade 0.5s ease 0.7s forwards,
+          bsSpecOrbitR 4.2s linear 0.7s infinite;
+      }
+      .bs-lens {
+        transform-box: fill-box;
+        transform-origin: center;
+        opacity: 0;
+        animation:
+          bsLensIgnite 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.36s forwards,
+          bsLensPulse 3.6s ease-in-out 1.06s infinite alternate;
+      }
+      .bs-core-star {
+        transform-box: fill-box;
+        transform-origin: center;
+        opacity: 0;
+        animation:
+          bsStarIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.48s forwards,
+          bsStarPulse 3s ease-in-out 1.03s infinite alternate;
+      }
+      .bs-anchors {
+        transform-box: fill-box;
+        transform-origin: center;
+        opacity: 0;
+        animation: bsAnchorsIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.54s forwards;
+      }
+
+      .bs-title {
+        font-size: 17px;
+        font-weight: 600;
+        line-height: 1.4;
+        color: var(--bs-text);
+        letter-spacing: 0.40em;
+        text-indent: 0.40em;
+        margin: 0;
+        opacity: 0;
+        animation: bsTitleIn 0.82s cubic-bezier(0.16, 1, 0.3, 1) 0.28s forwards;
+      }
+
+      .bs-status {
+        margin: 9px 0 0;
+        min-height: 18px;
+        font-size: 12.5px;
+        line-height: 18px;
+        color: var(--bs-sub);
+        letter-spacing: 0.03em;
+        opacity: 0;
+        animation: bsSubIn 0.55s ease 0.5s forwards;
+      }
+
+      .bs-status-swap {
+        display: inline-block;
+        animation: bsSwapIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .bs-track {
+        width: 116px;
+        height: 1.5px;
+        margin-top: 12px;
+        border-radius: 999px;
+        background: var(--bs-gold-track);
+        overflow: hidden;
+        opacity: 0;
+        animation: bsSubIn 0.5s ease 0.6s forwards;
+      }
+
+      .bs-track-fill {
+        width: 16%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--bs-gold-b), #6ab5f0);
+        transition: width 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      @keyframes bsAmbientIn {
+        from { opacity: 0; transform: scale(0.76); }
+        to { opacity: 0.92; transform: scale(1); }
+      }
+      @keyframes bsAmbientBreath {
+        from { transform: scale(0.96); opacity: 0.78; }
+        to { transform: scale(1.06); opacity: 1; }
+      }
+      @keyframes bsConvergeL {
+        from { transform: translateX(-8px); opacity: 0; }
+        to { transform: translateX(0); opacity: 1; }
+      }
+      @keyframes bsConvergeR {
+        from { transform: translateX(8px); opacity: 0; }
+        to { transform: translateX(0); opacity: 1; }
+      }
+      @keyframes bsDrawRing {
+        to { stroke-dashoffset: 0; }
+      }
+      @keyframes bsSpecFade {
+        to { opacity: 0.92; }
+      }
+      @keyframes bsSpecOrbitL {
+        from { stroke-dashoffset: 0; }
+        to { stroke-dashoffset: -145; }
+      }
+      @keyframes bsSpecOrbitR {
+        from { stroke-dashoffset: 72; }
+        to { stroke-dashoffset: 217; }
+      }
+      @keyframes bsLensIgnite {
+        from { opacity: 0; transform: scale(0.72); }
+        to { opacity: 0.92; transform: scale(1); }
+      }
+      @keyframes bsLensPulse {
+        from { opacity: 0.78; transform: scale(0.985); }
+        to { opacity: 0.98; transform: scale(1.015); }
+      }
+      @keyframes bsStarIn {
+        from { opacity: 0; transform: scale(0.3); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      @keyframes bsStarPulse {
+        from { transform: scale(0.92); opacity: 0.88; }
+        to { transform: scale(1.12); opacity: 1; }
+      }
+      @keyframes bsAnchorsIn {
+        from { opacity: 0; transform: scale(0.86); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      @keyframes bsTitleIn {
+        from { opacity: 0; transform: translateY(6px); letter-spacing: 0.40em; text-indent: 0.40em; }
+        to { opacity: 1; transform: translateY(0); letter-spacing: 0.26em; text-indent: 0.26em; }
+      }
+      @keyframes bsSubIn {
+        from { opacity: 0; transform: translateY(4px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes bsSwapIn {
+        from { opacity: 0; transform: translateY(3px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #boot-splash *,
+        #boot-splash {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+        }
+        .bs-ring-draw { stroke-dashoffset: 0; }
+        .bs-ambient, .bs-lens, .bs-core-star, .bs-anchors, .bs-title, .bs-status, .bs-track {
+          opacity: 1;
+        }
+      }
+    </style>
     <script>
       // FAIL-SAFE BOOT ERROR REPORTER
       // 在 main bundle 加载之前先装好——任何 import / 顶层执行 / async boot 阶段错误
@@ -38,11 +315,6 @@
       // 历史教训：M8a 远程访问落地后用户手机访问黑屏，没 DevTools 无从定位；
       // 加这段后 MIUI 这种"看不到 console"的浏览器也能把错误打到屏幕上，
       // 是定位"远程访问环境下手机端 boot 失败"的瞳孔扩大工具。
-      //
-      // 移除条件：未来如果柳如烟前端有完整的远程错误上报通道（如 Sentry web sdk
-      // 配上 source map）且证明手机端能稳定上报启动期错误，可以拆掉这段——
-      // 但当前 devTelemetry 的 /debug/frontend_events 上报本身依赖 React mount 后注册的
-      // listener，boot 阶段 fail 时根本不会触发，所以这段是补它的盲区。
       (function () {
         var shown = false;
         function escapeHtml(s) {
@@ -54,11 +326,11 @@
           if (shown) return;
           shown = true;
           try {
+            if (window.__LRY_REVEAL_WINDOW__) window.__LRY_REVEAL_WINDOW__();
+            var splash = document.getElementById('boot-splash');
+            if (splash && splash.parentNode) splash.parentNode.removeChild(splash);
             var msg = (err && err.stack) || (err && err.message) || String(err);
             var ua = (navigator && navigator.userAgent) || '';
-            // user-select + -webkit-user-select 全开，方便用户长按选中复制错误信息
-            // （手机上没 DevTools，截图截不到全文时只能靠复制粘贴）。
-            // white-space:pre-wrap + word-break:break-all 让长字符串自动换行不被截断。
             var baseUserSelect = 'user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;';
             var html =
               '<div style="position:fixed;top:0;left:0;right:0;bottom:0;background:#fff;color:#000;font:13px monospace;padding:16px;overflow:auto;z-index:99999;' + baseUserSelect + '">' +
@@ -82,6 +354,156 @@
     </script>
   </head>
   <body>
+    <!-- 零白屏首帧内联开场（方案 A · 精密光棱）：在 main bundle 加载前 <50ms 即可渲染 -->
+    <div id="boot-splash" role="status" aria-live="polite">
+      <div class="bs-ambient"></div>
+      <div class="bs-logo-box">
+        <svg class="bs-svg" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="柳如烟品牌智核">
+          <defs>
+            <linearGradient id="bsGold" x1="12%" y1="4%" x2="88%" y2="96%">
+              <stop offset="0%" style="stop-color:var(--bs-gold-a)" />
+              <stop offset="50%" style="stop-color:var(--bs-gold-b)" />
+              <stop offset="100%" style="stop-color:var(--bs-gold-c)" />
+            </linearGradient>
+            <linearGradient id="bsSpec" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
+              <stop offset="100%" stop-color="#f7dfb3" stop-opacity="0.2" />
+            </linearGradient>
+            <radialGradient id="bsLensGrad" cx="50%" cy="44%" r="60%">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+              <stop offset="40%" stop-color="#c6e4ff" style="stop-opacity:var(--bs-lens-mid-op)" />
+              <stop offset="82%" stop-color="#5aa8e6" style="stop-opacity:var(--bs-lens-edge-op)" />
+              <stop offset="100%" stop-color="#2a6ea8" stop-opacity="0.18" />
+            </radialGradient>
+            <clipPath id="bsLeftClip">
+              <circle cx="38.5" cy="50" r="23" />
+            </clipPath>
+          </defs>
+
+          <!-- 标准 Vesica Piscis 杏仁棱镜交集 -->
+          <g class="bs-lens" clip-path="url(#bsLeftClip)">
+            <circle cx="61.5" cy="50" r="23" fill="url(#bsLensGrad)" />
+          </g>
+
+          <!-- 左环 + 连续表面流光 -->
+          <g class="bs-ring-l-g">
+            <circle class="bs-ring-draw" cx="38.5" cy="50" r="23" stroke="url(#bsGold)" stroke-width="2.6" stroke-linecap="round" />
+            <circle class="bs-spec-l" cx="38.5" cy="50" r="23" stroke="url(#bsSpec)" stroke-width="2.6" stroke-linecap="round" />
+          </g>
+
+          <!-- 右环 + 对称反向流光 -->
+          <g class="bs-ring-r-g">
+            <circle class="bs-ring-draw" cx="61.5" cy="50" r="23" stroke="url(#bsGold)" stroke-width="2.6" stroke-linecap="round" />
+            <circle class="bs-spec-r" cx="61.5" cy="50" r="23" stroke="url(#bsSpec)" stroke-width="2.6" stroke-linecap="round" />
+          </g>
+
+          <!-- 精确居中的中心星核 -->
+          <g class="bs-core-star">
+            <circle cx="50" cy="50" r="5" fill="#5aa8e6" opacity="0.28" />
+            <circle cx="50" cy="50" r="2.4" fill="#ffffff" />
+          </g>
+
+          <!-- 四向精密微锚点（呼应 favicon.svg） -->
+          <g class="bs-anchors" stroke="url(#bsGold)" stroke-linecap="round">
+            <line x1="50" y1="15.5" x2="50" y2="20" stroke-width="1.1" opacity="0.45" />
+            <line x1="50" y1="80" x2="50" y2="84.5" stroke-width="1.1" opacity="0.45" />
+            <circle cx="50" cy="12" r="1.4" fill="url(#bsGold)" stroke="none" opacity="0.8" />
+            <circle cx="50" cy="88" r="1.4" fill="url(#bsGold)" stroke="none" opacity="0.8" />
+            <circle cx="9.5" cy="50" r="1.2" fill="url(#bsGold)" stroke="none" opacity="0.55" />
+            <circle cx="90.5" cy="50" r="1.2" fill="url(#bsGold)" stroke="none" opacity="0.55" />
+          </g>
+        </svg>
+      </div>
+      <h2 class="bs-title">柳 如 烟</h2>
+      <p class="bs-status"><span id="boot-splash-status" class="bs-status-swap">正在唤醒工作空间</span></p>
+      <div class="bs-track"><div id="boot-splash-bar" class="bs-track-fill"></div></div>
+    </div>
+
+    <script>
+      // 纯 ES5 启动桥接：控制内联 Splash 阶段进度 / 退场溶散 + Tauri 首帧防白闪显窗
+      (function () {
+        var splash = document.getElementById('boot-splash');
+        var statusEl = document.getElementById('boot-splash-status');
+        var barEl = document.getElementById('boot-splash-bar');
+        var dismissed = false;
+        var windowRevealed = false;
+        var lastPct = 16;
+
+        // 独立子窗口（人设工坊 / 记忆浏览器 / Dev Demo）不需要主启动幕
+        var h = (window.location && window.location.hash) || '';
+        if (
+          h.indexOf('#character-workshop') === 0 ||
+          h.indexOf('#memory-browser') === 0 ||
+          h.indexOf('#dev-eventbus') === 0
+        ) {
+          if (splash) splash.className = 'is-hidden';
+          dismissed = true;
+        }
+
+        function revealWindow() {
+          if (windowRevealed) return;
+          windowRevealed = true;
+          try {
+            var tauri = window.__TAURI__;
+            if (tauri && tauri.window && tauri.window.getCurrentWindow) {
+              var win = tauri.window.getCurrentWindow();
+              if (win && win.show) {
+                var p = win.show();
+                if (p && p.catch) p.catch(function () {});
+              }
+            }
+          } catch (_) {}
+        }
+        window.__LRY_REVEAL_WINDOW__ = revealWindow;
+
+        // 首帧完成即显窗；同时挂 32ms 定时器防隐藏窗口 rAF 被系统节流
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(revealWindow);
+          });
+        }
+        setTimeout(revealWindow, 32);
+
+        window.__LRY_SPLASH__ = {
+          isActive: function () {
+            return !dismissed && !!document.getElementById('boot-splash');
+          },
+          setStage: function (text, pct) {
+            if (dismissed) return;
+            if (text && statusEl && statusEl.textContent !== text) {
+              statusEl.textContent = text;
+              statusEl.className = '';
+              void statusEl.offsetWidth;
+              statusEl.className = 'bs-status-swap';
+            }
+            if (typeof pct === 'number' && barEl) {
+              var clamped = Math.max(lastPct, Math.min(100, pct));
+              lastPct = clamped;
+              barEl.style.width = clamped + '%';
+            }
+          },
+          dismiss: function () {
+            if (dismissed) return;
+            dismissed = true;
+            revealWindow();
+            if (!splash) return;
+            if (barEl) barEl.style.width = '100%';
+            splash.className = 'is-exiting';
+            var cleaned = false;
+            function cleanup() {
+              if (cleaned) return;
+              cleaned = true;
+              if (splash && splash.parentNode) splash.parentNode.removeChild(splash);
+              var styleEl = document.getElementById('boot-splash-style');
+              if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+            }
+            splash.addEventListener('transitionend', cleanup);
+            setTimeout(cleanup, 520);
+          }
+        };
+      })();
+    </script>
+
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

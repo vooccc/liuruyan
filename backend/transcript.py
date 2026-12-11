@@ -132,6 +132,9 @@ class TranscriptWriter:
         history_revision: Optional[int] = None,
         parallel_group_id: Optional[str] = None,
         lane_agent_id: Optional[str] = None,
+        credits_used: Optional[float] = None,
+        model: Optional[str] = None,
+        duration_ms: Optional[int] = None,
     ) -> None:
         """追加一条 Anthropic content blocks 格式的 assistant 消息（v3，唯一写盘 API）。
 
@@ -167,6 +170,12 @@ class TranscriptWriter:
             entry["message_seq"] = message_seq
         if isinstance(history_revision, int) and history_revision > 0:
             entry["history_revision"] = history_revision
+        if credits_used is not None:
+            entry["credits_used"] = credits_used
+        if model:
+            entry["model"] = str(model)
+        if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
+            entry["duration_ms"] = duration_ms
         await self.append(entry)
 
     async def append_tool_results_user_message(
@@ -884,6 +893,15 @@ class TranscriptReader:
             lane_agent_id = m.get("lane_agent_id")
             if lane_agent_id:
                 entry["lane_agent_id"] = lane_agent_id
+            credits_used = m.get("credits_used")
+            if isinstance(credits_used, (int, float)) and not isinstance(credits_used, bool):
+                entry["credits_used"] = float(credits_used)
+            model = m.get("model")
+            if isinstance(model, str) and model.strip():
+                entry["model"] = model.strip()
+            duration_ms = m.get("duration_ms")
+            if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
+                entry["duration_ms"] = duration_ms
             rebuilt.append(entry)
         return rebuilt
 

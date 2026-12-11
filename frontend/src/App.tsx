@@ -5,7 +5,7 @@ import Sidebar from './components/Sidebar'
 import PrimaryRail, { type PrimaryView } from './components/PrimaryRail'
 import RoundtableList from './components/RoundtableList'
 import CollabEmptyState from './components/CollabEmptyState'
-import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, getActiveScenes, type SceneInfo, getGameNotifications, type ConsultStreamEvent } from './api/chat'
+import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, INITIAL_SESSION_PAGE_SIZE, getActiveScenes, type SceneInfo, getGameNotifications, type ConsultStreamEvent } from './api/chat'
 import { API_BASE, waitForBackend } from './api/base'
 import { startPolling } from './lib/pollingLoop'
 import { SummonButton } from './components/SummonButton'
@@ -26,6 +26,11 @@ import { AppLoading } from './components/AppLoading'
 import { UpdaterProvider } from './context/UpdaterContext'
 import { TopBarUpdateBadge } from './components/TopBarUpdateBadge'
 import { UpdateModal } from './components/UpdateModal'
+import {
+  useCollabStreamStore,
+  abortStream,
+  clearAllCollapseTimers,
+} from './stores/collabStreamStore'
 
 const MemoryPanel = lazy(() => import('./components/MemoryPanel'))
 const ToolStatsPanel = lazy(() => import('./components/ToolStatsPanel'))
@@ -161,6 +166,7 @@ function AppInner() {
   const [isMaximized, setIsMaximized] = useState(false)
   const [runtime, setRuntime] = useState<Runtime | null>(null)
   const [agents, setAgents] = useState<Agent[]>([])
+  const [initialSessions, setInitialSessions] = useState<Session[] | undefined>(undefined)
   const chatRef = useRef<ChatHandle | null>(null)
   const consultSessionByStreamRef = useRef<Record<string, string>>({})
   const shownInvalidSessionWarningRef = useRef<string>('')
@@ -269,6 +275,7 @@ function AppInner() {
   const [activeScene, setActiveScene] = useState<SceneInfo | null>(null)
   const [showCollabChat, setShowCollabChat] = useState(false)
   const [existingCollabSessionId, setExistingCollabSessionId] = useState<string | undefined>(undefined)
+  const [roundtableRefreshTick, setRoundtableRefreshTick] = useState(0)
 
   // 主视图：伙伴（单聊） | 议事厅（协作）
   const [primaryView, setPrimaryView] = useState<PrimaryView>(() => {
@@ -337,9 +344,10 @@ function AppInner() {
   // 追踪正在运行的会话ID（用于侧边栏转圈指示）
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(new Set())
 
-  // 议事厅 badge 数据：所有 collab 会话 ID（轮询，不依赖 runningSessionIds 重启）
+  // 议事厅 badge 数据：所有 collab 会话 ID（启动完成后再开启 15s 轮询，首帧由 loadConfig 复用同一份 sessions 填充）
   const [collabSessionIds, setCollabSessionIds] = useState<Set<string>>(new Set())
   useEffect(() => {
+    if (loading) return
     let cancelled = false
     async function refresh() {
       try {
@@ -366,9 +374,9 @@ function AppInner() {
         })
       } catch { /* silent */ }
     }
-    const stop = startPolling(refresh, 15000)
+    const stop = startPolling(refresh, 15000, { immediate: false })
     return () => { cancelled = true; stop() }
-  }, [])
+  }, [loading])
   const roundtableRunningCount = useMemo(() => {
     let n = 0
     runningSessionIds.forEach(id => { if (collabSessionIds.has(id)) n++ })
@@ -404,14 +412,22 @@ function AppInner() {
 
   useEffect(() => {
     async function loadConfig() {
+      const splash = typeof window !== 'undefined' ? window.__LRY_SPLASH__ : undefined
+      splash?.setStage('连接本地协同引擎', 32)
       // 等 sidecar 起来再发第一批请求，避免头像 <img> 打到空端口被 404 负缓存
       await waitForBackend()
+      splash?.setStage('加载角色与会话脉络', 68)
       try {
-        // 并发拉取 config / agents / sessions（以及有恢复目标时的 scenes），压缩首屏串行瀑布流
+        // 四路并发拉取 config / agents / sessions / 上次会话详情（+ 协作场景），
+        // 彻底消除原先 listSessions → getSession(savedId) 的串行瀑布。
+        const savedId = localStorage.getItem(LAST_SESSION_KEY)
         const savedCollabId = localStorage.getItem(LAST_COLLAB_KEY)
         const configPromise = getConfig()
         const agentsPromise = ensureDefaultAgent().catch(() => null)
         const sessionsPromise = listSessions().catch(() => null)
+        const prefetchedSessionPromise = savedId
+          ? getSession(savedId, { limit: INITIAL_SESSION_PAGE_SIZE }).catch(() => null)
+          : Promise.resolve(null)
         const activeScenesPromise = savedCollabId
           ? getActiveScenes().catch(() => null)
           : Promise.resolve(null)
@@ -420,9 +436,10 @@ function AppInner() {
         setConfig(data)
         setBackendOnline(true)
 
-        const [agentList, response, activeScenesResp] = await Promise.all([
+        const [agentList, response, prefetchedSession, activeScenesResp] = await Promise.all([
           agentsPromise,
           sessionsPromise,
+          prefetchedSessionPromise,
           activeScenesPromise,
         ])
         if (agentList) {
@@ -433,25 +450,37 @@ function AppInner() {
         if (response) {
           notifyInvalidSessions(response.session_warnings?.invalid_session_count)
           const sessions = response.sessions
+          // 复用本次列表结果给 Sidebar 与 collabSessionIds，避免首屏重复请求 /sessions
+          setInitialSessions(sessions)
+          const initialCollabIds = new Set<string>()
+          for (const s of sessions) {
+            const ct = s.metadata?.collab_type
+            if (ct === 'quick' || ct === 'scene') initialCollabIds.add(s.id)
+          }
+          setCollabSessionIds(initialCollabIds)
+
           // 2026-09-29：恢复目标跳过协作会话——协作会话只能从议事厅进（RoundtableList /
           // Sidebar 协作区 → handleOpenCollabSession）。主聊壳渲染协作数据会缺议事厅的
           // 编排 UI（阶段轨/指定发言/工具摘要），刷新后若最近会话恰好是协作，主聊会把
           // 它当普通单聊渲染成"半个议事厅"。
           const isCollabSession = (s?: Session) => s?.metadata?.collab_type === 'scene'
           // 优先恢复上次会话，回退到 default 或第一个非协作会话
-          const savedId = localStorage.getItem(LAST_SESSION_KEY)
           const savedSess = savedId ? sessions.find(s => s.id === savedId) : undefined
           const targetSess =
             (savedSess && !isCollabSession(savedSess) ? savedSess : undefined) ||
             sessions.find(s => s.id === 'default' && !isCollabSession(s)) ||
             sessions.find(s => !isCollabSession(s))
           if (targetSess) {
-            // 优先用完整对象（含 messages），失败时回退轻量版
-            try {
-              const fullSession = await getSession(targetSess.id)
-              persistAndSetSession(fullSession)
-            } catch {
-              persistAndSetSession(targetSess)
+            if (prefetchedSession && prefetchedSession.id === targetSess.id) {
+              persistAndSetSession(prefetchedSession)
+            } else {
+              // 仅在目标会话变更（如首次启动或上次会话已被删除）时再补拉完整对象
+              try {
+                const fullSession = await getSession(targetSess.id, { limit: INITIAL_SESSION_PAGE_SIZE })
+                persistAndSetSession(fullSession)
+              } catch {
+                persistAndSetSession(targetSess)
+              }
             }
           }
 
@@ -482,6 +511,7 @@ function AppInner() {
         console.error('Failed to fetch config:', err)
         setBackendOnline(false)
       } finally {
+        splash?.setStage('工作台已就绪', 100)
         setLoading(false)
       }
     }
@@ -629,13 +659,61 @@ function AppInner() {
   const showChatPanel = primaryView === 'companions'
     || (primaryView !== 'roundtable' && !isDeepCollabMode)
 
+  const cleanupCollabBucketKeys = (sessionId?: string, sceneId?: string) => {
+    const keys = new Set<string>()
+    if (sessionId) keys.add(sessionId)
+    if (sceneId) keys.add(`scene::${sceneId}`)
+    for (const key of keys) {
+      abortStream(key)
+      clearAllCollapseTimers(key)
+      useCollabStreamStore.getState().removeBucket(key)
+    }
+  }
+
   const handleExitDeepCollab = () => {
+    cleanupCollabBucketKeys(existingCollabSessionId, activeScene?.id)
     setShowCollabChat(false)
     setExistingCollabSessionId(undefined)
     setActiveScene(null)
-    setPrimaryView('companions')
-    // 用户显式退出协作：清掉持久化的协作会话，刷新后不再恢复
+    // 留在当前视图（议事厅下展示议事厅空态，不再强行跳回单聊）
+    // 清掉持久化的协作会话，刷新后不再恢复已关闭/删除的协作
     localStorage.removeItem(LAST_COLLAB_KEY)
+    setRoundtableRefreshTick((t) => t + 1)
+  }
+
+  const handleCollabDeleted = (deletedSessionId?: string, deletedSceneId?: string) => {
+    cleanupCollabBucketKeys(deletedSessionId, deletedSceneId)
+    if (deletedSessionId) {
+      setCollabSessionIds((prev) => {
+        if (!prev.has(deletedSessionId)) return prev
+        const next = new Set(prev)
+        next.delete(deletedSessionId)
+        return next
+      })
+      setRunningSessionIds((prev) => {
+        if (!prev.has(deletedSessionId)) return prev
+        const next = new Set(prev)
+        next.delete(deletedSessionId)
+        return next
+      })
+      if (localStorage.getItem(LAST_COLLAB_KEY) === deletedSessionId) {
+        localStorage.removeItem(LAST_COLLAB_KEY)
+      }
+    }
+
+    const matchesCurrent = Boolean(
+      (deletedSessionId && existingCollabSessionId === deletedSessionId)
+      || (deletedSceneId && activeScene?.id === deletedSceneId)
+      || (!deletedSessionId && !deletedSceneId),
+    )
+    if (matchesCurrent) {
+      cleanupCollabBucketKeys(existingCollabSessionId, activeScene?.id)
+      setShowCollabChat(false)
+      setExistingCollabSessionId(undefined)
+      setActiveScene(null)
+      localStorage.removeItem(LAST_COLLAB_KEY)
+    }
+    setRoundtableRefreshTick((t) => t + 1)
   }
 
   const handlePrimaryViewChange = (next: PrimaryView) => {
@@ -800,12 +878,38 @@ function AppInner() {
     localStorage.setItem(LAST_COLLAB_KEY, sessionId)
   }
 
+  // 主工作台完成首帧 commit 后再让 index.html 内联开场幕平滑溶散，确保下方零空帧
+  useEffect(() => {
+    if (loading) return
+    const splash = typeof window !== 'undefined' ? window.__LRY_SPLASH__ : undefined
+    if (!splash) return
+    let cancelled = false
+    const raf1 = requestAnimationFrame(() => {
+      if (cancelled) return
+      requestAnimationFrame(() => {
+        if (!cancelled) splash.dismiss()
+      })
+    })
+    const fallback = window.setTimeout(() => {
+      if (!cancelled) splash.dismiss()
+    }, 120)
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf1)
+      window.clearTimeout(fallback)
+    }
+  }, [loading])
+
   if (loading) {
+    // 若 index.html 内联开场幕仍在屏幕前景，不再重复渲染第二套全屏 Loading，避免双重挂载跳闪
+    if (typeof window !== 'undefined' && window.__LRY_SPLASH__?.isActive()) {
+      return null
+    }
     return <AppLoading />
   }
 
   return (
-    <div className="app-layout">
+    <div className="app-layout app-layout--entering">
       {/* 通知轮询器 */}
       <NotificationPoller />
 
@@ -883,6 +987,7 @@ function AppInner() {
             currentAgentId={currentAgentId}
             activeCollabSessionId={isDeepCollabMode ? existingCollabSessionId : undefined}
             agents={agents}
+            initialSessions={initialSessions}
             onAgentsChange={setAgents}
             onSelectSession={(s) => {
               // 2026-05-22：不再调 handleExitDeepCollab——选单聊会话只是看不同会话，
@@ -928,9 +1033,12 @@ function AppInner() {
           <RoundtableList
             agents={agents}
             activeCollabSessionId={isDeepCollabMode ? existingCollabSessionId : undefined}
+            isActive={primaryView === 'roundtable'}
+            refreshSignal={roundtableRefreshTick}
             runningSessionIds={runningSessionIds}
             onOpenCollab={handleOpenCollabSession}
             onCollabCreated={handleSceneCreated}
+            onCollabDeleted={handleCollabDeleted}
           />
         </div>
 
@@ -1052,6 +1160,7 @@ function AppInner() {
                   scene={activeScene || undefined}
                   agents={agents}
                   onClose={handleExitDeepCollab}
+                  onDismissed={handleCollabDeleted}
                   existingSessionId={existingCollabSessionId}
                   embedded
                   sidebarOpen={sidebarOpen}

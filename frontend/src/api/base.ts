@@ -81,6 +81,7 @@ export function waitForBackend(timeoutMs = 45000): Promise<boolean> {
   if (_backendReady) return _backendReady
   _backendReady = (async () => {
     const deadline = Date.now() + timeoutMs
+    let attempt = 0
     while (Date.now() < deadline) {
       try {
         const res = await fetch(`${API_BASE}/health`)
@@ -88,7 +89,10 @@ export function waitForBackend(timeoutMs = 45000): Promise<boolean> {
       } catch {
         /* 后端还没起，继续轮询 */
       }
-      await new Promise((r) => setTimeout(r, 200))
+      // 前 1 秒内 60ms 密探降低就绪尾延迟，随后平滑退避到 120ms / 200ms
+      const delayMs = attempt < 15 ? 60 : attempt < 30 ? 120 : 200
+      attempt += 1
+      await new Promise((r) => setTimeout(r, delayMs))
     }
     _backendReady = null
     return false

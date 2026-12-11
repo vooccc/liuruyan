@@ -48,6 +48,8 @@ export interface Message {
   toolCalls?: ToolCallItem[]
   // 新的有序内容片段
   segments?: ContentSegment[]
+  // 单轮上游返回的积分消耗（如 Liuruyan usage.credit）
+  credits_used?: number
 }
 
 export const RUNTIME_SEGMENT_TYPES = ['thinking', 'text', 'tool_call', 'tool_result', 'system_notice'] as const
@@ -113,6 +115,10 @@ export interface Session {
   /** 项目命名空间绑定（v5 记忆分层 2026-10-24）：该会话记忆上下文只挂载此
    *  项目的状态卡，其他项目物理隔离。null = 未绑定（走全局层 + 工作区锚定兜底）。 */
   project_namespace?: string | null
+  /** 尾部游标分页元信息（GET /sessions/{id}?limit=... 返回） */
+  hasMoreHistory?: boolean
+  loadedStartIndex?: number
+  totalMessages?: number
   /** Token 累计消耗（后端 session.json 持久化 → listSessions 返回 → hydrate store），
    *  与 SSE `session_token_usage` 事件同源 — payload 是累加后的总值。 */
   token_usage?: {
@@ -682,6 +688,12 @@ export async function sendMessage(
             continue
           }
 
+          // 单轮积分消耗元事件透传（如 Liuruyan usage.credit）
+          if ((parsed as unknown as { type?: string }).type === 'turn_usage') {
+            onChunk(parsed)
+            continue
+          }
+
           if (isRuntimeStreamEventType(parsed.type) && parsed.type !== 'error') {
             // ── 子代理事件处理（透传给主流 + 派发到 liveBus） ──
             if (parsed.type === 'system_notice' && typeof parsed.kind === 'string' && parsed.kind.startsWith('subagent')) {
@@ -750,62 +762,74 @@ export async function clearHistory(sessionId?: string): Promise<void> {
 }
 
 // ====== 会话管理 ======
+let inFlightListSessions: Promise<ListSessionsResponse> | null = null
+
 export async function listSessions(): Promise<ListSessionsResponse> {
-  const res = await noStoreFetch(`${API_BASE}/sessions`)
-  if (!res.ok) throw new Error('Failed to list sessions')
-  const data = await res.json()
-  const sessions: Session[] = data.sessions || []
+  if (inFlightListSessions) return inFlightListSessions
+  const promise = (async (): Promise<ListSessionsResponse> => {
+    const res = await noStoreFetch(`${API_BASE}/sessions`)
+    if (!res.ok) throw new Error('Failed to list sessions')
+    const data = await res.json()
+    const sessions: Session[] = data.sessions || []
 
-  // Hydrate per-session tokenUsage 进 store。
-  // 后端 session.json 持久化 token_usage，重启后 _recover_session 能恢复进内存，
-  // 但前端 store 只在收到 SSE `session_token_usage` 时才填。这里补上初始拉取
-  // 路径，避免重启后用户还没发新消息时 SessionTokenUsageBadge 一直显示 "—"。
-  // setSessionTokenUsage 在 session 不存在时会自动创建最小 SessionState，所以
-  // 不需要先 ensureSession。
-  try {
-    const entries: Array<{ key: string; usage: import('../stores/useAppStore').TokenUsageState }> = []
-    for (const s of sessions) {
-      const tu = s.token_usage
-      if (!tu || typeof tu !== 'object') continue
-      const cb = (tu as Record<string, unknown>).context_breakdown as
-        | Record<string, unknown>
-        | undefined
-      entries.push({
-        key: s.id,
-        usage: {
-          input: Number(tu.input) || 0,
-          output: Number(tu.output) || 0,
-          cacheRead: Number(tu.cache_read) || 0,
-          cacheCreate: Number(tu.cache_create) || 0,
-          total: Number(tu.total) || 0,
-          calls: Number(tu.calls) || 0,
-          lastCallAt: typeof tu.last_call_at === 'string' ? tu.last_call_at : undefined,
-          contextBreakdown: cb && typeof cb === 'object'
-            ? {
-                system: Number(cb.system) || 0,
-                extra: Number(cb.extra) || 0,
-                messages: Number(cb.messages) || 0,
-                tools: Number(cb.tools) || 0,
-                total: Number(cb.total) || 0,
-                model: typeof cb.model === 'string' && cb.model ? cb.model : undefined,
-                contextLength: Number(cb.context_length) || undefined,
-                compactThreshold: Number(cb.compact_threshold) || undefined,
-              }
-            : undefined,
-        },
-      })
+    // Hydrate per-session tokenUsage 进 store。
+    // 后端 session.json 持久化 token_usage，重启后 _recover_session 能恢复进内存，
+    // 但前端 store 只在收到 SSE `session_token_usage` 时才填。这里补上初始拉取
+    // 路径，避免重启后用户还没发新消息时 SessionTokenUsageBadge 一直显示 "—"。
+    // setSessionTokenUsage 在 session 不存在时会自动创建最小 SessionState，所以
+    // 不需要先 ensureSession。
+    try {
+      const entries: Array<{ key: string; usage: import('../stores/useAppStore').TokenUsageState }> = []
+      for (const s of sessions) {
+        const tu = s.token_usage
+        if (!tu || typeof tu !== 'object') continue
+        const cb = (tu as Record<string, unknown>).context_breakdown as
+          | Record<string, unknown>
+          | undefined
+        entries.push({
+          key: s.id,
+          usage: {
+            input: Number(tu.input) || 0,
+            output: Number(tu.output) || 0,
+            cacheRead: Number(tu.cache_read) || 0,
+            cacheCreate: Number(tu.cache_create) || 0,
+            total: Number(tu.total) || 0,
+            calls: Number(tu.calls) || 0,
+            lastCallAt: typeof tu.last_call_at === 'string' ? tu.last_call_at : undefined,
+            contextBreakdown: cb && typeof cb === 'object'
+              ? {
+                  system: Number(cb.system) || 0,
+                  extra: Number(cb.extra) || 0,
+                  messages: Number(cb.messages) || 0,
+                  tools: Number(cb.tools) || 0,
+                  total: Number(cb.total) || 0,
+                  model: typeof cb.model === 'string' && cb.model ? cb.model : undefined,
+                  contextLength: Number(cb.context_length) || undefined,
+                  compactThreshold: Number(cb.compact_threshold) || undefined,
+                }
+              : undefined,
+          },
+        })
+      }
+      if (entries.length > 0) {
+        useAppStore.getState().hydrateSessionsTokenUsage(entries)
+      }
+    } catch {
+      // store hydrate 失败不影响列表返回
     }
-    if (entries.length > 0) {
-      useAppStore.getState().hydrateSessionsTokenUsage(entries)
-    }
-  } catch {
-    // store hydrate 失败不影响列表返回
-  }
 
-  return {
-    sessions,
-    session_warnings: data.session_warnings,
-  }
+    return {
+      sessions,
+      session_warnings: data.session_warnings,
+    }
+  })().finally(() => {
+    if (inFlightListSessions === promise) {
+      inFlightListSessions = null
+    }
+  })
+
+  inFlightListSessions = promise
+  return promise
 }
 
 export async function createSession(title?: string, agentId?: string): Promise<Session> {
@@ -886,24 +910,43 @@ export async function respondToolPermission(payload: {
   }
 }
 
+/** 首次切入 / 启动恢复拉取的尾部消息条数（配合 ChatTimeline 25 条首屏窗口 + 余量） */
+export const INITIAL_SESSION_PAGE_SIZE = 30
+
+export interface GetSessionOptions {
+  /** 尾部游标分页：仅返回最近 limit 条组装后消息 */
+  limit?: number
+  /** 向上翻页：返回严格早于 beforeIndex 的最多 limit 条消息 */
+  beforeIndex?: number
+}
+
 const inFlightGetSession = new Map<string, Promise<Session>>()
 
-export async function getSession(sessionId: string): Promise<Session> {
-  const existing = inFlightGetSession.get(sessionId)
+export async function getSession(sessionId: string, options?: GetSessionOptions): Promise<Session> {
+  const limit = options?.limit
+  const beforeIndex = options?.beforeIndex
+  const cacheKey = `${sessionId}|${limit ?? 'full'}|${beforeIndex ?? 'tail'}`
+  const existing = inFlightGetSession.get(cacheKey)
   if (existing) return existing
 
+  const params = new URLSearchParams()
+  if (typeof limit === 'number' && limit > 0) params.set('limit', String(Math.floor(limit)))
+  if (typeof beforeIndex === 'number' && beforeIndex >= 0) params.set('before_index', String(Math.floor(beforeIndex)))
+  const qs = params.toString()
+  const url = qs ? `${API_BASE}/sessions/${sessionId}?${qs}` : `${API_BASE}/sessions/${sessionId}`
+
   const promise = (async () => {
-    const res = await noStoreFetch(`${API_BASE}/sessions/${sessionId}`)
+    const res = await noStoreFetch(url)
     if (!res.ok) throw new Error('Session not found')
     const data = await res.json()
     return data.session
   })().finally(() => {
-    if (inFlightGetSession.get(sessionId) === promise) {
-      inFlightGetSession.delete(sessionId)
+    if (inFlightGetSession.get(cacheKey) === promise) {
+      inFlightGetSession.delete(cacheKey)
     }
   })
 
-  inFlightGetSession.set(sessionId, promise)
+  inFlightGetSession.set(cacheKey, promise)
   return promise
 }
 
@@ -2281,6 +2324,14 @@ export interface CollabChatEvent {
   parallel_group_id?: string
   /** 独立泳道单角色追问归属角色 ID */
   lane_agent_id?: string
+  /** 单列原地重试标识 */
+  retry_lane?: boolean
+  /** 本轮角色实际使用的模型标识、耗时（ms）与积分消耗 */
+  model?: string
+  duration_ms?: number
+  credits_used?: number
+  /** 本轮未产出有效正文（空回兜底标识） */
+  empty_reply?: boolean
   participants?: string[]
   completed_agents?: string[]
   /** scene_update：推进后的场景轮次（0-based，与 SceneInfo.current_turn 同义） */
@@ -2309,6 +2360,8 @@ export async function* collabChat(
   mode?: CollabMode,
   parallelGroupId?: string,
   cleanBlind?: boolean,
+  attachments?: string[],
+  retryLane?: boolean,
 ): AsyncGenerator<CollabChatEvent> {
   const body: Record<string, unknown> = { scene_id: sceneId, message, from_agent: fromAgent, model }
   if (sessionId) body.session_id = sessionId
@@ -2316,6 +2369,8 @@ export async function* collabChat(
   if (mode === 'parallel' || mode === 'lane') body.mode = mode
   if (parallelGroupId) body.parallel_group_id = parallelGroupId
   if (cleanBlind) body.clean_blind = true
+  if (attachments && attachments.length > 0) body.attachments = attachments
+  if (retryLane) body.retry_lane = true
   const res = await fetch(`${API_BASE}/social/collab-chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -53,6 +53,10 @@ export default function CollabHeaderBar({
 }: CollabHeaderBarProps) {
   const showPhaseTrack = typeof phaseIndex === 'number' && phaseIndex >= 0
   const showSidebarToggle = embedded && typeof onToggleSidebar === 'function'
+  // embedded 议事厅主视图里，左侧 RoundtableList 卡片已自带「重命名 + 删除（带二次确认）」，
+  // 右上角头像旁不再重复放无遮挡的删除垃圾桶，避免冗余与误点；仅独立弹窗模式保留。
+  const showDismissButton = canDismissSession && !embedded
+  const showHeaderActions = showDismissButton || !embedded
 
   return (
     <div className="collab-header-roof" style={themeStyle}>
@@ -127,30 +131,32 @@ export default function CollabHeaderBar({
           })}
         </div>
 
-        <div className="collab-header-actions">
-          {canDismissSession && (
-            <button
-              type="button"
-              className="collab-icon-btn is-danger"
-              onClick={onDismiss}
-              title={dismissTitle}
-              aria-label={dismissTitle}
-            >
-              <Trash2 size={15} />
-            </button>
-          )}
-          {!embedded && (
-            <button
-              type="button"
-              className="collab-icon-btn"
-              onClick={onClose}
-              title={closeTitle}
-              aria-label={closeTitle}
-            >
-              <X size={16} />
-            </button>
-          )}
-        </div>
+        {showHeaderActions && (
+          <div className="collab-header-actions">
+            {showDismissButton && (
+              <button
+                type="button"
+                className="collab-icon-btn is-danger"
+                onClick={onDismiss}
+                title={dismissTitle}
+                aria-label={dismissTitle}
+              >
+                <Trash2 size={15} />
+              </button>
+            )}
+            {!embedded && (
+              <button
+                type="button"
+                className="collab-icon-btn"
+                onClick={onClose}
+                title={closeTitle}
+                aria-label={closeTitle}
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

@@ -23,14 +23,26 @@
 """
 from __future__ import annotations
 
+import importlib.util
 from typing import Any, AsyncIterator, Dict, Mapping, Optional
 
-try:
-    from anthropic import AsyncAnthropic
-    HAS_ANTHROPIC = True
-except ImportError:
-    AsyncAnthropic = None  # type: ignore[assignment,misc]
-    HAS_ANTHROPIC = False
+# 延迟导入 anthropic SDK（顶层 import 耗时 ~900ms），同时保留模块级 AsyncAnthropic 符号兼容 mock.patch。
+HAS_ANTHROPIC: bool = importlib.util.find_spec("anthropic") is not None
+AsyncAnthropic: Any = None
+
+
+def _resolve_async_anthropic() -> Any:
+    global AsyncAnthropic, HAS_ANTHROPIC
+    if AsyncAnthropic is not None:
+        return AsyncAnthropic
+    try:
+        from anthropic import AsyncAnthropic as _RealAsyncAnthropic
+        AsyncAnthropic = _RealAsyncAnthropic
+        HAS_ANTHROPIC = True
+        return AsyncAnthropic
+    except ImportError:
+        HAS_ANTHROPIC = False
+        return None
 
 from ..api_client import CoreRequest, RequestContext
 from ..events import ParsedEvent
@@ -129,7 +141,12 @@ class AnthropicApiClient:
         if timeout is not None:
             client_kwargs["timeout"] = timeout
 
-        self.client = AsyncAnthropic(**client_kwargs)
+        sdk_cls = _resolve_async_anthropic()
+        if sdk_cls is None:
+            raise ImportError(
+                "anthropic SDK 未安装。请 pip install anthropic。"
+            )
+        self.client = sdk_cls(**client_kwargs)
 
     def _build_sdk_params(self, req: CoreRequest) -> Dict[str, Any]:
         """CoreRequest → Anthropic Messages SDK params。
