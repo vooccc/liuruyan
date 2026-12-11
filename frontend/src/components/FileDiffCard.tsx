@@ -1,34 +1,20 @@
 import { useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  ChevronDown,
+  Check,
   ChevronRight,
   Copy,
-  FileDiff,
-  FilePlus2,
-  FileMinus2,
-  FileEdit,
 } from 'lucide-react'
+import { highlightCodeLines, inferCodeLangFromPath } from './chatMarkdown'
 
 /**
- * FileDiffCard — 在 chat 里展示 edit / multi_edit / write_to_file 工具的红/绿 diff。
+ * FileDiffCard — 在 chat / collab 里展示 edit / multi_edit / write_to_file 工具的 diff。
  *
  * 协议：后端工具返回 result JSON 含 `_runtime_block: 'file_diff'` sentinel +
  * path / stats / hunks 字段。runtimeBlocks 识别后渲染本卡片，取代默认 tool_result。
  *
- * 同款"工具结果 sentinel"模式见：
- * - BrowserPreviewCard
- * - AskUserQuestionCard
- * - CommandStreamCard
- *
- * 视觉风格对齐 Cascade IDE 的 diff 块：
- * - 顶栏：文件图标 + 路径短显（hover 全路径）+ 统计徽章（+N -N）+ 创建/删除/修改标识 + 折叠按钮
- * - hunk 头部："@@ -old,count +new,count @@" 灰色字（git 风格）
- * - 行：左侧两列行号（old / new）+ 中间符号（+/-/空）+ 右侧 content
- *   - context: 项目正常背景
- *   - remove:  红色行（淡红底 + 深红字）
- *   - add:     绿色行（淡绿底 + 深绿字）
- * - 截断时底部 "diff 较大，已截断 N 行" 灰色提示
+ * 视觉语言与普通工具卡统一：10px 单壳圆角、1px 发丝边框、极淡暖灰顶栏、
+ * 右侧统一旋转 ChevronRight，代码行复用全局 highlight.js 高亮并叠加柔和红/绿行底色。
  */
 
 export type FileDiffLineType = 'context' | 'add' | 'remove'
@@ -88,13 +74,25 @@ function shortPath(path: string): string {
 }
 
 export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
-  // 默认展开；用户点击折叠按钮收起。大 diff 默认折叠以免炸聊天屏
+  // 默认展开；用户点击头栏折叠。大 diff 默认折叠以免炸聊天屏
   const totalLines = useMemo(
     () => payload.hunks.reduce((acc, h) => acc + h.lines.length, 0),
     [payload.hunks],
   )
   const [collapsed, setCollapsed] = useState(totalLines > 80)
   const [pathCopied, setPathCopied] = useState(false)
+
+  const inferredLang = useMemo(() => inferCodeLangFromPath(payload.path), [payload.path])
+
+  const highlightedHunks = useMemo(() => {
+    if (collapsed || payload.hunks.length === 0) return []
+    return payload.hunks.map((hunk) =>
+      highlightCodeLines(
+        hunk.lines.map((line) => line.content),
+        inferredLang,
+      ),
+    )
+  }, [collapsed, payload.hunks, inferredLang])
 
   const onCopyPath = async () => {
     try {
@@ -106,16 +104,12 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
     }
   }
 
-  // 操作类型判定：用于头栏图标 + 文案
-  let opIcon = <FileEdit size={13} />
   let opLabel = '修改'
   let opClass = 'edit'
   if (payload.is_create) {
-    opIcon = <FilePlus2 size={13} />
     opLabel = '新建'
     opClass = 'create'
   } else if (payload.is_delete) {
-    opIcon = <FileMinus2 size={13} />
     opLabel = '删除'
     opClass = 'delete'
   }
@@ -125,38 +119,50 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
   const removed = payload.stats?.removed ?? 0
 
   return (
-    <div className="file-diff-card" data-op={opClass}>
+    <div className={`file-diff-card${collapsed ? ' is-collapsed' : ''}`} data-op={opClass}>
       <div className="file-diff-toolbar">
+        <button
+          type="button"
+          className="file-diff-toolbar-main"
+          onClick={() => setCollapsed((c) => !c)}
+          aria-expanded={!collapsed}
+        >
+          <span className={`file-diff-op-badge file-diff-op-${opClass}`} title={opLabel}>
+            {opLabel}
+          </span>
+          <span className="file-diff-path" title={payload.path}>
+            {shortPath(payload.path)}
+          </span>
+          <span className="file-diff-stats">
+            {added > 0 && <span className="file-diff-stat-add">+{added}</span>}
+            {removed > 0 && <span className="file-diff-stat-remove">-{removed}</span>}
+            {!hasChanges && <span className="file-diff-stat-noop">无变化</span>}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`file-diff-copy-btn${pathCopied ? ' is-copied' : ''}`}
+          onClick={onCopyPath}
+          title={pathCopied ? '已复制路径' : '复制完整路径'}
+          aria-label="复制完整路径"
+        >
+          {pathCopied ? <Check size={12} /> : <Copy size={12} />}
+        </button>
+
         <button
           type="button"
           className="file-diff-collapse-btn"
           onClick={() => setCollapsed((c) => !c)}
           title={collapsed ? '展开' : '折叠'}
           aria-label={collapsed ? '展开 diff' : '折叠 diff'}
+          aria-expanded={!collapsed}
         >
-          {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-        </button>
-        <span className={`file-diff-op-badge file-diff-op-${opClass}`} title={opLabel}>
-          {opIcon}
-          <span>{opLabel}</span>
-        </span>
-        <FileDiff size={13} className="file-diff-icon" />
-        <span className="file-diff-path" title={payload.path}>
-          {shortPath(payload.path)}
-        </span>
-        <div className="file-diff-stats">
-          {added > 0 && <span className="file-diff-stat-add">+{added}</span>}
-          {removed > 0 && <span className="file-diff-stat-remove">-{removed}</span>}
-          {!hasChanges && <span className="file-diff-stat-noop">无变化</span>}
-        </div>
-        <button
-          type="button"
-          className="file-diff-copy-btn"
-          onClick={onCopyPath}
-          title="复制完整路径"
-        >
-          <Copy size={12} />
-          {pathCopied && <span className="file-diff-copied-flash">已复制</span>}
+          <ChevronRight
+            size={13.5}
+            strokeWidth={1.9}
+            className={`chain-tool-chevron${!collapsed ? ' is-open' : ''}`}
+          />
         </button>
       </div>
 
@@ -179,36 +185,43 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
 
       {!collapsed && hasChanges && (
         <div className="file-diff-hunks">
-          {payload.hunks.map((hunk, hi) => (
-            <div key={hi} className="file-diff-hunk">
-              <div className="file-diff-hunk-header">
-                @@ -{hunk.old_start},{hunk.old_count} +{hunk.new_start},{hunk.new_count} @@
+          {payload.hunks.map((hunk, hi) => {
+            const hunkHtml = highlightedHunks[hi] || []
+            return (
+              <div key={hi} className="file-diff-hunk">
+                <div className="file-diff-hunk-header">
+                  @@ -{hunk.old_start},{hunk.old_count} +{hunk.new_start},{hunk.new_count} @@
+                </div>
+                <table className="file-diff-table">
+                  <tbody>
+                    {hunk.lines.map((line, li) => (
+                      <tr
+                        key={li}
+                        className={`file-diff-row file-diff-row-${line.type}`}
+                      >
+                        <td className="file-diff-lineno file-diff-lineno-old">
+                          {line.old_no ?? ''}
+                        </td>
+                        <td className="file-diff-lineno file-diff-lineno-new">
+                          {line.new_no ?? ''}
+                        </td>
+                        <td className="file-diff-sign">
+                          {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
+                        </td>
+                        <td className="file-diff-content">
+                          <pre
+                            dangerouslySetInnerHTML={{
+                              __html: hunkHtml[li] || ' ',
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <table className="file-diff-table">
-                <tbody>
-                  {hunk.lines.map((line, li) => (
-                    <tr
-                      key={li}
-                      className={`file-diff-row file-diff-row-${line.type}`}
-                    >
-                      <td className="file-diff-lineno file-diff-lineno-old">
-                        {line.old_no ?? ''}
-                      </td>
-                      <td className="file-diff-lineno file-diff-lineno-new">
-                        {line.new_no ?? ''}
-                      </td>
-                      <td className="file-diff-sign">
-                        {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
-                      </td>
-                      <td className="file-diff-content">
-                        <pre>{line.content || ' '}</pre>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ))}
+            )
+          })}
           {payload.truncated && (
             <div className="file-diff-truncated-note">
               diff 较大，已截断显示。完整内容请用 read_file 直接查看。

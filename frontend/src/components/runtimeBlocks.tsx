@@ -1,6 +1,27 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
-import { Brain, CheckCircle2, ChevronDown, ChevronRight, Info, Languages, Loader2, Wrench } from 'lucide-react'
+import {
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  FileCode2,
+  FileEdit,
+  GitBranch,
+  Globe,
+  Info,
+  Languages,
+  Layers,
+  ListChecks,
+  Loader2,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Wrench,
+  type LucideIcon,
+} from 'lucide-react'
 import type { Agent, ContentSegment } from '../api/chat'
+import { highlightCodeHtml } from './chatMarkdown'
 import { translateText } from '../api/utility'
 import SubAgentCard from './SubAgentCard'
 import AskUserQuestionCard, {
@@ -146,21 +167,186 @@ function formatKVValue(v: unknown): string {
   if (v === null) return 'null'
   try { return JSON.stringify(v, null, 2) } catch { return String(v) }
 }
-function StructuredKV({ data, className }: { data: Record<string, unknown>; className: string }) {
+type ToolIconTone = 'gold' | 'blue' | 'green' | 'neutral'
+
+interface ToolVisualMeta {
+  Icon: LucideIcon
+  tone: ToolIconTone
+}
+
+function getToolVisualMeta(toolName?: string): ToolVisualMeta {
+  const name = (toolName || '').toLowerCase()
+  if (
+    name === 'read_file'
+    || name === 'outline_file'
+    || name === 'list_dir'
+    || name === 'view_file'
+    || name === 'read_logs'
+    || name === 'read_frontend_events'
+  ) {
+    return { Icon: FileCode2, tone: 'blue' }
+  }
+  if (
+    name === 'write_file'
+    || name === 'edit'
+    || name === 'multi_edit'
+    || name === 'notebook_edit'
+    || name === 'archive_lry_file'
+    || name === 'restore_lry_file'
+    || name === 'update_project_notes'
+    || name === 'add_project_rule'
+    || name === 'add_project_workflow'
+  ) {
+    return { Icon: FileEdit, tone: 'blue' }
+  }
+  if (
+    name === 'execute_command'
+    || name === 'command_status'
+    || name === 'ide_run_command_in_terminal'
+    || name === 'python'
+    || name === 'typescript'
+  ) {
+    return { Icon: Terminal, tone: 'gold' }
+  }
+  if (
+    name === 'grep'
+    || name === 'glob_search'
+    || name === 'fast_context_search'
+    || name === 'code_intelligence'
+    || name === 'session_search'
+    || name === 'recall_memory'
+    || name === 'recall_project_memory'
+  ) {
+    return { Icon: Search, tone: 'gold' }
+  }
+  if (
+    name.startsWith('task_')
+    || name.startsWith('cron_')
+  ) {
+    return { Icon: ListChecks, tone: 'gold' }
+  }
+  if (
+    name === 'check_typescript'
+    || name === 'get_diagnostics'
+    || name === 'ide_get_diagnostics'
+    || name === 'memory_audit'
+  ) {
+    return { Icon: ShieldCheck, tone: 'green' }
+  }
+  if (
+    name === 'web_search'
+    || name === 'web_extract'
+    || name === 'browser_preview'
+  ) {
+    return { Icon: Globe, tone: 'blue' }
+  }
+  if (name.startsWith('git_')) {
+    return { Icon: GitBranch, tone: 'neutral' }
+  }
+  if (
+    name === 'spawn_subagent'
+    || name === 'delegate_acp_agent'
+    || name === 'spawn_worker'
+    || name === 'save_project_memory'
+    || name === 'create_memory'
+  ) {
+    return { Icon: Sparkles, tone: 'gold' }
+  }
+  return { Icon: Wrench, tone: 'neutral' }
+}
+
+function getStatusPillTone(key: string, value: string): 'amber' | 'green' | 'red' | 'neutral' | null {
+  const k = key.toLowerCase()
+  if (k !== 'status' && k !== 'state') return null
+  const v = value.toLowerCase()
+  if (v === 'in_progress' || v === 'running' || v === 'calling' || v === 'active') return 'amber'
+  if (v === 'completed' || v === 'done' || v === 'success' || v === 'ok' || v === 'passed') return 'green'
+  if (v === 'failed' || v === 'error' || v === 'cancelled' || v === 'rejected') return 'red'
+  if (v === 'pending' || v === 'queued' || v === 'idle') return 'neutral'
+  return null
+}
+
+function renderKVValueNode(key: string, v: unknown): ReactNode {
+  if (typeof v === 'boolean') {
+    return (
+      <span className={`tool-kv-pill ${v ? 'is-true' : 'is-false'}`}>
+        {String(v)}
+      </span>
+    )
+  }
+  if (typeof v === 'number') {
+    return <span className="tool-kv-num">{String(v)}</span>
+  }
+  if (typeof v === 'string') {
+    const statusTone = getStatusPillTone(key, v)
+    if (statusTone) {
+      return (
+        <span className={`tool-kv-status is-${statusTone}`}>
+          <span className="tool-kv-status-dot" aria-hidden />
+          {v}
+        </span>
+      )
+    }
+    return v
+  }
+  if (v === null) return <span className="tool-kv-pill is-false">null</span>
+  if (typeof v === 'object') {
+    let jsonText = ''
+    try {
+      jsonText = JSON.stringify(v, null, 2)
+    } catch {
+      jsonText = String(v)
+    }
+    if (jsonText.length <= 24_000) {
+      return (
+        <pre
+          className="tool-kv-json"
+          dangerouslySetInnerHTML={{ __html: highlightCodeHtml(jsonText, 'json') }}
+        />
+      )
+    }
+    return <pre className="tool-kv-json">{jsonText}</pre>
+  }
+  return formatKVValue(v)
+}
+
+function StructuredKV({
+  data,
+  className,
+  sectionLabel,
+}: {
+  data: Record<string, unknown>
+  className: string
+  sectionLabel?: string
+}) {
   const [showEmpty, setShowEmpty] = useState(false)
   const entries = Object.entries(data)
   const primary = entries.filter(([, v]) => !isEmptyValue(v))
   const empty = entries.filter(([, v]) => isEmptyValue(v))
   return (
-    <div className={`tool-kv ${className}`}>
-      {primary.map(([k, v]) => (
-        <div className="tool-kv-row" key={k}>
-          <span className="tool-kv-key">{k}</span>
-          <span className="tool-kv-val">{formatKVValue(v)}</span>
+    <div className={`tool-kv ${className}${sectionLabel ? ' has-section-head' : ''}`}>
+      {sectionLabel && (
+        <div className="chain-tool-section-head">
+          <span className="chain-tool-section-label">{sectionLabel}</span>
+          {empty.length > 0 && (
+            <button
+              type="button"
+              className="tool-kv-more"
+              onClick={(e) => { e.stopPropagation(); setShowEmpty((s) => !s) }}
+            >
+              {showEmpty ? '收起空字段' : `+${empty.length} 空字段`}
+            </button>
+          )}
         </div>
-      ))}
-      {empty.length > 0 && (
-        <>
+      )}
+      <div className="tool-kv-grid">
+        {primary.map(([k, v]) => (
+          <div className="tool-kv-row" key={k}>
+            <span className="tool-kv-key">{k}</span>
+            <span className="tool-kv-val">{renderKVValueNode(k, v)}</span>
+          </div>
+        ))}
+        {!sectionLabel && empty.length > 0 && (
           <button
             type="button"
             className="tool-kv-more"
@@ -168,14 +354,14 @@ function StructuredKV({ data, className }: { data: Record<string, unknown>; clas
           >
             {showEmpty ? '收起空字段' : `空字段 ×${empty.length}`}
           </button>
-          {showEmpty && empty.map(([k, v]) => (
-            <div className="tool-kv-row is-empty" key={k}>
-              <span className="tool-kv-key">{k}</span>
-              <span className="tool-kv-val">{v === '' ? '""' : formatKVValue(v)}</span>
-            </div>
-          ))}
-        </>
-      )}
+        )}
+        {showEmpty && empty.map(([k, v]) => (
+          <div className="tool-kv-row is-empty" key={k}>
+            <span className="tool-kv-key">{k}</span>
+            <span className="tool-kv-val">{v === '' ? '""' : formatKVValue(v)}</span>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
@@ -774,6 +960,7 @@ export function RuntimeToolBlock({
   onToggle,
   customResult,
   renderCustomResult,
+  suppressArgsWhenCustom = false,
 }: {
   blockKey: string | number
   segment: ContentSegment
@@ -788,6 +975,8 @@ export function RuntimeToolBlock({
   customResult?: ReactNode
   /** 懒渲染版本：仅在 everExpanded=true 时才调用，彻底避免折叠工具卡每帧做 JSON.parse / chunk 扫描。 */
   renderCustomResult?: () => ReactNode
+  /** 当 customResult 自身已内聚路径与按需入参抽屉（如 ReadFileCard）时，隐藏外层冗余参数块。 */
+  suppressArgsWhenCustom?: boolean
 }) {
   // 懒渲染优化：钩子必须置于 variant === 'collab' 提前 return 之前。
   // 历史默认折叠的工具卡在首次展开前跳过 JSON.stringify / tryPrettyJSON / JSON.parse 与大节点挂载。
@@ -800,6 +989,7 @@ export function RuntimeToolBlock({
   const shouldComputeBody = variant === 'collab' ? Boolean(expanded) : everExpanded
 
   const toolName = segment.tool_name || segment.toolCall?.name || segment.name || '工具调用'
+  const { Icon: ToolIcon, tone: toolTone } = getToolVisualMeta(toolName)
   const hasResult = Boolean(resultSegment)
   // Header 摘要：read_file → "backend/x.py:1-50"，让用户不展开 args 也知道在做什么。识别不出参数时返回 undefined。
   const rawArgs = (segment.input ?? segment.arguments ?? segment.toolCall?.input) as
@@ -857,7 +1047,7 @@ export function RuntimeToolBlock({
           aria-expanded={expanded}
         >
           <span className="collab-chain-segment-badge">
-            <Wrench size={13} />
+            <ToolIcon size={13} />
             <span className="collab-chain-segment-name">{toolName}</span>
             {/* 2026-09-29 P1 打磨：头部带人类可读摘要（如 read_file → IDENTITY.md），
                 与 chat 变体头部信息量对齐——原先 collab 卡只有工具名 */}
@@ -938,27 +1128,51 @@ export function RuntimeToolBlock({
     })
   }, [expanded])
 
+  const resolvedCustom = everExpanded
+    ? (customResult !== undefined ? customResult : renderCustomResult?.())
+    : undefined
+  const showArgsBlock = hasArgs && !(suppressArgsWhenCustom && resolvedCustom !== undefined)
+
   return (
-    <div key={blockKey} ref={rootRef} className="chain-segment chain-tool">
+    <div
+      key={blockKey}
+      ref={rootRef}
+      className={`chain-segment chain-tool${status === 'calling' ? ' is-calling' : ''}${expanded ? ' is-expanded' : ''}`}
+    >
       <button
         type="button"
         className="chain-tool-header-unified"
         onClick={onToggle}
+        aria-expanded={expanded}
       >
         <span className="chain-tool-leading">
-          <Wrench size={14} />
+          <span className={`chain-tool-icon-chip is-${toolTone}`} aria-hidden>
+            <ToolIcon size={12.5} strokeWidth={2} />
+          </span>
           <span className="chain-tool-name">{toolName}</span>
           {toolSummary && (
-            <span className="chain-tool-summary" title={toolSummary}>
-              {toolSummary}
-            </span>
+            <>
+              <span className="chain-tool-summary-sep" aria-hidden />
+              <span className="chain-tool-summary" title={toolSummary}>
+                {toolSummary}
+              </span>
+            </>
           )}
         </span>
+        {status === 'calling' && (
+          <span className="chain-tool-calling-label" aria-hidden>执行中</span>
+        )}
         <span className={`chain-tool-status-badge ${status}`}>
           {status === 'done' ? '已完成' : '调用中'}
         </span>
         {onToggle && (
-          <span className="chain-tool-toggle">{expanded ? '▾' : '▸'}</span>
+          <span className="chain-tool-toggle" aria-hidden>
+            <ChevronRight
+              size={13.5}
+              strokeWidth={1.9}
+              className={`chain-tool-chevron${expanded ? ' is-open' : ''}`}
+            />
+          </span>
         )}
       </button>
 
@@ -968,26 +1182,32 @@ export function RuntimeToolBlock({
       <div className={`chain-tool-body${expanded ? '' : ' collapsed'}`} aria-hidden={!expanded}>
         {everExpanded && (
           <>
-            {hasArgs && (argsObj ? (
-              <StructuredKV data={argsObj} className="chain-tool-args" />
+            {showArgsBlock && (argsObj ? (
+              <StructuredKV data={argsObj} className="chain-tool-args" sectionLabel="输入参数" />
             ) : (
-              <pre className="chain-tool-args">{argsText}</pre>
-            ))}
-            {(() => {
-              const resolvedCustom = customResult !== undefined
-                ? customResult
-                : renderCustomResult?.()
-              if (resolvedCustom !== undefined) {
-                return <div className="chain-tool-custom-result">{resolvedCustom}</div>
-              }
-              return hasResult ? (
-                resultObj ? (
-                  <StructuredKV data={resultObj} className="chain-tool-result" />
-                ) : (
-                  <pre className="chain-tool-result">{resultText}</pre>
-                )
+              argsText && argsText !== '{}' ? (
+                <div className="chain-tool-section">
+                  <div className="chain-tool-section-head">
+                    <span className="chain-tool-section-label">输入参数</span>
+                  </div>
+                  <pre className="chain-tool-args">{argsText}</pre>
+                </div>
               ) : null
-            })()}
+            ))}
+            {resolvedCustom !== undefined ? (
+              <div className="chain-tool-custom-result">{resolvedCustom}</div>
+            ) : hasResult ? (
+              resultObj ? (
+                <StructuredKV data={resultObj} className="chain-tool-result" sectionLabel="返回结果" />
+              ) : (
+                <div className="chain-tool-section">
+                  <div className="chain-tool-section-head">
+                    <span className="chain-tool-section-label">返回结果</span>
+                  </div>
+                  <pre className="chain-tool-result">{resultText}</pre>
+                </div>
+              )
+            ) : null}
           </>
         )}
       </div>
@@ -1026,11 +1246,15 @@ function RuntimeToolGroupCard({
         onClick={onToggle}
         aria-expanded={expanded}
       >
-        <Wrench size={14} />
+        <Layers size={14} strokeWidth={1.85} className="chain-tool-group-icon" />
         <span className="chain-tool-group-label">本轮调用</span>
         <span className="chain-tool-group-count">{memberCount} 个工具</span>
         <span className="chain-tool-group-chevron" aria-hidden>
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <ChevronRight
+            size={14}
+            strokeWidth={1.9}
+            className={`chain-tool-chevron${expanded ? ' is-open' : ''}`}
+          />
         </span>
       </button>
       <div
@@ -1314,6 +1538,8 @@ export function RuntimeChainSegments({
             // ReadFile —— 折叠态跳过 JSON.parse + parseCatNContent，仅在用户首次展开时解析渲染
             if (memberSeg.tool_name === 'read_file' && rawResultStr) {
               const { expanded: readFileExpanded, onToggle: readFileOnToggle } = expandWithUserToggle(!memberResult)
+              const rawReadArgs = memberSeg.input ?? memberSeg.arguments ?? memberSeg.toolCall?.input
+              const readArgsObj = isPlainObject(rawReadArgs) ? (rawReadArgs as Record<string, unknown>) : null
               return (
                 <RuntimeToolBlock
                   key={memberKey}
@@ -1323,9 +1549,10 @@ export function RuntimeChainSegments({
                   variant={variant}
                   expanded={readFileExpanded}
                   onToggle={readFileOnToggle}
+                  suppressArgsWhenCustom={isChat}
                   renderCustomResult={() => {
                     const parsed = tryParseReadFilePayload(rawResultStr, memberSeg.tool_name)
-                    return parsed ? <ReadFileCard payload={parsed} /> : undefined
+                    return parsed ? <ReadFileCard payload={parsed} toolArgs={isChat ? readArgsObj : undefined} /> : undefined
                   }}
                 />
               )

@@ -107,6 +107,116 @@ function highlightBlock(code: string, langRaw: string): { html: string; lang: st
   return { html, lang }
 }
 
+const FILE_EXT_TO_LANG: Record<string, string> = {
+  ts: 'typescript',
+  tsx: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  js: 'javascript',
+  jsx: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  py: 'python',
+  pyi: 'python',
+  rs: 'rust',
+  go: 'go',
+  c: 'c',
+  h: 'c',
+  cpp: 'c',
+  cc: 'c',
+  cxx: 'c',
+  hpp: 'c',
+  css: 'css',
+  scss: 'css',
+  less: 'css',
+  html: 'xml',
+  htm: 'xml',
+  xml: 'xml',
+  svg: 'xml',
+  vue: 'xml',
+  json: 'json',
+  jsonc: 'json',
+  md: 'markdown',
+  mdx: 'markdown',
+  yaml: 'yaml',
+  yml: 'yaml',
+  toml: 'ini',
+  ini: 'ini',
+  conf: 'ini',
+  sh: 'bash',
+  bash: 'bash',
+  zsh: 'bash',
+  ps1: 'powershell',
+  psm1: 'powershell',
+  sql: 'sql',
+  diff: 'diff',
+  patch: 'diff',
+}
+
+/** 根据文件路径推断 highlight.js 语言名（与已注册语言表对齐）。 */
+export function inferCodeLangFromPath(path?: string | null): string | undefined {
+  if (!path) return undefined
+  const m = path.match(/\.([A-Za-z0-9]+)$/)
+  if (!m) return undefined
+  return FILE_EXT_TO_LANG[m[1].toLowerCase()]
+}
+
+/** 返回已转义并带 hljs span 的 HTML 字符串（复用全局 LRU 缓存，支持未知语言安全降级）。 */
+export function highlightCodeHtml(code: string, langRaw?: string): string {
+  if (!code) return ''
+  return highlightBlock(code, (langRaw || '').toLowerCase().trim()).html
+}
+
+const MAX_HIGHLIGHT_LINES = 600
+const MAX_HIGHLIGHT_CHARS = 48_000
+
+/**
+ * 将 highlightBlock 输出的跨行 HTML 安全切分为逐行合法 HTML：
+ * 多行注释 / 模板字符串跨越 `\n` 时自动在行尾闭合 `</span>` 并在下一行重新打开，
+ * 确保放入 `<table><tr><td>` 表格行后 DOM 绝对不破损。
+ */
+export function splitHighlightedHtmlLines(html: string): string[] {
+  const rawLines = html.split('\n')
+  const openTags: string[] = []
+  const tagRe = /<\/?span\b[^>]*>/g
+
+  return rawLines.map((line) => {
+    const prefix = openTags.join('')
+    tagRe.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = tagRe.exec(line)) !== null) {
+      const tag = match[0]
+      if (tag.startsWith('</')) {
+        openTags.pop()
+      } else {
+        openTags.push(tag)
+      }
+    }
+    const suffix = '</span>'.repeat(openTags.length)
+    return prefix + line + suffix
+  })
+}
+
+/** 对代码行数组执行语法高亮并返回等长的逐行 HTML 数组；超大文件自动回退为轻量转义以保流畅。 */
+export function highlightCodeLines(lines: string[], langRaw?: string): string[] {
+  if (lines.length === 0) return []
+  const normalizedLang = (langRaw || '').toLowerCase().trim()
+  const resolvedLang = LANG_ALIASES[normalizedLang] || normalizedLang
+  if (!resolvedLang || !hljs.getLanguage(resolvedLang) || lines.length > MAX_HIGHLIGHT_LINES) {
+    return lines.map((line) => escapeHtml(line))
+  }
+  const joined = lines.join('\n')
+  if (joined.length > MAX_HIGHLIGHT_CHARS) {
+    return lines.map((line) => escapeHtml(line))
+  }
+  const highlighted = highlightBlock(joined, resolvedLang).html
+  const split = splitHighlightedHtmlLines(highlighted)
+  if (split.length === lines.length) {
+    return split
+  }
+  return lines.map((line) => escapeHtml(line))
+}
+
 marked.setOptions({
   breaks: true,
   gfm: true,

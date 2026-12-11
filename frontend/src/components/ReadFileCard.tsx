@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react'
 import {
   AlertCircle,
+  Check,
   Copy,
 } from 'lucide-react'
+import { highlightCodeLines, inferCodeLangFromPath } from './chatMarkdown'
 
 /**
  * ReadFileCard — read_file 的结构化代码预览。
  *
  * 后端 read_file 返回 JSON：path + cat -n 格式 content（"行号\\t代码"）。
- * 本卡片作为 RuntimeToolBlock 的 customResult 嵌入，外层已有 Wrench 头 +
- * 工具名 + 路径摘要 + 状态徽章 + 折叠控制，所以这里只负责代码渲染。
+ * 本卡片作为 RuntimeToolBlock 的 customResult 嵌入，外层已有语义图标头 +
+ * 工具名 + 路径摘要 + 状态徽章 + 折叠控制，所以这里直接无缝承接代码展示，
+ * 并在信息栏提供完整路径、语言/行范围元信息、按需展开入参抽屉与一键复制路径。
  */
 
 export interface ReadFileLine {
@@ -28,39 +31,35 @@ export interface ReadFileCardPayload {
   lang?: string
 }
 
-function langFromPath(path: string): string | undefined {
-  const m = path.match(/\.([^.]+)$/)
-  if (!m) return undefined
-  const ext = m[1].toLowerCase()
-  const map: Record<string, string> = {
-    ts: 'typescript',
-    tsx: 'typescript',
-    js: 'javascript',
-    jsx: 'javascript',
-    py: 'python',
-    rs: 'rust',
-    go: 'go',
-    java: 'java',
-    kt: 'kotlin',
-    cs: 'csharp',
-    cpp: 'cpp',
-    c: 'c',
-    h: 'c',
-    hpp: 'cpp',
-    css: 'css',
-    scss: 'scss',
-    html: 'html',
-    json: 'json',
-    md: 'markdown',
-    yaml: 'yaml',
-    yml: 'yaml',
-    toml: 'toml',
-    sh: 'shell',
-    bash: 'shell',
-    ps1: 'powershell',
-    sql: 'sql',
-  }
-  return map[ext]
+const LANG_DISPLAY_NAMES: Record<string, string> = {
+  javascript: 'JavaScript',
+  typescript: 'TypeScript',
+  python: 'Python',
+  rust: 'Rust',
+  go: 'Go',
+  c: 'C/C++',
+  css: 'CSS',
+  xml: 'HTML/XML',
+  json: 'JSON',
+  markdown: 'Markdown',
+  yaml: 'YAML',
+  ini: 'TOML/INI',
+  bash: 'Shell',
+  powershell: 'PowerShell',
+  sql: 'SQL',
+  diff: 'Diff',
+}
+
+function formatLangDisplay(lang?: string): string | undefined {
+  if (!lang) return undefined
+  return LANG_DISPLAY_NAMES[lang.toLowerCase()] || lang
+}
+
+function shortTailPath(path: string): string {
+  if (!path) return ''
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  if (parts.length <= 3) return parts.join('/')
+  return parts.slice(-3).join('/')
 }
 
 /** 解析 backend cat -n 文本："123\\tcode line" */
@@ -100,12 +99,14 @@ export function tryParseReadFilePayload(
 
   if (!path && !error) return null
 
+  const inferredLang = inferCodeLangFromPath(path)
+
   if (error && !content) {
     return {
       path: path || '(unknown)',
       lines: [],
       error,
-      lang: langFromPath(path),
+      lang: inferredLang,
     }
   }
 
@@ -118,22 +119,50 @@ export function tryParseReadFilePayload(
     showingLines: typeof obj.showing_lines === 'string' ? obj.showing_lines : undefined,
     truncated: obj.truncated === true,
     hint: typeof obj.hint === 'string' ? obj.hint : undefined,
-    lang: langFromPath(path),
+    lang: inferredLang,
   }
 }
 
-export function ReadFileCard({ payload }: { payload: ReadFileCardPayload }) {
+function formatArgVal(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  if (v === null || v === undefined) return String(v)
+  try { return JSON.stringify(v) } catch { return String(v) }
+}
+
+export function ReadFileCard({
+  payload,
+  toolArgs,
+}: {
+  payload: ReadFileCardPayload
+  /** 可选原始入参：默认折叠在信息栏「入参」微按钮后，按需展开，不干扰代码阅读 */
+  toolArgs?: Record<string, unknown> | null
+}) {
   const [pathCopied, setPathCopied] = useState(false)
+  const [showArgs, setShowArgs] = useState(false)
 
   const rangeLabel = useMemo(() => {
-    if (payload.showingLines) return `L${payload.showingLines}`
+    if (payload.showingLines) return `L${payload.showingLines.replace('-', '–')}`
     if (payload.lines.length > 0) {
       const first = payload.lines[0].lineno
       const last = payload.lines[payload.lines.length - 1].lineno
-      if (first && last) return first === last ? `L${first}` : `L${first}-${last}`
+      if (first && last) return first === last ? `L${first}` : `L${first}–${last}`
     }
     return ''
   }, [payload.showingLines, payload.lines])
+
+  const highlightedLines = useMemo(() => {
+    if (payload.error || payload.lines.length === 0) return []
+    return highlightCodeLines(
+      payload.lines.map((l) => l.text),
+      payload.lang,
+    )
+  }, [payload.error, payload.lines, payload.lang])
+
+  const argEntries = useMemo(() => {
+    if (!toolArgs) return []
+    return Object.entries(toolArgs).filter(([, v]) => v !== null && v !== undefined && v !== '')
+  }, [toolArgs])
 
   const onCopyPath = async () => {
     try {
@@ -145,28 +174,77 @@ export function ReadFileCard({ payload }: { payload: ReadFileCardPayload }) {
     }
   }
 
+  const langLabel = formatLangDisplay(payload.lang)
+  const displayPath = shortTailPath(payload.path)
+  const truncatedNote = useMemo(() => {
+    if (!payload.truncated) return ''
+    if (typeof payload.totalLines === 'number' && payload.lines.length > 0) {
+      return `当前显示 ${payload.lines.length} 行 · 全文共 ${payload.totalLines} 行`
+    }
+    return payload.hint || '文件较长，仅显示部分行。'
+  }, [payload.truncated, payload.totalLines, payload.lines.length, payload.hint])
+
   return (
     <div className="read-file-card" data-lang={payload.lang || undefined}>
       <div className="read-file-info-bar">
-        {payload.lang && (
-          <span className="read-file-lang-badge">{payload.lang}</span>
+        {langLabel && (
+          <span className="read-file-lang-badge">{langLabel}</span>
+        )}
+        {displayPath && (
+          <span className="read-file-path" title={payload.path}>
+            {displayPath}
+          </span>
         )}
         {rangeLabel && (
-          <span className="read-file-range">{rangeLabel}</span>
+          <>
+            <span className="read-file-meta-dot" aria-hidden>·</span>
+            <span className="read-file-range">{rangeLabel}</span>
+          </>
         )}
         {typeof payload.totalLines === 'number' && (
-          <span className="read-file-total">{payload.totalLines} 行</span>
+          <>
+            <span className="read-file-meta-dot" aria-hidden>·</span>
+            <span className="read-file-total">共 {payload.totalLines} 行</span>
+          </>
         )}
-        <button
-          type="button"
-          className="read-file-copy-btn"
-          onClick={onCopyPath}
-          title="复制完整路径"
-        >
-          <Copy size={12} />
-          {pathCopied && <span className="read-file-copied-flash">已复制</span>}
-        </button>
+
+        <div className="read-file-actions">
+          {argEntries.length > 0 && (
+            <button
+              type="button"
+              className={`read-file-micro-btn${showArgs ? ' is-active' : ''}`}
+              onClick={() => setShowArgs((v) => !v)}
+              aria-expanded={showArgs}
+            >
+              入参
+            </button>
+          )}
+          {payload.path && (
+            <button
+              type="button"
+              className={`read-file-micro-btn${pathCopied ? ' is-copied' : ''}`}
+              onClick={onCopyPath}
+              title="复制完整路径"
+            >
+              {pathCopied ? <Check size={11.5} /> : <Copy size={11.5} />}
+              <span>{pathCopied ? '已复制' : '路径'}</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {showArgs && argEntries.length > 0 && (
+        <div className="read-file-args-drawer">
+          <div className="tool-kv-grid">
+            {argEntries.map(([k, v]) => (
+              <div className="tool-kv-row" key={k}>
+                <span className="tool-kv-key">{k}</span>
+                <span className="tool-kv-val">{formatArgVal(v)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {payload.error && (
         <div className="read-file-error">
@@ -182,7 +260,11 @@ export function ReadFileCard({ payload }: { payload: ReadFileCardPayload }) {
                 <tr key={`${line.lineno}-${i}`} className="read-file-row">
                   <td className="read-file-lineno">{line.lineno || ''}</td>
                   <td className="read-file-code">
-                    <pre>{line.text || ' '}</pre>
+                    <pre
+                      dangerouslySetInnerHTML={{
+                        __html: highlightedLines[i] || ' ',
+                      }}
+                    />
                   </td>
                 </tr>
               ))}
@@ -191,9 +273,9 @@ export function ReadFileCard({ payload }: { payload: ReadFileCardPayload }) {
         </div>
       )}
 
-      {payload.truncated && (
-        <div className="read-file-truncated-note">
-          {payload.hint || '文件较长，仅显示部分行。可让 agent 用 offset/limit 继续读。'}
+      {payload.truncated && truncatedNote && (
+        <div className="read-file-truncated-note" title={payload.hint || undefined}>
+          {truncatedNote}
         </div>
       )}
     </div>

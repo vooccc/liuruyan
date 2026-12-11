@@ -7209,23 +7209,32 @@ input[type="password"]::-ms-clear {
 }
 .code-block-head.no-lang .code-lang { display: none; }
 
-.code-block .hljs-comment, .code-block .hljs-quote { color: var(--hl-comment); font-style: italic; }
-.code-block .hljs-keyword, .code-block .hljs-selector-tag,
-.code-block .hljs-template-tag { color: var(--hl-kw); }
-.code-block .hljs-string, .code-block .hljs-regexp,
-.code-block .hljs-template-variable { color: var(--hl-str); }
-.code-block .hljs-number, .code-block .hljs-literal, .code-block .hljs-attr,
-.code-block .hljs-attribute, .code-block .hljs-variable,
-.code-block .hljs-symbol { color: var(--hl-num); }
-.code-block .hljs-title, .code-block .hljs-title.function_,
-.code-block .hljs-title.class_ { color: var(--hl-fn); }
-.code-block .hljs-built_in, .code-block .hljs-type { color: var(--hl-bi); }
-.code-block .hljs-meta, .code-block .hljs-doctag { color: var(--hl-meta); }
-.code-block .hljs-section { color: var(--hl-num); font-weight: 600; }
-.code-block .hljs-addition { background: var(--hl-add-bg); }
-.code-block .hljs-deletion { background: var(--hl-del-bg); }
-.code-block .hljs-emphasis { font-style: italic; }
-.code-block .hljs-strong { font-weight: 600; }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-comment,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-quote { color: var(--hl-comment); font-style: italic; }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-keyword,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-selector-tag,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-template-tag { color: var(--hl-kw); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-string,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-regexp,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-template-variable { color: var(--hl-str); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-number,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-literal,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-attr,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-attribute,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-variable,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-symbol { color: var(--hl-num); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-title,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-title.function_,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-title.class_ { color: var(--hl-fn); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-built_in,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-type { color: var(--hl-bi); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-meta,
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-doctag { color: var(--hl-meta); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-section { color: var(--hl-num); font-weight: 600; }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-addition { background: var(--hl-add-bg); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-deletion { background: var(--hl-del-bg); }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-emphasis { font-style: italic; }
+:is(.code-block, .read-file-card, .file-diff-card, .tool-kv-json) .hljs-strong { font-weight: 600; }
 
 /* 思考块内部的代码/inline code 底色修复：
    思考块已是火色背景，上面再叠个深背景会涌现“背景上背景”的腁裹感。
@@ -14338,81 +14347,91 @@ input[type="password"]::-ms-clear {
    视觉对齐 Cascade IDE 的 diff 块：顶栏 + git 风格 hunk 头 + 红/绿行
    ============================================================ */
 
+/* ============================================================
+   FileDiffCard —— 与普通工具卡统一为单壳 10px 发丝线设计语言
+   ============================================================ */
 .file-diff-card {
-  margin: 8px 0;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-card);
+  margin: 6px 0;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-secondary);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 1px 0 var(--border-light), 0 4px 12px var(--shadow-sm);
   font-size: 13px;
+  transition: border-color 0.18s ease;
+}
+.file-diff-card:hover {
+  border-color: color-mix(in srgb, var(--border-color) 85%, transparent);
+}
+.chain-tool-group-body .file-diff-card {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+  border-radius: 0;
 }
 
 .file-diff-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 4px;
+  padding: 0 10px 0 0;
   background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
-  flex-wrap: wrap;
+  border-bottom: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+  transition: background-color 0.15s ease;
+}
+.file-diff-card.is-collapsed .file-diff-toolbar {
+  border-bottom-color: transparent;
+}
+.file-diff-toolbar:hover {
+  background: color-mix(in srgb, var(--text-color) 3.5%, var(--bg-secondary));
 }
 
-.file-diff-collapse-btn {
-  display: inline-flex;
+.file-diff-toolbar-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
+  gap: 8px;
+  padding: 7px 6px 7px 12px;
   border: none;
   background: transparent;
-  color: var(--text-secondary);
-  border-radius: 4px;
+  color: var(--text-color);
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.file-diff-collapse-btn:hover {
-  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
-  color: var(--primary-color);
 }
 
 .file-diff-op-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
+  justify-content: center;
+  padding: 1.5px 7px;
+  border-radius: 5px;
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.02727em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
 }
 .file-diff-op-edit {
-  background: color-mix(in srgb, var(--accent-blue) 15%, transparent);
+  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
   color: var(--accent-blue);
 }
 .file-diff-op-create {
-  background: color-mix(in srgb, var(--accent-green) 15%, transparent);
+  background: color-mix(in srgb, var(--accent-green) 13%, transparent);
   color: var(--accent-green);
 }
 .file-diff-op-delete {
-  background: color-mix(in srgb, var(--accent-red) 15%, transparent);
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
   color: var(--accent-red);
-}
-
-.file-diff-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
 }
 
 .file-diff-path {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 550;
   color: var(--text-color);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -14428,6 +14447,7 @@ input[type="password"]::-ms-clear {
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 .file-diff-stat-add {
@@ -14438,70 +14458,54 @@ input[type="password"]::-ms-clear {
 }
 .file-diff-stat-noop {
   color: var(--text-muted);
-  font-style: italic;
   font-weight: 500;
 }
 
-.file-diff-copy-btn {
-  position: relative;
+.file-diff-copy-btn,
+.file-diff-collapse-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
-  border: 1px solid var(--border-color);
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 6px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
-.file-diff-copy-btn:hover {
-  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-card));
-  color: var(--primary-color);
-  border-color: color-mix(in srgb, var(--primary-color) 35%, var(--border-color));
+.file-diff-copy-btn:hover,
+.file-diff-collapse-btn:hover {
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
+  color: var(--text-color);
 }
-.file-diff-copied-flash {
-  position: absolute;
-  bottom: -22px;
-  right: 0;
-  padding: 2px 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--bg-color);
-  background: var(--accent-green);
-  border-radius: 4px;
-  white-space: nowrap;
-  pointer-events: none;
-  animation: fileDiffCopiedFlash 0.18s ease;
-}
-@keyframes fileDiffCopiedFlash {
-  from { opacity: 0; transform: translateY(-2px); }
-  to { opacity: 1; transform: translateY(0); }
+.file-diff-copy-btn.is-copied {
+  color: var(--accent-green);
 }
 
 .file-diff-hunks {
   display: flex;
   flex-direction: column;
-  max-height: 480px;
+  max-height: 460px;
   overflow-y: auto;
-  background: var(--bg-color);
+  background: var(--code-bg);
 }
 
 .file-diff-hunk + .file-diff-hunk {
-  border-top: 1px dashed var(--border-color);
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
 }
 
 .file-diff-hunk-header {
   padding: 4px 12px;
-  background: var(--bg-tertiary);
+  background: var(--bg-secondary);
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
-  border-bottom: 1px solid var(--border-light);
+  border-bottom: 1px solid color-mix(in srgb, var(--hairline) 65%, transparent);
   user-select: text;
   -webkit-user-select: text;
 }
@@ -14511,7 +14515,7 @@ input[type="password"]::-ms-clear {
   border-collapse: collapse;
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.62;
 }
 
 .file-diff-row {
@@ -14519,25 +14523,26 @@ input[type="password"]::-ms-clear {
 }
 
 .file-diff-lineno {
-  width: 44px;
-  min-width: 44px;
-  padding: 0 6px;
+  width: 42px;
+  min-width: 42px;
+  padding: 0 7px 0 6px;
   text-align: right;
   color: var(--text-muted);
-  background: var(--bg-secondary);
-  border-right: 1px solid var(--border-light);
+  opacity: 0.6;
+  background: transparent;
   user-select: none;
   -webkit-user-select: none;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .file-diff-lineno-old {
-  border-right: none;
+  padding-right: 4px;
 }
 
 .file-diff-sign {
   width: 18px;
   min-width: 18px;
-  padding: 0 4px;
+  padding: 0 3px;
   text-align: center;
   color: var(--text-muted);
   user-select: none;
@@ -14550,58 +14555,50 @@ input[type="password"]::-ms-clear {
 }
 .file-diff-content > pre {
   margin: 0;
-  padding: 0 8px;
+  padding: 0 12px 0 4px;
   font-family: inherit;
   font-size: inherit;
   line-height: inherit;
   background: transparent;
-  color: inherit;
+  color: var(--text-color);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
   user-select: text;
   -webkit-user-select: text;
 }
 
-/* .file-diff-row-context 用默认背景（不设规则避免 stylelint empty-ruleset 警告） */
-
 .file-diff-row-remove {
-  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
-}
-.file-diff-row-remove .file-diff-content > pre {
-  color: var(--accent-red);
+  background: var(--hl-del-bg);
 }
 .file-diff-row-remove .file-diff-sign {
   color: var(--accent-red);
   font-weight: 600;
 }
 .file-diff-row-remove .file-diff-lineno {
-  background: color-mix(in srgb, var(--accent-red) 8%, var(--bg-secondary));
-  color: color-mix(in srgb, var(--accent-red) 60%, var(--text-muted));
+  color: var(--accent-red);
+  opacity: 0.72;
 }
 
 .file-diff-row-add {
-  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
-}
-.file-diff-row-add .file-diff-content > pre {
-  color: var(--accent-green);
+  background: var(--hl-add-bg);
 }
 .file-diff-row-add .file-diff-sign {
   color: var(--accent-green);
   font-weight: 600;
 }
 .file-diff-row-add .file-diff-lineno {
-  background: color-mix(in srgb, var(--accent-green) 8%, var(--bg-secondary));
-  color: color-mix(in srgb, var(--accent-green) 60%, var(--text-muted));
+  color: var(--accent-green);
+  opacity: 0.8;
 }
 
 .file-diff-truncated-note,
 .file-diff-noop-note {
-  padding: 8px 12px;
-  font-size: 12px;
+  padding: 7px 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   background: var(--bg-secondary);
-  border-top: 1px dashed var(--border-color);
-  font-style: italic;
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
   text-align: center;
 }
 
@@ -14631,103 +14628,113 @@ input[type="password"]::-ms-clear {
 }
 
 /* ============================================================
-   ReadFileCard —— read_file 代码预览
+   ReadFileCard —— 嵌入式无缝代码预览（去嵌套框 + 语法高亮 + 按需入参抽屉）
    ============================================================ */
 
 .read-file-card {
-  margin: 8px 0;
-  border-radius: 6px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-card);
+  margin: 0;
+  border-radius: 0;
+  border: none;
+  background: var(--code-bg);
   overflow: hidden;
-  box-shadow: 0 1px 0 var(--border-light), 0 4px 12px var(--shadow-sm);
   font-size: 13px;
 }
 
-.read-file-card-batch .read-file-panel + .read-file-panel {
-  border-top: 1px solid var(--border-color);
-}
-
-.read-file-panel {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.read-file-toolbar {
+.read-file-info-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 7px;
+  padding: 6px 12px;
   background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+  font-size: 12px;
+  color: var(--text-muted);
   flex-wrap: wrap;
 }
 
-.read-file-collapse-btn,
-.read-file-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: 4px;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.read-file-collapse-btn:hover,
-.read-file-copy-btn:hover {
-  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+.read-file-lang-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
   color: var(--primary-color);
-}
-
-.read-file-icon {
-  color: var(--text-muted);
   flex-shrink: 0;
 }
 
 .read-file-path {
   font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--text-primary);
-  font-weight: 500;
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-  flex: 1;
+  max-width: 280px;
 }
 
-.read-file-lang-badge {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
-  color: var(--text-secondary);
-  text-transform: lowercase;
+.read-file-meta-dot {
+  opacity: 0.45;
+  user-select: none;
 }
 
 .read-file-range,
 .read-file-total {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-muted);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.read-file-copied-flash {
-  font-size: 10px;
-  margin-left: 4px;
+.read-file-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.read-file-micro-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.read-file-micro-btn:hover {
+  background: color-mix(in srgb, var(--text-color) 5%, transparent);
+  color: var(--text-color);
+  border-color: color-mix(in srgb, var(--hairline) 80%, transparent);
+}
+.read-file-micro-btn.is-active {
+  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+}
+.read-file-micro-btn.is-copied {
   color: var(--accent-green);
+}
+
+.read-file-args-drawer {
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--bg-secondary) 70%, var(--code-bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
 }
 
 .read-file-scroll {
   max-height: 420px;
   overflow: auto;
-  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
+  padding: 6px 0;
+  background: var(--code-bg);
 }
 
 .read-file-table {
@@ -14735,24 +14742,28 @@ input[type="password"]::-ms-clear {
   border-collapse: collapse;
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.62;
 }
 
 .read-file-row {
   vertical-align: top;
 }
+.read-file-row:hover {
+  background: color-mix(in srgb, var(--text-color) 3%, transparent);
+}
 
 .read-file-lineno {
-  width: 48px;
-  min-width: 48px;
-  padding: 0 8px 0 6px;
+  width: 46px;
+  min-width: 46px;
+  padding: 0 10px 0 10px;
   text-align: right;
   color: var(--text-muted);
-  background: var(--bg-secondary);
-  border-right: 1px solid var(--border-light);
+  opacity: 0.55;
+  background: transparent;
   user-select: none;
   -webkit-user-select: none;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .read-file-code {
@@ -14761,23 +14772,22 @@ input[type="password"]::-ms-clear {
 }
 .read-file-code > pre {
   margin: 0;
-  padding: 0 10px;
+  padding: 0 14px 0 4px;
   font-family: inherit;
   font-size: inherit;
   line-height: inherit;
   background: transparent;
-  color: var(--text-primary);
+  color: var(--text-color);
   white-space: pre;
   overflow-x: auto;
 }
 
 .read-file-truncated-note {
-  padding: 8px 12px;
-  font-size: 12px;
+  padding: 6px 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   background: var(--bg-secondary);
-  border-top: 1px dashed var(--border-color);
-  font-style: italic;
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
   text-align: center;
 }
 
@@ -14786,9 +14796,9 @@ input[type="password"]::-ms-clear {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   color: var(--accent-red);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.5;
 }
 
@@ -16141,224 +16151,264 @@ input[type="password"]::-ms-clear {
   border-radius: 4px;
 }
 
-/* Tool Call 节点（v2 侧链版）
-   去掉淡绿底色 + 完整 border，仅靠左 2px 绿竖线锚点表示"工具调用"语义。
-   进行中的工具仍保留淡黄底"calling"提示，但只局部在 header 而非整卡。 */
+/* ====== 单壳统一工具卡体系（v4 精密工作台风格）======
+   外层采用 10px 圆角单壳 + 1px 极淡发丝边 + 温润浅表头；
+   内部彻底取消参数/结果嵌套小卡片与冲突绿左竖线，改用发丝横线与微底色差清晰分层。 */
 .chain-tool {
-  /* 发丝线圆角容器（弃用"左侧短竖线"——圆角胶囊端点像个装饰括号，廉价） */
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--hairline);
-  background: transparent;
-  margin: 2px 0;
+  background: var(--bg-secondary);
+  margin: 6px 0;
   overflow: hidden;
-  transition: background-color 0.3s ease, border-color 0.3s ease;
-  /* 工具卡入场动画见 keyframes chainToolIn */
-  animation: chainToolIn 0.42s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.22s ease, border-color 0.18s ease;
+  animation: chainToolIn 0.36s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.chain-tool:hover {
+  border-color: color-mix(in srgb, var(--border-color) 85%, transparent);
 }
 .chain-tool-group {
-  /* 工具组同款舒展入场（覆盖 .chain-tool-group 自带的 chainSegmentIn 0.28s）。 */
-  animation: chainToolIn 0.42s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  animation: chainToolIn 0.36s cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
-/* 工具卡入场动画（2026-05-17）：
-   - 0.42s 时长（比通用段块 0.28s 慢 50%）：用户能看清"嗖"地滑入
-   - translateY 8px → 0：明显的"从下飘上来"
-   - scale 0.97 → 1：轻微膨胀感，模拟"卡片落下"
-   - cubic-bezier(0.16, 1, 0.3, 1)：ease-out-expo 风格，前段慢后段快，
-     视觉上"先慢慢飘进来再稳稳落定"——比线性或纯 ease 更有"分量感" */
 @keyframes chainToolIn {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.97);
+    transform: translateY(6px) scale(0.985);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
 }
-/* 组内成员不单独跑入场动画——组本身的 chainToolIn 已经把整组带入视觉，
-   组内 N 个成员再各自淡入会"组淡入 + 内部 N 个淡入"视觉重叠。 */
 .chain-tool-group .chain-tool {
   animation: none;
 }
-/* 进行中：左竖线加深为中性灰（与状态圆 calling 同调），不再用橙 */
-.chain-tool:has(.chain-tool-status-badge.calling) {
-  border-left-color: rgba(120, 124, 130, 0.55);
-  background: transparent;
+
+/* 执行中状态：微暖金边框呼吸与头栏轻柔扫光 */
+@keyframes chainToolSweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
 }
-/* 连续多个独立 tool call（未被包进并发组的）靠近一点 */
-.chain-tool + .chain-tool {
-  margin-top: 2px;
+.chain-tool.is-calling {
+  border-color: color-mix(in srgb, var(--primary-color) 32%, var(--hairline));
+}
+.chain-tool.is-calling > .chain-tool-header-unified {
+  position: relative;
+  overflow: hidden;
+}
+.chain-tool.is-calling > .chain-tool-header-unified::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--primary-color) 9%, transparent),
+    transparent
+  );
+  animation: chainToolSweep 2.1s ease-in-out infinite;
+  pointer-events: none;
 }
 
-/* ====== 并发调用组（2+ 个连续 tool_call 被包裹）======（v2 侧链版）
-   表达"LLM 一批发出去的、并行执行"语义。
-   旧：完整 border + 浅绿底 + 内部 tool 拼接 → 容器与内部工具长得太像
-   新：去 border + 透明底，仅靠组 header（带"并发 3 个"标签）+ 内部缩进表达嵌套，
-       视觉上"标签 + 一组缩进的工具"，层级清晰 */
+.chain-tool + .chain-tool {
+  margin-top: 6px;
+}
+
+/* ====== 并发调用组（2+ 个连续 tool_call）====== */
 .chain-tool-group {
   margin: 8px 0;
-  /* 与 .chain-tool 同款发丝线容器 */
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--hairline);
-  background: transparent;
+  background: var(--bg-secondary);
   overflow: hidden;
-  animation: chainSegmentIn 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
+  transition: border-color 0.18s ease;
 }
-/* 并发组 header：更紧凑、像"标签"而非"卡片头" */
+.chain-tool-group:hover {
+  border-color: color-mix(in srgb, var(--border-color) 85%, transparent);
+}
 .chain-tool-group-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   width: 100%;
-  padding: 4px 10px;
-  min-height: 26px;
+  padding: 7px 12px;
+  min-height: 32px;
   background: transparent;
   border: none;
-  font-size: var(--fs-sm);
-  color: var(--text-tertiary);
+  font-size: 12.5px;
+  color: var(--text-secondary);
   cursor: pointer;
   font-family: inherit;
   text-align: left;
   transition: background-color 0.15s ease;
 }
 .chain-tool-group-header:hover {
-  background: rgba(128, 128, 128, 0.055);
+  background: color-mix(in srgb, var(--text-color) 3.5%, transparent);
 }
 .chain-tool-group.collapsed .chain-tool-group-header {
   border-bottom: none;
 }
-/* chevron 跨越主要使用点：工具组、思考。SVG 尺寸由组件 size 控制，这里只给颜色/明度/位置。
-     不再设 font-size（SVG 不受它影响）。 */
-.chain-tool-group-chevron {
-  margin-left: 4px;
-  opacity: 0.7;
-  color: var(--text-tertiary);
-}
-.chain-tool-group-header:hover .chain-tool-group-chevron {
-  opacity: 1;
-}
-.chain-tool-group-header > svg:first-child {
-  color: var(--text-muted);
-  opacity: 0.85;
+.chain-tool-group-icon {
+  color: var(--primary-color);
   flex-shrink: 0;
 }
 .chain-tool-group-label {
-  font-weight: 400;
-  color: var(--text-muted);
-  font-size: inherit;
+  font-weight: 550;
+  color: var(--text-color);
+  font-size: 12.5px;
 }
 .chain-tool-group-count {
   margin-left: auto;
-  font-size: var(--fs-sm);
-  opacity: 0.75;
-  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
-/* 组内 tool（v2 侧链版）：不再画拼接线，靠左缩进表达"属于这组"。
-   组本身的左竖线已经代表"这是一批"，内部 tool 自己的左竖线去掉避免双线。 */
+.chain-tool-group-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  color: var(--text-muted);
+}
+
+/* 全套工具卡/分组卡/Diff 卡统一旋转折叠箭头 */
+.chain-tool-chevron {
+  color: var(--text-muted);
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s ease;
+}
+.chain-tool-chevron.is-open {
+  transform: rotate(90deg);
+  opacity: 1;
+}
+.chain-tool-header-unified:hover .chain-tool-chevron,
+.chain-tool-group-header:hover .chain-tool-chevron {
+  opacity: 1;
+}
+
+/* 组内子工具项：纯白/卡片底与组头形成干净层次，之间用极淡发丝线分隔 */
 .chain-tool-group-body {
   padding-left: 0;
-  border-top: 1px solid var(--hairline);
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+  max-height: 8000px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-height 0.32s cubic-bezier(0.22, 0.61, 0.36, 1),
+              opacity 0.22s ease;
+}
+.chain-tool-group-body.collapsed {
+  max-height: 0;
+  opacity: 0;
+  border-top-color: transparent;
 }
 .chain-tool-group-body .chain-tool {
   margin: 0 !important;
   border: 0;
   border-radius: 0;
-  background: transparent;
+  background: var(--bg-card);
   animation: none;
 }
 .chain-tool-group-body .chain-tool + .chain-tool {
   margin-top: 0 !important;
-}
-.chain-tool-group-body .chain-tool + .chain-tool::before {
-  display: none;
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 65%, transparent);
 }
 .chain-tool-group-body .chain-tool .chain-tool-header-unified {
   background: transparent;
 }
 .chain-tool-group-body .chain-tool .chain-tool-header-unified:hover {
-  background: rgba(128, 128, 128, 0.055);
+  background: color-mix(in srgb, var(--text-color) 3.2%, transparent);
 }
-/* 组内进行中项：仅 header 浅灰底提示（与状态圆同调） */
-.chain-tool-group-body .chain-tool:has(.chain-tool-status-badge.calling) .chain-tool-header-unified {
-  background: rgba(120, 124, 130, 0.06);
-}
+
 .chain-tool-header-unified {
   width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
-  /* v2 侧链：行高压紧 32→30，padding 7×12→5×10；字号 15px 与思考/组 header 一致 */
-  padding: 5px 10px;
-  min-height: 26px;
-  font-size: var(--fs-sm);
+  padding: 7px 12px;
+  min-height: 34px;
+  font-size: 13px;
   border: none;
   background: transparent;
   color: var(--text-color);
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background-color 0.15s ease;
   text-align: left;
 }
 .chain-tool-header-unified:hover {
-  background: rgba(128, 128, 128, 0.055);
+  background: color-mix(in srgb, var(--text-color) 3.5%, transparent);
 }
-/* 进行中的工具调用：header 局部淡灰底（与状态圆同调） */
-.chain-tool:has(.chain-tool-status-badge.calling) .chain-tool-header-unified {
-  background: rgba(120, 124, 130, 0.07);
-}
+
 .chain-tool-leading {
   min-width: 0;
   flex: 1;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
-.chain-tool-leading svg {
+
+/* 语义图标柔色底托（20×20 圆角芯片） */
+.chain-tool-icon-chip {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  opacity: 0.7;
-}
-.chain-tool:has(.chain-tool-status-badge.calling) .chain-tool-leading svg {
-  opacity: 1;
-  animation: chain-pulse 1.5s ease-in-out infinite;
-}
-.chain-tool-name {
-  /* 优先保住完整工具名（用户反馈：summary 太长时 name 被压看不全）。
-     flex-shrink: 0 + max-width 双保险：极端长名字也不会撑爆 header。 */
-  flex-shrink: 0;
-  max-width: 60%;
-  font-size: 13px;
-  font-weight: 500;
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
   color: var(--text-secondary);
+}
+.chain-tool-icon-chip.is-gold {
+  background: color-mix(in srgb, var(--primary-color) 13%, transparent);
+  color: var(--primary-color);
+}
+.chain-tool-icon-chip.is-blue {
+  background: color-mix(in srgb, var(--accent-blue) 11%, transparent);
+  color: var(--accent-blue);
+}
+.chain-tool-icon-chip.is-green {
+  background: color-mix(in srgb, var(--accent-green) 11%, transparent);
+  color: var(--accent-green);
+}
+
+.chain-tool-name {
+  flex-shrink: 0;
+  max-width: 56%;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-color);
+  letter-spacing: -0.005em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chain-tool:has(.chain-tool-status-badge.calling) .chain-tool-name {
-  color: var(--text-color);
+.chain-tool-summary-sep {
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
 }
-/* 工具卡 header 摘要句：
-   工具名后追加核心参数摘要，比如 read_file · backend/x.py:1-50。
-   字号略小、颜色更淡，左侧用细分割线跟工具名分开；过长省略号，hover 显示 title。 */
 .chain-tool-summary {
   min-width: 0;
-  flex-shrink: 1;
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-sm);
-  color: var(--text-muted, rgba(128,128,128,0.75));
+  font-size: 12px;
+  color: var(--text-muted);
   font-family: var(--font-mono);
-  /* 左侧用 padding + border-left 模拟"工具名 · 摘要"的细分割线 */
-  margin-left: 2px;
-  padding-left: 8px;
-  border-left: 1px solid rgba(128,128,128,0.18);
 }
-/* 工具状态徽章（v3 视觉语言统一版 2026-05-17）：
-   旧：calling=橙色文字胶囊「调用中」，done=绿圆+白对勾 → 状态切换形态突变、视觉割裂
-   新：两态都是 14×14 圆 + 内部图形（白 spinner / 白对勾）→ 切换只变颜色和内部内容，连贯
-   文字始终隐藏（font-size:0），可访问性靠 aria 属性补。 */
+.chain-tool-calling-label {
+  font-size: 11.5px;
+  color: var(--primary-color);
+  flex-shrink: 0;
+}
+
 .chain-tool-status-badge {
-  /* 两态共享尺寸/形状基线 */
   width: 14px;
   height: 14px;
   padding: 0;
@@ -16371,47 +16421,38 @@ input[type="password"]::-ms-clear {
   font-size: 0;
   color: transparent;
   overflow: hidden;
-  /* 颜色变化加 transition，状态切换柔和不闪 */
-  transition: background-color 0.3s ease;
 }
 .chain-tool-status-badge.calling {
-  background: transparent;   /* 去圆盘，裸 spinner */
+  background: transparent;
 }
 .chain-tool-status-badge.calling::before {
-  /* 旋转 spinner 弧：8×8 圆，仅顶/右两段白边，0.7s 线性循环 → "在动"感稳定 */
   content: '';
-  width: 8px;
-  height: 8px;
-  border: 1.5px solid transparent;
-  border-top-color: var(--text-muted);
-  border-right-color: var(--text-muted);
+  width: 12px;
+  height: 12px;
+  border: 1.75px solid color-mix(in srgb, var(--primary-color) 24%, transparent);
+  border-top-color: var(--primary-color);
   border-radius: 50%;
-  animation: chain-status-spin 0.7s linear infinite;
+  animation: chain-status-spin 0.75s linear infinite;
 }
 @keyframes chain-status-spin {
   to { transform: rotate(360deg); }
 }
 .chain-tool-status-badge.done {
-  background: transparent;   /* 去圆盘，裸绿勾——工具区唯一的颜色 */
+  background: transparent;
 }
 .chain-tool-status-badge.done::before {
   content: '';
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   background-color: var(--accent-green);
-  /* SVG check mask：纯 CSS 画粗细一致的白色对勾，比 unicode ✓ 字形稳定。 */
-  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>") center/contain no-repeat;
-  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>") center/contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>") center/contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>") center/contain no-repeat;
 }
 .chain-tool-toggle {
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  opacity: 0.5;
-  transition: opacity 0.15s;
-}
-.chain-tool-header-unified:hover .chain-tool-toggle {
-  opacity: 1;
 }
 .chain-tool .chain-status {
   font-size: 11px;
@@ -16420,23 +16461,21 @@ input[type="password"]::-ms-clear {
   border-radius: 4px;
   margin-left: auto;
 }
+
+/* 展开体：单壳平铺内分区（去套娃圆角框），仅对非 ReadFileCard 的自定义结果保留轻内边距 */
 .chain-tool-body {
   padding: 6px 12px 8px;
-  border-top: 1px solid rgba(128,128,128,0.08);
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
 }
-/* 2026-05-16：折叠渐进动画——仅对**工具卡内**的 body 生效。
-   `.chain-tool-body` 类名被 RuntimeNoticeBlock（系统通知，永远展开）共用，所以
-   max-height / overflow:hidden 必须限定到 .chain-tool 后代里，避免 notice 内容超 4000px
-   被截 / notice 永远 mount 无 .collapsed 也不会触发但仍是潜在坑。
-   对齐 .chain-thinking .chain-segment-body 的渐进折叠节奏。 */
 .chain-tool > .chain-tool-body {
-  border-top: 1px solid var(--hairline);
+  padding: 0;
+  background: var(--code-bg);
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
   max-height: 4000px;
   opacity: 1;
   overflow: hidden;
   transition: max-height 0.32s cubic-bezier(0.22, 0.61, 0.36, 1),
               opacity 0.22s ease,
-              padding 0.22s ease,
               border-top-color 0.22s ease;
 }
 .chain-tool > .chain-tool-body.collapsed {
@@ -16446,23 +16485,29 @@ input[type="password"]::-ms-clear {
   opacity: 0;
   border-top-color: transparent;
 }
-/* 段间分隔标签（2026-05-17）：把组内成员按 dispatch_batch 算法切成"并行段 / 串行段"，
-   段间插一行小标签，让用户看出"哪批同时跑、哪个工具卡着等"。
-   - 高度紧凑（22px），不抢视觉
-   - 颜色按段类型区分：并行=柔和绿（呼应工具组主色）、串行=橙黄（呼应 calling 状态色）
-   - 仅在组里 ≥2 段时渲染（单段不显示，避免冗余） */
+.chain-tool-custom-result:not(:has(.read-file-card)) {
+  padding: 8px 12px 10px;
+}
+.chain-tool-args + .chain-tool-custom-result,
+.chain-tool-section + .chain-tool-custom-result {
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
+}
+
+/* 并行/串行段间微标签 */
 .chain-tool-stage-label {
-  /* 彩色横幅 → 一行小灰字，圆点保留颜色承担并行/串行语义 */
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
+  padding: 4px 12px;
   font-size: 11px;
-  font-weight: 400;
+  font-weight: 500;
   letter-spacing: 0.01em;
-  background: transparent;
-  border: 0;
+  background: var(--bg-secondary);
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 65%, transparent);
   color: var(--text-muted);
+}
+.chain-tool-stage-label:first-child {
+  border-top: none;
 }
 .chain-tool-stage-dot {
   width: 6px;
@@ -16471,112 +16516,204 @@ input[type="password"]::-ms-clear {
   flex-shrink: 0;
 }
 .chain-tool-stage-parallel .chain-tool-stage-dot {
-  background: rgba(100, 180, 80, 0.55);
-  box-shadow: 0 0 0 2px rgba(100, 180, 80, 0.15);
+  background: rgba(100, 180, 80, 0.65);
+  box-shadow: 0 0 0 2px rgba(100, 180, 80, 0.14);
 }
 .chain-tool-stage-sequential .chain-tool-stage-dot {
-  background: rgba(224, 148, 34, 0.6);
-  box-shadow: 0 0 0 2px rgba(224, 148, 34, 0.15);
+  background: rgba(224, 148, 34, 0.7);
+  box-shadow: 0 0 0 2px rgba(224, 148, 34, 0.14);
 }
 
-
-/* 工具组 body 折叠渐进：和单工具 body 同款节奏，max-height 大值兼容多个成员展开。
-   .chain-tool-group.collapsed .chain-tool-group-header 已经把底边框去掉，配合这里
-   的 border-top 渐变成 transparent 让折叠态视觉清爽。 */
-.chain-tool-group-body {
-  max-height: 8000px;
-  opacity: 1;
-  overflow: hidden;
-  transition: max-height 0.32s cubic-bezier(0.22, 0.61, 0.36, 1),
-              opacity 0.22s ease;
-}
-.chain-tool-group-body.collapsed {
-  max-height: 0;
-  opacity: 0;
-}
-.chain-tool-args,
-.chain-tool-result {
-  /* 2026-05-16 抛光：字号/padding 跟 header 12.5px 对齐，避免展开后内容
-     比标题还大显得臃肿；加 max-height + scroll，长 stdout 不再撑爆卡片 */
-  padding: 6px 10px;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.55;
-  border-radius: 5px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  margin: 2px 0;
+/* 展开体内分区头与无套娃 KV / 文本区 */
+.chain-tool-section,
+.chain-tool-body > .tool-kv {
+  padding: 8px 14px 10px;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
   max-height: 360px;
   overflow-y: auto;
 }
-.chain-tool-args {
-  background: rgba(255,255,255,0.6);
-  border: 1px solid rgba(128,128,128,0.15);
-  color: var(--text-secondary);
-}
-/* 暗色：白底+亮字不可读 → 改用深底凹陷面板，跟 .chain-command-stream-body / .chain-acp-delegate-body 一致 */
-[data-theme="dark"] .chain-tool-args,
-:root:not([data-theme="light"]) .chain-tool-args {
-  background: rgba(0, 0, 0, 0.28);
-  border-color: rgba(255, 255, 255, 0.06);
-}
-.chain-tool-result {
-  /* 2026-07-26：整片绿底撤掉——成功语义由 header 绿点 + 左侧细绿线表达，
-     容器回归与参数框一致的中性面板 */
-  background: rgba(255,255,255,0.6);
-  border: 1px solid rgba(128,128,128,0.15);
-  border-left: 2px solid rgba(40,167,69,0.45);
-  color: var(--text-secondary);
-}
-[data-theme="dark"] .chain-tool-result,
-:root:not([data-theme="light"]) .chain-tool-result {
-  background: rgba(0, 0, 0, 0.28);
-  border-color: rgba(255, 255, 255, 0.06);
-  border-left-color: rgba(40,167,69,0.45);
+.chain-tool-body > .tool-kv + .tool-kv,
+.chain-tool-body > .tool-kv + .chain-tool-section,
+.chain-tool-body > .chain-tool-section + .tool-kv,
+.chain-tool-body > .chain-tool-section + .chain-tool-section {
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
 }
 
-/* 结构化键值渲染（StructuredKV）：生 JSON → 键值对。
-   容器沿用 chain-tool-args/result 的面板底与滚动上限，这里只管内部排版。 */
+.chain-tool-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.chain-tool-section-label {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.chain-tool-section > pre.chain-tool-args,
+.chain-tool-section > pre.chain-tool-result {
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-color);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+/* 结构化键值渲染（StructuredKV）：单壳平铺网格 + 语义值着色 + 高亮 JSON */
 .tool-kv {
   display: flex;
   flex-direction: column;
-  gap: 3px;
   white-space: normal;
   font-family: var(--font-sans);
 }
+.tool-kv-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
 .tool-kv-row {
   display: flex;
-  gap: 12px;
+  gap: 14px;
   align-items: baseline;
   min-width: 0;
 }
 .tool-kv-key {
   flex: none;
-  min-width: 96px;
+  min-width: 92px;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-muted);
 }
 .tool-kv-val {
+  flex: 1;
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.58;
+  color: var(--text-color);
+  overflow-wrap: break-word;
+  word-break: normal;
   white-space: pre-wrap;
   min-width: 0;
 }
 .tool-kv-row.is-empty .tool-kv-key,
-.tool-kv-row.is-empty .tool-kv-val { opacity: 0.6; }
+.tool-kv-row.is-empty .tool-kv-val {
+  opacity: 0.55;
+}
 .tool-kv-more {
-  align-self: flex-start;
-  border: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 11.5px;
-  padding: 2px 0;
+  font-size: 11px;
+  padding: 1px 6px;
   cursor: pointer;
-  font-family: inherit;
+  font-family: var(--font-ui);
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
-.tool-kv-more:hover { color: var(--text-color); }
+.tool-kv-more:hover {
+  background: color-mix(in srgb, var(--text-color) 5%, transparent);
+  border-color: color-mix(in srgb, var(--hairline) 80%, transparent);
+  color: var(--text-color);
+}
+.tool-kv-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.tool-kv-pill.is-true {
+  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
+  color: var(--accent-green);
+}
+.tool-kv-pill.is-false {
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+  color: var(--text-muted);
+}
+.tool-kv-num {
+  color: var(--hl-num);
+  font-variant-numeric: tabular-nums;
+}
+.tool-kv-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.tool-kv-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.tool-kv-status.is-amber {
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+  color: var(--warning-color);
+}
+[data-theme="light"] .tool-kv-status.is-amber {
+  color: #a36a13;
+}
+.tool-kv-status.is-green {
+  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
+  color: var(--accent-green);
+}
+.tool-kv-status.is-red {
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
+  color: var(--accent-red);
+}
+.tool-kv-status.is-neutral {
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+  color: var(--text-secondary);
+}
+.tool-kv-json {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.58;
+  color: var(--text-color);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chain-tool.is-calling > .chain-tool-header-unified::after {
+    animation: none;
+  }
+  .chain-tool-chevron {
+    transition: none;
+  }
+}
 
 /* 上下文自动压缩：仅在正式回答开始前短暂出现，不写成普通消息卡片。 */
 .context-compaction-status {

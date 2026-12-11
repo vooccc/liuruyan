@@ -70,7 +70,7 @@ export function getToolDisplaySummary(
     case 'ide_open_file':
     case 'archive_lry_file':
     case 'restore_lry_file': {
-      const path = asString(args.path || args.file_path || args.target_file || args.absolute_path)
+      const path = asString(args.path || args.file_path || args.target_file || args.absolute_path || args.project)
       return path ? trim(shortPath(path)) : undefined
     }
     // outline_file 用 `paths` 数组（不是单数 path）；批量调用时显 "x.py 等 N 个"
@@ -156,7 +156,13 @@ export function getToolDisplaySummary(
     case 'task_update':
     case 'task_get':
     case 'task_list': {
-      return trim(asString(args.title || args.task_id || args.id))
+      const title = asString(args.title)
+      const id = asString(args.task_id || args.id)
+      const status = asString(args.status)
+      if (title) return trim(title)
+      if (id && status) return trim(`#${id} · ${status}`)
+      if (id) return trim(`#${id}`)
+      return status ? trim(status) : undefined
     }
     case 'git_blame':
     case 'git_diff':
