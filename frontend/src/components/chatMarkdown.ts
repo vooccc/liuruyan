@@ -286,11 +286,99 @@ function installCopyDelegation() {
 }
 installCopyDelegation()
 
+const DOMAIN_MONOGRAMS: Record<string, string> = {
+  'github.com': 'GH',
+  'gist.github.com': 'GH',
+  'z.ai': 'Z',
+  'bigmodel.cn': '智',
+  'docs.bigmodel.cn': '智',
+  'hunyuan.tencent.com': '腾',
+  'tencent.com': '腾',
+  'cloud.tencent.com': '腾',
+  'openai.com': 'OA',
+  'platform.openai.com': 'OA',
+  'anthropic.com': 'A',
+  'docs.anthropic.com': 'A',
+  'claude.ai': 'C',
+  'huggingface.co': 'HF',
+  'arxiv.org': 'arX',
+  'stackoverflow.com': 'SO',
+  'developer.mozilla.org': 'MDN',
+  'zhihu.com': '知',
+  'juejin.cn': '掘',
+  'csdn.net': 'C',
+  'mp.weixin.qq.com': '微',
+  'pingwest.com': '品',
+  '36kr.com': '36',
+  'bilibili.com': 'B',
+  'wikipedia.org': 'W',
+  'zh.wikipedia.org': 'W',
+  'en.wikipedia.org': 'W',
+  'gitee.com': 'G',
+}
+
+function extractLinkHostMeta(hrefRaw: string): { host: string; monogram: string } | null {
+  const href = hrefRaw.trim()
+  if (!/^https?:\/\//i.test(href)) return null
+  try {
+    const parsed = new URL(href)
+    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase()
+    if (!host) return null
+    let monogram = DOMAIN_MONOGRAMS[host]
+    if (!monogram) {
+      const parts = host.split('.').filter(Boolean)
+      const rootDomain = parts.length >= 2 ? parts.slice(-2).join('.') : host
+      monogram = DOMAIN_MONOGRAMS[rootDomain]
+      if (!monogram) {
+        const primaryLabel = parts.length >= 2 ? parts[parts.length - 2] : parts[0]
+        monogram = (primaryLabel?.[0] || '↗').toUpperCase()
+      }
+    }
+    return { host, monogram }
+  } catch {
+    return null
+  }
+}
+
+const PURE_LINK_LI_RE = /^<li\b[^>]*>\s*(?:<p>\s*)?<a\b[^>]*\bdata-link-host="[^"]+"[^>]*>[\s\S]*?<\/a>(?:\s*[。.;；，,]?)?\s*(?:<\/p>\s*)?<\/li>$/i
+
+/**
+ * 识别由纯外链条目组成的 <ul> / <ol>（常见于回答末尾「来源：」参考列表），
+ * 自动加上 md-source-chips 类，以横向来源胶囊组形态呈现，不干扰普通正文列表。
+ */
+function enhanceSourceLinkLists(html: string): string {
+  if (!html.includes('data-link-host=')) return html
+  return html.replace(/<(ul|ol)([^>]*)>([\s\S]*?)<\/\1>/gi, (full, tag: string, attrs: string, inner: string) => {
+    // 跳过含嵌套子列表的复杂列表
+    if (/<(?:ul|ol)\b/i.test(inner)) return full
+    const items = inner.match(/<li\b[^>]*>[\s\S]*?<\/li>/gi)
+    if (!items || items.length === 0) return full
+    const stripped = inner.replace(/<li\b[^>]*>[\s\S]*?<\/li>/gi, '').trim()
+    if (stripped) return full
+    const allPureLinks = items.every((li) => PURE_LINK_LI_RE.test(li.trim()))
+    if (!allPureLinks) return full
+
+    let nextAttrs = attrs
+    if (/\bclass\s*=/.test(nextAttrs)) {
+      nextAttrs = nextAttrs.replace(/\bclass\s*=\s*"([^"]*)"/i, (_m, cls: string) => (
+        cls.includes('md-source-chips') ? `class="${cls}"` : `class="${cls} md-source-chips"`
+      ))
+    } else {
+      nextAttrs += ' class="md-source-chips"'
+    }
+    const wrappedInner = inner.replace(
+      /(<a\b[^>]*\bdata-link-host="[^"]+"[^>]*>)([\s\S]*?)(<\/a>)/gi,
+      '$1<span class="md-source-chip-title">$2</span>$3',
+    )
+    return `<${tag}${nextAttrs}>${wrappedInner}</${tag}>`
+  })
+}
+
 // 2026-05-18：所有 markdown 链接强制新窗口打开 + 切断 opener 引用。
 // 旧默认行为下，点 chat 里出现的 http(s) 链接会让 webview 当前 frame 直接导航过去，
 // 把柳如烟整个界面盖掉且无法回退（Tauri / VSCode webview 都会犯这毛病）。
 function ensureLinksOpenInNewTab(html: string): string {
-  return html.replace(/<a\b([^>]*?)>/gi, (_match, attrs: string) => {
+  const withLinkAttrs = html.replace(/<a\b([^>]*?)>/gi, (_match, attrs: string) => {
     let next = attrs
     if (/\btarget\s*=/.test(next)) {
       next = next.replace(/\btarget\s*=\s*("[^"]*"|'[^']*'|\S+)/i, 'target="_blank"')
@@ -307,8 +395,17 @@ function ensureLinksOpenInNewTab(html: string): string {
     } else {
       next += ' rel="noopener noreferrer"'
     }
+
+    const hrefMatch = next.match(/\bhref\s*=\s*"([^"]*)"/i) || next.match(/\bhref\s*=\s*'([^']*)'/i)
+    if (hrefMatch && !/\bdata-link-host\s*=/.test(next)) {
+      const meta = extractLinkHostMeta(hrefMatch[1])
+      if (meta) {
+        next += ` data-link-host="${escapeHtml(meta.host)}" data-link-monogram="${escapeHtml(meta.monogram)}"`
+      }
+    }
     return `<a${next}>`
   })
+  return enhanceSourceLinkLists(withLinkAttrs)
 }
 
 const MD_CACHE = new Map<string, string>()

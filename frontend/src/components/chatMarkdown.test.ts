@@ -132,5 +132,29 @@ describe('renderChatMarkdown', () => {
     const html = renderChatMarkdown(refMd)
     expect(html).toContain('href="https://example.org/docs"')
     expect(html).toContain('target="_blank" rel="noopener noreferrer"')
+    expect(html).toContain('data-link-host="example.org"')
+  })
+
+  it('将纯外链组成的来源列表升级为横向来源胶囊，而不影响含正文的普通列表', () => {
+    const md = [
+      '结论说明。',
+      '',
+      '- 普通列表项包含 [官网](https://github.com/vooccc/liuruyan)',
+      '- 另一条普通列表项',
+      '',
+      '来源：',
+      '',
+      '- [Hy4 flash README](https://github.com/tencent/hy4)',
+      '- [智谱官方文档](https://docs.bigmodel.cn/glm)',
+    ].join('\n')
+
+    const html = renderChatMarkdown(md)
+    expect(html).toContain('<ul class="md-source-chips">')
+    expect(html).toContain('data-link-host="github.com" data-link-monogram="GH"')
+    expect(html).toContain('data-link-host="docs.bigmodel.cn" data-link-monogram="智"')
+    expect(html).toContain('<span class="md-source-chip-title">Hy4 flash README</span>')
+    // 普通列表不应被标记为 md-source-chips
+    const sourceListMatches = html.match(/class="md-source-chips"/g) || []
+    expect(sourceListMatches).toHaveLength(1)
   })
 })

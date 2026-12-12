@@ -8,6 +8,7 @@ import {
   splitHighlightedHtmlLines,
 } from './chatMarkdown'
 import { FileDiffCard, type FileDiffPayload } from './FileDiffCard'
+import { FastContextCard } from './FastContextCard'
 import { ReadFileCard, type ReadFileCardPayload } from './ReadFileCard'
 import { RuntimeToolBlock } from './runtimeBlocks'
 import { getToolDisplaySummary } from './toolDisplayLabel'
@@ -19,6 +20,7 @@ let cleanupRoot: (() => void) | undefined
 afterEach(() => {
   cleanupRoot?.()
   cleanupRoot = undefined
+  vi.useRealTimers()
   vi.clearAllMocks()
 })
 
@@ -184,5 +186,159 @@ describe('FileDiffCard', () => {
       mainToggle?.click()
     })
     expect(host.querySelector('.file-diff-hunks')).toBeNull()
+  })
+})
+
+describe('FastContextCard', () => {
+  it('renders pure file results on completed replay with optional 30px R1/R2 trace drawer', () => {
+    const host = renderNode(
+      <FastContextCard
+        chunks={[
+          {
+            id: 1,
+            type: 'system_notice',
+            kind: 'fast_context_chunk',
+            payload: {
+              query: '定位算力账号架构',
+              done: true,
+              total_duration: 7.03,
+              rounds: [
+                {
+                  round: 1,
+                  thought: 'First round exploration',
+                  steps: [{ action: 'Grepping', command: 'compute_accounts', duration: 1.4, status: 'done' }],
+                  isCompleted: true,
+                },
+                {
+                  round: 2,
+                  thought: 'Second round verification',
+                  steps: [{ action: 'Reading', command: 'ComputeAccountsPanel.tsx', duration: 0.7, status: 'done' }],
+                  isCompleted: true,
+                },
+              ],
+              results: [
+                {
+                  path: 'backend/compute_accounts/services/base.py',
+                  ranges: [[1, 60]],
+                  hits: 7,
+                },
+                {
+                  path: 'frontend/src/compute_accounts/ComputeAccountsPanel.tsx',
+                  ranges: [[710, 780], [80, 110]],
+                  hits: 13,
+                },
+              ],
+            },
+          },
+        ]}
+      />,
+    )
+
+    // 历史回放默认折叠，且展示新几何准星图标 + 紧凑摘要
+    expect(host.querySelector('.fc-emblem-svg')).not.toBeNull()
+    expect(host.querySelector('.fc-meta-text')?.textContent).toBe('2 个文件 · 7.03s')
+    expect(host.querySelector('.fc-collapse-wrapper')?.classList.contains('is-expanded')).toBe(false)
+
+    // 点击展开后顶部为纯净文件列表，底部为默认收起的 30px 轨迹脚标
+    const headerBtn = host.querySelector<HTMLButtonElement>('.fc-header')
+    act(() => {
+      headerBtn?.click()
+    })
+    expect(host.querySelector('.fc-collapse-wrapper')?.classList.contains('is-expanded')).toBe(true)
+    expect(host.querySelector('.fc-live-stage-wrapper')).toBeNull()
+    expect(host.querySelector('.fc-trace-summary')?.textContent).toContain('2 轮 2 步')
+    expect(host.querySelector('.fc-trace-drawer-wrap')?.classList.contains('is-open')).toBe(false)
+
+    const dirs = Array.from(host.querySelectorAll('.fc-result-dir')).map((el) => el.textContent)
+    const files = Array.from(host.querySelectorAll('.fc-result-file')).map((el) => el.textContent)
+    expect(dirs).toEqual(['backend/compute_accounts/services/', 'frontend/src/compute_accounts/'])
+    expect(files).toEqual(['base.py', 'ComputeAccountsPanel.tsx'])
+    expect(host.querySelectorAll('.fc-range-pill')).toHaveLength(3)
+
+    // 点击底部 R2 标签按需展开第 2 轮明细，再次点击收回
+    const tabs = host.querySelectorAll<HTMLButtonElement>('.fc-round-tab')
+    expect(tabs).toHaveLength(2)
+    act(() => {
+      tabs[1]?.click()
+    })
+    expect(host.querySelector('.fc-trace-drawer-wrap')?.classList.contains('is-open')).toBe(true)
+    expect(host.querySelector('.fc-trace-drawer')?.textContent).toContain('Second round verification')
+    expect(host.querySelector('.fc-trace-drawer')?.textContent).toContain('ComputeAccountsPanel.tsx')
+
+    act(() => {
+      tabs[1]?.click()
+    })
+    expect(host.querySelector('.fc-trace-drawer-wrap')?.classList.contains('is-open')).toBe(false)
+  })
+
+  it('plays single-stage roll-up choreography and collapses cleanly after final round without double-bounce', () => {
+    vi.useFakeTimers()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    cleanupRoot = () => {
+      act(() => root.unmount())
+      host.remove()
+    }
+
+    const round1Chunk = {
+      id: 1,
+      type: 'system_notice' as const,
+      kind: 'fast_context_chunk',
+      payload: {
+        query: 'chat scheduling flow',
+        round: 1,
+        thought: 'Exploring round 1',
+        action: 'Grepping',
+        command: 'orchestration in backend/',
+        status: 'done',
+        duration: 1.2,
+      },
+    }
+
+    act(() => {
+      root.render(<FastContextCard chunks={[round1Chunk]} />)
+    })
+
+    // 实时执行态展开并展示第 1 轮舞台
+    expect(host.querySelector('.fc-collapse-wrapper')?.classList.contains('is-expanded')).toBe(true)
+    expect(host.querySelector('.fc-live-stage')?.textContent).toContain('Exploring round 1')
+    expect(host.querySelector('.fc-results-section')).toBeNull()
+
+    // 完成态到达：短暂停留 280ms 后直接整卡平滑收起，不再额外展开结果列表造成二次跳动
+    const doneChunk = {
+      id: 2,
+      type: 'system_notice' as const,
+      kind: 'fast_context_chunk',
+      payload: {
+        query: 'chat scheduling flow',
+        round: 1,
+        done: true,
+        total_duration: 2.1,
+        results: [{ path: 'backend/main.py', ranges: [[10, 40]], hits: 5 }],
+      },
+    }
+    act(() => {
+      root.render(<FastContextCard chunks={[round1Chunk, doneChunk]} />)
+    })
+
+    // 300ms：整卡直接收合，不产生二次撑开
+    act(() => { vi.advanceTimersByTime(300) })
+    expect(host.querySelector('.fc-collapse-wrapper')?.classList.contains('is-expanded')).toBe(false)
+
+    // 620ms：在折叠态静默切换好终态结果 + 轨迹脚标，等待用户手动展开
+    act(() => { vi.advanceTimersByTime(320) })
+    expect(host.querySelector('.fc-collapse-wrapper')?.classList.contains('is-expanded')).toBe(false)
+    expect(host.querySelector('.fc-live-stage-wrapper')).toBeNull()
+    expect(host.querySelector('.fc-results-section')).not.toBeNull()
+    expect(host.querySelector('.fc-trace-foot')).not.toBeNull()
+
+    // 手动展开立即看到纯净文件列表 + 按需轨迹脚标
+    const headerBtn = host.querySelector<HTMLButtonElement>('.fc-header')
+    act(() => {
+      headerBtn?.click()
+    })
+    expect(host.querySelector('.fc-collapse-wrapper')?.classList.contains('is-expanded')).toBe(true)
+    expect(host.querySelector('.fc-result-file')?.textContent).toBe('main.py')
   })
 })

@@ -3,26 +3,23 @@ import {
   ChevronRight,
   Copy,
   Check,
-  Tag,
-  Clock,
 } from 'lucide-react'
 import type { ContentSegment } from '../api/chat'
 
 /**
- * FastContextCard - 高性能语义代码检索与推演流式卡片。
+ * FastContextCard - 高性能语义代码检索与推演流式卡片（黄金平衡版）。
  *
  * 核心交互与生命周期：
- * 1. 运行中（多轮动态执行）：
- *    - 卡片默认展开。
- *    - 显示当前轮次的 Thought 自然段落。
- *    - 下方列出当前轮次的所有步骤（初始为时钟图标 🕒 Grepping ... in .）。
- *    - 步骤执行完毕后图标转为实心绿色对勾 ✔ + 耗时（如 0.5s）。
- *    - 每轮步骤全部变绿勾后平滑向上收起（Roll-up），并展开下一轮的推演与步骤。
- * 2. 检索完成（终态）：
- *    - 整体停留 800ms 后自动平滑收缩为一个单行精简条目（Header 栏展示命中数量、轮次与耗时）。
- *    - 用户点击此折叠条后手动展开：
- *      - 顶部优先展示「命中代码位置列表」（文件路径、Lxx-xx 行号标签、原因、一键复制路径）。
- *      - 下方提供可回溯查看的各轮推演与搜索步骤流明细、关键词标签。
+ * 1. 运行中（单舞台多轮动态执行）：
+ *    - 卡片默认展开，展示当前轮次的 Thought 自然段落与交错步进胶囊。
+ *    - 步骤执行完毕后由暖金细环转为精致空心绿圈勾 + 等宽耗时。
+ *    - 跨轮时当前轮平滑向上卷收（260ms），再展开下一轮推演与步骤。
+ * 2. 检索完成（干脆直收，杜绝二次跳动）：
+ *    - 最后一轮绿勾亮齐后短暂停留 280ms，整张卡片直接平滑卷收为单行摘要条，
+ *      同时边框轻闪一抹暖金收尾，并在折叠态下静默切换为终态结果视图。
+ * 3. 手动展开 / 历史回放：
+ *    - 顶部 90% 空间展示纯净命中文件列表（弱化目录 + 醒目文件名 + 独立行号胶囊 + 复制路径）。
+ *    - 底部保留一条 30px 极轻单行脚标（检索过程 · N 轮 M 步 | R1 / R2 / R3），按需点击展开单轮明细。
  */
 
 export interface FastContextStep {
@@ -416,32 +413,62 @@ export function renderFileBadge(path: string) {
   return <span className={`fc-file-badge ${colorClass}`}>{label}</span>
 }
 
-/** Devin 1:1 精致双筒望远镜图标 */
-function BinocularsIcon({ size = 16, className = '' }: { size?: number; className?: string }) {
+/** 将文件路径拆为淡化目录前缀 + 提亮文件名（如 backend/services/ + base.py） */
+function splitDisplayPath(path: string): { dir: string; file: string } {
+  const normalized = path.replace(/\\/g, '/')
+  const idx = normalized.lastIndexOf('/')
+  if (idx === -1) return { dir: '', file: normalized }
+  return {
+    dir: normalized.slice(0, idx + 1),
+    file: normalized.slice(idx + 1),
+  }
+}
+
+/** 稳重几何光学准星图标（呼应柳如烟光棱视觉语言，取代旧版卡通望远镜） */
+function FastContextEmblem({ searching = false }: { searching?: boolean }) {
   return (
     <svg
-      width={size}
-      height={Math.round(size * 0.88)}
-      viewBox="0 0 20 17"
+      width="13.5"
+      height="13.5"
+      viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.8"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={className}
-      style={{ display: 'inline-block', verticalAlign: 'middle' }}
+      className={`fc-emblem-svg${searching ? ' is-searching' : ''}`}
+      aria-hidden="true"
     >
-      {/* 左物镜 */}
-      <circle cx="5.5" cy="11.5" r="4" />
-      {/* 右物镜 */}
-      <circle cx="14.5" cy="11.5" r="4" />
-      {/* 左镜筒 */}
-      <path d="M3.2 8L4.2 2H6.8L7.8 8" />
-      {/* 右镜筒 */}
-      <path d="M12.2 8L13.2 2H15.8L16.8 8" />
-      {/* 中轴横梁 */}
-      <path d="M7.8 5.2H12.2" />
-      <rect x="9.2" y="3.8" width="1.6" height="2.8" rx="0.5" fill="currentColor" />
+      <g className="fc-emblem-ring">
+        <circle cx="12" cy="12" r="8.2" strokeOpacity="0.88" />
+        <line x1="12" y1="2.2" x2="12" y2="5" />
+        <line x1="12" y1="19" x2="12" y2="21.8" />
+        <line x1="2.2" y1="12" x2="5" y2="12" />
+        <line x1="19" y1="12" x2="21.8" y2="12" />
+      </g>
+      <path d="M12 7.6 15.2 12 12 16.4 8.8 12 12 7.6Z" strokeWidth="1.45" strokeOpacity="0.72" />
+      <circle className="fc-emblem-core" cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+/** 精致空心绿圆对勾（克制轻盈，告别荧光实心圆） */
+function StepDoneCheckIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="fc-step-check-svg"
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="7.5" strokeOpacity="0.65" />
+      <polyline points="6.8 10.2 9.1 12.4 13.4 7.8" />
     </svg>
   )
 }
@@ -708,43 +735,62 @@ export function FastContextCard({
 
   // 卡片展开/收起状态机
   const [isCardExpanded, setIsCardExpanded] = useState<boolean>(!state.isDone)
-  const [userManuallyToggled, setUserManuallyToggled] = useState<boolean>(false)
+  const [justFinished, setJustFinished] = useState<boolean>(false)
+  const userManuallyToggledRef = useRef<boolean>(false)
   const [copiedPath, setCopiedPath] = useState<string | null>(null)
-  const [expandedPreviousRounds, setExpandedPreviousRounds] = useState<Record<number, boolean>>({})
 
-  // 轮次流转串行状态机
-  // expandedRound: 当前被展开显示的轮次编号，null 表示当前所有轮均收起（或在轮次切换间隙）
-  const [expandedRound, setExpandedRound] = useState<number | null>(
-    isInitialReplay.current ? null : 1
+  // 底部 30px 按需检索轨迹抽屉状态（默认关闭，点击 R1/R2/R3 才丝滑展开）
+  const [selectedTraceRound, setSelectedTraceRound] = useState<number | null>(null)
+  const [renderedTraceRound, setRenderedTraceRound] = useState<number | null>(null)
+
+  // 单舞台多轮卷起/展开编排（逐轮展开 → 向上卷收 → 末轮完成直接丝滑合拢成单行摘要，杜绝正文二次跳动）
+  const [displayedRound, setDisplayedRound] = useState<number | null>(
+    isInitialReplay.current ? null : state.activeRoundNum,
   )
-  // 是否允许展示结果代码列表（实时搜索时等最后一轮收起后再亮相）
-  const [showResultsSection, setShowResultsSection] = useState<boolean>(
-    isInitialReplay.current
-  )
+  const [liveStageExpanded, setLiveStageExpanded] = useState<boolean>(!isInitialReplay.current)
+  const [liveStageMounted, setLiveStageMounted] = useState<boolean>(!isInitialReplay.current)
+  const [showResultsSection, setShowResultsSection] = useState<boolean>(isInitialReplay.current)
 
   const prevRoundRef = useRef<number>(state.activeRoundNum)
+  const roundSwitchTimerRef = useRef<number | null>(null)
 
-  // 1. 跨轮次串行流转：当 activeRoundNum 推进（如 1 -> 2 或 2 -> 3）
+  // 1. 跨轮次单舞台流转（Round 1 → 向上卷起 → 展开 Round 2 → 向上卷起 → Round 3）
   useEffect(() => {
-    if (isInitialReplay.current) return
+    if (isInitialReplay.current || state.isDone) return
 
-    if (state.activeRoundNum > prevRoundRef.current && !state.isDone) {
+    if (state.activeRoundNum > prevRoundRef.current) {
       const nextRound = state.activeRoundNum
       prevRoundRef.current = nextRound
 
-      // 阶段 1：先收起上一轮（向上卷起 280ms）
-      setExpandedRound(null)
+      if (roundSwitchTimerRef.current !== null) {
+        window.clearTimeout(roundSwitchTimerRef.current)
+      }
 
-      // 阶段 2：待上一轮收起卷入其标题栏后，再顺畅展开下一轮
-      const expandTimer = setTimeout(() => {
-        setExpandedRound(nextRound)
-      }, 300)
+      // 阶段 1：当前轮平滑向上卷起清空舞台（260ms）
+      setLiveStageExpanded(false)
 
-      return () => clearTimeout(expandTimer)
+      // 阶段 2：卷起完成后切入下一轮并顺畅向下展开
+      roundSwitchTimerRef.current = window.setTimeout(() => {
+        roundSwitchTimerRef.current = null
+        setDisplayedRound(nextRound)
+        setLiveStageExpanded(true)
+      }, 270)
+    } else if (displayedRound === null && state.rounds.length > 0) {
+      setDisplayedRound(state.activeRoundNum)
+      setLiveStageExpanded(true)
     }
-  }, [state.activeRoundNum, state.isDone])
+  }, [state.activeRoundNum, state.isDone, state.rounds.length, displayedRound])
 
-  // 2. 搜索完成终态流转（最后一轮正常收拢，随后整卡平滑折叠）
+  useEffect(() => () => {
+    if (roundSwitchTimerRef.current !== null) {
+      window.clearTimeout(roundSwitchTimerRef.current)
+      roundSwitchTimerRef.current = null
+    }
+  }, [])
+
+  // 2. 检索完成终态编排（干脆直收，无多余弹跳）：
+  //    最后一轮绿勾亮齐短暂停留（280ms）→ 整张卡片直接平滑卷收为单行摘要 + 暖金收尾轻闪 →
+  //    收合完成后在折叠态下静默切换内部 DOM 为终态结果列表 + 30px 按需轨迹脚标
   const finishHandledRef = useRef<boolean>(false)
 
   useEffect(() => {
@@ -752,36 +798,44 @@ export function FastContextCard({
     if (!state.isDone || finishHandledRef.current) return
 
     finishHandledRef.current = true
+    if (roundSwitchTimerRef.current !== null) {
+      window.clearTimeout(roundSwitchTimerRef.current)
+      roundSwitchTimerRef.current = null
+    }
+
     const finalRound = state.activeRoundNum
+    setDisplayedRound(finalRound)
+    setLiveStageExpanded(true)
 
-    // 确保最后一轮展开并确认步骤绿勾
-    setExpandedRound(finalRound)
-
-    // 350ms 后：最后一轮正常向上收折归档（280ms 动画）
-    const stowFinalTimer = setTimeout(() => {
-      setExpandedRound(null)
-    }, 350)
-
-    // 680ms 后：最后一轮完全卷入标题栏，随后整卡顺畅折叠为单行精简状态条
-    const autoCollapseTimer = setTimeout(() => {
-      setShowResultsSection(true)
-      if (!userManuallyToggled) {
+    const collapseOrStowTimer = window.setTimeout(() => {
+      if (!userManuallyToggledRef.current) {
         setIsCardExpanded(false)
+        setJustFinished(true)
+      } else {
+        setLiveStageExpanded(false)
       }
-    }, 680)
+    }, 280)
+
+    const silentSwapTimer = window.setTimeout(() => {
+      setLiveStageMounted(false)
+      setShowResultsSection(true)
+    }, 600)
+
+    const clearPulseTimer = window.setTimeout(() => {
+      setJustFinished(false)
+    }, 1050)
 
     return () => {
-      clearTimeout(stowFinalTimer)
-      clearTimeout(autoCollapseTimer)
+      window.clearTimeout(collapseOrStowTimer)
+      window.clearTimeout(silentSwapTimer)
+      window.clearTimeout(clearPulseTimer)
     }
-  }, [state.isDone, state.activeRoundNum, userManuallyToggled])
+  }, [state.isDone, state.activeRoundNum])
 
   const cardRef = useRef<HTMLDivElement | null>(null)
   const userScrolledAwayRef = useRef<boolean>(false)
 
-  // 3. 实时跟踪视口底部（解决“第二轮第三轮往下展开时屏幕看不到了，没有一直追踪底部”）：
-  // 利用 ResizeObserver 监听卡片高度变动（无论是轮次平滑展开动画、新步骤行实时插入、还是结果列表淡入），
-  // 在用户没有主动上滑翻看历史的前提下，将聊天视口实时平滑锚定到底部。
+  // 3. 实时跟踪视口底部（多轮展开与结果亮相期间保持平滑跟底）
   useEffect(() => {
     if (isInitialReplay.current) return
     const el = cardRef.current
@@ -791,7 +845,6 @@ export function FastContextCard({
     if (!container) return
 
     const handleWheel = (e: WheelEvent) => {
-      // 用户滚轮向上滑：判定为主动查看历史消息，暂时停止自动贴底
       if (e.deltaY < -5) {
         userScrolledAwayRef.current = true
       }
@@ -799,7 +852,6 @@ export function FastContextCard({
 
     const handleScroll = () => {
       const dist = container.scrollHeight - container.clientHeight - container.scrollTop
-      // 用户滚回底部附近（<= 60px），重新恢复自动跟底
       if (dist <= 60) {
         userScrolledAwayRef.current = false
       }
@@ -808,27 +860,27 @@ export function FastContextCard({
     container.addEventListener('wheel', handleWheel, { passive: true })
     container.addEventListener('scroll', handleScroll, { passive: true })
 
-    const ro = new ResizeObserver(() => {
-      if (userScrolledAwayRef.current) return
-      const dist = container.scrollHeight - container.clientHeight - container.scrollTop
-      // 只要处于底部跟随范围内（< 400px），卡片每次展开增长都紧密贴底
-      if (dist < 400) {
-        container.scrollTop = container.scrollHeight
-      }
-    })
-
-    ro.observe(el)
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (userScrolledAwayRef.current) return
+        const dist = container.scrollHeight - container.clientHeight - container.scrollTop
+        if (dist < 400) {
+          container.scrollTop = container.scrollHeight
+        }
+      })
+      ro.observe(el)
+    }
 
     return () => {
-      ro.disconnect()
+      ro?.disconnect()
       container.removeEventListener('wheel', handleWheel)
       container.removeEventListener('scroll', handleScroll)
     }
   }, [])
 
-  // 每当轮次切换激活（如 1 -> 2 或 2 -> 3）或步骤更新时，立即确保锚定一次
   useEffect(() => {
-    if (isInitialReplay.current || expandedRound === null) return
+    if (isInitialReplay.current || (!liveStageExpanded && !showResultsSection)) return
     const el = cardRef.current
     if (!el) return
     const container = el.closest<HTMLElement>('.messages-container, .collab-messages-container') || el.parentElement
@@ -836,115 +888,213 @@ export function FastContextCard({
     requestAnimationFrame(() => {
       container.scrollTop = container.scrollHeight
     })
-  }, [expandedRound, state.rounds])
+  }, [displayedRound, liveStageExpanded, showResultsSection, state.rounds])
 
   const handleHeaderClick = () => {
-    setUserManuallyToggled(true)
-    setIsCardExpanded((prev) => !prev)
+    userManuallyToggledRef.current = true
+    setIsCardExpanded((prev) => {
+      const next = !prev
+      if (next && state.isDone && !showResultsSection) {
+        setLiveStageMounted(false)
+        setShowResultsSection(true)
+      }
+      return next
+    })
     if (onToggle) {
       onToggle()
     }
   }
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text)
-    setCopiedPath(text)
-    setTimeout(() => setCopiedPath(null), 1800)
+  const handleToggleTraceRound = (roundNum: number) => {
+    setSelectedTraceRound((prev) => {
+      if (prev === roundNum) {
+        return null
+      }
+      setRenderedTraceRound(roundNum)
+      return roundNum
+    })
   }
 
-  const toggleRoundCollapse = (rNum: number) => {
-    setExpandedPreviousRounds((prev) => ({
-      ...prev,
-      [rNum]: !prev[rNum],
-    }))
+  const roundTraceItems = useMemo(() => {
+    return state.rounds.map((round) => {
+      const stepDurSum = round.steps.reduce((acc, s) => {
+        const d = typeof s.duration === 'number' && Number.isFinite(s.duration) ? s.duration : 0
+        return acc + d
+      }, 0)
+      const effectiveDur = stepDurSum > 0
+        ? stepDurSum
+        : (typeof round.thought_duration === 'number' && round.thought_duration > 0 ? round.thought_duration : 0)
+      const durationLabel = effectiveDur > 0
+        ? `${effectiveDur >= 1 ? effectiveDur.toFixed(1) : effectiveDur.toFixed(2)}s`
+        : ''
+      return { round, durationLabel }
+    })
+  }, [state.rounds])
+
+  const totalTraceSteps = useMemo(
+    () => state.rounds.reduce((acc, r) => acc + r.steps.length, 0),
+    [state.rounds],
+  )
+
+  const activeTraceRound = useMemo(() => {
+    const targetNum = selectedTraceRound ?? renderedTraceRound
+    if (targetNum === null) return null
+    return state.rounds.find((r) => r.round === targetNum) ?? null
+  }, [selectedTraceRound, renderedTraceRound, state.rounds])
+
+  const copyToClipboard = (text: string) => {
+    try {
+      void navigator.clipboard?.writeText(text)
+    } catch { /* ignore */ }
+    setCopiedPath(text)
+    window.setTimeout(() => setCopiedPath(null), 1600)
   }
+
+  const activeStageRound = useMemo(() => {
+    if (!liveStageMounted || state.rounds.length === 0) return null
+    const targetNum = displayedRound ?? state.activeRoundNum
+    return state.rounds.find((r) => r.round === targetNum) || state.rounds[state.rounds.length - 1]
+  }, [liveStageMounted, state.rounds, displayedRound, state.activeRoundNum])
+
+  const doneSummaryMeta = useMemo(() => {
+    if (!state.isDone) return ''
+    if (state.results.length > 0) {
+      return state.totalDuration
+        ? `${state.results.length} 个文件 · ${state.totalDuration}s`
+        : `${state.results.length} 个文件`
+    }
+    return state.totalDuration ? `未命中 · ${state.totalDuration}s` : '未命中'
+  }, [state.isDone, state.results.length, state.totalDuration])
 
   return (
-    <div ref={cardRef} className="fast-context-card">
-      {/* ── 1. Header 栏（Devin 1:1 极简一体化排版）── */}
-      <div
+    <div
+      ref={cardRef}
+      className={`fast-context-card${!state.isDone ? ' is-searching' : ''}${isCardExpanded ? ' is-expanded' : ''}${justFinished ? ' is-just-finished' : ''}`}
+    >
+      {/* ── 1. Header 栏（与全站新版单壳工具卡 100% 同源设计语言）── */}
+      <button
+        type="button"
         onClick={handleHeaderClick}
         className="fc-header"
-        title="点击折叠/展开 Fast Context 检索详情"
+        aria-expanded={isCardExpanded}
+        title="点击展开/收起 Fast Context 检索结果"
       >
         <div className="fc-header-left">
-          <span className="fc-icon-wrap">
-            <BinocularsIcon size={16} />
+          <span className={`fc-icon-chip${!state.isDone ? ' is-searching' : ''}`}>
+            <FastContextEmblem searching={!state.isDone} />
           </span>
           <span className="fc-brand-title">Fast Context</span>
+          <span className="fc-header-sep" aria-hidden="true" />
           <span className="fc-query-badge" title={state.query}>
-            {state.query || 'Searching codebase...'}
+            {state.query || '正在检索代码库…'}
           </span>
-          {state.isDone && (
-            <span className="fc-meta-text">
-              {state.results.length > 0
-                ? `${state.totalDuration ? `in ${state.totalDuration}s` : ''}`
-                : `(未命中${state.totalDuration ? ` · ${state.totalDuration}s` : ''})`}
-            </span>
-          )}
         </div>
 
         <div className="fc-header-right">
-          {!state.isDone && (
-            <span className="fc-status-badge">
-              <span className="fc-step-clock" style={{ display: 'inline-flex' }}>
-                <Clock size={12} />
-              </span>
-              <span>Searching</span>
+          {!state.isDone ? (
+            <span className="fc-live-pill">
+              <span className="fc-live-dot" aria-hidden="true" />
+              <span>第 {displayedRound ?? state.activeRoundNum} 轮检索</span>
             </span>
-          )}
+          ) : doneSummaryMeta ? (
+            <span className="fc-meta-text">{doneSummaryMeta}</span>
+          ) : null}
 
-          <span
-            className="fc-chevron"
-            style={{
-              transform: isCardExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-              transition: 'transform 0.2s ease',
-            }}
-          >
-            <ChevronRight size={14} strokeWidth={1.75} />
+          <span className="fc-chevron" aria-hidden="true">
+            <ChevronRight
+              size={13.5}
+              strokeWidth={1.9}
+              className={`chain-tool-chevron${isCardExpanded ? ' is-open' : ''}`}
+            />
           </span>
         </div>
-      </div>
+      </button>
 
       {/* ── 2. 平滑折叠抽屉（CSS Grid 硬件加速平滑收缩展开）── */}
       <div className={`fc-collapse-wrapper ${isCardExpanded ? 'is-expanded' : ''}`}>
         <div className="fc-collapse-inner">
           <div className="fc-body">
-            {/* 
-              搜索完成态 (isDone)：
-              1. 命中时：Devin 风格单行代码定位列表（图标 + 文件名 + 行号 + 右侧高亮词及命中频次）
-              2. 未命中时：展示友好的轻量提示卡片
-              仅在最后一轮收起完毕后亮相 (showResultsSection)，保证最后一轮执行过程充分展示
-            */}
+            {/* ── 2A. 实时单舞台多轮推演与步进瀑布（逐轮展开 → 向上卷起清空 → 下一轮展开）── */}
+            {liveStageMounted && (
+              <div className={`fc-live-stage-wrapper${liveStageExpanded ? ' is-open' : ''}`}>
+                <div className="fc-live-stage-inner">
+                  {activeStageRound && (
+                    <div key={activeStageRound.round} className="fc-live-stage">
+                      {cleanThoughtText(activeStageRound.thought) && (
+                        <div className="fc-thought-text">
+                          {cleanThoughtText(activeStageRound.thought)}
+                        </div>
+                      )}
+
+                      {activeStageRound.steps.length > 0 && (
+                        <div className="fc-steps-list">
+                          {activeStageRound.steps.map((step, sIdx) => {
+                            const isStepRunning = step.status === 'running'
+                            return (
+                              <div
+                                key={`${activeStageRound.round}-${sIdx}-${step.command}`}
+                                className={`fc-step-row${isStepRunning ? ' is-running' : ' is-done'}`}
+                                style={{ animationDelay: `${Math.min(sIdx * 38, 220)}ms` }}
+                              >
+                                {isStepRunning ? (
+                                  <span className="fc-step-spinner" aria-hidden="true" />
+                                ) : (
+                                  <StepDoneCheckIcon />
+                                )}
+
+                                <span className="fc-step-action">{step.action}</span>
+                                <span className="fc-step-command" title={step.command}>
+                                  {step.command}
+                                </span>
+
+                                {step.duration !== undefined && !isStepRunning && (
+                                  <span className="fc-step-duration">{step.duration}s</span>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!activeStageRound && !state.isDone && (
+                    <div className="fc-live-placeholder">
+                      <span className="fc-step-spinner" aria-hidden="true" />
+                      <span>正在定位相关代码上下文…</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ── 2B. 终态纯粹命中文件列表（无冗余 Round 过程堆砌）── */}
             {showResultsSection && state.results.length > 0 && (
               <div className="fc-results-section">
                 <div className="fc-results-list">
                   {state.results.map((res, idx) => {
-                    const rangeStr = res.ranges && res.ranges.length > 0
-                      ? res.ranges.map(([s, e]) => `L${s}-${e}`).join(', ')
-                      : ''
+                    const ranges = Array.isArray(res.ranges) ? res.ranges : []
+                    const rangeTooltip = ranges.map(([s, e]) => `L${s}-${e}`).join(', ')
                     const copyTarget = res.full_path || res.path
+                    const { dir, file } = splitDisplayPath(res.path)
                     const parsed = parseResultReason(res.reason)
 
-                    // 确定性 hits：优先读取显式 hits，其次解析 reason，最后根据代码区间智能推算保底
                     let finalHits = res.hits !== undefined ? res.hits : parsed.hits
                     if (finalHits === undefined || finalHits <= 0) {
-                      if (res.ranges && res.ranges.length > 0) {
-                        const span = res.ranges.reduce((acc, [s, e]) => acc + Math.max(1, e - s), 0)
+                      if (ranges.length > 0) {
+                        const span = ranges.reduce((acc, [s, e]) => acc + Math.max(1, e - s), 0)
                         finalHits = Math.max(1, Math.min(16, Math.round(span / 8)))
                       } else {
                         finalHits = 1
                       }
                     }
 
-                    // 提取关键词：优先 matched_symbol，其次 reason 中的 'keyword'，最后 query 中的核心词
                     const rawWord = parsed.keyword || res.matched_symbol
                     const fallbackQueryWord = state.query
                       ? (state.query.match(/[a-zA-Z_][a-zA-Z0-9_\-.]{2,}/)?.[0] || state.query.trim().split(/\s+/)[0])
                       : 'symbol'
                     const symbolToken = rawWord || fallbackQueryWord
 
-                    // 构造统一定义的悬浮提示：绝对消除前后数字冲突与重复拼接
                     let hoverClue = `Directly matched symbol '${symbolToken}' (${finalHits} ${finalHits === 1 ? 'hit' : 'hits'})`
                     if (parsed.cleanDetail) {
                       hoverClue += `\n详细分析: ${parsed.cleanDetail}`
@@ -954,21 +1104,30 @@ export function FastContextCard({
                       <div
                         key={idx}
                         className="fc-result-item"
+                        style={{ animationDelay: isInitialReplay.current ? '0ms' : `${Math.min(idx * 36, 220)}ms` }}
                         onClick={() => copyToClipboard(copyTarget)}
-                        title={`路径: ${copyTarget}${rangeStr ? ` (${rangeStr})` : ''}\n匹配线索: ${hoverClue}`}
+                        title={`路径: ${copyTarget}${rangeTooltip ? ` (${rangeTooltip})` : ''}\n匹配线索: ${hoverClue}`}
                       >
-                        {/* 左侧：文件类型徽标 + 文件名 + 浅灰行号 */}
                         <div className="fc-result-left">
                           {renderFileBadge(res.path)}
-                          <span className="fc-result-name" title={res.path}>
-                            {res.path}
+                          <span className="fc-result-path" title={res.path}>
+                            {dir && <span className="fc-result-dir">{dir}</span>}
+                            <span className="fc-result-file">{file}</span>
                           </span>
-                          {rangeStr && (
-                            <span className="fc-result-range">{rangeStr}</span>
+                          {ranges.length > 0 && (
+                            <span className="fc-result-ranges">
+                              {ranges.slice(0, 3).map(([s, e], rIdx) => (
+                                <span key={rIdx} className="fc-range-pill">
+                                  L{s}–{e}
+                                </span>
+                              ))}
+                              {ranges.length > 3 && (
+                                <span className="fc-range-pill">+{ranges.length - 3}</span>
+                              )}
+                            </span>
                           )}
                         </div>
 
-                        {/* 右侧（方案2：Devin 原生极简对齐，稳定展示频次，悬浮展示完整高亮） */}
                         <div className="fc-result-right">
                           <span
                             className="fc-hits-text"
@@ -983,11 +1142,12 @@ export function FastContextCard({
                               e.stopPropagation()
                               copyToClipboard(copyTarget)
                             }}
-                            className="fc-copy-btn"
-                            title="复制文件完整路径"
+                            className={`fc-copy-btn${copiedPath === copyTarget ? ' is-copied' : ''}`}
+                            title={copiedPath === copyTarget ? '已复制路径' : '复制文件完整路径'}
+                            aria-label="复制文件完整路径"
                           >
                             {copiedPath === copyTarget ? (
-                              <Check size={12} style={{ color: '#10b981' }} />
+                              <Check size={12} />
                             ) : (
                               <Copy size={12} />
                             )}
@@ -1000,152 +1160,82 @@ export function FastContextCard({
               </div>
             )}
 
-            {/* 未命中时的提示卡片 */}
+            {/* 未命中时的克制空态 */}
             {showResultsSection && state.results.length === 0 && (
               <div className="fc-empty-state">
-                <div className="fc-empty-header">
-                  <span>未定位到直接匹配的代码文件</span>
-                </div>
+                <div className="fc-empty-header">未定位到直接匹配的代码文件</div>
                 <div className="fc-empty-desc">
-                  已完成多轮检索，可参考下方各轮推演及执行细节，或尝试输入更精准的符号、函数名或缩短查询词。
+                  已完成多轮检索，可尝试提供更精确的文件名、符号名或缩短查询词。
                 </div>
               </div>
             )}
 
-            {/* ── 3. 多轮推演与步骤流 (Rounds Stream，Devin 步进时间轴与风琴收缩) ── */}
-            <div className="fc-rounds-stream">
-              {state.rounds.map((rnd) => {
-                const isRoundDone = rnd.isCompleted
-                  || rnd.round < state.activeRoundNum
-                  || state.isDone
-                const isCurrentActive = !state.isDone && rnd.round === state.activeRoundNum && !isRoundDone
-                const isRoundExpanded = expandedPreviousRounds[rnd.round] !== undefined
-                  ? expandedPreviousRounds[rnd.round]
-                  : rnd.round === expandedRound
+            {/* ── 2C. 底部 30px 极轻按需检索轨迹脚标（默认仅作页脚，点 R1/R2/R3 才抽开明细）── */}
+            {showResultsSection && state.rounds.length > 0 && (
+              <div className="fc-trace-section">
+                <div className="fc-trace-foot">
+                  <span className="fc-trace-summary">
+                    <Check size={11.5} strokeWidth={2.3} className="fc-trace-check-icon" aria-hidden="true" />
+                    <span>
+                      检索过程 · {state.rounds.length} 轮{totalTraceSteps > 0 ? ` ${totalTraceSteps} 步` : ''}
+                    </span>
+                  </span>
 
-                const roundStepDur = rnd.steps.reduce((acc, s) => acc + (s.duration || 0), 0)
-                const totalRoundDur = (rnd.thought_duration || 0) + roundStepDur
-                const durText = totalRoundDur > 0
-                  ? ` · ${totalRoundDur < 1 ? totalRoundDur.toFixed(2) : totalRoundDur.toFixed(1)}s`
-                  : (rnd.thought_duration ? ` · ${rnd.thought_duration}s` : '')
+                  <div className="fc-round-tabs" role="tablist" aria-label="各轮检索过程">
+                    {roundTraceItems.map(({ round, durationLabel }) => {
+                      const isActive = selectedTraceRound === round.round
+                      return (
+                        <button
+                          key={round.round}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          className={`fc-round-tab${isActive ? ' is-active' : ''}`}
+                          onClick={() => handleToggleTraceRound(round.round)}
+                          title={`查看第 ${round.round} 轮检索推演与步骤`}
+                        >
+                          <span>R{round.round}</span>
+                          {durationLabel && (
+                            <span className="fc-round-tab-dur">· {durationLabel}</span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
 
-                return (
-                  <div
-                    key={rnd.round}
-                    className={`fc-round-container ${isCurrentActive ? 'is-active-round' : ''} ${isRoundDone ? 'is-completed-round' : ''}`}
-                  >
-                    {/* 步进标题栏 (Round N + 完成状态 / 呼吸中标签) */}
-                    <div
-                      onClick={() => toggleRoundCollapse(rnd.round)}
-                      className={`fc-round-rollup ${isRoundExpanded ? 'is-expanded' : ''} ${isRoundDone ? 'is-completed' : ''}`}
-                      title="点击展开/收起该轮推演与步骤"
-                    >
-                      <span
-                        className="fc-round-chevron"
-                        style={{
-                          display: 'inline-flex',
-                          transform: isRoundExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-                          transition: 'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
-                        }}
-                      >
-                        <ChevronRight size={13} />
-                      </span>
-                      <span className="fc-round-title">Round {rnd.round}</span>
-
-                      {isRoundDone ? (
-                        <span className="fc-round-completed-badge">
-                          ✓ {rnd.steps.length > 0 ? `${rnd.steps.length} 步已完成` : '已完成'}{durText}
-                        </span>
-                      ) : isCurrentActive && !state.isDone ? (
-                        <span className="fc-round-active-badge">
-                          <span className="fc-round-pulse-dot" />
-                          <span>正在检索</span>
-                        </span>
-                      ) : (
-                        <span className="fc-round-steps-count">
-                          {rnd.steps.length} 步
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 展开内容：CSS Grid 硬件加速平滑风琴收缩展开 (向上折叠与向下展开) */}
-                    <div className={`fc-round-body-wrapper ${isRoundExpanded ? 'is-expanded' : ''}`}>
-                      <div className="fc-round-body-inner">
-                        {cleanThoughtText(rnd.thought) && (
+                <div className={`fc-trace-drawer-wrap${selectedTraceRound !== null ? ' is-open' : ''}`}>
+                  <div className="fc-trace-drawer-inner">
+                    {activeTraceRound && (
+                      <div className="fc-trace-drawer">
+                        {cleanThoughtText(activeTraceRound.thought) && (
                           <div className="fc-thought-text">
-                            {cleanThoughtText(rnd.thought)}
+                            {cleanThoughtText(activeTraceRound.thought)}
                           </div>
                         )}
-
-                        {rnd.steps.length > 0 && (
+                        {activeTraceRound.steps.length > 0 && (
                           <div className="fc-steps-list">
-                            {rnd.steps.map((step, sIdx) => {
-                              const isStepRunning = step.status === 'running'
-                              return (
-                                <div
-                                  key={sIdx}
-                                  className={`fc-step-row ${isStepRunning ? 'is-running' : ''}`}
-                                  style={{ animationDelay: `${Math.min(sIdx * 45, 200)}ms` }}
-                                >
-                                  {isStepRunning ? (
-                                    <span className="fc-step-clock">
-                                      <Clock size={12.5} />
-                                    </span>
-                                  ) : (
-                                    <span className="fc-step-check">✓</span>
-                                  )}
-
-                                  <span className="fc-step-action">{step.action}</span>
-                                  <span className="fc-step-command" title={step.command}>
-                                    {step.command}
-                                  </span>
-
-                                  {step.duration !== undefined && !isStepRunning && (
-                                    <span className="fc-step-duration">{step.duration}s</span>
-                                  )}
-                                </div>
-                              )
-                            })}
+                            {activeTraceRound.steps.map((step, sIdx) => (
+                              <div
+                                key={`trace-${activeTraceRound.round}-${sIdx}-${step.command}`}
+                                className="fc-step-row is-done fc-trace-step-row"
+                              >
+                                <StepDoneCheckIcon />
+                                <span className="fc-step-action">{step.action}</span>
+                                <span className="fc-step-command" title={step.command}>
+                                  {step.command}
+                                </span>
+                                {step.duration !== undefined && (
+                                  <span className="fc-step-duration">{step.duration}s</span>
+                                )}
+                              </div>
+                            ))}
                           </div>
                         )}
                       </div>
-                    </div>
+                    )}
                   </div>
-                )
-              })}
-            </div>
-
-
-            {/* 运行中微动指示 */}
-            {!state.isDone && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  color: 'var(--text-muted)',
-                  fontSize: '11.5px',
-                  fontStyle: 'italic',
-                  paddingLeft: '2px',
-                }}
-              >
-                <span className="fc-step-clock" style={{ display: 'inline-flex' }}>
-                  <Clock size={12} />
-                </span>
-                <span>Investigating codebase...</span>
-              </div>
-            )}
-
-            {/* 建议关键词标签 */}
-            {state.keywords.length > 0 && (
-              <div className="fc-keywords-wrap">
-                <Tag size={12} style={{ color: 'var(--text-muted)' }} />
-                <span className="fc-kw-label">Keywords:</span>
-                {state.keywords.map((kw, i) => (
-                  <span key={i} className="fc-kw-pill">
-                    {kw}
-                  </span>
-                ))}
+                </div>
               </div>
             )}
           </div>

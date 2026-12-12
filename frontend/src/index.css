@@ -7335,24 +7335,144 @@ input[type="password"]::-ms-clear {
   border-left: 2px solid var(--border-color);
   color: var(--text-secondary);
 }
-/* 内容链接（此前全文件无任何链接样式=浏览器 1996 默认）：主题蓝、细下划线
-   离开基线 3px、平时半透明 hover 实色、visited 不变紫 */
+/* 内容行内链接：呼应柳如烟暖金气质（克制底线 + 轻外链箭头，悬停柔色浮现，visited 不变紫） */
 .message-content a,
 .chain-segment a,
 .chain-tool-result a {
-  color: var(--accent-blue);
+  color: color-mix(in srgb, var(--primary-color) 92%, var(--text-color));
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
-  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
-  transition: text-decoration-color 0.15s ease;
+  text-decoration-color: color-mix(in srgb, var(--primary-color) 34%, transparent);
+  text-decoration-skip-ink: auto;
+  border-radius: 3px;
+  padding: 0 2px;
+  transition: background-color 0.15s ease, text-decoration-color 0.15s ease, color 0.15s ease;
 }
 .message-content a:visited,
 .chain-segment a:visited,
-.chain-tool-result a:visited { color: var(--accent-blue); }
+.chain-tool-result a:visited {
+  color: color-mix(in srgb, var(--primary-color) 92%, var(--text-color));
+}
 .message-content a:hover,
 .chain-segment a:hover,
-.chain-tool-result a:hover { text-decoration-color: currentColor; }
+.chain-tool-result a:hover {
+  background: color-mix(in srgb, var(--primary-color) 9%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--primary-color) 78%, transparent);
+}
+.message-content a[data-link-host]::after {
+  content: '↗';
+  display: inline-block;
+  font-size: 0.78em;
+  line-height: 1;
+  margin-left: 2px;
+  opacity: 0.56;
+  text-decoration: none;
+  vertical-align: 0.08em;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.message-content a[data-link-host]:hover::after {
+  opacity: 0.95;
+  transform: translate(1px, -1px);
+}
+
+/* 方案 A：由纯外链组成的「来源 / 参考」列表自动呈现为横向来源胶囊组（Perplexity / ChatGPT 风格） */
+.message-content ul.md-source-chips,
+.message-content ol.md-source-chips {
+  list-style: none;
+  margin: 8px 0 10px;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.message-content ul.md-source-chips > li,
+.message-content ol.md-source-chips > li {
+  margin: 0;
+  padding: 0;
+  max-width: 100%;
+  list-style: none;
+}
+.message-content ul.md-source-chips > li::marker,
+.message-content ol.md-source-chips > li::marker {
+  content: '';
+}
+.message-content ul.md-source-chips > li > p,
+.message-content ol.md-source-chips > li > p {
+  margin: 0;
+  display: contents;
+}
+.message-content .md-source-chips a[data-link-host] {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(100%, 420px);
+  padding: 5px 10px 5px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-card);
+  color: var(--text-color);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-decoration: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+.message-content .md-source-chips a[data-link-host]:visited {
+  color: var(--text-color);
+}
+.message-content .md-source-chips a[data-link-host]:hover {
+  border-color: color-mix(in srgb, var(--primary-color) 42%, var(--hairline));
+  background: color-mix(in srgb, var(--primary-color) 5%, var(--bg-card));
+  transform: translateY(-1px);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.05);
+}
+[data-theme="dark"] .message-content .md-source-chips a[data-link-host]:hover {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+.message-content .md-source-chips a[data-link-host]::before {
+  content: attr(data-link-monogram);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--bg-secondary);
+  border: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.message-content .md-source-chips .md-source-chip-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-color);
+  font-weight: 450;
+}
+.message-content .md-source-chips a[data-link-host]::after {
+  content: attr(data-link-host) " ↗";
+  margin-left: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.78;
+  vertical-align: baseline;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.16s ease, opacity 0.16s ease, transform 0.16s ease;
+}
+.message-content .md-source-chips a[data-link-host]:hover::after {
+  color: var(--primary-color);
+  opacity: 1;
+  transform: translate(1px, -0.5px);
+}
 
 .message-content hr {
   border: none;
@@ -27289,92 +27409,139 @@ body.lr-ps-dragging, body.lr-ps-dragging * {
    Fast Context Card —— Devin 风格语义代码检索流式卡片 (1:1 视觉还原)
    ============================================================ */
 
+/* ============================================================
+   FastContextCard —— 单壳统一语义代码检索卡
+   实时执行态：保留并强化“逐轮展开 → 步进瀑布变绿 → 向上卷起 → 终态结果亮相 → 收折”爽感
+   完成静态：纯净命中文件列表（目录淡 + 文件名稳 + 胶囊行号）+ 底部 30px 按需 R1/R2/R3 轨迹脚标
+   ============================================================ */
+
 .fast-context-card {
-  margin: 6px 0 10px;
+  margin: 6px 0 8px;
   border-radius: 10px;
-  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
-  background: var(--bg-card, #1c2128);
+  border: 1px solid var(--hairline);
+  background: var(--bg-secondary);
   box-shadow: none;
   overflow: hidden;
   font-family: var(--font-sans);
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
-
-[data-theme="light"] .fast-context-card {
-  background: #ffffff;
-  border-color: rgba(0, 0, 0, 0.07);
-  box-shadow: none;
+.fast-context-card:hover {
+  border-color: color-mix(in srgb, var(--border-color) 85%, transparent);
+}
+.fast-context-card.is-searching {
+  border-color: color-mix(in srgb, var(--primary-color) 34%, var(--hairline));
+}
+.fast-context-card.is-just-finished {
+  animation: fc-done-border-flash 0.78s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes fc-done-border-flash {
+  0% { border-color: color-mix(in srgb, var(--primary-color) 56%, var(--hairline)); }
+  100% { border-color: var(--hairline); }
 }
 
-/* ── 1. Header ── */
+/* ── 1. Header（与新版单壳工具卡 100% 视觉同源）── */
 .fc-header {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
+  gap: 10px;
+  padding: 7px 12px;
+  min-height: 36px;
+  border: none;
+  background: transparent;
+  color: var(--text-color);
   cursor: pointer;
   user-select: none;
-  background: transparent;
-  transition: background 0.15s ease;
-  min-height: 34px;
+  font-family: inherit;
+  text-align: left;
+  transition: background-color 0.15s ease;
 }
-
 .fc-header:hover {
-  background: rgba(255, 255, 255, 0.025);
+  background: color-mix(in srgb, var(--text-color) 3.5%, transparent);
 }
-
-[data-theme="light"] .fc-header:hover {
-  background: rgba(0, 0, 0, 0.015);
+.fast-context-card.is-searching > .fc-header::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--primary-color) 9%, transparent),
+    transparent
+  );
+  animation: chainToolSweep 2.1s ease-in-out infinite;
+  pointer-events: none;
 }
 
 .fc-header-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
 
-.fc-icon-wrap {
-  display: flex;
+/* 稳重几何光学准星图标底托 */
+.fc-icon-chip {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary, #8b949e);
   flex-shrink: 0;
+  background: color-mix(in srgb, var(--primary-color) 13%, transparent);
+  color: var(--primary-color);
+}
+.fc-emblem-svg {
+  display: block;
+}
+.fc-emblem-svg.is-searching .fc-emblem-ring {
+  transform-origin: 12px 12px;
+  animation: fc-emblem-rotate 8s linear infinite;
+}
+.fc-emblem-svg.is-searching .fc-emblem-core {
+  transform-origin: 12px 12px;
+  animation: fc-core-pulse 1.6s ease-in-out infinite;
+}
+@keyframes fc-emblem-rotate {
+  to { transform: rotate(360deg); }
+}
+@keyframes fc-core-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.18); }
 }
 
 .fc-brand-title {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--text-color, #e6edf3);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-color);
+  letter-spacing: -0.005em;
   flex-shrink: 0;
 }
 
-[data-theme="light"] .fc-brand-title {
-  color: #1f2328;
+.fc-header-sep {
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
 }
 
 .fc-query-badge {
-  font-size: 13.5px;
-  color: var(--text-secondary, #8b949e);
+  font-size: 12.5px;
+  color: var(--text-secondary);
   font-family: var(--font-sans);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 460px;
-  font-weight: 400;
-}
-
-[data-theme="light"] .fc-query-badge {
-  color: #57606a;
-}
-
-.fc-meta-text {
-  font-size: 12.5px;
-  color: var(--text-muted, #8c959f);
-  font-family: var(--font-sans);
-  white-space: nowrap;
-  flex-shrink: 0;
+  flex: 1;
+  min-width: 0;
   font-weight: 400;
 }
 
@@ -27385,92 +27552,135 @@ body.lr-ps-dragging, body.lr-ps-dragging * {
   flex-shrink: 0;
 }
 
-.fc-status-badge {
+.fc-meta-text {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.fc-live-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--text-muted, #8c959f);
-  font-weight: 400;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--primary-color);
+  white-space: nowrap;
+}
+
+.fc-live-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--primary-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 18%, transparent);
+  animation: fc-core-pulse 1.5s ease-in-out infinite;
+  flex-shrink: 0;
 }
 
 .fc-chevron {
-  color: var(--text-muted, #94a3b8);
-  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.15s ease;
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
 }
 
-.fc-header:hover .fc-chevron {
-  color: var(--text-secondary, #8b949e);
-}
-
-/* ── 2. 平滑折叠动画外壳 (CSS Grid 硬件加速平滑过渡) ── */
+/* ── 2. 整卡平滑折叠抽屉（CSS Grid 硬件加速）── */
 .fc-collapse-wrapper {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: grid-template-rows 0.34s cubic-bezier(0.22, 1, 0.36, 1);
 }
-
 .fc-collapse-wrapper.is-expanded {
   grid-template-rows: 1fr;
 }
-
 .fc-collapse-inner {
   min-height: 0;
   overflow: hidden;
 }
 
 .fc-body {
-  border-top: none;
-  padding: 4px 12px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+  background: var(--bg-card);
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
-[data-theme="light"] .fc-body {
-  border-top: none;
+/* ── 3. 实时单舞台多轮向上卷起 / 向下展开编排 ── */
+.fc-live-stage-wrapper {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.27s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.fc-live-stage-wrapper.is-open {
+  grid-template-rows: 1fr;
+}
+.fc-live-stage-inner {
+  min-height: 0;
+  overflow: hidden;
+  background: var(--code-bg);
+}
+.fc-live-stage {
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.fc-live-stage-wrapper.is-open .fc-live-stage {
+  opacity: 1;
+  transform: translateY(0);
 }
 
-/* ── 3. Thought Text (Devin 纯净自然段落) ── */
+.fc-live-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .fc-thought-text {
   font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-color, #e6edf3);
-  opacity: 0.95;
+  line-height: 1.58;
+  color: var(--text-secondary);
   user-select: text;
+  -webkit-user-select: text;
   font-family: var(--font-sans);
-  padding: 2px 2px 4px;
 }
 
-/* ── 4. Steps List & Pill Rows (Devin 1:1 胶囊条) ── */
+/* ── 4. 实时步进胶囊瀑布（精致轻盈，保留并超越 Devin / Cursor 节奏爽感）── */
 .fc-steps-list {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  overflow: hidden;
 }
 
 .fc-step-row {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 3.5px 10px 3.5px 8px;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 3.5px 10px 3.5px 7px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid color-mix(in srgb, var(--hairline) 85%, transparent);
   width: fit-content;
   max-width: 100%;
   font-size: 12px;
-  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.25s ease, transform 0.25s ease;
-  animation: fc-step-appear 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+  line-height: 1.35;
+  animation: fc-step-appear 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
 @keyframes fc-step-appear {
   from {
     opacity: 0;
-    transform: translateY(3px) scale(0.98);
+    transform: translateY(4px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -27478,254 +27688,63 @@ body.lr-ps-dragging, body.lr-ps-dragging * {
   }
 }
 
-[data-theme="light"] .fc-step-row {
-  background: #f4f6f8;
-  border-color: #e5e8ec;
-}
-
-.fc-step-row:hover {
-  background: rgba(255, 255, 255, 0.075);
-}
-
-[data-theme="light"] .fc-step-row:hover {
-  background: #ebeef2;
-}
-
 .fc-step-row.is-running {
-  opacity: 0.88;
+  border-color: color-mix(in srgb, var(--primary-color) 32%, var(--hairline));
 }
 
-/* Clock icon (Devin 待执行/执行中的空心灰色时钟) */
-.fc-step-clock {
-  color: var(--text-muted, #94a3b8);
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  animation: fc-clock-spin 4s infinite linear;
-}
-
-/* Solid green circle with white checkmark (Devin 完成时的实心绿圆白对勾) */
-.fc-step-check {
-  width: 14px;
-  height: 14px;
+.fc-step-spinner {
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
-  background: #10b981;
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 9.5px;
-  font-weight: 800;
+  border: 1.6px solid color-mix(in srgb, var(--primary-color) 24%, transparent);
+  border-top-color: var(--primary-color);
+  animation: chain-status-spin 0.72s linear infinite;
   flex-shrink: 0;
-  line-height: 1;
-  box-shadow: 0 1px 3px rgba(16, 185, 129, 0.3);
+}
+
+.fc-step-check-svg {
+  color: var(--accent-green);
+  flex-shrink: 0;
+  display: block;
 }
 
 .fc-step-action {
   font-weight: 600;
-  color: var(--text-color, #e6edf3);
+  color: var(--text-color);
   flex-shrink: 0;
 }
 
 .fc-step-command {
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
   user-select: text;
+  -webkit-user-select: text;
 }
 
 .fc-step-duration {
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   margin-left: 2px;
   flex-shrink: 0;
 }
 
-/* ── 5. Rounds Stream & Accordion (多轮纵向步进轨与风琴向上平滑收缩) ── */
-.fc-rounds-stream {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  position: relative;
-}
-
-.fc-round-container {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  position: relative;
-  border-left: 2px solid rgba(255, 255, 255, 0.08);
-  padding-left: 10px;
-  margin-left: 4px;
-  margin-top: 10px;
-  transition: border-color 0.25s ease;
-}
-
-.fc-round-container:first-child {
-  margin-top: 2px;
-}
-
-[data-theme="light"] .fc-round-container {
-  border-left-color: rgba(0, 0, 0, 0.08);
-}
-
-.fc-round-container.is-active-round {
-  border-left-color: #6366f1;
-}
-
-.fc-round-container.is-completed-round {
-  border-left-color: rgba(16, 185, 129, 0.45);
-}
-
-.fc-round-rollup {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--text-muted, #8b949e);
-  padding: 3.5px 9px;
-  border-radius: 6px;
-  cursor: pointer;
-  width: fit-content;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  transition: all 0.2s ease;
-  user-select: none;
-}
-
-[data-theme="light"] .fc-round-rollup {
-  background: #f8f9fa;
-  border-color: #e9ecef;
-}
-
-.fc-round-rollup:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-secondary, #c9d1d9);
-  border-color: rgba(255, 255, 255, 0.12);
-}
-
-.fc-round-container.is-active-round .fc-round-rollup {
-  background: rgba(99, 102, 241, 0.09);
-  border-color: rgba(99, 102, 241, 0.32);
-  color: #c7d2fe;
-}
-
-.fc-round-rollup.is-completed {
-  background: rgba(16, 185, 129, 0.04);
-  border-color: rgba(16, 185, 129, 0.2);
-}
-
-.fc-round-rollup.is-completed:hover {
-  background: rgba(16, 185, 129, 0.08);
-  border-color: rgba(16, 185, 129, 0.28);
-}
-
-.fc-round-title {
-  font-weight: 600;
-  color: var(--text-color, #e6edf3);
-}
-
-.fc-round-completed-badge {
-  font-size: 11px;
-  color: #10b981;
-  font-weight: 500;
-}
-
-.fc-round-active-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: #818cf8;
-}
-
-.fc-round-steps-count {
-  font-size: 11px;
-  color: var(--text-muted, #8b949e);
-}
-
-.fc-round-pulse-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #6366f1;
-  box-shadow: 0 0 6px rgba(99, 102, 241, 0.7);
-  animation: fc-pulse-dot-anim 1.4s infinite ease-in-out;
-  flex-shrink: 0;
-}
-
-@keyframes fc-pulse-dot-anim {
-  0%, 100% {
-    transform: scale(0.85);
-    opacity: 0.55;
-  }
-  50% {
-    transform: scale(1.25);
-    opacity: 1;
-    box-shadow: 0 0 9px #6366f1;
-  }
-}
-
-/* CSS Grid 硬件加速风琴向上卷起与平滑展开 (Devin 1:1 物理向上位移与自然减速) */
-.fc-round-body-wrapper {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 0.32s cubic-bezier(0.2, 0.9, 0.3, 1);
-}
-
-.fc-round-body-wrapper.is-expanded {
-  grid-template-rows: 1fr;
-}
-
-.fc-round-body-inner {
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-top: 4px;
-  padding-bottom: 2px;
-  transform: translateY(-6px);
-  opacity: 0;
-  transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.22s ease;
-}
-
-.fc-round-body-wrapper.is-expanded .fc-round-body-inner {
-  transform: translateY(0);
-  opacity: 1;
-}
-
-/* ── 6. Results List (Devin 1:1 紧凑流式单行排版) ── */
+/* ── 5. 终态纯净命中文件列表（目录淡 + 文件名稳 + 胶囊行号）── */
 .fc-results-section {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 0;
-  margin-bottom: 6px;
-  background: transparent;
-  border: none;
-  animation: fc-fade-in 0.3s ease-out;
-}
-
-@keyframes fc-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  padding: 6px;
+  background: var(--bg-card);
 }
 
 .fc-results-list {
   display: flex;
   flex-direction: column;
-  gap: 1.5px;
+  gap: 1px;
 }
 
 .fc-result-item {
@@ -27733,198 +27752,297 @@ body.lr-ps-dragging, body.lr-ps-dragging * {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 2px 6px;
-  border-radius: 4px;
+  padding: 5.5px 8px;
+  border-radius: 7px;
   cursor: pointer;
-  min-height: 22px;
-  line-height: 1.35;
-  transition: background 0.12s ease;
+  min-height: 30px;
+  line-height: 1.4;
+  transition: background-color 0.13s ease;
   user-select: text;
+  -webkit-user-select: text;
+  animation: fc-result-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes fc-result-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .fc-result-item:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: color-mix(in srgb, var(--text-color) 3.8%, transparent);
 }
 
-[data-theme="light"] .fc-result-item:hover {
-  background: rgba(0, 0, 0, 0.035);
-}
-
-/* 6.1 左侧：文件徽标 + 文件名 + 浅灰行号 */
 .fc-result-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
 
 .fc-file-badge {
-  font-size: 10px;
-  font-weight: 700;
-  border-radius: 2px;
-  padding: 0 3px;
+  min-width: 28px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   text-transform: lowercase;
   font-family: var(--font-mono);
-  line-height: 13px;
-  height: 14px;
+  line-height: 1;
   flex-shrink: 0;
+  letter-spacing: 0.01em;
 }
 
 .fc-badge-python {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.12);
+  color: #a36a13;
+  background: rgba(163, 106, 19, 0.10);
 }
-
-.fc-badge-js {
-  color: #f59e0b;
-  background: rgba(245, 158, 11, 0.12);
+[data-theme="dark"] .fc-badge-python {
+  color: #e3b341;
+  background: rgba(227, 179, 65, 0.13);
 }
-
-.fc-badge-ts {
-  color: #3b82f6;
-  background: rgba(59, 130, 246, 0.12);
-}
-
-.fc-badge-react {
-  color: #06b6d4;
-  background: rgba(6, 182, 212, 0.12);
-}
-
-.fc-badge-md {
-  color: #60a5fa;
-  background: rgba(96, 165, 250, 0.12);
-}
-
+.fc-badge-js,
 .fc-badge-json {
-  color: #fbbf24;
-  background: rgba(251, 191, 36, 0.12);
+  color: #a36a13;
+  background: rgba(163, 106, 19, 0.10);
 }
-
+[data-theme="dark"] .fc-badge-js,
+[data-theme="dark"] .fc-badge-json {
+  color: #e3b341;
+  background: rgba(227, 179, 65, 0.13);
+}
+.fc-badge-ts,
+.fc-badge-react,
+.fc-badge-go,
+.fc-badge-md {
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 11%, transparent);
+}
 .fc-badge-css {
-  color: #ec4899;
-  background: rgba(236, 72, 153, 0.12);
+  color: var(--accent-purple);
+  background: color-mix(in srgb, var(--accent-purple) 11%, transparent);
 }
-
-.fc-badge-html {
-  color: #f97316;
-  background: rgba(249, 115, 22, 0.12);
-}
-
+.fc-badge-html,
 .fc-badge-rust {
-  color: #f97316;
-  background: rgba(249, 115, 22, 0.12);
+  color: var(--accent-red);
+  background: color-mix(in srgb, var(--accent-red) 10%, transparent);
 }
-
-.fc-badge-go {
-  color: #06b6d4;
-  background: rgba(6, 182, 212, 0.12);
-}
-
 .fc-badge-default {
-  color: #94a3b8;
-  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 
-.fc-result-name {
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--text-color, #e6edf3);
-  font-family: var(--font-sans);
+.fc-result-path {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
-
-[data-theme="light"] .fc-result-name {
-  color: #1f2328;
-}
-
-.fc-result-range {
-  font-size: 12px;
+.fc-result-dir {
+  color: var(--text-muted);
   font-weight: 400;
-  color: var(--text-muted, #8c959f);
-  font-family: var(--font-sans);
-  white-space: nowrap;
-  flex-shrink: 0;
-  margin-left: 2px;
+}
+.fc-result-file {
+  color: var(--text-color);
+  font-weight: 600;
 }
 
-/* 6.2 右侧：命中频次 + 复制按钮 */
+.fc-result-ranges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.fc-range-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-secondary);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .fc-result-right {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
 
 .fc-hits-text {
+  font-family: var(--font-mono);
   font-size: 11.5px;
-  color: var(--text-muted, #8c959f);
-  font-family: var(--font-sans);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  letter-spacing: 0.15px;
+  min-width: 48px;
+  text-align: right;
 }
 
 .fc-copy-btn {
+  width: 22px;
+  height: 22px;
   background: transparent;
   border: none;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   cursor: pointer;
-  padding: 2px;
-  border-radius: 3px;
-  display: flex;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s ease;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
   opacity: 0;
 }
-
-.fc-result-item:hover .fc-copy-btn {
-  opacity: 0.85;
-}
-
-.fc-copy-btn:hover {
-  color: var(--text-color, #e6edf3);
-  background: rgba(255, 255, 255, 0.08);
+.fc-result-item:hover .fc-copy-btn,
+.fc-copy-btn.is-copied {
   opacity: 1;
 }
-
 .fc-copy-btn:hover {
-  color: var(--text-color, #e6edf3);
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-color);
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+}
+.fc-copy-btn.is-copied {
+  color: var(--accent-green);
 }
 
-/* ── 7. Keywords ── */
-.fc-keywords-wrap {
+.fc-empty-state {
+  padding: 12px 14px;
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fc-empty-header {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+.fc-empty-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+/* ── 底部 30px 极轻按需检索轨迹脚标（R1 / R2 / R3）── */
+.fc-trace-section {
+  border-top: 1px solid var(--hairline-subtle);
+  background: var(--bg-secondary);
+}
+.fc-trace-foot {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
   flex-wrap: wrap;
-  padding-top: 2px;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 12px;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
-
-.fc-kw-label {
-  font-size: 11px;
-  color: var(--text-muted, #8b949e);
+.fc-trace-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
-
-.fc-kw-pill {
+.fc-trace-check-icon {
+  color: var(--accent-green);
+  flex-shrink: 0;
+}
+.fc-round-tabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fc-round-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-card);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border-color, #30363d);
-  color: var(--text-secondary, #94a3b8);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.fc-round-tab:hover {
+  border-color: color-mix(in srgb, var(--primary-color) 44%, var(--hairline));
+  color: var(--text-color);
+}
+.fc-round-tab.is-active {
+  border-color: color-mix(in srgb, var(--primary-color) 52%, transparent);
+  background: color-mix(in srgb, var(--primary-color) 11%, var(--bg-card));
+  color: var(--primary-color);
+  font-weight: 600;
+}
+.fc-round-tab-dur {
+  opacity: 0.78;
+}
+.fc-trace-drawer-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
+}
+.fc-trace-drawer-wrap.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.fc-trace-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+.fc-trace-drawer {
+  border-top: 1px solid var(--hairline-subtle);
+  background: var(--bg-code, var(--bg-card));
+  padding: 9px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.fc-trace-step-row {
+  animation: none;
 }
 
-@keyframes fc-clock-spin {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
+@media (prefers-reduced-motion: reduce) {
+  .fast-context-card.is-searching > .fc-header::after,
+  .fast-context-card.is-just-finished,
+  .fc-emblem-svg.is-searching .fc-emblem-ring,
+  .fc-emblem-svg.is-searching .fc-emblem-core,
+  .fc-live-dot,
+  .fc-step-row,
+  .fc-result-item {
+    animation: none;
+  }
+  .fc-collapse-wrapper,
+  .fc-live-stage-wrapper,
+  .fc-live-stage,
+  .fc-trace-drawer-wrap {
+    transition: none;
+  }
 }
 
 /* ── Fast Context 设置面板 (FastContextPane 现代垂直堆叠与精致控件) ── */
