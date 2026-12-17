@@ -173,6 +173,48 @@ export const getLryMemoryFile = (
       : `/api/lry/memory/${encodeURIComponent(filename)}`,
   )
 
+export interface CouncilNoteSaveRequest {
+  topic: string
+  content: string
+  target?: 'memory' | 'notes'
+  workspace_path?: string | null
+  session_id?: string | null
+  participants?: string[]
+  private?: boolean
+}
+
+export interface CouncilNoteSaveResponse {
+  success: boolean
+  target: 'memory' | 'notes'
+  action: string
+  path: string
+  relative_path: string
+  workspace_root: string | null
+  archived_to?: string | null
+}
+
+/** 一键将议事厅决议纪要写入工作区 `.lry/memory/`（ADR）或追加至 `.lry/PROJECT_NOTES.md`。 */
+export async function saveCouncilNote(
+  payload: CouncilNoteSaveRequest,
+): Promise<CouncilNoteSaveResponse> {
+  const res = await fetch(`${API_BASE}/api/lry/council-notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`
+    try {
+      const err = await res.json()
+      if (typeof err.detail === 'string') detail = err.detail
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail)
+  }
+  return res.json() as Promise<CouncilNoteSaveResponse>
+}
+
 /* ============================================================================
    工具：格式化文件大小 / 相对时间
    ============================================================================ */

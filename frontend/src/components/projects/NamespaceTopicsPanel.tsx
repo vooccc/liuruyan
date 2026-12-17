@@ -1,19 +1,24 @@
-import { useEffect, useState } from 'react'
-import { GitBranch, GitMerge, Plus, Save, Trash2, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, ArrowLeft, ArrowRight, GitBranch, GitMerge, Link2, Plus, Save, Trash2, X } from 'lucide-react'
 import {
   deleteNamespaceTopic,
   getNamespaceTopic,
   mergeNamespaceTopics,
   updateNamespaceTopic,
+  type AnchorDriftReport,
   type NamespaceTopic,
+  type TopicLinkGraph,
 } from '../../api/chat'
 import { useConfirmDialog } from '../ConfirmDialog'
+import AnchorDriftBadge from './AnchorDriftBadge'
 
 interface NamespaceTopicsPanelProps {
   nsId: string
   agentId: string
   topics: NamespaceTopic[]
+  topicLinks?: TopicLinkGraph
   onTopicsChanged: (nextTopics: NamespaceTopic[]) => void
+  onGraphDirty?: () => Promise<void> | void
   onError: (message: string) => void
 }
 
@@ -26,11 +31,14 @@ export default function NamespaceTopicsPanel({
   nsId,
   agentId,
   topics,
+  topicLinks,
   onTopicsChanged,
+  onGraphDirty,
   onError,
 }: NamespaceTopicsPanelProps) {
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null)
   const [content, setContent] = useState('')
+  const [topicDrift, setTopicDrift] = useState<AnchorDriftReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -50,6 +58,7 @@ export default function NamespaceTopicsPanel({
   useEffect(() => {
     setSelectedTopic(null)
     setContent('')
+    setTopicDrift(null)
     setEditing(false)
     setCreating(false)
     setMerging(false)
@@ -61,11 +70,13 @@ export default function NamespaceTopicsPanel({
     setLoading(true)
     setEditing(false)
     setMerging(false)
+    setTopicDrift(null)
     getNamespaceTopic(nsId, selectedTopic, agentId)
       .then(res => {
         if (!cancelled) {
           setContent(res.content || '')
           setDraft(res.content || '')
+          setTopicDrift(res.drift ?? null)
         }
       })
       .catch(e => {
@@ -85,6 +96,7 @@ export default function NamespaceTopicsPanel({
       setContent(draft)
       setEditing(false)
       onTopicsChanged(res.topics || [])
+      if (onGraphDirty) void onGraphDirty()
     } catch (e) {
       onError(`保存树叉失败: ${(e as Error).message || e}`)
     }
@@ -125,7 +137,9 @@ export default function NamespaceTopicsPanel({
       if (selectedTopic === topicName) {
         setSelectedTopic(null)
         setContent('')
+        setTopicDrift(null)
       }
+      if (onGraphDirty) void onGraphDirty()
     } catch (e) {
       onError(`删除树叉失败: ${(e as Error).message || e}`)
     }
@@ -142,6 +156,7 @@ export default function NamespaceTopicsPanel({
       setMerging(false)
       setMergeTarget('')
       setSelectedTopic(res.target_topic)
+      if (onGraphDirty) void onGraphDirty()
     } catch (e) {
       onError(`合并树叉失败: ${(e as Error).message || e}`)
     }
@@ -150,12 +165,34 @@ export default function NamespaceTopicsPanel({
 
   const activeMeta = selectedTopic ? topics.find(t => t.name === selectedTopic) : undefined
 
+  const selectedOutgoing = useMemo(
+    () => (selectedTopic ? topicLinks?.outgoing?.[selectedTopic] || activeMeta?.links || [] : []),
+    [selectedTopic, topicLinks, activeMeta],
+  )
+  const selectedIncoming = useMemo(
+    () => (selectedTopic ? topicLinks?.incoming?.[selectedTopic] || [] : []),
+    [selectedTopic, topicLinks],
+  )
+  const selectedCross = useMemo(
+    () => (selectedTopic ? (topicLinks?.cross_project || []).filter(c => c.source === selectedTopic) : []),
+    [selectedTopic, topicLinks],
+  )
+  const brokenLinks = topicLinks?.broken || []
+
   return (
     <div className="ns-topics-section">
       <div className="ns-topics-header">
         <span className="ns-topics-title">
           <GitBranch size={13} />
           <span>专题树叉 ({topics.length})</span>
+          {brokenLinks.length > 0 && (
+            <span
+              className="ns-broken-link-badge"
+              title={brokenLinks.map(b => `${b.source} -> [[${b.target}]]`).join('\n')}
+            >
+              <AlertTriangle size={11} /> {brokenLinks.length} 处断链
+            </span>
+          )}
         </span>
         <button
           type="button"
@@ -198,6 +235,9 @@ export default function NamespaceTopicsPanel({
         <div className="ns-topic-pills">
           {topics.map(t => {
             const isSelected = selectedTopic === t.name
+            const outCount = (topicLinks?.outgoing?.[t.name] || t.links || []).length
+            const inCount = (topicLinks?.incoming?.[t.name] || []).length
+            const linkTotal = outCount + inCount
             return (
               <button
                 key={t.name}
@@ -207,6 +247,11 @@ export default function NamespaceTopicsPanel({
                 title={t.summary || `${t.name} (${t.chars} 字)`}
               >
                 <span>{t.name}</span>
+                {linkTotal > 0 && (
+                  <span className="ns-topic-pill-links" title={`出链 ${outCount} / 入链 ${inCount}`}>
+                    <Link2 size={10} /> {linkTotal}
+                  </span>
+                )}
                 <span className="ns-topic-pill-chars">{t.chars}字</span>
               </button>
             )
@@ -305,6 +350,65 @@ export default function NamespaceTopicsPanel({
               <button type="button" className="icon-btn-sm" onClick={() => setMerging(false)}>
                 取消
               </button>
+            </div>
+          )}
+
+          {/* Active Drift Guard & Wiki [[互链]] 导航栏 */}
+          {!loading && (
+            (topicDrift && topicDrift.status !== 'none') ||
+            selectedOutgoing.length > 0 ||
+            selectedIncoming.length > 0 ||
+            selectedCross.length > 0
+          ) && (
+            <div className="ns-topic-intel-strip">
+              {topicDrift && topicDrift.status !== 'none' && (
+                <AnchorDriftBadge drift={topicDrift} compact />
+              )}
+              {(selectedOutgoing.length > 0 || selectedIncoming.length > 0 || selectedCross.length > 0) && (
+                <div className="wiki-links-bar">
+                  {selectedOutgoing.map(tgt => (
+                    <button
+                      key={`out-${tgt}`}
+                      type="button"
+                      className="wiki-link-chip is-out"
+                      onClick={() => setSelectedTopic(tgt)}
+                      title={`跳转至引用专题 [[${tgt}]]`}
+                    >
+                      <ArrowRight size={10} /> [[{tgt}]]
+                    </button>
+                  ))}
+                  {selectedIncoming.map(src =>
+                    src === 'FACTS' ? (
+                      <span
+                        key="in-FACTS"
+                        className="wiki-link-chip is-in is-static"
+                        title="被项目状态卡（FACTS.md）引用"
+                      >
+                        <ArrowLeft size={10} /> 状态卡
+                      </span>
+                    ) : (
+                      <button
+                        key={`in-${src}`}
+                        type="button"
+                        className="wiki-link-chip is-in"
+                        onClick={() => setSelectedTopic(src)}
+                        title={`被专题「${src}」引用，点击跳转`}
+                      >
+                        <ArrowLeft size={10} /> {src}
+                      </button>
+                    ),
+                  )}
+                  {selectedCross.map((c, idx) => (
+                    <span
+                      key={`cross-${c.ns}-${c.topic}-${idx}`}
+                      className="wiki-link-chip is-cross"
+                      title={`跨项目关联：${c.ns}:${c.topic}`}
+                    >
+                      <Link2 size={10} /> {c.ns}:{c.topic}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

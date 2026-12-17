@@ -1,18 +1,20 @@
-import { memo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { type Agent, type ContentSegment, type EditMessagePayload, type Message as MessageType } from '../api/chat'
 import { ConversationMessageMeta, CopyMessageButton, DeleteMessageButton, InplaceEditButton, RollbackMessageButton } from './conversationUi'
 import InplaceMessageEditor from './InplaceMessageEditor'
 import { parseStoredRuntimeMessageContent } from './runtimeMessageContent'
-import {
-  RuntimeChainSegments,
-  tryParseAskPayload,
-} from './runtimeBlocks'
+import { RuntimeChainSegments } from './runtimeBlocks'
+import { StreamStatusIndicator, deriveStreamWaitingStatus } from './StreamStatusIndicator'
 import AgentAvatar from './AgentAvatar'
 import { EnhancedTextBlock } from './EnhancedTextBlock'
 import { renderUserMessageHtml } from './chatMarkdown'
 import { CheckCircle2 } from 'lucide-react'
 import UserMessageAttachments from './UserMessageAttachments'
 import { parseUserMessageAttachments, type UserMessageAttachment } from './userAttachmentFooter'
+import {
+  isSameArchivedTaskBatch,
+  type ArchivedTaskBatch,
+} from './ArchivedTasksBadge'
 
 interface AskUserAnswerPayload {
   kind: 'ask_user_answer'
@@ -76,6 +78,8 @@ interface ChatMessageItemProps {
   renderMarkdown: (text: string) => string
   askStatesByAskId?: import('./runtimeBlocks').AskStatesByAskId
   onSubmitAskAnswer?: (askId: string, toolUseId: string | undefined, answers: import('./AskUserQuestionCard').AskUserAnswer[]) => void
+  /** 本条助手消息收尾的已完成任务批次快照（正文顶部只读归档胶囊，非流式时呈现） */
+  archivedTaskBatch?: ArchivedTaskBatch | null
   /** v6.1 编辑本条（user + assistant）：打开内联编辑器（取消/保存/发送）。
    *  user 消息的编辑器含「发送」= 保存并截断此条之后重发（原「修改并重新提问」
    *  语义）；assistant 只有取消/保存。 */
@@ -112,6 +116,7 @@ function ChatMessageItem({
   renderMarkdown,
   askStatesByAskId,
   onSubmitAskAnswer,
+  archivedTaskBatch,
   onInplaceEdit,
   onSendEdit,
   editMark,
@@ -158,38 +163,22 @@ function ChatMessageItem({
   const hasVisibleSegments = visibleSegments.length > 0 && !askUserAnswerPayload
   const hasUserAttachments = userAttachments.length > 0
 
-  // 2026-05-17：发送 → 首块到达之间的"等待占位"判定。
-  // 流式中且 segments 全空 + content 全空 → 显示「正在思考...」+ Brain 图标，
-  // 取代细 ▍ cursor 给用户更明确的"AI 正在准备"语义反馈。
-  // 一旦首块（thinking/content/tool_call 任意）到达就关闭占位、走正常渲染。
-  const isWaitingFirstChunk = Boolean(
-    message.isStreaming
-    && (!message.segments || message.segments.length === 0)
-    && !(message.content || '').trim()
+  // 统一流式等待状态机（方案 B，与议事厅同源）：
+  // - 首块到达前 → 思考中…
+  // - 整批工具刚跑完、模型消化结果 → 整理结果中…（并修复并发工具仅完成部分时误报的边界）
+  // - ask 提问卡待点选 → 等待你的选择…；刚提交答案 / 上下文压缩完成 → 继续处理中…
+  const waitingStatus = useMemo(
+    () => (message.role === 'assistant'
+      ? deriveStreamWaitingStatus({
+          isStreaming: Boolean(message.isStreaming),
+          segments: message.segments,
+          content: message.content,
+          askStatesByAskId,
+        })
+      : null),
+    [askStatesByAskId, message.content, message.isStreaming, message.role, message.segments],
   )
-  const isWaitingAfterToolResult = (() => {
-    if (!message.isStreaming) return false
-    const segments = message.segments || []
-    const lastSegment = segments[segments.length - 1]
-    return lastSegment?.type === 'tool_result'
-  })()
-  // ask_user_question 阻塞等待（2026-09-29）：流式中消息里存在**尚未作答**的
-  // ask 卡（awaiting 载荷且未提交）→ 尾部占位符不是"思考中..."而是"等待你的
-  // 选择..."——此时后端循环挂起在等用户，显示思考中会误导。
-  const isWaitingForAskChoice = (() => {
-    if (!message.isStreaming) return false
-    const segments = message.segments || []
-    for (let i = segments.length - 1; i >= 0; i -= 1) {
-      const seg = segments[i]
-      if (seg.type !== 'tool_result') continue
-      const payload = tryParseAskPayload(seg)
-      if (!payload || payload.resolvedAnswers?.length) continue
-      const state = askStatesByAskId?.[payload.ask_id]?.state
-      if (state === 'submitting' || state === 'submitted') continue
-      return true
-    }
-    return false
-  })()
+  const isWaitingFirstChunk = waitingStatus?.phase === 'waiting_first'
   return (
     <div
       data-turn-msg-id={message.role === 'user' ? message.id : undefined}
@@ -239,18 +228,9 @@ function ChatMessageItem({
             />
           ) : (
           <>
-          {isWaitingFirstChunk && (
-            // 2026-05-17 v2：占位 = 空的"思考中..."卡片头骨架，
-            // className 完全复用 RuntimeThinkingBlock 的 chain-segment + chain-thinking + chain-segment-header，
-            // 首个 thinking/text segment 到达时占位卸载、真实卡挂上，
-            // 由于头部 DOM 结构与样式一致 → 视觉无缝衔接（仅 body 在原地展开）。
-            <div className="chain-segment chain-thinking is-thinking-placeholder" aria-live="polite">
-              <div className="chain-segment-header" aria-disabled="true">
-                <span className="chain-label">
-                  思考中<span className="chain-thinking-inline-dots" aria-hidden="true">...</span>
-                </span>
-              </div>
-            </div>
+          {isWaitingFirstChunk && waitingStatus && (
+            // 占位复刻真实 RuntimeThinkingBlock 头部位置与高度，首个 thinking 到达时原地无缝接管
+            <StreamStatusIndicator status={waitingStatus} variant="chat" />
           )}
           {hasUserAttachments && (
             // 用户消息上传的图片缩略图带（点击可看大图）。在文本之前渲染，
@@ -274,6 +254,11 @@ function ChatMessageItem({
                 renderMarkdown={message.role === 'user' ? renderUserMessageHtml : renderMarkdown}
                 askStatesByAskId={askStatesByAskId}
                 onSubmitAskAnswer={onSubmitAskAnswer}
+                archivedTaskBatch={
+                  message.role === 'assistant' && !message.isStreaming
+                    ? archivedTaskBatch
+                    : null
+                }
               />
             </>
           )}
@@ -294,24 +279,8 @@ function ChatMessageItem({
             )
           })()}
 
-          {isWaitingAfterToolResult && !isWaitingForAskChoice && (
-            <div className="chain-segment chain-thinking is-thinking-placeholder" aria-live="polite">
-              <div className="chain-segment-header" aria-disabled="true">
-                <span className="chain-label">
-                  思考中<span className="chain-thinking-inline-dots" aria-hidden="true">...</span>
-                </span>
-              </div>
-            </div>
-          )}
-
-          {isWaitingForAskChoice && (
-            <div className="chain-segment chain-thinking is-thinking-placeholder" aria-live="polite">
-              <div className="chain-segment-header" aria-disabled="true">
-                <span className="chain-label">
-                  等待你的选择<span className="chain-thinking-inline-dots" aria-hidden="true">...</span>
-                </span>
-              </div>
-            </div>
+          {waitingStatus && !isWaitingFirstChunk && (
+            <StreamStatusIndicator status={waitingStatus} variant="chat" />
           )}
 
           </>
@@ -370,7 +339,8 @@ function ChatMessageItem({
  * 关键设计——**忽略回调身份**（onCopy / onToggleThinking / onToggleToolCall /
  * onInplaceEdit / onSendEdit / onRollback / onDelete /
  * onSubmitAskAnswer）：ChatTimeline 在 map 里给每条消息每次 render 都新建这些内联
- * 回调，但它们只闭包 `message`（下面按引用比较）与父级稳定函数，行为等价。若按身份
+ * 回调，且必须通过 latestCallbacksRef 间接调用父级回调，确保历史消息被 memo 跳过时
+ * 仍执行最新闭包（如切换模型后编辑并重发旧消息，使用新选中的模型而非旧闭包）。若按身份
  * 比较，memo 永远命中不了。改为只比较真正影响本条渲染的数据：
  * - message 引用（流式时只有当前条换新引用，历史条引用不变）
  * - 展示态标量 / 稳定引用（sourceAgent / avatarSrc / timeLabel / copied / 两个展开
@@ -390,6 +360,7 @@ export function arePropsEqual(prev: ChatMessageItemProps, next: ChatMessageItemP
     prev.expandedToolCalls === next.expandedToolCalls &&
     prev.renderMarkdown === next.renderMarkdown &&
     prev.askStatesByAskId === next.askStatesByAskId &&
+    isSameArchivedTaskBatch(prev.archivedTaskBatch, next.archivedTaskBatch) &&
     prev.isBusy === next.isBusy &&
     prev.sessionId === next.sessionId &&
     prev.editMark === next.editMark &&

@@ -4,6 +4,9 @@ use lry_fast::{
     compact_tree, glob_search, grep_search, GlobRequest, GlobResult, GrepRequest, GrepResult,
     TreeRequest, TreeResult,
 };
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::ShellExt;
 
@@ -11,8 +14,6 @@ use tauri_plugin_shell::ShellExt;
 use std::io::{BufRead, BufReader};
 #[cfg(all(not(debug_assertions), windows))]
 use std::os::windows::process::CommandExt;
-#[cfg(not(debug_assertions))]
-use std::path::PathBuf;
 #[cfg(not(debug_assertions))]
 use std::process::{Child, Command, Stdio};
 #[cfg(not(debug_assertions))]
@@ -80,9 +81,9 @@ fn backend_slot() -> &'static Mutex<Option<Child>> {
     BACKEND_CHILD.get_or_init(|| Mutex::new(None))
 }
 
-/// Windows 上 `tauri_utils::platform::current_exe()` 会调用 `canonicalize()` 返回 `\\?\` 前缀路径，
-/// 传给子进程作为 executable / current_dir 时可能让 Python 的 `os.getcwd()` / `sys.executable` 带上 `\\?\`。
-#[cfg(all(not(debug_assertions), windows))]
+/// Windows 上 `canonicalize()` 会返回 `\\?\` 扩展路径前缀；
+/// 传给 `ShellExecuteW` 或 Python 子进程前需要剥离前缀。
+#[cfg(windows)]
 fn strip_win_verbatim(path: PathBuf) -> PathBuf {
     let s = path.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
@@ -94,9 +95,185 @@ fn strip_win_verbatim(path: PathBuf) -> PathBuf {
     }
 }
 
-#[cfg(all(not(debug_assertions), not(windows)))]
+#[cfg(not(windows))]
+#[allow(dead_code)]
 fn strip_win_verbatim(path: PathBuf) -> PathBuf {
     path
+}
+
+/// 更新包受控缓存目录（与 Python 后端 `updater_service.get_updates_dir` 严格一致）。
+fn resolve_updates_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("liuruyan-updates");
+        }
+    }
+    std::env::temp_dir().join("liuruyan-updates")
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRuntimeInfo {
+    can_auto_install: bool,
+    is_dev: bool,
+    platform: &'static str,
+    updates_dir: String,
+}
+
+/// 查询当前桌面运行时的自动更新安装能力与受控缓存目录。
+#[tauri::command]
+fn get_update_runtime_info() -> UpdateRuntimeInfo {
+    UpdateRuntimeInfo {
+        can_auto_install: cfg!(windows),
+        is_dev: cfg!(debug_assertions),
+        platform: std::env::consts::OS,
+        updates_dir: resolve_updates_dir().to_string_lossy().into_owned(),
+    }
+}
+
+/// 校验受控目录内的已下载安装包：防目录穿越 + PE 头检查 + SHA-256 校验。
+fn verify_downloaded_installer(
+    installer_path: &str,
+    expected_sha256: Option<&str>,
+) -> Result<PathBuf, String> {
+    let updates_dir = resolve_updates_dir();
+    let canonical_dir = std::fs::canonicalize(&updates_dir)
+        .map_err(|e| format!("更新目录不存在或不可访问: {}", e))?;
+    let canonical_file = std::fs::canonicalize(installer_path)
+        .map_err(|e| format!("未找到已下载的安装包文件: {}", e))?;
+
+    if !canonical_file.starts_with(&canonical_dir) {
+        return Err("安全拦截：仅允许执行官方更新缓存目录中的安装包".to_string());
+    }
+    if !canonical_file.is_file() {
+        return Err("目标更新路径不是有效文件".to_string());
+    }
+    let ext_ok = canonical_file
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err("仅允许自动安装 .exe 官方安装包".to_string());
+    }
+
+    let mut file = std::fs::File::open(&canonical_file)
+        .map_err(|e| format!("无法读取安装包文件: {}", e))?;
+    let mut header = [0u8; 2];
+    file.read_exact(&mut header)
+        .map_err(|e| format!("安装包文件不完整: {}", e))?;
+    if &header != b"MZ" {
+        return Err("安装包格式异常（非有效 Windows 可执行程序）".to_string());
+    }
+
+    if let Some(raw_expected) = expected_sha256 {
+        let expected = raw_expected
+            .trim()
+            .to_ascii_lowercase()
+            .strip_prefix("sha256:")
+            .unwrap_or(raw_expected.trim())
+            .to_ascii_lowercase();
+        if !expected.is_empty() {
+            let mut hasher = Sha256::new();
+            hasher.update(header);
+            let mut buf = vec![0u8; 256 * 1024];
+            loop {
+                let n = file
+                    .read(&mut buf)
+                    .map_err(|e| format!("校验安装包读取失败: {}", e))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            let digest = hasher.finalize();
+            let mut actual = String::with_capacity(64);
+            for b in digest {
+                use std::fmt::Write;
+                let _ = write!(&mut actual, "{:02x}", b);
+            }
+            if actual != expected {
+                return Err("安装包 SHA-256 安全校验未通过，已中止安装".to_string());
+            }
+        }
+    }
+
+    Ok(strip_win_verbatim(canonical_file))
+}
+
+/// 校验并自动静默/极简进度条拉起 NSIS 覆盖升级，完成后自动重启柳如烟。
+#[tauri::command]
+async fn install_downloaded_update(
+    installer_path: String,
+    expected_sha256: Option<String>,
+    silent: Option<bool>,
+    relaunch: Option<bool>,
+) -> Result<(), String> {
+    let validated_path = tauri::async_runtime::spawn_blocking(move || {
+        verify_downloaded_installer(&installer_path, expected_sha256.as_deref())
+    })
+    .await
+    .map_err(|e| format!("安装包校验线程异常: {}", e))??;
+
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
+
+        let is_silent = silent.unwrap_or(false);
+        let should_relaunch = relaunch.unwrap_or(true);
+
+        let mut args = vec![if is_silent { "/S" } else { "/P" }, "/UPDATE"];
+        if should_relaunch {
+            args.push("/R");
+        }
+        let params_str = args.join(" ");
+
+        fn to_wide(s: &OsStr) -> Vec<u16> {
+            s.encode_wide().chain(std::iter::once(0)).collect()
+        }
+
+        let verb = to_wide(OsStr::new("open"));
+        let file = to_wide(validated_path.as_os_str());
+        let params = to_wide(OsStr::new(&params_str));
+
+        // 通过 ShellExecuteW 拉起：兼容 NSIS highestAvailable UAC 提权，避免 CreateProcessW 报错 740。
+        // 先确认拉起成功，再关闭后端与当前窗口，确保用户取消 UAC 时当前应用仍可正常继续使用。
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                params.as_ptr(),
+                std::ptr::null(),
+                SW_SHOW,
+            )
+        } as isize;
+
+        if res <= 32 {
+            let os_err = std::io::Error::last_os_error();
+            let raw = os_err.raw_os_error().unwrap_or(0);
+            if res == 5 || raw == 1223 {
+                return Err("已取消安装授权，更新未执行".to_string());
+            }
+            return Err(format!("启动安装程序失败（code={}，os={}）", res, os_err));
+        }
+
+        #[cfg(not(debug_assertions))]
+        kill_backend();
+
+        std::process::exit(0);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (validated_path, silent, relaunch);
+        Err("当前操作系统暂不支持自动安装 .exe 安装包，请使用手动下载".to_string())
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -187,7 +364,9 @@ fn main() {
             open_external,
             fast_glob,
             fast_grep,
-            fast_tree
+            fast_tree,
+            get_update_runtime_info,
+            install_downloaded_update
         ])
         .setup(|app| {
             // Dev 模式不 spawn 后端进程：dev 时开发者靠 启动.bat 拉起 venv Python backend，

@@ -535,16 +535,66 @@ class FastContextEngine:
             else:
                 mode = "custom"
 
-        devin_token = (
-            (self.config.devin_token if self.config else None)
-            or os.getenv("FAST_CONTEXT_DEVIN_TOKEN")
-            or os.getenv("DEVIN_API_KEY")
-            or ""
-        ).strip()
+        devin_token = ""
+        token_from_pool = False
+        pool_account_label = ""
+        selected_account_id = (getattr(self.config, "devin_account_id", "") or "").strip() if self.config else ""
+        raw_auth_source = (getattr(self.config, "devin_auth_source", "auto") or "auto").strip().lower() if self.config else "auto"
+
+        if mode == "devin":
+            pool_summary = {"available": False}
+            try:
+                from backend.compute_accounts.services.devin_plugin import (
+                    get_devin_pool_summary,
+                    resolve_devin_pool_session_token,
+                )
+
+                pool_summary = get_devin_pool_summary()
+            except Exception:
+                resolve_devin_pool_session_token = None  # type: ignore[assignment]
+
+            if self.config:
+                from backend.fast_context_config import (
+                    get_fallback_devin_token,
+                    resolve_effective_devin_auth_source,
+                )
+
+                effective_source = resolve_effective_devin_auth_source(
+                    self.config, pool_available=bool(pool_summary.get("available"))
+                )
+            else:
+                from backend.fast_context_config import get_fallback_devin_token
+
+                effective_source = (
+                    raw_auth_source
+                    if raw_auth_source in ("compute_pool", "manual")
+                    else ("compute_pool" if pool_summary.get("available") else "manual")
+                )
+
+            if effective_source == "compute_pool" and resolve_devin_pool_session_token is not None:
+                try:
+                    pool_tok, pool_label = await resolve_devin_pool_session_token(account_id=selected_account_id)
+                    if pool_tok:
+                        devin_token = pool_tok
+                        token_from_pool = True
+                        pool_account_label = pool_label
+                except Exception as pool_exc:
+                    logger.debug("[FastContextEngine] Compute pool Devin token unavailable: %s", pool_exc)
+            else:
+                devin_token = (
+                    (self.config.devin_token if self.config else None)
+                    or get_fallback_devin_token()
+                    or ""
+                ).strip()
 
         if mode == "devin" and devin_token:
             try:
-                logger.info("[FastContextEngine] Using Devin Devstral remote search subagent...")
+                if token_from_pool:
+                    pin_note = f"id={selected_account_id}" if selected_account_id else "auto-primary"
+                    src_note = f"compute_pool ({pool_account_label}, {pin_note})"
+                else:
+                    src_note = "manual_or_local_token"
+                logger.info("[FastContextEngine] Using Devin Devstral remote search subagent via %s...", src_note)
 
                 async def _on_thought(round_num: int, thought: str, dur: float):
                     await self._emit_sse(session_id, {
@@ -576,15 +626,42 @@ class FastContextEngine:
                     })
 
                 from .devin_devstral import run_devin_devstral_search
-                devin_res = await run_devin_devstral_search(
-                    query=query,
-                    project_root=str(self.root),
-                    api_key=devin_token,
-                    max_turns=max_turns,
-                    on_thought=_on_thought,
-                    on_step=_on_step,
-                    on_round_done=_on_round_done,
-                )
+
+                try:
+                    devin_res = await run_devin_devstral_search(
+                        query=query,
+                        project_root=str(self.root),
+                        api_key=devin_token,
+                        max_turns=max_turns,
+                        on_thought=_on_thought,
+                        on_step=_on_step,
+                        on_round_done=_on_round_done,
+                    )
+                except Exception as first_exc:
+                    refreshed_tok = ""
+                    if token_from_pool:
+                        try:
+                            from backend.compute_accounts.services.devin_plugin import resolve_devin_pool_session_token
+
+                            refreshed_tok, _ = await resolve_devin_pool_session_token(
+                                account_id=selected_account_id,
+                                force_refresh=True,
+                            )
+                        except Exception:
+                            refreshed_tok = ""
+                    if refreshed_tok and refreshed_tok != devin_token:
+                        logger.info("[FastContextEngine] Switching to refreshed Devin compute pool token and retrying once...")
+                        devin_res = await run_devin_devstral_search(
+                            query=query,
+                            project_root=str(self.root),
+                            api_key=refreshed_tok,
+                            max_turns=max_turns,
+                            on_thought=_on_thought,
+                            on_step=_on_step,
+                            on_round_done=_on_round_done,
+                        )
+                    else:
+                        raise first_exc
                 total_dur = round(time.perf_counter() - t_start, 2)
                 devin_res["search_id"] = search_id
                 devin_res["total_duration"] = total_dur

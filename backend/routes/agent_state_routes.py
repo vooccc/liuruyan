@@ -138,8 +138,6 @@ async def get_agent_file(agent_id: str, filename: str):
     allowed_files = ("IDENTITY.md", "SOUL.md", "PERSONALITY.md", "MEMORY.md", "GENOME.md", "REFLECTIONS.md", "SKILL_EXPERIENCE.md")
     if filename not in allowed_files:
         raise HTTPException(status_code=400, detail="不允许访问此文件")
-    if filename == "GENOME.md" and not is_gene_editor_enabled():
-        raise HTTPException(status_code=404, detail="找不到此文件")
 
     manager = get_agent_manager()
     config = manager.get_agent_config(agent_id)
@@ -157,13 +155,14 @@ async def get_agent_file(agent_id: str, filename: str):
     if not target_dir:
         raise HTTPException(status_code=404, detail=f"找不到 {agent_id}")
 
-    import os
     fp = target_dir / filename
-    with open(fp, 'r', encoding='utf-8') as f:
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"{filename} 不存在")
+    with open(fp, 'r', encoding='utf-8-sig') as f:
         content = f.read()
 
     if filename == "GENOME.md":
-        return {"filename": filename, "content": content, "read_only": True}
+        return {"filename": filename, "content": content, "read_only": not is_gene_editor_enabled()}
     return {"filename": filename, "content": content}
 
 
@@ -174,11 +173,8 @@ async def update_agent_file(agent_id: str, filename: str, body: dict):
     if filename not in allowed_files:
         raise HTTPException(status_code=400, detail="不允许修改此文件")
 
-    # GENOME.md 研发阶段开放编辑（生产环境可重新加锁）
-    # if filename == "GENOME.md":
-    #     raise HTTPException(status_code=403, detail="GENOME.md 为不可变基因文件，不允许通过常规接口修改。请使用专门的基因编辑功能。")
     if filename == "GENOME.md" and not is_gene_editor_enabled():
-        raise HTTPException(status_code=404, detail="找不到此文件")
+        raise HTTPException(status_code=403, detail="GENOME.md 已锁定，仅研发模式解锁后可编辑")
 
     manager = get_agent_manager()
     config = manager.get_agent_config(agent_id)
@@ -191,6 +187,47 @@ async def update_agent_file(agent_id: str, filename: str, body: dict):
     # 清除缓存
     clear_agent_cache(agent_id)
     return {"status": "success"}
+
+
+# ====== 境遇词条 / Lorebook API (LORE.json) ======
+
+@router.get("/agents/{agent_id}/lore")
+async def get_agent_lore(agent_id: str):
+    """获取角色境遇词条列表（支持实例目录与模板目录回退）"""
+    from backend.lorebook import load_lore_entries_from_dir
+
+    manager = get_agent_manager()
+    config = manager.get_agent_config(agent_id)
+
+    target_dir = None
+    if config and config.agent_dir.exists():
+        target_dir = config.agent_dir
+    else:
+        tpl_path = manager.templates_dir / agent_id
+        if tpl_path.exists():
+            target_dir = tpl_path
+
+    if not target_dir:
+        raise HTTPException(status_code=404, detail=f"找不到 {agent_id}")
+
+    entries = load_lore_entries_from_dir(target_dir)
+    return {"agent_id": agent_id, "entries": entries}
+
+
+@router.put("/agents/{agent_id}/lore")
+async def update_agent_lore(agent_id: str, body: dict):
+    """更新角色境遇词条（写盘 LORE.json）"""
+    from backend.lorebook import save_lore_entries_to_dir
+
+    manager = get_agent_manager()
+    config = manager.get_agent_config(agent_id)
+    if not config:
+        raise HTTPException(status_code=404, detail="智能体不存在")
+
+    raw_entries = body.get("entries", [])
+    cleaned = save_lore_entries_to_dir(config.agent_dir, raw_entries)
+    clear_agent_cache(agent_id)
+    return {"status": "success", "agent_id": agent_id, "entries": cleaned}
 
 
 # ====== 模板同步 API ======

@@ -658,7 +658,7 @@ else:
     logger.warning("LSP tool not available: jedi not installed. Install jedi: pip install jedi")
 
 
-# 任务管理类工具注册 → backend/tools/builtin/registrations/tasks.py
+# 执行计划 / 待办工具注册（todo_write） → backend/tools/builtin/registrations/tasks.py
 from .registrations import tasks as _tasks_registrations
 _tasks_registrations.register(registry)
 

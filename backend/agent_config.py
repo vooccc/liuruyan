@@ -357,11 +357,8 @@ class AgentManager:
         identity_content = DEFAULT_IDENTITY.format(name=name, description=description or f"{name}的专属助手")
         config.write_file(config.identity_file, identity_content)
 
-        # 写入灵魂文件
+        # 写入灵魂文件（人设唯一真相源，不再生成冗余 PERSONALITY.md）
         config.write_file(config.soul_file, DEFAULT_SOUL)
-
-        # 写入性格文件
-        config.write_file(config.personality_file, DEFAULT_PERSONALITY)
 
         # 写入用户信息文件（空白笔记本起步，避免凭空假设“老板”身份）
         config.write_file(config.agent_dir / "USER.md", DEFAULT_USER_MD)
@@ -645,7 +642,7 @@ class AgentManager:
         target_dir.mkdir(parents=True, exist_ok=True)
 
         # 复制人格定义文件（始终带）
-        ALWAYS_INCLUDE = ("GENOME.md", "IDENTITY.md", "SOUL.md", "PERSONALITY.md")
+        ALWAYS_INCLUDE = ("GENOME.md", "IDENTITY.md", "SOUL.md", "PERSONALITY.md", "LORE.json")
         for fname in ALWAYS_INCLUDE:
             src_file = src_config.agent_dir / fname
             if src_file.exists():
@@ -699,11 +696,35 @@ class AgentManager:
 
         meta = config.load_meta()
 
-        # 更新基本字段
+        # 更新基本字段（charm_layers 同时兼容 Schema v2 4元素数组与旧版 dict）
         for field in ['name', 'description', 'avatar', 'order',
-                      'prototype', 'tags', 'spectrum', 'charm_layers']:
+                      'prototype', 'core', 'tags', 'spectrum', 'charm_layers']:
             if field in updates:
                 meta[field] = updates[field]
+
+        # Phase 2 活人感与纪律档位字段
+        if 'response_directive' in updates:
+            raw_dir = updates['response_directive']
+            clean_dir = str(raw_dir).strip()[:400] if raw_dir is not None else ""
+            if clean_dir:
+                meta['response_directive'] = clean_dir
+            else:
+                meta.pop('response_directive', None)
+
+        if 'dialogue_examples' in updates:
+            clean_examples = self._sanitize_dialogue_examples(updates['dialogue_examples'])
+            if clean_examples:
+                meta['dialogue_examples'] = clean_examples
+            else:
+                meta.pop('dialogue_examples', None)
+
+        if 'discipline_stance' in updates:
+            raw_stance = updates['discipline_stance']
+            clean_stance = str(raw_stance).strip() if raw_stance is not None else ""
+            if clean_stance:
+                meta['discipline_stance'] = clean_stance
+            else:
+                meta.pop('discipline_stance', None)
 
         # 更新配置文件（兼容旧接口：直接传字符串内容）
         if 'identity' in updates:
@@ -747,6 +768,46 @@ class AgentManager:
         if not config.agent_dir.exists():
             return None
         return config
+
+    @staticmethod
+    def _sanitize_dialogue_examples(raw: Any) -> list:
+        """清洗 Few-Shot 语感示范列表，保留非空对话对（上限 8 组）。"""
+        if not isinstance(raw, list):
+            return []
+        cleaned = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            u = str(item.get("user") or "").strip()
+            a = str(item.get("assistant") or "").strip()
+            if not a:
+                continue
+            cleaned.append({"user": u[:500], "assistant": a[:800]})
+            if len(cleaned) >= 8:
+                break
+        return cleaned
+
+    def get_companion_tuning(self, agent_id: Optional[str]) -> Dict[str, Any]:
+        """读取角色的 Phase 2 调优字段（response_directive / dialogue_examples / discipline_stance）。"""
+        if not agent_id:
+            return {"response_directive": "", "dialogue_examples": [], "discipline_stance": None}
+        try:
+            config = self._get_config(agent_id)
+            if not config.meta_file.exists():
+                return {"response_directive": "", "dialogue_examples": [], "discipline_stance": None}
+            meta = config.load_meta()
+            raw_dir = meta.get("response_directive")
+            directive = str(raw_dir).strip()[:400] if isinstance(raw_dir, str) else ""
+            examples = self._sanitize_dialogue_examples(meta.get("dialogue_examples"))
+            raw_stance = meta.get("discipline_stance")
+            stance = str(raw_stance).strip() if isinstance(raw_stance, str) and raw_stance.strip() else None
+            return {
+                "response_directive": directive,
+                "dialogue_examples": examples,
+                "discipline_stance": stance,
+            }
+        except Exception:
+            return {"response_directive": "", "dialogue_examples": [], "discipline_stance": None}
 
     def get_tool_preset(self, agent_id: str) -> Optional[str]:
         """读 agent meta.json 里的 'tool_preset' 档位字段（"minimal" 等；未配置为 None）。"""
@@ -811,7 +872,18 @@ class AgentManager:
             # 历史上有"缺 fast_context_search 自动补全并写回"的逻辑，已退役：
             # 该保证现在由档位预设（tool_presets）承担；自定义白名单完全按用户
             # 勾选生效——读出来和存进去一致，不再被静默改写。
-            return [str(t) for t in tools]
+            # 兼容迁移：旧版 task_create/update/list/get 已合并为单工具 todo_write，
+            # 读旧 meta.json 时无感折叠为 todo_write（保序去重），不改动其他勾选。
+            _LEGACY_TASK_TOOLS = frozenset({"task_create", "task_update", "task_list", "task_get"})
+            normalized: list[str] = []
+            seen: set[str] = set()
+            for raw_t in tools:
+                name = str(raw_t)
+                mapped = "todo_write" if name in _LEGACY_TASK_TOOLS else name
+                if mapped not in seen:
+                    seen.add(mapped)
+                    normalized.append(mapped)
+            return normalized
         except Exception:
             return None
 
@@ -850,6 +922,7 @@ class AgentManager:
             ("SOUL.md", config.soul_file),
             ("IDENTITY.md", config.identity_file),
             ("PERSONALITY.md", config.personality_file),
+            ("LORE.json", config.agent_dir / "LORE.json"),
         ]
 
         if template_dir.exists():
@@ -883,8 +956,6 @@ class AgentManager:
             if not config.identity_file.exists():
                 identity_content = DEFAULT_IDENTITY.format(name="柳如烟", description="温柔灵性，愿为老板赴汤蹈火…")
                 config.write_file(config.identity_file, identity_content)
-            if not config.personality_file.exists():
-                config.write_file(config.personality_file, DEFAULT_PERSONALITY)
 
         # === 创建运行时文件（可变层）===
         if not config.emotion_file.exists():
@@ -985,6 +1056,7 @@ class AgentManager:
                 "SOUL.md": config.soul_file,
                 "IDENTITY.md": config.identity_file,
                 "PERSONALITY.md": config.personality_file,
+                "LORE.json": config.agent_dir / "LORE.json",
             }
             for src_name, dst_path in template_files.items():
                 src = template_dir / src_name
@@ -1021,7 +1093,7 @@ _TEMPLATE_INSTANCE_FIELDS_TO_DROP = frozenset({
     "source_version", "created_from",
     "emotion", "emotion_intensity",
     "avatar_url", "avatar_template",
-    "tools", "active_model",
+    "tools", "tool_preset", "deferred_tools", "discipline_stance", "active_model",
 })
 
 # Schema v2 spectrum 7 维（顺序无关，只校验键集合）

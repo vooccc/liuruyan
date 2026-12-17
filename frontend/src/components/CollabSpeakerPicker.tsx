@@ -231,6 +231,7 @@ export function CollabSpeakerTrigger({
       ref={buttonRef}
       type="button"
       className={`collab-speaker-trigger${hasSelection ? ' has-selection' : ''}${isOpen ? ' is-open' : ''}`}
+      data-toolbar-item="true"
       onClick={onToggle}
       title={hasSelection ? '点击修改发言顺序' : '点击指定发言顺序（默认全员）'}
     >

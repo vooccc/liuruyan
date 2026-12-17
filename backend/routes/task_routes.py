@@ -5,13 +5,12 @@
 
 端点：
 - GET    /tasks                列表（按 status/session/agent 过滤）
-- DELETE /tasks/completed      清已完成
 - DELETE /tasks/ended          清终态（completed/failed/stale）
 - DELETE /tasks/all            清空（须带 session_id 或 agent_id）
 - GET    /tasks/{task_id}      详情
 - DELETE /tasks/{task_id}      删单条
 
-注意路由顺序：固定路径（/tasks/completed 等）必须先于参数路径
+注意路由顺序：固定路径（/tasks/ended、/tasks/all）必须先于参数路径
 /tasks/{task_id} 注册，否则会被 {task_id} 抢匹配。本模块按此顺序排列。
 """
 from __future__ import annotations
@@ -50,25 +49,6 @@ async def get_tasks(
         "success": True,
         "count": len(tasks),
         "tasks": tasks
-    }
-
-
-@router.delete("/tasks/completed")
-async def clear_completed_tasks(session_id: Optional[str] = None):
-    """清除已完成的任务
-
-    Args:
-        session_id: 仅清该会话下的 completed 任务；不传则清全局（保留旧兼容）。
-                    InlineTasksPanel phase=gone 时按 session_id 调用。
-    """
-    from backend.tools.builtin.task_tools import get_task_manager, _emit_tasks_changed
-    manager = get_task_manager()
-    count = manager.clear_completed(session_id=session_id)
-    if count > 0:
-        _emit_tasks_changed("clear", session_id=session_id)
-    return {
-        "success": True,
-        "message": f"已清除 {count} 个已完成任务"
     }
 
 

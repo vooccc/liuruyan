@@ -10,13 +10,43 @@
 import { API_BASE } from './base'
 import type { DetectedDevinInfo } from './search'
 
+export interface ComputePoolDevinAccountItem {
+  id: string
+  name: string
+  email: string
+  auth_type?: string
+  is_primary: boolean
+  status?: string
+  has_refresh_token?: boolean
+}
+
+export interface ComputePoolDevinInfo {
+  available: boolean
+  account_count: number
+  primary_id?: string
+  primary_label?: string
+  primary_email?: string
+  primary_auth_type?: string
+  accounts?: ComputePoolDevinAccountItem[]
+}
+
+export type DevinAuthSource = 'compute_pool' | 'manual'
+
 export interface FastContextSettingsResponse {
   mode: 'devin' | 'session' | 'custom'
   custom_provider: string
   custom_model: string
+  devin_auth_source?: DevinAuthSource
+  devin_account_id?: string
   devin_token: string
+  devin_local_account?: string
   masked_token: string
   configured_token: boolean
+  has_fallback_token?: boolean
+  fallback_masked_token?: string
+  effective_ready?: boolean
+  effective_summary?: string
+  compute_pool_devin?: ComputePoolDevinInfo
   max_turns: number
   detected_devin?: DetectedDevinInfo
 }
@@ -25,7 +55,10 @@ export interface FastContextSettingsUpdate {
   mode?: 'devin' | 'session' | 'custom'
   custom_provider?: string
   custom_model?: string
+  devin_auth_source?: DevinAuthSource
+  devin_account_id?: string
   devin_token?: string
+  devin_local_account?: string
   max_turns?: number
 }
 
@@ -33,6 +66,8 @@ export interface FetchDevinTokenResult {
   success: boolean
   token?: string
   masked?: string
+  source?: 'local' | 'compute_pool'
+  account_label?: string
   error?: string
 }
 

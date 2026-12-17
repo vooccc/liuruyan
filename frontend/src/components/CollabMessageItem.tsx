@@ -1,5 +1,5 @@
-import { AlertCircle, ChevronDown, CornerDownRight, Loader2, Wrench } from 'lucide-react'
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { AlertCircle, ArrowUpRight, BookmarkPlus, ChevronRight, CornerDownRight, Info, Loader2, UserPlus, Wrench } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { Agent, ContentSegment, EditMessagePayload } from '../api/chat'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
@@ -11,14 +11,18 @@ import { parseUserMessageAttachments } from './userAttachmentFooter'
 import { renderChatMarkdown, renderUserMessageHtml } from './chatMarkdown'
 import {
   RuntimeChainSegments,
+  isToolCallBlockingAutoCollapse,
   tryParseAskPayload,
+  useToolCallDisplayLockTick,
   type AskStatesByAskId,
 } from './runtimeBlocks'
-import { getRuntimeChainSummary, hasDetailedRuntimeChain } from './runtimeDisplay'
+import { StreamStatusIndicator, deriveStreamWaitingStatus } from './StreamStatusIndicator'
 import {
   formatCollabDuration,
   formatCollabModelShortName,
+  partitionCollabTimelineItems,
   summarizeCollabToolsGrouped,
+  type CollabTimelineItem,
 } from './collabRuntime'
 import { COLLAB_UI_TEXT } from './collabUiText'
 
@@ -41,6 +45,8 @@ export interface CollabBubble {
   isStreaming: boolean
   segments: ContentSegment[]
   chainExpanded: boolean
+  /** 用户是否手动点按过过程轨开关（流式期间避免自动折叠覆盖用户显式操作） */
+  chainUserToggled?: boolean
   /**
    * 会话内的可见行下标（2026-09-30）：历史加载时由 useCollabHistoryLoader 注入。
    * 编辑/删除按它定位后端消息；流式中的本地气泡没有此字段 → 不显示编辑/删除。
@@ -79,6 +85,10 @@ interface CollabMessageItemProps {
   showCardFooter?: boolean
   /** 一键定向追问该角色（填入输入框上方定向横幅，单轮仅 TA 回应） */
   onFollowUp?: (agentId: string) => void
+  /** 一键采纳该角色方案并派去单聊开工 */
+  onDispatchToChat?: (bubble: CollabBubble) => void
+  /** 一键基于该角色发言沉淀决议纪要到 .lry/ */
+  onArchiveDecision?: (bubble: CollabBubble) => void
   /** 一键让上一轮未调工具的角色调用工具实地查证 */
   onToolVerify?: (agentId: string) => void
   /** ask_user 卡片状态（P1 议事厅闭环）：CollabChat 持有，跨 bubble 共享 */
@@ -91,6 +101,11 @@ interface CollabMessageItemProps {
   onEditSend?: (sessionMessageIndex: number, text: string) => Promise<void> | void
   /** 删除：user 气泡 = 删整轮；角色气泡 = 删该轮所有角色发言（确认在 CollabChat 做） */
   onDelete?: (bubble: CollabBubble) => Promise<void> | void
+  /** 角色专属低饱和矿物色变量（方案 A：联动头像光圈、纸笺 2px 左竖线与思绪竖轨） */
+  roleAccent?: string
+  /** 可选本场角色差异化分工视角标签（如 架构与演进 / 蓝方挑刺） */
+  roleLabel?: string
+  roleInstruction?: string
   /** 协作进行中禁用编辑/删除 */
   busy?: boolean
 }
@@ -123,6 +138,181 @@ function normalizeMarkdownContent(text: string): string {
     .replace(/(?:\n\s*)+$/, '')
 }
 
+interface CollabThinkingItemBlockProps {
+  content: string
+  expanded: boolean
+  isLive: boolean
+  external?: boolean
+  onToggle: () => void
+}
+
+function CollabThinkingItemBlock({
+  content,
+  expanded,
+  isLive,
+  external = false,
+  onToggle,
+}: CollabThinkingItemBlockProps) {
+  const thoughtProseRef = useRef<HTMLDivElement | null>(null)
+  const userScrolledUpInProseRef = useRef(false)
+
+  useEffect(() => {
+    if (!isLive || !expanded) {
+      userScrolledUpInProseRef.current = false
+      return
+    }
+    const el = thoughtProseRef.current
+    if (!el || userScrolledUpInProseRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [isLive, expanded, content])
+
+  const handleThoughtProseScroll = useCallback(() => {
+    const el = thoughtProseRef.current
+    if (!el) return
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop
+    userScrolledUpInProseRef.current = distanceFromBottom > 24
+  }, [])
+
+  return (
+    <div
+      className={`collab-chain-shell is-thinking-item${external ? ' is-external' : ''}${expanded ? ' is-expanded' : ''}`}
+    >
+      <button
+        type="button"
+        className={`collab-chain-toggle${expanded ? ' expanded' : ''}${isLive ? ' is-live-thinking' : ''}`}
+        onClick={onToggle}
+        aria-expanded={expanded}
+      >
+        <ChevronRight size={13} className="collab-chain-toggle-icon" aria-hidden="true" />
+        <span className="collab-chain-toggle-main">
+          <span className={`collab-chain-toggle-label${isLive ? ' agent-shimmer-text' : ''}`}>
+            {isLive ? '思考中…' : '思考过程'}
+          </span>
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="collab-chain-panel">
+          <div
+            ref={thoughtProseRef}
+            onScroll={isLive ? handleThoughtProseScroll : undefined}
+            className={`collab-thought-prose${isLive ? ' is-streaming' : ''}`}
+          >
+            {content}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface CollabToolBatchBlockProps {
+  segments: ContentSegment[]
+  toolCount: number
+  messageId: string
+  expanded: boolean
+  isStreaming: boolean
+  external?: boolean
+  onToggle: () => void
+  expandedThinking: Set<string>
+  onToggleThinking: (key: string) => void
+  expandedToolCalls: Set<string>
+  onToggleToolCall: (key: string) => void
+}
+
+function CollabToolBatchBlock({
+  segments,
+  toolCount,
+  messageId,
+  expanded,
+  isStreaming,
+  external = false,
+  onToggle,
+  expandedThinking,
+  onToggleThinking,
+  expandedToolCalls,
+  onToggleToolCall,
+}: CollabToolBatchBlockProps) {
+  const groupedTools = useMemo(() => summarizeCollabToolsGrouped(segments), [segments])
+  const visibleToolGroups = groupedTools.groups.slice(0, 3)
+  const overflowGroupCount = Math.max(0, groupedTools.groups.length - visibleToolGroups.length)
+  const hasActiveTools = groupedTools.callingLabels.length > 0
+
+  // 单个工具调用：与单聊一致，直接扁平呈现工具卡本身（FastContext / ReadFile / Command 等），
+  // 不再多套一层「调用过程」外壳与竖轨，彻底消除套娃。
+  if (toolCount <= 1) {
+    return (
+      <div className={`collab-single-tool-slot${external ? ' is-external' : ''}`}>
+        <RuntimeChainSegments
+          segments={segments}
+          variant="collab"
+          messageId={messageId}
+          streaming={isStreaming}
+          expandedThinking={expandedThinking}
+          onToggleThinking={onToggleThinking}
+          expandedToolCalls={expandedToolCalls}
+          onToggleToolCall={onToggleToolCall}
+        />
+      </div>
+    )
+  }
+
+  // ≥2 个连续工具调用：聚合为清爽一行工具组（跑中自动展开，跑完自动收拢为中文聚合标签）
+  return (
+    <div
+      className={`collab-chain-shell is-tool-group${external ? ' is-external' : ''}${expanded ? ' is-expanded' : ''}`}
+    >
+      <button
+        type="button"
+        className={`collab-chain-toggle${expanded ? ' expanded' : ''}`}
+        onClick={onToggle}
+        aria-expanded={expanded}
+      >
+        <ChevronRight size={13} className="collab-chain-toggle-icon" aria-hidden="true" />
+        <span className="collab-chain-toggle-main">
+          {hasActiveTools ? (
+            <span className="collab-chain-live-state">
+              <span className="collab-live-dot" aria-hidden />
+              <span>正在执行 · {groupedTools.callingLabels.join('、')}</span>
+            </span>
+          ) : (
+            <>
+              <span className="collab-chain-toggle-label">调用过程</span>
+              {!expanded && groupedTools.groups.length > 0 && (
+                <span className="collab-chain-tool-summary">
+                  {visibleToolGroups.map((group) => (
+                    <span key={group.label} className="collab-chain-tool-tag">
+                      {group.label} ×{group.count}
+                    </span>
+                  ))}
+                  {overflowGroupCount > 0 && (
+                    <span className="collab-chain-tool-tag is-more">+{overflowGroupCount}</span>
+                  )}
+                </span>
+              )}
+            </>
+          )}
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="collab-chain-panel">
+          <RuntimeChainSegments
+            segments={segments}
+            variant="collab"
+            messageId={messageId}
+            streaming={isStreaming}
+            expandedThinking={expandedThinking}
+            onToggleThinking={onToggleThinking}
+            expandedToolCalls={expandedToolCalls}
+            onToggleToolCall={onToggleToolCall}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 function CollabMessageItem({
   bubble,
   agents,
@@ -135,20 +325,28 @@ function CollabMessageItem({
   embeddedInLane = false,
   showCardFooter = false,
   onFollowUp,
+  onDispatchToChat,
+  onArchiveDecision,
   onToolVerify,
   askStatesByAskId,
   onSubmitAskAnswer,
   onEditSave,
   onEditSend,
   onDelete,
+  roleAccent,
+  roleLabel,
+  roleInstruction,
   busy = false,
 }: CollabMessageItemProps) {
-  const detailedChain = useMemo(() => hasDetailedRuntimeChain(bubble.segments), [bubble.segments])
-  const chainSummary = useMemo(() => getRuntimeChainSummary(bubble.segments), [bubble.segments])
+  // 与单聊对齐的工具展示停留锁（500ms）：确保高速本地 read_file/grep 不会在 5ms 内瞬折，
+  // 到点自动触发一次重渲染平滑收拢为单行。
+  useToolCallDisplayLockTick(bubble.segments)
+
   const groupedTools = useMemo(() => summarizeCollabToolsGrouped(bubble.segments), [bubble.segments])
-  const thinkingCount = useMemo(
-    () => bubble.segments.filter((segment) => segment.type === 'thinking').length,
-    [bubble.segments],
+  // 与单聊对齐的扁平时间线项：思考独立、单工具直展不套娃、多工具聚合、正文顺流穿插
+  const timelineItems = useMemo<CollabTimelineItem[]>(
+    () => (!isMe && !isSystem ? partitionCollabTimelineItems(bubble.segments) : []),
+    [bubble.segments, isMe, isSystem],
   )
   const displayName = isMe ? '我' : bubble.agentName
   const sourceAgent = useMemo(
@@ -169,17 +367,27 @@ function CollabMessageItem({
     return parseUserMessageAttachments(bubble.content)
   }, [bubble.content, isMe])
 
-  // P1 2026-09-29：正文从纯文本升级为 markdown（与单聊同一 renderChatMarkdown
-  // 管线：GFM 表格、breaks、代码高亮、复制按钮）。useMemo 锁在 content 上：
-  // 工具调用/状态更新流式到达时不重跑 markdown 编译，彻底消除并行流式卡顿。
+  // 用户/系统消息编译 html；角色消息按 timelineItems 各段独立编译 Markdown（工具段更新时不重编译无关文本段）
   const bodyHtml = useMemo(() => {
     if (isMe) {
       const rawUserText = parsedUserMessage ? parsedUserMessage.cleanedText : (bubble.content || '')
       return rawUserText.trim() ? renderUserMessageHtml(rawUserText) : ''
     }
+    if (!isSystem && timelineItems.length > 0) return ''
     const rawBody = normalizeMarkdownContent(bubble.content || '')
     return rawBody.trim() ? renderChatMarkdown(rawBody) : ''
-  }, [bubble.content, isMe, parsedUserMessage])
+  }, [bubble.content, isMe, isSystem, parsedUserMessage, timelineItems.length])
+
+  const timelineTextHtmlById = useMemo(() => {
+    if (isMe || isSystem || timelineItems.length === 0) return null
+    const map = new Map<string, string>()
+    for (const item of timelineItems) {
+      if (item.kind !== 'text') continue
+      const raw = normalizeMarkdownContent(item.content)
+      if (raw.trim()) map.set(item.id, renderChatMarkdown(raw))
+    }
+    return map
+  }, [isMe, isSystem, timelineItems])
 
   const modelShortName = useMemo(() => formatCollabModelShortName(bubble.model), [bubble.model])
   const durationLabel = useMemo(() => formatCollabDuration(bubble.durationMs), [bubble.durationMs])
@@ -221,6 +429,15 @@ function CollabMessageItem({
   // 状态随 bubble 挂载存续；整条链路收起再展开时回到自然状态，符合直觉。
   const [expandedThinking, setExpandedThinking] = useState<Set<string>>(() => new Set())
   const [expandedToolCalls, setExpandedToolCalls] = useState<Set<string>>(() => new Set())
+  const [toggledItemIds, setToggledItemIds] = useState<Set<string>>(() => new Set())
+  const toggleItemExpanded = useCallback((itemId: string) => {
+    setToggledItemIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(itemId)) next.delete(itemId)
+      else next.add(itemId)
+      return next
+    })
+  }, [])
   const toggleThinking = useCallback((key: string) => {
     setExpandedThinking((prev) => {
       const next = new Set(prev)
@@ -260,9 +477,6 @@ function CollabMessageItem({
   const handleCopy = useCallback(() => {
     onCopy(bubble)
   }, [bubble, onCopy])
-  const handleToggleChain = useCallback(() => {
-    onToggleChain(bubble.id)
-  }, [bubble.id, onToggleChain])
   const handleFollowUp = useCallback(() => {
     if (!onFollowUp || !bubble.agentId) return
     onFollowUp(bubble.agentId)
@@ -272,9 +486,116 @@ function CollabMessageItem({
     onToolVerify(bubble.agentId)
   }, [bubble.agentId, onToolVerify])
 
-  const visibleToolGroups = groupedTools.groups.slice(0, 3)
-  const overflowGroupCount = Math.max(0, groupedTools.groups.length - visibleToolGroups.length)
   const hasActiveTools = groupedTools.callingLabels.length > 0
+  const waitingStatus = useMemo(
+    () => (!isMe && !isSystem
+      ? deriveStreamWaitingStatus({
+          isStreaming: bubble.isStreaming,
+          segments: bubble.segments,
+          content: bubble.content,
+          askStatesByAskId,
+        })
+      : null),
+    [askStatesByAskId, bubble.content, bubble.isStreaming, bubble.segments, isMe, isSystem],
+  )
+  // 保持 onToggleChain prop 透传兼容（单段独立切换仍以本组件 toggledItemIds 驱动）
+  void onToggleChain
+
+  const renderFlatTimelineItem = (
+    item: CollabTimelineItem,
+    itemIdx: number,
+    options?: { external?: boolean },
+  ) => {
+    const isLastItem = itemIdx === timelineItems.length - 1
+
+    if (item.kind === 'thinking') {
+      const isLive = bubble.isStreaming && isLastItem
+      const naturalExpanded = isLive
+      const userToggled = toggledItemIds.has(item.id)
+      const expanded = userToggled ? !naturalExpanded : naturalExpanded
+      return (
+        <CollabThinkingItemBlock
+          key={item.id}
+          content={item.segment.content || ''}
+          expanded={expanded}
+          isLive={isLive}
+          external={options?.external}
+          onToggle={() => toggleItemExpanded(item.id)}
+        />
+      )
+    }
+
+    if (item.kind === 'tools') {
+      const batchToolSummary = summarizeCollabToolsGrouped(item.segments)
+      const batchActive = batchToolSummary.callingLabels.length > 0
+      const nowMs = Date.now()
+      const batchBlocksCollapse = item.segments.some((seg) => {
+        if (seg.type !== 'tool_call') return false
+        const hasResult = Boolean(
+          seg.tool_use_id
+            ? item.segments.some((c) => c.type === 'tool_result' && c.tool_use_id === seg.tool_use_id)
+            : item.segments.some((c) => c.type === 'tool_result'),
+        )
+        return isToolCallBlockingAutoCollapse(seg, hasResult, nowMs)
+      })
+      // 严格对齐单聊：流式期间仅在「工具仍在跑」或「500ms 展示停留锁未过期」时保持展开；
+      // 锁一过期立刻平滑收拢成单行，绝不再因为等待大模型下一轮思考而长时间卡在展开态。
+      const naturalExpanded = bubble.isStreaming && (batchActive || batchBlocksCollapse)
+      const userToggled = toggledItemIds.has(item.id)
+      const expanded = userToggled ? !naturalExpanded : naturalExpanded
+      return (
+        <CollabToolBatchBlock
+          key={item.id}
+          segments={item.segments}
+          toolCount={item.toolCount}
+          messageId={`${bubble.id}-${item.id}`}
+          expanded={expanded}
+          isStreaming={bubble.isStreaming && (batchActive || batchBlocksCollapse)}
+          external={options?.external}
+          onToggle={() => toggleItemExpanded(item.id)}
+          expandedThinking={expandedThinking}
+          onToggleThinking={toggleThinking}
+          expandedToolCalls={expandedToolCalls}
+          onToggleToolCall={toggleToolCall}
+        />
+      )
+    }
+
+    if (item.kind === 'notice') {
+      return (
+        <div key={item.id} className={`collab-single-tool-slot${options?.external ? ' is-external' : ''}`}>
+          <RuntimeChainSegments
+            segments={[item.segment]}
+            variant="collab"
+            messageId={`${bubble.id}-${item.id}`}
+            streaming={bubble.isStreaming && isLastItem}
+            expandedThinking={expandedThinking}
+            onToggleThinking={toggleThinking}
+            expandedToolCalls={expandedToolCalls}
+            onToggleToolCall={toggleToolCall}
+          />
+        </div>
+      )
+    }
+
+    const html = timelineTextHtmlById?.get(item.id) || ''
+    return (
+      <div
+        key={item.id}
+        className="collab-bubble-body collab-flat-text"
+      >
+        {html ? (
+          <div
+            className="message-content collab-md-content"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        ) : (
+          normalizeBubbleContent(item.content)
+        )}
+      </div>
+    )
+  }
+
   const renderCardFooter = showCardFooter
     && !isMe
     && !isSystem
@@ -337,79 +658,49 @@ function CollabMessageItem({
           </div>
         ) : (
           <div className="collab-lane-agent-turn">
-            {detailedChain && (
-              <div className="collab-chain-shell">
-                <button
-                  type="button"
-                  className={`collab-chain-toggle ${bubble.chainExpanded ? 'expanded' : ''}`}
-                  onClick={handleToggleChain}
-                >
-                  <span className="collab-chain-toggle-main">
-                    <span className="collab-chain-toggle-label">{bubble.chainExpanded ? '收起链路' : '展开链路'}</span>
-                    {hasActiveTools ? (
-                      <span className="collab-chain-live-state">
-                        <span className="collab-live-dot" aria-hidden />
-                        <span>正在执行 · {groupedTools.callingLabels.join('、')}</span>
-                      </span>
-                    ) : !bubble.chainExpanded && groupedTools.groups.length > 0 ? (
-                      <span className="collab-chain-tool-summary">
-                        {thinkingCount > 0 && (
-                          <span className="collab-chain-toggle-summary">{thinkingCount} 段思考</span>
-                        )}
-                        {visibleToolGroups.map((group) => (
-                          <span key={group.label} className="collab-chain-tool-tag">
-                            {group.label} ×{group.count}
-                          </span>
-                        ))}
-                        {overflowGroupCount > 0 && (
-                          <span className="collab-chain-tool-tag is-more">+{overflowGroupCount}</span>
-                        )}
-                      </span>
-                    ) : (
-                      chainSummary && <span className="collab-chain-toggle-summary">{chainSummary}</span>
-                    )}
-                  </span>
-                  <ChevronDown size={14} className="collab-chain-toggle-icon" />
-                </button>
-
-                {bubble.chainExpanded && (
-                  <div className="collab-chain-panel">
-                    <RuntimeChainSegments
-                      segments={bubble.segments}
-                      variant="collab"
-                      messageId={bubble.id}
-                      expandedThinking={expandedThinking}
-                      onToggleThinking={toggleThinking}
-                      expandedToolCalls={expandedToolCalls}
-                      onToggleToolCall={toggleToolCall}
-                    />
+            {timelineItems.length > 0 ? (
+              <>
+                <div className="collab-flat-stream">
+                  {timelineItems.map((item, idx) => renderFlatTimelineItem(item, idx, { external: false }))}
+                  {waitingStatus && !askCards && (
+                    <StreamStatusIndicator status={waitingStatus} variant="collab-inline" />
+                  )}
+                </div>
+                {bubble.isEmptyReply && !bubble.isStreaming && !timelineItems.some((it) => it.kind === 'text') && (
+                  <div className="collab-bubble-body">
+                    <div className="collab-empty-reply-notice" role="status">
+                      <AlertCircle size={13} />
+                      <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
+                    </div>
                   </div>
+                )}
+              </>
+            ) : waitingStatus ? (
+              <div className="collab-flat-stream">
+                <StreamStatusIndicator status={waitingStatus} variant="collab-inline" />
+              </div>
+            ) : (
+              <div className="collab-bubble-body">
+                {bodyHtml ? (
+                  <div
+                    className="message-content collab-md-content"
+                    dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                  />
+                ) : bubble.isEmptyReply && !bubble.isStreaming ? (
+                  <div className="collab-empty-reply-notice" role="status">
+                    <AlertCircle size={13} />
+                    <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
+                  </div>
+                ) : (
+                  normalizeBubbleContent(bubble.content || '')
                 )}
               </div>
             )}
 
-            <div className={`collab-bubble-body${bubble.isStreaming && bodyHtml ? ' is-streaming' : ''}`}>
-              {bodyHtml ? (
-                <div
-                  className="message-content collab-md-content"
-                  dangerouslySetInnerHTML={{ __html: bodyHtml }}
-                />
-              ) : bubble.isEmptyReply && !bubble.isStreaming ? (
-                <div className="collab-empty-reply-notice" role="status">
-                  <AlertCircle size={13} />
-                  <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
-                </div>
-              ) : (
-                <>
-                  {normalizeBubbleContent(bubble.content || '')}
-                  {bubble.isStreaming && (
-                    <span className="collab-stream-caret is-agent">▍</span>
-                  )}
-                </>
-              )}
-            </div>
-
             {askCards}
+            {waitingStatus && askCards && (
+              <StreamStatusIndicator status={waitingStatus} variant="collab-lane" />
+            )}
 
             {!bubble.isStreaming && bubble.content && (
               <div className="collab-lane-agent-tools">
@@ -438,8 +729,42 @@ function CollabMessageItem({
     )
   }
 
+  const rowRoleStyle = useMemo<CSSProperties | undefined>(
+    () => (roleAccent ? ({ ['--collab-role-accent' as string]: roleAccent } as CSSProperties) : undefined),
+    [roleAccent],
+  )
+
+  // 系统事件行（邀请入席 / 阶段推进 / 散会 / 异常提醒）：渲染为紧凑居中时间线轻胶囊，
+  // 不套头像、不重复图标、不拉满大黄条、不附带无意义的复制按钮。
+  if (isSystem) {
+    const rawText = normalizeBubbleContent(bubble.content || '')
+    const isWarn =
+      bubble.id.startsWith('system-error') ||
+      bubble.id.startsWith('system-empty') ||
+      /^[⚠️⚠]/.test(rawText) ||
+      rawText.includes('请求失败') ||
+      rawText.includes('未收到角色回复')
+    const cleanText = rawText.replace(/^(?:[ⓘ⚠️⚠]\s*)+/, '').trim()
+    const isSummon = cleanText.startsWith('已邀请')
+    const SystemIcon = isWarn ? AlertCircle : isSummon ? UserPlus : Info
+
+    return (
+      <div className="collab-message-row is-system" role="status">
+        <div className={`collab-system-pill${isWarn ? ' is-warn' : ''}`}>
+          <SystemIcon size={12.5} strokeWidth={1.9} className="collab-system-pill-icon" aria-hidden="true" />
+          <span className="collab-system-pill-text">{cleanText || rawText}</span>
+        </div>
+      </div>
+    )
+  }
+
+  const hasEmptyReplyNotice = !isMe && !isSystem && bubble.isEmptyReply && !bubble.isStreaming
+
   return (
-    <div className={`collab-message-row ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}${compact ? ' is-compact' : ''}`}>
+    <div
+      className={`collab-message-row ${isMe ? 'is-user' : isSystem ? 'is-system' : 'is-agent'}${compact ? ' is-compact' : ''}`}
+      style={rowRoleStyle}
+    >
       {!isMe && !compact && (
         <span className={`collab-message-avatar ${isSystem ? 'is-system' : 'is-agent'}`}>
           {isSystem ? (
@@ -464,22 +789,18 @@ function CollabMessageItem({
             nameClassName="collab-message-name"
             name={displayName}
             trailing={
-              bubble.isStreaming ? (
+              !isMe && (roleLabel || bubble.isStreaming || modelShortName || durationLabel) ? (
                 <span className="collab-meta-trailing">
-                  {modelShortName && (
-                    <span className="collab-model-chip" title={bubble.model}>
-                      {modelShortName}
+                  {roleLabel && (
+                    <span className="collab-msg-role-seal" title={roleInstruction || roleLabel}>
+                      {roleLabel}
                     </span>
                   )}
-                  <Loader2 size={10} className="animate-spin collab-stream-loader" />
-                </span>
-              ) : !isMe && (modelShortName || durationLabel) ? (
-                <span className="collab-meta-trailing">
                   {modelShortName && (
                     <span
                       className="collab-model-chip"
                       title={
-                        bubble.creditsUsed !== undefined
+                        !bubble.isStreaming && bubble.creditsUsed !== undefined
                           ? `${bubble.model} · 消耗 ${bubble.creditsUsed} 积分`
                           : bubble.model
                       }
@@ -487,7 +808,11 @@ function CollabMessageItem({
                       {modelShortName}
                     </span>
                   )}
-                  {durationLabel && <span className="collab-duration-chip">{durationLabel}</span>}
+                  {bubble.isStreaming ? (
+                    <Loader2 size={10} className="animate-spin collab-stream-loader" />
+                  ) : durationLabel ? (
+                    <span className="collab-duration-chip">{durationLabel}</span>
+                  ) : null}
                 </span>
               ) : undefined
             }
@@ -567,82 +892,50 @@ function CollabMessageItem({
             </div>
           ) : (
             <>
-              {!isMe && !isSystem && detailedChain && (
-                <div className="collab-chain-shell">
-                  <button
-                    type="button"
-                    className={`collab-chain-toggle ${bubble.chainExpanded ? 'expanded' : ''}`}
-                    onClick={handleToggleChain}
-                  >
-                    <span className="collab-chain-toggle-main">
-                      <span className="collab-chain-toggle-label">{bubble.chainExpanded ? '收起链路' : '展开链路'}</span>
-                      {hasActiveTools ? (
-                        <span className="collab-chain-live-state">
-                          <span className="collab-live-dot" aria-hidden />
-                          <span>正在执行 · {groupedTools.callingLabels.join('、')}</span>
-                        </span>
-                      ) : !bubble.chainExpanded && groupedTools.groups.length > 0 ? (
-                        <span className="collab-chain-tool-summary">
-                          {thinkingCount > 0 && (
-                            <span className="collab-chain-toggle-summary">{thinkingCount} 段思考</span>
-                          )}
-                          {visibleToolGroups.map((group) => (
-                            <span key={group.label} className="collab-chain-tool-tag">
-                              {group.label} ×{group.count}
-                            </span>
-                          ))}
-                          {overflowGroupCount > 0 && (
-                            <span className="collab-chain-tool-tag is-more">+{overflowGroupCount}</span>
-                          )}
-                        </span>
-                      ) : (
-                        chainSummary && <span className="collab-chain-toggle-summary">{chainSummary}</span>
-                      )}
-                    </span>
-                    <ChevronDown size={14} className="collab-chain-toggle-icon" />
-                  </button>
-
-                  {bubble.chainExpanded && (
-                    <div className="collab-chain-panel">
-                      <RuntimeChainSegments
-                        segments={bubble.segments}
-                        variant="collab"
-                        messageId={bubble.id}
-                        expandedThinking={expandedThinking}
-                        onToggleThinking={toggleThinking}
-                        expandedToolCalls={expandedToolCalls}
-                        onToggleToolCall={toggleToolCall}
-                      />
+              {!isMe && !isSystem && timelineItems.length > 0 ? (
+                <>
+                  <div className="collab-flat-stream">
+                    {timelineItems.map((item, idx) => renderFlatTimelineItem(item, idx, { external: false }))}
+                    {waitingStatus && !askCards && (
+                      <StreamStatusIndicator status={waitingStatus} variant="collab-inline" />
+                    )}
+                  </div>
+                  {bubble.isEmptyReply && !bubble.isStreaming && !timelineItems.some((it) => it.kind === 'text') && (
+                    <div className="collab-empty-reply-notice" role="status">
+                      <AlertCircle size={13} />
+                      <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
                     </div>
+                  )}
+                </>
+              ) : !isMe && !isSystem && waitingStatus && !askCards ? (
+                <div className="collab-flat-stream">
+                  <StreamStatusIndicator status={waitingStatus} variant="collab-inline" />
+                </div>
+              ) : !isMe && !isSystem && !bodyHtml && !normalizeBubbleContent(bubble.content || '') && !hasEmptyReplyNotice && Boolean(askCards || waitingStatus) ? null : (
+                <div className="collab-bubble-body">
+                  {isMe && parsedUserMessage && parsedUserMessage.attachments.length > 0 && (
+                    <UserMessageAttachments attachments={parsedUserMessage.attachments} />
+                  )}
+                  {bodyHtml ? (
+                    <div
+                      className="message-content collab-md-content"
+                      dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                    />
+                  ) : isMe && parsedUserMessage && parsedUserMessage.attachments.length > 0 ? null : !isMe && !isSystem && bubble.isEmptyReply && !bubble.isStreaming ? (
+                    <div className="collab-empty-reply-notice" role="status">
+                      <AlertCircle size={13} />
+                      <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
+                    </div>
+                  ) : (
+                    normalizeBubbleContent(bubble.content || '')
                   )}
                 </div>
               )}
 
-              <div className={`collab-bubble-body${bubble.isStreaming && bodyHtml ? ' is-streaming' : ''}`}>
-                {isMe && parsedUserMessage && parsedUserMessage.attachments.length > 0 && (
-                  <UserMessageAttachments attachments={parsedUserMessage.attachments} />
-                )}
-                {bodyHtml ? (
-                  <div
-                    className="message-content collab-md-content"
-                    dangerouslySetInnerHTML={{ __html: bodyHtml }}
-                  />
-                ) : isMe && parsedUserMessage && parsedUserMessage.attachments.length > 0 ? null : !isMe && !isSystem && bubble.isEmptyReply && !bubble.isStreaming ? (
-                  <div className="collab-empty-reply-notice" role="status">
-                    <AlertCircle size={13} />
-                    <span>{COLLAB_UI_TEXT.emptyReplyFallbackHint}</span>
-                  </div>
-                ) : (
-                  <>
-                    {normalizeBubbleContent(bubble.content || '')}
-                    {bubble.isStreaming && (
-                      <span className={`collab-stream-caret ${isMe ? 'is-user' : 'is-agent'}`}>▍</span>
-                    )}
-                  </>
-                )}
-              </div>
-
               {askCards}
+              {waitingStatus && askCards && (
+                <StreamStatusIndicator status={waitingStatus} variant="collab-inline" />
+              )}
 
               {renderCardFooter && (
                 <div className="collab-card-footer">
@@ -688,6 +981,30 @@ function CollabMessageItem({
               >
                 <CornerDownRight size={12} />
                 <span>追问</span>
+              </button>
+            )}
+            {!isMe && !isSystem && !bubble.hasError && !bubble.isEmptyReply && onDispatchToChat && (
+              <button
+                type="button"
+                className="collab-inline-followup-btn is-handoff"
+                onClick={() => onDispatchToChat(bubble)}
+                disabled={busy}
+                title={`采纳 ${displayName} 的方案，打包任务书派去单聊执行`}
+              >
+                <ArrowUpRight size={12} />
+                <span>派去执行</span>
+              </button>
+            )}
+            {!isMe && !isSystem && !bubble.hasError && !bubble.isEmptyReply && onArchiveDecision && (
+              <button
+                type="button"
+                className="collab-inline-followup-btn"
+                onClick={() => onArchiveDecision(bubble)}
+                disabled={busy}
+                title="以此条结论为核心沉淀决议纪要到 .lry/"
+              >
+                <BookmarkPlus size={12} />
+                <span>存决议</span>
               </button>
             )}
             {canMutate && onEditSave && (

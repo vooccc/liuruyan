@@ -33,13 +33,15 @@ v2 升级（embedding + scope + 可解释性，2026-05-14）：
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ _KV_FILE_NAME = "kv_memories.jsonl"
 _DEFAULT_TOP_K = 8
 _MAX_TOP_K = 50
 _SOFT_LIMIT = 1000
+_MAX_NS_EMBED_PER_CALL = 64
 
 
 # ============================================================================
@@ -264,7 +267,9 @@ def save_memory_tool(
 ) -> str:
     if not content or not isinstance(content, str):
         return json.dumps({"error": "content must be a non-empty string"})
-    content = content.strip()
+    from backend.memory_secret_guard import scrub_text
+
+    content = scrub_text(content).strip()
     if not content:
         return json.dumps({"error": "content is empty after strip"})
     if len(content) > 10_000:
@@ -273,7 +278,7 @@ def save_memory_tool(
     if tags is not None and not isinstance(tags, list):
         return json.dumps({"error": "tags must be a list of strings"})
     norm_tags = [str(t).strip().lower() for t in (tags or []) if str(t).strip()]
-    norm_title = str(title).strip() if isinstance(title, str) and title.strip() else None
+    norm_title = scrub_text(title).strip() if isinstance(title, str) and title.strip() else None
 
     if scope not in ("private", "shared"):
         return json.dumps({"error": f"invalid scope: {scope!r}. Use 'private' or 'shared'."})
@@ -396,26 +401,60 @@ def _score(rec: Dict[str, Any], query_tokens: List[str], required_tags: List[str
     return score
 
 
+def _lexical_score(
+    rec: Dict[str, Any],
+    query_tokens: List[str],
+    required_tags: List[str],
+) -> float:
+    """结合精确子串/标签打分与 SQLite FTS5 真 BM25（IDF + 长度归一化）。"""
+    rec_tags = {str(t).lower() for t in (rec.get("tags") or [])}
+    for t in required_tags:
+        if t not in rec_tags:
+            return 0.0
+    base = float(_score(rec, query_tokens, required_tags))
+    bm25 = max(0.0, float(rec.get("_bm25_score") or 0.0))
+    if base <= 0.0 and bm25 <= 0.0:
+        return 0.0
+    return base + min(bm25, 20.0) * 0.5
+
+
+def _strip_internal_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """返回剥离内部检索元数据后的浅拷贝，避免泄漏给 LLM 或测试断言。"""
+    out = dict(rec)
+    out.pop("_bm25_score", None)
+    out.pop("_content_hash", None)
+    return out
+
+
 def _temp_weight(rec: Dict[str, Any]) -> float:
     """读 record 的温度权重；缺失或非法值默认 cold (1.0)。"""
     temp = rec.get("temp") or _TEMP_COLD
     return _TEMP_WEIGHT.get(temp, 1.0)
 
 
-def _load_namespace_records(agent_id: Optional[str]) -> List[Dict[str, Any]]:
-    """v5 命名空间记忆 → recall 伪记录（2026-10-24）。
-
-    让 recall_memory 不只搜 create_memory 的 KV 存储：全局层条目、项目状态卡、
-    timeline 事件全部参与 BM25/混合检索——"让她回想一下"能想起迁移后的分层记忆。
-    伪记录只读不写（recall_count/温度升温只作用于 KV 记录，id 前缀隔离天然跳过）。
-    """
+def _get_namespace_manager(agent_id: Optional[str]):
     try:
         from backend.memory_manager import get_memory_manager
 
         ns = get_memory_manager(agent_id=agent_id).namespace_manager
-        if not ns.is_active():
-            return []
+        return ns if ns.is_active() else None
     except Exception:
+        return None
+
+
+def _short_hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8", errors="ignore")).hexdigest()[:12]
+
+
+def _load_namespace_records(agent_id: Optional[str]) -> List[Dict[str, Any]]:
+    """v5 命名空间记忆 → recall 伪记录（带稳定 ID 与内容指纹，供 FTS5 + 向量增量同步）。
+
+    让 recall_memory 不只搜 create_memory 的 KV 存储：全局层条目、项目状态卡、
+    专题树叉、timeline 事件全部参与 FTS5 真 BM25 + 语义向量混合检索。
+    伪记录只读不写（recall_count/温度升温只作用于 KV 记录，id 前缀隔离天然跳过）。
+    """
+    ns = _get_namespace_manager(agent_id)
+    if ns is None:
         return []
 
     def _ts_from_date(value: Any, fallback: int = 0) -> int:
@@ -432,23 +471,37 @@ def _load_namespace_records(agent_id: Optional[str]) -> List[Dict[str, Any]]:
                 return fallback
 
     records: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _unique_id(base_id: str) -> str:
+        rid = base_id
+        suffix = 2
+        while rid in seen_ids:
+            rid = f"{base_id}_{suffix}"
+            suffix += 1
+        seen_ids.add(rid)
+        return rid
 
     # 全局层：### [date] title 条目
     global_text = ns.read_global()
-    for i, m in enumerate(re.finditer(r"^### \[(\d{4}-\d{2}-\d{2})\]\s*(.+)$", global_text, re.M)):
+    for m in re.finditer(r"^### \[(\d{4}-\d{2}-\d{2})\]\s*(.+)$", global_text, re.M):
         start = m.end()
         nxt = global_text.find("\n### [", start)
         body = global_text[start: nxt if nxt != -1 else len(global_text)].strip()
+        title_line = m.group(2).strip()
+        content = (title_line + ("\n" + body if body else "")).strip()
+        rid = _unique_id(f"ns_global_{_short_hash(m.group(1) + '|' + title_line)}")
         records.append({
-            "id": f"ns_global_{i}",
-            "content": (m.group(2).strip() + ("\n" + body if body else "")).strip(),
+            "id": rid,
+            "content": content,
             "tags": ["global", "relationship"],
             "ts": _ts_from_date(m.group(1)),
             "temp": _TEMP_WARM,
             "source": "namespace_global",
+            "_content_hash": _short_hash(content),
         })
 
-    # 项目状态卡（每项目一条）+ timeline 事件（每条一记录）
+    # 项目状态卡（每项目一条）+ 专题树叉 + timeline 事件
     for entry in ns.list_namespaces():
         if entry.get("status") == "archived":
             continue
@@ -456,44 +509,52 @@ def _load_namespace_records(agent_id: Optional[str]) -> List[Dict[str, Any]]:
         tags = [entry.get("name", ns_id)] + list(entry.get("aliases") or [])
         card = ns.read_card(ns_id).strip()
         if card:
+            rid = _unique_id(f"ns_card_{ns_id}")
             records.append({
-                "id": f"ns_card_{ns_id}",
+                "id": rid,
                 "content": card,
                 "tags": tags,
                 "ts": _ts_from_date(entry.get("updated_at"), fallback=int(time.time())),
                 "temp": _TEMP_WARM,
                 "source": "namespace_card",
                 "namespace_id": ns_id,
+                "_content_hash": _short_hash(card),
             })
         for t in ns.list_topics(ns_id):
             t_name = t.get("name") or ""
             t_body = ns.read_topic(ns_id, t_name).strip()
             if not t_body:
                 continue
+            content = f"[{t_name}]\n{t_body}"
+            rid = _unique_id(f"ns_topic_{ns_id}_{t_name}")
             records.append({
-                "id": f"ns_topic_{ns_id}_{t_name}",
-                "content": f"[{t_name}]\n{t_body}",
+                "id": rid,
+                "content": content,
                 "tags": tags + [t_name],
                 "ts": _ts_from_date(t.get("updated_at"), fallback=_ts_from_date(entry.get("updated_at"))),
                 "temp": _TEMP_WARM,
                 "source": "namespace_topic",
                 "namespace_id": ns_id,
                 "topic": t_name,
+                "_content_hash": _short_hash(content),
             })
-        for j, tl in enumerate(ns.read_timeline(ns_id, limit=200)):
+        for tl in ns.read_timeline(ns_id, limit=200):
             content = "。".join(
                 str(tl.get(k, "")) for k in ("event", "decision", "cognition", "detail") if tl.get(k)
             )
             if not content:
                 continue
+            tl_key = f"{tl.get('ts', '')}|{tl.get('event', '')}|{content[:80]}"
+            rid = _unique_id(f"ns_tl_{ns_id}_{_short_hash(tl_key)}")
             records.append({
-                "id": f"ns_tl_{ns_id}_{j}",
+                "id": rid,
                 "content": content,
                 "tags": tags,
                 "ts": _ts_from_date(tl.get("ts")),
                 "temp": _TEMP_COLD,
                 "source": "namespace_timeline",
                 "namespace_id": ns_id,
+                "_content_hash": _short_hash(content),
             })
 
     return records
@@ -620,9 +681,9 @@ def recall_memory_tool(
             "scope": scope,
         }, ensure_ascii=False)
 
-    # 非 list 模式：优先用 SQLite FTS5 增量索引做候选预筛（包含 query 与 tags，确保仅按 tag 命中不漏召），再走精确 _score 排序
+    # 非 list 模式：优先用 SQLite FTS5 增量索引做候选预筛（包含 query、CJK 2-gram 与 tags），再走真 BM25 精排
     records: Optional[List[Dict[str, Any]]] = None
-    fts_terms = list(query_tokens) + list(required_tags)
+    fts_terms = list(query_tokens) + _expand_cjk_bigrams(query_tokens) + list(required_tags)
     if fts_terms and p.exists():
         try:
             from backend.search_index import get_search_index, is_fts5_enabled
@@ -642,7 +703,7 @@ def recall_memory_tool(
 
     scored: List[tuple[float, Dict[str, Any]]] = []
     for rec in records:
-        s = _score(rec, query_tokens, required_tags)
+        s = _lexical_score(rec, query_tokens, required_tags)
         if s > 0:
             # 温度加权：burning 记忆排前面
             weighted = float(s) * _temp_weight(rec)
@@ -651,7 +712,7 @@ def recall_memory_tool(
     # score 降序，相同分数下 ts 降序（最近的优先）
     scored.sort(key=lambda x: (x[0], x[1].get("ts", 0)), reverse=True)
     top_pairs = scored[:top_k]
-    top = [dict(rec) for _, rec in top_pairs]
+    top = [_strip_internal_fields(rec) for _, rec in top_pairs]
 
     # 写盘：被命中的记忆 recall_count++ + last_recalled_at + 可能升温
     # sync 路径单 bucket 简单：所有 hit 都来自 scope 这个 bucket
@@ -987,6 +1048,219 @@ def _rrf_fuse(
     return sorted(fused.values(), key=lambda x: x["rrf_score"], reverse=True)
 
 
+async def _sync_and_search_namespace_vectors(
+    agent_id: Optional[str],
+    ns_records: List[Dict[str, Any]],
+    client: Any,
+    qvec: Any,
+    top_k: int,
+) -> List[Tuple[str, float]]:
+    """v5 命名空间记忆的懒批量向量索引（按内容指纹增量更新，仅落盘一次）与语义检索。"""
+    if not ns_records or client is None or qvec is None:
+        return []
+    try:
+        from backend.embedding_index import get_index
+
+        _, priv_dir = _resolve_embedding_bucket(agent_id, "private")
+        ns_bucket_key = f"ns:{agent_id or '_global'}"
+        ns_bucket_dir = priv_dir / "namespaces"
+        ns_idx = get_index(ns_bucket_key, ns_bucket_dir)
+        if ns_idx is None:
+            return []
+
+        valid_ids = {str(r["id"]) for r in ns_records if r.get("id")}
+
+        def _plan_sync() -> List[Dict[str, Any]]:
+            # 清理已删除/已归档的孤儿命名空间向量
+            if callable(getattr(ns_idx, "prune_missing", None)):
+                ns_idx.prune_missing(valid_ids)
+            needs_fn = getattr(ns_idx, "needs_update", None)
+            to_update: List[Dict[str, Any]] = []
+            for r in ns_records:
+                if len(to_update) >= _MAX_NS_EMBED_PER_CALL:
+                    break
+                rid = str(r.get("id") or "")
+                if not rid:
+                    continue
+                chash = str(r.get("_content_hash") or _short_hash(r.get("content", "")))
+                if callable(needs_fn):
+                    if needs_fn(rid, chash):
+                        to_update.append(r)
+                elif not ns_idx.has(rid):
+                    to_update.append(r)
+            return to_update
+
+        to_update = await asyncio.to_thread(_plan_sync)
+        if to_update:
+            texts = [_embed_text_for_memory(r) for r in to_update]
+            embed_batch_fn = getattr(client, "embed_batch", None)
+            vecs: List[Any] = []
+            if callable(embed_batch_fn):
+                try:
+                    vecs = list(await embed_batch_fn(texts))
+                except Exception as exc:
+                    logger.warning("namespace embed_batch failed, fallback single: %s", exc)
+                    vecs = []
+            if len(vecs) != len(to_update):
+                vecs = []
+                for t in texts:
+                    try:
+                        vecs.append(await client.embed(t))
+                    except Exception:
+                        vecs.append(None)
+
+            batch_items = [
+                (
+                    str(r["id"]),
+                    vec,
+                    str(r.get("_content_hash") or _short_hash(r.get("content", ""))),
+                )
+                for r, vec in zip(to_update, vecs)
+                if vec is not None
+            ]
+            if batch_items:
+                add_batch_fn = getattr(ns_idx, "add_batch", None)
+                if callable(add_batch_fn):
+                    await asyncio.to_thread(add_batch_fn, batch_items)
+                else:
+                    for rid, vec, _ in batch_items:
+                        await asyncio.to_thread(ns_idx.add, rid, vec)
+
+        return list(await asyncio.to_thread(ns_idx.search, qvec, top_k))
+    except Exception as exc:
+        logger.warning("namespace vector recall failed: %s", exc)
+        return []
+
+
+def _prepare_recall_candidates_sync(
+    *,
+    agent_id: Optional[str],
+    scopes: List[str],
+    scope: str,
+    query_tokens: List[str],
+    required_tags: List[str],
+    list_mode: bool,
+    need_full_lookup: bool,
+) -> Dict[str, Any]:
+    """在工作线程完成全部磁盘/SQLite FTS5 加载与词法候选筛排，避免阻塞事件循环。"""
+    from backend.search_index import get_search_index, is_fts5_enabled
+
+    fts_on = is_fts5_enabled()
+    fts_terms = list(query_tokens) + _expand_cjk_bigrams(query_tokens) + list(required_tags)
+
+    stores: List[str] = []
+    bucket_paths: Dict[str, Path] = {}
+    records_by_id: Dict[str, Dict[str, Any]] = {}
+    lexical_candidates: Dict[str, Dict[str, Any]] = {}
+    all_records: List[Dict[str, Any]] = []
+    ns_records: List[Dict[str, Any]] = []
+
+    for s in scopes:
+        p = _resolve_kv_path(agent_id, scope=s)
+        bucket_paths[s] = p
+        stores.append(str(p))
+
+        fts_hits: Optional[List[Dict[str, Any]]] = None
+        if not list_mode and fts_on and fts_terms and p.exists():
+            try:
+                sidx = get_search_index(hint_dir=p.parent)
+                fts_hits = sidx.sync_and_search_memory_file(
+                    p, fts_terms, load_records_fn=_load_records
+                )
+            except Exception as exc:
+                logger.warning("recall_memory_async KV FTS5 fallback: %s", exc)
+                fts_hits = None
+
+        if fts_hits is not None:
+            for r in fts_hits:
+                mid = r.get("id")
+                if not mid:
+                    continue
+                rc = dict(r)
+                rc["_scope"] = s
+                lexical_candidates[mid] = rc
+                records_by_id.setdefault(mid, rc)
+
+        if list_mode or need_full_lookup or fts_hits is None:
+            for r in _load_records(p):
+                mid = r.get("id")
+                if not mid:
+                    continue
+                rc = dict(r)
+                rc["_scope"] = s
+                if mid not in records_by_id:
+                    records_by_id[mid] = rc
+                all_records.append(rc)
+                if fts_hits is None:
+                    lexical_candidates.setdefault(mid, rc)
+
+    # v5 命名空间记忆（全局层 / 项目状态卡 / 专题树叉 / timeline）
+    if scope in ("private", "all"):
+        ns_mgr = _get_namespace_manager(agent_id)
+        if ns_mgr is not None:
+            ns_dir = getattr(ns_mgr, "dir", None) or getattr(ns_mgr, "base_dir", None)
+            fts_ns_hits: Optional[List[Dict[str, Any]]] = None
+            loaded_ns_once: Optional[List[Dict[str, Any]]] = None
+
+            def _load_ns_cached() -> List[Dict[str, Any]]:
+                nonlocal loaded_ns_once
+                if loaded_ns_once is None:
+                    loaded_ns_once = _load_namespace_records(agent_id)
+                return loaded_ns_once
+
+            if not list_mode and fts_on and fts_terms and isinstance(ns_dir, Path) and ns_dir.exists():
+                try:
+                    sidx = get_search_index(hint_dir=ns_dir)
+                    fts_ns_hits = sidx.sync_and_search_namespaces(
+                        ns_dir, fts_terms, load_records_fn=_load_ns_cached
+                    )
+                except Exception as exc:
+                    logger.warning("recall_memory_async namespace FTS5 fallback: %s", exc)
+                    fts_ns_hits = None
+
+            if fts_ns_hits is not None:
+                for r in fts_ns_hits:
+                    mid = r.get("id")
+                    if not mid:
+                        continue
+                    rc = dict(r)
+                    rc["_scope"] = "private"
+                    lexical_candidates[mid] = rc
+                    records_by_id.setdefault(mid, rc)
+
+            if list_mode or need_full_lookup or fts_ns_hits is None:
+                ns_records = _load_ns_cached()
+                for r in ns_records:
+                    mid = r.get("id")
+                    if not mid:
+                        continue
+                    rc = dict(r)
+                    rc["_scope"] = "private"
+                    records_by_id.setdefault(mid, rc)
+                    all_records.append(rc)
+                    if fts_ns_hits is None:
+                        lexical_candidates.setdefault(mid, rc)
+        stores.append("namespaces(global+cards+timeline)")
+
+    # 词法真 BM25 精排
+    bm25_scored: List[Tuple[float, Dict[str, Any]]] = []
+    if not list_mode:
+        for rec in lexical_candidates.values():
+            s_val = _lexical_score(rec, query_tokens, required_tags)
+            if s_val > 0:
+                bm25_scored.append((s_val, rec))
+        bm25_scored.sort(key=lambda x: (x[0], x[1].get("ts", 0)), reverse=True)
+
+    return {
+        "stores": stores,
+        "bucket_paths": bucket_paths,
+        "records_by_id": records_by_id,
+        "all_records": all_records,
+        "ns_records": ns_records,
+        "bm25_scored": bm25_scored,
+    }
+
+
 async def recall_memory_async(
     query: Optional[str] = None,
     tags: Optional[List[str]] = None,
@@ -995,10 +1269,10 @@ async def recall_memory_async(
     scope: str = "private",
     mode: str = "auto",
 ) -> str:
-    """async recall：可选向量召回 + RRF 融合 + match_reason。
+    """async recall：全异步零阻塞 + FTS5 真 BM25 + KV/v5命名空间混合向量 RRF + match_reason。
 
     scope:
-        'private' (默认) — 仅查 agent 私有
+        'private' (默认) — 仅查 agent 私有（含 v5 命名空间记忆）
         'shared'         — 仅查跨角色共享
         'all'            — 私有 + 共享 RRF 融合
 
@@ -1017,51 +1291,54 @@ async def recall_memory_async(
     if scope not in ("private", "shared", "all"):
         return json.dumps({"error": f"invalid scope: {scope!r}. Use 'private'/'shared'/'all'."})
 
-    # 决定要查哪些 bucket
     scopes = ["private", "shared"] if scope == "all" else [scope]
 
-    # 多 bucket 加载 + 聚合：records_by_id 以 id 去重（理论上 private/shared 不会撞 id）
-    all_records: List[Dict[str, Any]] = []
-    records_by_id: Dict[str, Dict[str, Any]] = {}
-    stores: List[str] = []
-    for s in scopes:
-        p = _resolve_kv_path(agent_id, scope=s)
-        stores.append(str(p))
-        for r in _load_records(p):
-            mid = r.get("id")
-            if not mid or mid in records_by_id:
-                continue
-            r = dict(r)  # 浅拷贝避免修改原始 jsonl 行
-            r["_scope"] = s  # 标注来源 bucket，给 match_reason 用
-            records_by_id[mid] = r
-            all_records.append(r)
+    # 先检查 embedding 客户端是否就绪，决定是否需要全量 lookup 表与命名空间向量同步
+    emb_client = None
+    vector_status = "not_attempted"
+    if not list_mode and mode in ("auto", "vector") and query:
+        try:
+            from backend.embedding_client import get_client
 
-    # v5 (2026-10-24)：并入命名空间伪记录（全局层/项目卡/timeline）。
-    # 只进 private 视角；id 前缀隔离不会与 KV 撞车；BM25 参与排名，
-    # 向量索引里没有这些 id → vector 腿自然跳过（auto 模式靠 RRF 合并）。
-    if scope in ("private", "all"):
-        for r in _load_namespace_records(agent_id):
-            if r["id"] in records_by_id:
-                continue
-            r["_scope"] = "private"
-            records_by_id[r["id"]] = r
-            all_records.append(r)
-        stores.append("namespaces(global+cards+timeline)")
+            emb_client = get_client()
+            if emb_client is None:
+                vector_status = "embedding_disabled"
+        except Exception as exc:
+            logger.warning("get embedding client failed: %s", exc)
+            vector_status = f"failed: {exc}"
 
-    if not all_records:
-        return json.dumps({
-            "results": [],
-            "total": 0,
-            "returned": 0,
-            "stores": stores,
-            "scope": scope,
-            "mode": mode,
-        }, ensure_ascii=False)
+    need_full_lookup = list_mode or (emb_client is not None)
+    prep = await asyncio.to_thread(
+        _prepare_recall_candidates_sync,
+        agent_id=agent_id,
+        scopes=scopes,
+        scope=scope,
+        query_tokens=query_tokens,
+        required_tags=required_tags,
+        list_mode=list_mode,
+        need_full_lookup=need_full_lookup,
+    )
+
+    stores = prep["stores"]
+    bucket_paths = prep["bucket_paths"]
+    records_by_id: Dict[str, Dict[str, Any]] = prep["records_by_id"]
+    all_records: List[Dict[str, Any]] = prep["all_records"]
+    ns_records: List[Dict[str, Any]] = prep["ns_records"]
+    bm25_scored: List[Tuple[float, Dict[str, Any]]] = prep["bm25_scored"]
 
     # 空 query+tags → list 模式（按时间倒序）
     if list_mode:
+        if not all_records:
+            return json.dumps({
+                "results": [],
+                "total": 0,
+                "returned": 0,
+                "stores": stores,
+                "scope": scope,
+                "mode": mode,
+            }, ensure_ascii=False)
         all_records.sort(key=lambda r: r.get("ts", 0), reverse=True)
-        top = all_records[:top_k]
+        top = [_strip_internal_fields(r) for r in all_records[:top_k]]
         return json.dumps({
             "results": top,
             "total": len(all_records),
@@ -1071,51 +1348,71 @@ async def recall_memory_async(
             "scope": scope,
         }, ensure_ascii=False)
 
-    # ── BM25 排名（永远算，作为 vector 兜底 + RRF 输入）──
-    bm25_scored: List[tuple] = []
-    for rec in all_records:
-        s = _score(rec, query_tokens, required_tags)
-        if s > 0:
-            bm25_scored.append((s, rec))
-    bm25_scored.sort(key=lambda x: (x[0], x[1].get("ts", 0)), reverse=True)
-    bm25_ranked: List[Dict[str, Any]] = [rec for _, rec in bm25_scored]
+    if not records_by_id and not bm25_scored:
+        return json.dumps({
+            "results": [],
+            "total": 0,
+            "returned": 0,
+            "stores": stores,
+            "scope": scope,
+            "mode": mode,
+        }, ensure_ascii=False)
 
-    # ── vector 召回（只在 mode=auto/vector 且 embedding 就绪时跑）──
-    vector_ranked: List[tuple] = []
-    vector_status = "not_attempted"
-    if mode in ("auto", "vector") and query:
+    bm25_ranked: List[Dict[str, Any]] = [rec for _, rec in bm25_scored]
+    bm25_score_map: Dict[str, float] = {
+        str(rec["id"]): s_val for s_val, rec in bm25_scored if rec.get("id")
+    }
+
+    # ── vector 召回（KV buckets + v5 命名空间 bucket，全部零阻塞异步）──
+    vector_ranked: List[Tuple[str, float]] = []
+    if emb_client is not None and query:
         try:
-            from backend.embedding_client import get_client
             from backend.embedding_index import get_index
 
-            client = get_client()
-            if client is None:
-                vector_status = "embedding_disabled"
+            qvec = await emb_client.embed(query)
+            if qvec is None:
+                vector_status = "embed_query_failed"
             else:
-                qvec = await client.embed(query)
-                if qvec is None:
-                    vector_status = "embed_query_failed"
-                else:
-                    # 多 bucket 时分别 search 后合并
-                    merged: Dict[str, float] = {}
+                merged: Dict[str, float] = {}
+
+                def _search_kv_buckets() -> Dict[str, float]:
+                    local_merged: Dict[str, float] = {}
                     for s in scopes:
                         bucket_key, bucket_dir = _resolve_embedding_bucket(agent_id, s)
                         idx = get_index(bucket_key, bucket_dir)
                         if idx is None:
                             continue
-                        # 多取一倍候选给 RRF
                         for mid, sim in idx.search(qvec, top_k=top_k * 2):
-                            # 同 id 取最高分（理论不会重）
-                            if mid not in merged or sim > merged[mid]:
-                                merged[mid] = sim
-                    vector_ranked = sorted(merged.items(), key=lambda x: x[1], reverse=True)
-                    vector_status = f"hits={len(vector_ranked)}"
+                            if mid not in local_merged or sim > local_merged[mid]:
+                                local_merged[mid] = sim
+                    return local_merged
+
+                merged.update(await asyncio.to_thread(_search_kv_buckets))
+
+                # v5 命名空间记忆向量检索（仅 private / all 视角）
+                if scope in ("private", "all") and ns_records:
+                    ns_hits = await _sync_and_search_namespace_vectors(
+                        agent_id, ns_records, emb_client, qvec, top_k * 2
+                    )
+                    for mid, sim in ns_hits:
+                        if mid not in merged or sim > merged[mid]:
+                            merged[mid] = sim
+
+                # 若指定了必备 tags，过滤向量召回结果保持语义一致
+                if required_tags:
+                    req_set = set(required_tags)
+                    merged = {
+                        mid: sim
+                        for mid, sim in merged.items()
+                        if mid in records_by_id
+                        and req_set.issubset({str(t).lower() for t in (records_by_id[mid].get("tags") or [])})
+                    }
+
+                vector_ranked = sorted(merged.items(), key=lambda x: x[1], reverse=True)
+                vector_status = f"hits={len(vector_ranked)}"
         except Exception as exc:
             logger.warning("vector recall failed: %s", exc)
             vector_status = f"failed: {exc}"
-
-    # 准备 bucket_paths 给 _record_recall_hits 写盘用
-    bucket_paths = {s: _resolve_kv_path(agent_id, scope=s) for s in scopes}
 
     def _temp_meta(rec: Dict[str, Any]) -> Dict[str, Any]:
         """match_reason 里要展示的温度元信息。"""
@@ -1140,7 +1437,6 @@ async def recall_memory_async(
                 "stores": stores,
                 "hint": "vector mode requires embedding enabled and configured. Use mode='auto' for graceful fallback.",
             }, ensure_ascii=False)
-        # 温度加权重排：burning 记忆排前
         vector_weighted = sorted(
             ((mid, sim, sim * _temp_weight(records_by_id.get(mid, {}))) for mid, sim in vector_ranked),
             key=lambda x: x[2],
@@ -1151,7 +1447,7 @@ async def recall_memory_async(
             rec = records_by_id.get(mid)
             if rec is None:
                 continue
-            r = dict(rec)
+            r = _strip_internal_fields(rec)
             r["match_reason"] = {
                 "vector_sim": round(sim, 4),
                 "vector_rank": rank,
@@ -1160,7 +1456,7 @@ async def recall_memory_async(
                 **_temp_meta(rec),
             }
             out.append(r)
-        _record_recall_hits(out, bucket_paths)
+        await asyncio.to_thread(_record_recall_hits, out, bucket_paths)
         return json.dumps({
             "results": out,
             "total": len(vector_ranked),
@@ -1172,19 +1468,17 @@ async def recall_memory_async(
         }, ensure_ascii=False)
 
     if mode == "bm25" or not vector_ranked:
-        # 纯 BM25：温度加权重排
-        # bm25_ranked 是按 score 降序的 List[record]，这里用 weighted score 重排
         bm25_weighted = sorted(
             (
-                (rec, _score(rec, query_tokens, required_tags) * _temp_weight(rec))
+                (rec, bm25_score_map.get(str(rec.get("id") or ""), 0.0) * _temp_weight(rec))
                 for rec in bm25_ranked
             ),
-            key=lambda x: x[1],
+            key=lambda x: (x[1], x[0].get("ts", 0)),
             reverse=True,
         )
         top = []
         for rank, (rec, _) in enumerate(bm25_weighted[:top_k], start=1):
-            r = dict(rec)
+            r = _strip_internal_fields(rec)
             r["match_reason"] = {
                 "bm25_rank": rank,
                 "tag_match": [t for t in (rec.get("tags") or []) if t in required_tags] if required_tags else [],
@@ -1193,7 +1487,7 @@ async def recall_memory_async(
                 **_temp_meta(rec),
             }
             top.append(r)
-        _record_recall_hits(top, bucket_paths)
+        await asyncio.to_thread(_record_recall_hits, top, bucket_paths)
         return json.dumps({
             "results": top,
             "total": len(bm25_ranked),
@@ -1206,14 +1500,13 @@ async def recall_memory_async(
 
     # mode='auto' 且 vector + bm25 都有 → RRF 融合 + 温度加权
     fused = _rrf_fuse(bm25_ranked, vector_ranked, records_by_id, k=60)
-    # 温度加权：rrf_score *= temp_weight，重排
     for entry in fused:
         entry["weighted_rrf"] = entry["rrf_score"] * _temp_weight(entry["record"])
     fused.sort(key=lambda e: e["weighted_rrf"], reverse=True)
     out = []
     for entry in fused[:top_k]:
         rec = entry["record"]
-        r = dict(rec)
+        r = _strip_internal_fields(rec)
         r["match_reason"] = {
             "bm25_rank": entry["bm25_rank"],
             "vector_rank": entry["vector_rank"],
@@ -1225,7 +1518,7 @@ async def recall_memory_async(
             **_temp_meta(rec),
         }
         out.append(r)
-    _record_recall_hits(out, bucket_paths)
+    await asyncio.to_thread(_record_recall_hits, out, bucket_paths)
 
     return json.dumps({
         "results": out,

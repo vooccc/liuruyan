@@ -3,7 +3,7 @@
 
 采用惰性初始化，避免 `import backend.main` 冷启阶段被 65 个内置工具模块的导入与实例化
 阻塞 uvicorn 端口绑定；首次调用 `get_tool_registry()` 或后台预热任务触发时一次性装载，
-并幂等应用持久化工具描述覆盖与 ACP delegate 工具注册。
+并幂等应用持久化工具描述覆盖。
 
 使用：
     from backend.tools import get_tool_registry
@@ -27,7 +27,7 @@ _bootstrapped = False
 
 
 def _ensure_post_register_hooks() -> None:
-    """首次加载 registry 后幂等应用工具描述覆盖与 ACP delegate 注册。"""
+    """首次加载 registry 后幂等应用工具描述覆盖。"""
     global _bootstrapped
     if _bootstrapped:
         return
@@ -43,15 +43,6 @@ def _ensure_post_register_hooks() -> None:
                 logger.info("[TOOL-OVERRIDES] applied %s description override(s)", applied)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[TOOL-OVERRIDES] failed to apply overrides: %s", exc)
-
-        acp_flag = (os.getenv("LIURUYAN_ACP_DELEGATE", "1") or "1").strip().lower()
-        if acp_flag not in ("0", "false", "no", "off"):
-            try:
-                from backend.acp.tools import register_delegate_acp_agent_tool
-                register_delegate_acp_agent_tool()
-                logger.info("[ACP] delegate_acp_agent tool registered")
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[ACP] delegate tool registration failed (non-fatal): %s", exc)
 
 
 def get_tool_registry() -> Any:

@@ -131,9 +131,94 @@ class EmbeddingClient:
                 self._cache.popitem(last=False)
         return vec
 
-    async def embed_batch(self, texts: List[str]) -> List[Optional["object"]]:
-        """批量 embed（reindex 全量重算用）。简单并发 gather；失败的那条返 None。"""
-        return await asyncio.gather(*[self.embed(t) for t in texts])
+    async def embed_batch(
+        self,
+        texts: List[str],
+        batch_size: int = 32,
+    ) -> List[Optional["object"]]:
+        """真批量 embed：先查 LRU 缓存，未命中项按 batch_size 合并为原生数组请求。
+
+        若上游聚合/兼容端点拒绝数组输入或返回长度不匹配，自动降级为单条 self.embed()，
+        保证零回归、零异常冒泡。返回列表与输入 texts 等长对齐。
+        """
+        if not texts:
+            return []
+
+        results: List[Optional["object"]] = [None] * len(texts)
+        pending_by_text: dict[str, List[int]] = {}
+
+        with _lock:
+            for idx, raw in enumerate(texts):
+                if not raw or not isinstance(raw, str):
+                    continue
+                cleaned = raw.strip()
+                if not cleaned:
+                    continue
+                cached = self._cache.get(cleaned)
+                if cached is not None:
+                    self._cache.move_to_end(cleaned)
+                    results[idx] = cached
+                else:
+                    pending_by_text.setdefault(cleaned, []).append(idx)
+
+        if not pending_by_text:
+            return results
+
+        import numpy as np
+
+        unique_texts = list(pending_by_text.keys())
+        step = max(1, int(batch_size or 32))
+
+        for offset in range(0, len(unique_texts), step):
+            chunk = unique_texts[offset : offset + step]
+            chunk_ok = False
+            try:
+                resp = await self.client.embeddings.create(
+                    model=self.cfg.model,
+                    input=[t[:8000] for t in chunk],
+                )
+                data = list(resp.data or [])
+                if len(data) == len(chunk):
+                    # OpenAI 协议允许乱序返回，按 index 字段对齐
+                    data.sort(key=lambda item: getattr(item, "index", 0))
+                    parsed: List[Optional["object"]] = []
+                    for item in data:
+                        vec = np.array(item.embedding, dtype=np.float32)
+                        if vec.shape != (self.cfg.dim,):
+                            logger.warning(
+                                "embedding batch dim mismatch: got %s want (%d,) model=%s",
+                                vec.shape, self.cfg.dim, self.cfg.model,
+                            )
+                            parsed.append(None)
+                        else:
+                            parsed.append(vec)
+                    with _lock:
+                        for text_key, vec in zip(chunk, parsed):
+                            if vec is not None:
+                                self._cache[text_key] = vec
+                                if len(self._cache) > self._cache_max:
+                                    self._cache.popitem(last=False)
+                            for orig_idx in pending_by_text[text_key]:
+                                results[orig_idx] = vec
+                    chunk_ok = True
+                else:
+                    logger.warning(
+                        "embedding batch response size mismatch (%d != %d), falling back to single calls",
+                        len(data), len(chunk),
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "embedding batch API call failed (model=%s, n=%d): %s — falling back to single calls",
+                    self.cfg.model, len(chunk), exc,
+                )
+
+            if not chunk_ok:
+                fallback_vecs = await asyncio.gather(*[self.embed(t) for t in chunk])
+                for text_key, vec in zip(chunk, fallback_vecs):
+                    for orig_idx in pending_by_text[text_key]:
+                        results[orig_idx] = vec
+
+        return results
 
     async def test_connection(self) -> dict:
         """连通性测试：随便 embed 一个短句，验证 base_url + api_key + model + dim 都对。

@@ -16,8 +16,8 @@ import re
 import json
 import yaml
 from pathlib import Path
-from typing import Dict, List, Optional, Any
-from dataclasses import dataclass
+from typing import Dict, List, Optional, Any, Tuple
+from dataclasses import dataclass, field
 
 from . import paths
 
@@ -97,6 +97,125 @@ class Skill:
     # ── plugin pack 来源信息（None = 单层 skill，非 pack 来源）─────────
     pack_name: Optional[str] = None      # 所属 pack 目录名（如 "webnovel-writer"）
     pack_dir: Optional[Path] = None      # pack 根目录绝对路径（含 .claude-plugin/）
+    # ── Phase 2 工作纪律分级与领域路由元数据（仅 category == 'discipline' 使用）──
+    discipline_role: str = ""            # base | stance | domain
+    trigger_patterns: List[str] = field(default_factory=list)
+
+
+def _extract_recent_context_text(
+    user_message: str,
+    conversation_history: Optional[List[Dict[str, Any]]] = None,
+    max_recent_turns: int = 2,
+) -> str:
+    """提取本轮 user_message 与最近若干条历史消息的文本，用于领域纪律路由匹配。"""
+    chunks: List[str] = []
+    if user_message:
+        chunks.append(str(user_message))
+    if conversation_history:
+        tail = conversation_history[-(max_recent_turns * 2):]
+        for msg in tail:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, str) and content.strip():
+                chunks.append(content[:600])
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        chunks.append(part["text"][:400])
+    return "\n".join(chunks)
+
+
+def _matches_any_pattern(text: str, patterns: List[str]) -> bool:
+    if not text or not patterns:
+        return False
+    for pat in patterns:
+        p = str(pat or "").strip()
+        if not p:
+            continue
+        try:
+            if re.search(p, text, flags=re.IGNORECASE):
+                return True
+        except re.error:
+            if p.lower() in text.lower():
+                return True
+    return False
+
+
+def select_active_disciplines(
+    disciplines: List[Skill],
+    *,
+    user_message: str = "",
+    conversation_history: Optional[List[Dict[str, Any]]] = None,
+    active_stance: Optional[str] = None,
+) -> Tuple[List[Skill], Dict[str, Any]]:
+    """按 discipline_role 与 trigger_patterns 决定本轮实际注入的工作纪律集合。
+
+    规则：
+    1. base（以及未声明 role 的旧 discipline）：全部入选，构成底座纪律。
+    2. stance（互斥任务档位，如 surgical-fix / refactor-safe）：每轮至多激活 1 个。
+       优先级：本轮 user_message 显式命中 trigger_patterns > 角色默认 active_stance >
+       若仅装备 1 个 stance 则直接启用；若误装多个互斥 stance 且未指定默认档位，仅保留首个避免左右互搏。
+    3. domain（领域规则，如 frontend-craft）：仅当本轮及近期上下文命中 trigger_patterns 时注入；
+       未声明 trigger_patterns 时作为通用回退直接入选。
+    """
+    bases: List[Skill] = []
+    stances: List[Skill] = []
+    domains: List[Skill] = []
+
+    for d in disciplines or []:
+        role = (d.discipline_role or "").strip().lower()
+        if role == "stance":
+            stances.append(d)
+        elif role == "domain":
+            domains.append(d)
+        else:
+            bases.append(d)
+
+    # ── 互斥 stance 选择 ──
+    chosen_stance: Optional[Skill] = None
+    skipped_stances: List[str] = []
+    if stances:
+        # 1) 优先看本轮 user_message 是否显式点名了某个档位场景
+        for s in stances:
+            if s.trigger_patterns and _matches_any_pattern(user_message or "", s.trigger_patterns):
+                chosen_stance = s
+                break
+        # 2) 次选角色配置的默认 active_stance
+        if chosen_stance is None and active_stance:
+            for s in stances:
+                if s.name == active_stance:
+                    chosen_stance = s
+                    break
+        # 3) 兜底：只取第一个（若仅装 1 个自然就是它；装多个时防规则互斥打架）
+        if chosen_stance is None:
+            chosen_stance = stances[0]
+        skipped_stances = [s.name for s in stances if s is not chosen_stance]
+
+    # ── 领域 domain 路由 ──
+    matched_domains: List[Skill] = []
+    skipped_domains: List[str] = []
+    if domains:
+        sample = _extract_recent_context_text(user_message, conversation_history)
+        for d in domains:
+            if not d.trigger_patterns or _matches_any_pattern(sample, d.trigger_patterns):
+                matched_domains.append(d)
+            else:
+                skipped_domains.append(d.name)
+
+    selected: List[Skill] = list(bases)
+    if chosen_stance is not None:
+        selected.append(chosen_stance)
+    selected.extend(matched_domains)
+
+    meta = {
+        "bases": [b.name for b in bases],
+        "active_stance": chosen_stance.name if chosen_stance is not None else None,
+        "skipped_stances": skipped_stances,
+        "matched_domains": [d.name for d in matched_domains],
+        "skipped_domains": skipped_domains,
+    }
+    return selected, meta
 
 
 @dataclass
@@ -148,6 +267,14 @@ class SkillLoader:
                     frontmatter = yaml.safe_load(parts[1])
                     body = parts[2].strip()
 
+                    raw_triggers = frontmatter.get('trigger_patterns', [])
+                    if isinstance(raw_triggers, str):
+                        triggers = [raw_triggers] if raw_triggers.strip() else []
+                    elif isinstance(raw_triggers, list):
+                        triggers = [str(p).strip() for p in raw_triggers if str(p or "").strip()]
+                    else:
+                        triggers = []
+
                     return Skill(
                         name=frontmatter.get('name', file_path.parent.name),
                         description=frontmatter.get('description', ''),
@@ -157,6 +284,8 @@ class SkillLoader:
                         category=frontmatter.get('category', ''),
                         tags=frontmatter.get('tags', []),
                         display_name=frontmatter.get('display_name', ''),
+                        discipline_role=str(frontmatter.get('discipline_role', '') or '').strip().lower(),
+                        trigger_patterns=triggers,
                     )
 
             # 没有 frontmatter，使用文件名

@@ -3,12 +3,12 @@ import {
   Plus, MessageSquare, Trash2, Edit3,
   Search, MoreHorizontal,
   ChevronDown, ChevronRight, Smile, Upload, FolderOpen, Users, FileArchive,
-  Terminal as TerminalIcon, Folder as FolderIcon,
 } from 'lucide-react'
 import { Session, listSessions, deleteSession, updateSessionTitle, Agent, Template, deleteAgent as apiDeleteAgent, updateAgent as apiUpdateAgent, updateAgentBackend, fetchTemplates, createSession, applyTemplateAvatarBackend, getSession, INITIAL_SESSION_PAGE_SIZE } from '../api/chat'
 import { API_BASE, waitForBackend } from '../api/base'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import AgentAvatar from './AgentAvatar'
+import { getAvatarSrc } from './avatarUtils'
 import { useResizableWidth, ResizeHandle } from './useResizableWidth'
 import { useAppStore } from '../stores/useAppStore'
 import { formatSessionFullTime, formatSessionRelativeTime } from '../utils/relativeTime'
@@ -45,18 +45,6 @@ interface SidebarProps {
 
 /** 会话列表折叠阈值 */
 const MAX_VISIBLE_SESSIONS = 5
-
-/** 判断头像是否为图片 URL */
-function isImageAvatar(avatar: string): boolean {
-  return avatar.startsWith('data:') || avatar.startsWith('http')
-}
-
-/** 获取智能体头像 src：avatar_url（模板/自定义上传）> base64 > emoji */
-function getAvatarSrc(agent: { avatar?: string; avatar_url?: string }): string | null {
-  if (agent.avatar_url) return `${API_BASE}${agent.avatar_url}`
-  if (agent.avatar && isImageAvatar(agent.avatar)) return agent.avatar
-  return null
-}
 
 /** 获取情感图标 */
 const EMOTION_ICONS: Record<string, string> = {
@@ -309,8 +297,7 @@ export default function Sidebar({
   }
 
   function getAgentSessions(agentId: string): Session[] {
-    // 单聊视图只列 1:1 会话；ACP 接入 / scene 协作各自有独立入口（议事厅 / ACP 分组），
-    // 避免一条 scene session 被武断挂在 session.agent_id（owner）那个角色下导致重复展示。
+    // 单聊视图只列 1:1 会话；过滤历史外部 ACP server 遗留会话与议事厅 scene 协作会话。
     let filtered: Session[]
 
     if (agentId === 'default') {
@@ -321,32 +308,6 @@ export default function Sidebar({
 
     return filtered.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
   }
-
-  /** 按 acp_cwd 把 ACP 会话分组，给侧栏底部"ACP 外部接入"分组用。 */
-  const acpGroups = useMemo(() => {
-    const groups = new Map<string, Session[]>()
-    for (const s of sessions) {
-      if (!isAcpSession(s)) continue
-      const cwd = (s.metadata as Record<string, unknown> | undefined)?.['acp_cwd']
-      const key = typeof cwd === 'string' && cwd ? cwd : '(unknown cwd)'
-      const arr = groups.get(key) ?? []
-      arr.push(s)
-      groups.set(key, arr)
-    }
-    // 每组按 updatedAt 倒序
-    const out: { cwd: string; sessions: Session[] }[] = []
-    for (const [cwd, arr] of groups.entries()) {
-      arr.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-      out.push({ cwd, sessions: arr })
-    }
-    // 组间按"最近活跃"倒序：每组取 max(updatedAt)
-    out.sort((a, b) => new Date(b.sessions[0].updatedAt).getTime() - new Date(a.sessions[0].updatedAt).getTime())
-    return out
-  }, [sessions])
-
-  // ACP 顶级分组 + 各 cwd 子分组的展开状态
-  const [acpRootExpanded, setAcpRootExpanded] = useState(false)
-  const [expandedAcpCwds, setExpandedAcpCwds] = useState<Set<string>>(new Set())
 
   /** 点击展开按钮 → 切换展开/收起 */
   function handleExpandClick(agentId: string, e: React.MouseEvent) {
@@ -676,10 +637,16 @@ export default function Sidebar({
                 <div className="agent-info">
                   <span className="agent-name">
                     <span className="agent-name-text">{agent.name}</span>
-                    {agent.emotion && agent.emotion !== '平静' && (
-                      <span className="agent-emotion-badge" title={`情感: ${agent.emotion}`}>
-                        {getEmotionIcon(agent.emotion)}
+                    {agent.runtime?.type === 'acp' ? (
+                      <span className="acp-inline-tag" title={`ACP 原生引擎：${agent.runtime.engine}`}>
+                        ACP
                       </span>
+                    ) : (
+                      agent.emotion && agent.emotion !== '平静' && (
+                        <span className="agent-emotion-badge" title={`情感: ${agent.emotion}`}>
+                          {getEmotionIcon(agent.emotion)}
+                        </span>
+                      )
                     )}
                     {agentSessions.length > 1 && (
                       <span className="peer-awareness-badge" title={`${agentSessions.length} 个对话`}>
@@ -836,123 +803,6 @@ export default function Sidebar({
         {filteredAgents.length === 0 && searchQuery.trim() && (
           <div className="agents-empty">
             <p>未找到匹配的智能体</p>
-          </div>
-        )}
-
-        {/* ====== ACP 外部接入：跟角色同级的顶级分组 ======
-            来源：外部兼容编辑器通过 ACP server 模式接入开启的会话
-            后端打 metadata.source='acp' + metadata.acp_cwd；按 cwd 二级聚合。
-            搜索词存在时整组隐藏（避免干扰搜索体验）。 */}
-        {acpGroups.length > 0 && !searchQuery.trim() && (
-          <div className="agent-group acp-group">
-            <div
-              className={`agent-header acp-header`}
-              onClick={() => setAcpRootExpanded(v => !v)}
-              title="外部编辑器通过 ACP 连接产生的会话"
-            >
-              <div className="agent-avatar-btn acp-icon-wrap">
-                <TerminalIcon size={18} className="acp-icon" />
-              </div>
-              <div className="agent-info">
-                <span className="agent-name">
-                  <span className="agent-name-text">ACP 外部接入</span>
-                  <span className="peer-awareness-badge" title="项目数 · 会话数">
-                    {acpGroups.length}·{acpGroups.reduce((n, g) => n + g.sessions.length, 0)}
-                  </span>
-                </span>
-                <span className="agent-desc">来自外部编辑器</span>
-              </div>
-              <div className="agent-header-actions">
-                <button
-                  className="agent-expand-btn"
-                  onClick={(e) => { e.stopPropagation(); setAcpRootExpanded(v => !v) }}
-                  title={acpRootExpanded ? '收起' : '展开'}
-                >
-                  {acpRootExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                </button>
-              </div>
-            </div>
-
-            {acpRootExpanded && acpGroups.map(group => {
-              const isCwdExpanded = expandedAcpCwds.has(group.cwd)
-              const shortCwd = group.cwd.length > 32
-                ? '…' + group.cwd.slice(-32)
-                : group.cwd
-              return (
-                <div key={group.cwd} className="acp-cwd-group">
-                  <div
-                    className="acp-cwd-header"
-                    onClick={() => {
-                      setExpandedAcpCwds(prev => {
-                        const next = new Set(prev)
-                        if (next.has(group.cwd)) next.delete(group.cwd)
-                        else next.add(group.cwd)
-                        return next
-                      })
-                    }}
-                    title={group.cwd}
-                  >
-                    <FolderIcon size={13} className="acp-cwd-icon" />
-                    <span className="acp-cwd-path">{shortCwd}</span>
-                    <span className="acp-cwd-count">{group.sessions.length}</span>
-                    {isCwdExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  </div>
-
-                  {isCwdExpanded && (
-                    <div className="agent-sessions">
-                      {group.sessions.map(session => {
-                        const sessionTimestamp = session.updatedAt || session.createdAt
-                        const relativeTime = formatSessionRelativeTime(sessionTimestamp, nowTick)
-                        const fullTime = formatSessionFullTime(sessionTimestamp)
-                        const handleClick = () => { void handleSessionSelect(session) }
-                        return (
-                          <div
-                            key={session.id}
-                            className={`session-item ${currentSession?.id === session.id ? 'active' : ''}`}
-                            onClick={handleClick}
-                            onMouseEnter={() => scheduleSessionPrefetch(session.id, session)}
-                            onMouseLeave={() => cancelSessionPrefetch(session.id)}
-                            title={fullTime ? `${session.title}\n更新于 ${fullTime}` : session.title}
-                          >
-                            <MessageSquare size={14} className="session-icon" />
-                            {runningSessionIds?.has(session.id) && <span className="session-running-indicator" />}
-                            {editingSessionId === session.id ? (
-                              <input
-                                className="session-edit-input"
-                                value={editSessionTitle}
-                                onChange={e => setEditSessionTitle(e.target.value)}
-                                onBlur={() => confirmEditSession(session.id)}
-                                onKeyDown={e => { if (e.key === 'Enter') confirmEditSession(session.id); if (e.key === 'Escape') setEditingSessionId(null) }}
-                                autoFocus
-                              />
-                            ) : (
-                              <>
-                                <div className="session-main">
-                                  <span className="session-title">{session.title}</span>
-                                </div>
-                                {relativeTime && (
-                                  <span className="session-relative-time" aria-hidden="true">
-                                    {relativeTime}
-                                  </span>
-                                )}
-                                <div className="session-actions" onClick={e => e.stopPropagation()}>
-                                  <button className="action-icon" onClick={(e) => startEditSession(session.id, session.title, e)} title="重命名">
-                                    <Edit3 size={12} />
-                                  </button>
-                                  <button className="action-icon danger" onClick={(e) => handleDeleteSession(session.id, e)} title="删除">
-                                    <Trash2 size={12} />
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
           </div>
         )}
       </div>

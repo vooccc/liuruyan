@@ -60,9 +60,13 @@ class AgentUpdateRequest(BaseModel):
     personality: Optional[str] = None
     order: Optional[int] = None
     prototype: Optional[str] = None
+    core: Optional[str] = None
     tags: Optional[List[str]] = None
     spectrum: Optional[Dict[str, float]] = None
-    charm_layers: Optional[Dict[str, List[str]]] = None
+    charm_layers: Optional[Any] = None
+    response_directive: Optional[str] = None
+    dialogue_examples: Optional[List[Dict[str, str]]] = None
+    discipline_stance: Optional[str] = None
 
 
 class SaveAsTemplateRequest(BaseModel):

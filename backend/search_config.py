@@ -160,33 +160,53 @@ def _is_valid_devin_token(token: Any) -> bool:
     return isinstance(token, str) and token.strip().startswith(_TOKEN_PREFIXES)
 
 
-def _extract_token_from_payload(payload: Any) -> str:
-    """从会话 JSON（数组/对象）或裸字符串中提取有效的 Devin sessionToken。"""
+def _extract_account_from_dict(payload: Dict[str, Any]) -> str:
+    acc = payload.get("account")
+    if isinstance(acc, dict):
+        for key in ("label", "email", "name", "id"):
+            val = str(acc.get(key) or "").strip()
+            if val:
+                return val
+    for key in ("email", "name", "userEmail", "userName"):
+        val = str(payload.get(key) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _extract_session_from_payload(payload: Any) -> tuple[str, str]:
+    """从会话 JSON（数组/对象）或裸字符串中提取 (sessionToken, account_label)。"""
     if payload is None:
-        return ""
+        return "", ""
     if isinstance(payload, str):
         text = payload.strip()
         if _is_valid_devin_token(text):
-            return text
+            return text, ""
         try:
             decoded = json.loads(text)
         except Exception:
-            return ""
-        return _extract_token_from_payload(decoded)
+            return "", ""
+        return _extract_session_from_payload(decoded)
 
     if isinstance(payload, list):
         for item in payload:
-            tok = _extract_token_from_payload(item)
+            tok, acc = _extract_session_from_payload(item)
             if tok:
-                return tok
-        return ""
+                return tok, acc
+        return "", ""
 
     if isinstance(payload, dict):
         for field in ("accessToken", "sessionToken", "apiKey", "token"):
             val = payload.get(field)
             if _is_valid_devin_token(val):
-                return val.strip()
-    return ""
+                return val.strip(), _extract_account_from_dict(payload)
+    return "", ""
+
+
+def _extract_token_from_payload(payload: Any) -> str:
+    """从会话 JSON（数组/对象）或裸字符串中提取有效的 Devin sessionToken。"""
+    tok, _ = _extract_session_from_payload(payload)
+    return tok
 
 
 def _query_item_table(cur: Any, key: str) -> Optional[str]:
@@ -195,8 +215,8 @@ def _query_item_table(cur: Any, key: str) -> Optional[str]:
     return row[0] if row and row[0] is not None else None
 
 
-def extract_local_devin_token() -> str:
-    """尝试从本机 Devin 客户端 globalStorage/state.vscdb 中读取已登录会话凭据。"""
+def extract_local_devin_session() -> Dict[str, str]:
+    """从本机 Devin 客户端 globalStorage/state.vscdb 中读取已登录会话凭据与账号名。"""
     import sqlite3
 
     for db_path in _devin_vscdb_candidates():
@@ -222,9 +242,9 @@ def extract_local_devin_token() -> str:
                 plain = _decrypt_electron_secret_value(raw_val, master_key)
                 if plain is None:
                     continue
-                token = _extract_token_from_payload(plain)
+                token, account = _extract_session_from_payload(plain)
                 if token:
-                    return token
+                    return {"token": token, "account": account}
                 # 若 codeium.windsurf-auth 的 sessions 已明确清空为 []，说明当前处于登出态
                 if "windsurf_auth.sessions" in secret_key:
                     try:
@@ -237,9 +257,9 @@ def extract_local_devin_token() -> str:
                 raw_val = _query_item_table(cur, plain_key)
                 if not raw_val:
                     continue
-                token = _extract_token_from_payload(raw_val)
+                token, account = _extract_session_from_payload(raw_val)
                 if token:
-                    return token
+                    return {"token": token, "account": account}
 
             if not auth_ext_explicitly_empty:
                 for secret_key in _SECRET_AUTH_KEYS_LEGACY:
@@ -249,9 +269,9 @@ def extract_local_devin_token() -> str:
                     plain = _decrypt_electron_secret_value(raw_val, master_key)
                     if plain is None:
                         continue
-                    token = _extract_token_from_payload(plain)
+                    token, account = _extract_session_from_payload(plain)
                     if token:
-                        return token
+                        return {"token": token, "account": account}
         except Exception as e:
             logger.debug("[SearchConfig] extract token from %s failed: %s", db_path, e)
         finally:
@@ -260,7 +280,12 @@ def extract_local_devin_token() -> str:
                     conn.close()
                 except Exception:
                     pass
-    return ""
+    return {"token": "", "account": ""}
+
+
+def extract_local_devin_token() -> str:
+    """尝试从本机 Devin 客户端 globalStorage/state.vscdb 中读取已登录会话凭据。"""
+    return extract_local_devin_session().get("token", "")
 
 
 def detect_local_devin() -> Dict[str, Any]:

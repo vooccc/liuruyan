@@ -1,64 +1,21 @@
 # backend/acp/
 
-柳如烟 ACP（Agent Client Protocol）集成。
+柳如烟 ACP（Agent Client Protocol）原生工作角色集成模块。
 
-> **设计文档**：[`docs/acp_integration_design.md`](../../docs/acp_integration_design.md)
-> **协议参考**：`references/acp-spec`（Zed 官方）
-> **实现参考**：`references/llm-adapters`、`references/acp-specs`
+## 模块划分
 
-## 当前状态
+| 子模块 | 职责 |
+|---|---|
+| `runtime/engines.py` | 声明式引擎注册表（Antigravity / Claude Code / Codex / Gemini CLI + 自定义）、Windows `.cmd` 垫片解包、握手探测、官方终端登录 |
+| `runtime/translator.py` | 纯函数 ACP `session/update` → 柳如烟运行时事件翻译（含原生 `FileDiffCard` 转换）与 `configOptions` 归一 |
+| `runtime/client.py` | 多路会话路由、`session/load` 重放隔离、对接柳如烟三档执行权限与 `ToolPermissionCard` |
+| `runtime/pool.py` | 常驻进程池、会话持久化恢复（`resume → load → new`）、串行锁、空闲 TTL 回收、崩溃唤醒 |
+| `runtime/roles.py` | ACP 工作角色 CRUD（支持同引擎多角色）与统一分流入口 `get_chat_agent()` |
+| `runtime/runner.py` | `AcpRoleAgent`：兼容 `Agent.chat()` 契约，透明接入单聊与议事厅（含 Worktree 沙箱与盲答/增量） |
+| `routes.py` | `/acp/overview`、`/acp/engines/*`、`/acp/roles/*`、`/acp/custom-engines` |
 
-| Phase | 内容 | 状态 |
-|---|---|---|
-| 0 | 调研 + 设计文档 | ✅ |
-| 1 | 骨架 + initialize/authenticate/new_session（echo prompt） | 🚧 进行中 |
-| 2 | 文本流式 prompt（接 LLMClient） | ⏳ |
-| 3 | 工具循环 + event_translator | ⏳ |
-| 4 | 反向能力 + permission | ⏳ |
-| 5 | 方向 B 客户端 + delegate_acp_agent | ⏳ |
-| 6 | 稳定化 + slash commands + session/load + 配置 UI | ⏳ |
+## 合规红线
 
-## 启动方式
-
-**Server 模式**（被 Zed 等调用）：
-
-```bash
-python -m backend.acp.server
-```
-
-**Client 模式**（在柳如烟内部召唤外部 agent，方向 B）：
-不直接 CLI 调，由 LLM 通过 `delegate_acp_agent` 工具触发（Phase 5+）。
-
-## 在 Zed 里配置（Phase 1 完成后可试）
-
-`~/.config/zed/settings.json`：
-
-```jsonc
-{
-  "agent_servers": {
-    "liuruyan": {
-      "command": "<path-to-python>",
-      "args": ["-m", "backend.acp.server"],
-      "cwd": "<path-to-柳如烟>",
-      "env": {
-        "OPENAI_API_KEY": "...",
-        "ANTHROPIC_API_KEY": "..."
-      }
-    }
-  }
-}
-```
-
-## 开发约定
-
-- 调试：所有日志走 `logger.info/debug`，**禁止** print 到 stdout（污染 JSON-RPC 帧）
-- 单元测试：`backend/tests_core/test_acp_*.py`
-- 字段名：本仓库内部一律 snake_case；只在 schema model 序列化层做 camelCase 转换（pydantic alias 自动处理）
-
-## 红线汇总
-
-详见设计文档 §8。三条最关键的：
-
-1. **stdout 隔离**：`serve.py` 启动第一件事就是把 logging 改到 stderr
-2. **单例不加实例变量**：用 ContextVar
-3. **subprocess 用 AsyncExitStack 兜清理**：方向 B 的连接管理必须能 graceful 关闭
+- 绝不注入 `--agent` 禁用内置工具、绝不替换或混淆官方系统提示词。
+- 绝不截获/保存 OAuth 凭据，官方登录统一在用户可见终端完成。
+- 绝不自动从「模型服务」或「算力账号」注入 API Key 覆盖官方 CLI 登录态。

@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -8,12 +9,33 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
-import { AtSign, Columns, CornerDownRight, EyeOff, GitMerge, ListOrdered, Paperclip, Square, X } from 'lucide-react'
+import {
+  AtSign,
+  Check,
+  ChevronDown,
+  Columns,
+  CornerDownRight,
+  EyeOff,
+  GitBranch,
+  GitMerge,
+  ListOrdered,
+  Paperclip,
+  Shield,
+  ShieldOff,
+  Square,
+  X,
+} from 'lucide-react'
+import type { ReactNode } from 'react'
 import type { Agent, CollabComposerMode, Model } from '../api/chat'
 import type { ActiveModelView } from '../api/providers'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import ChatAttachmentChips from './ChatAttachmentChips'
+import {
+  EXECUTION_PERMISSION_OPTIONS,
+  getExecutionPermissionOption,
+  type ExecutionPermissionMode,
+} from './chatInputModes'
 import { extractDraggedFiles, hasDraggedFiles } from './ChatInputComposer'
 import { CollabTeamModelsButton } from './CollabAgentModelSwitcher'
 import CollabSpeakerPicker, { CollabSpeakerTrigger } from './CollabSpeakerPicker'
@@ -43,6 +65,9 @@ interface CollabInputComposerProps {
   agents: Agent[]
   /** 议事厅内模型目录与各角色当前模型（用于托盘「角色模型」快捷切换与 @提及 预览） */
   availableModels?: Model[]
+  loadingModels?: boolean
+  modelCatalogError?: string | null
+  onRefreshModels?: () => void
   agentModels?: Record<string, ActiveModelView>
   savingModelAgentId?: string | null
   onChangeAgentModel?: (agentId: string, model: string, providerId: string) => void
@@ -53,6 +78,17 @@ interface CollabInputComposerProps {
   /** 纯净盲审开关：开启后屏蔽角色历史长期记忆（MEMORY.md）与跨会话感知 */
   cleanBlind?: boolean
   onCleanBlindChange?: (next: boolean) => void
+  /** 执行权限档位（与单聊一致：readonly | confirm | auto） */
+  permissionMode?: ExecutionPermissionMode
+  onPermissionModeChange?: (next: ExecutionPermissionMode) => void
+  /** 并行盲答/独立泳道默认只读调研护栏（防止多角色并发写坏同一工作区） */
+  blindReadOnlyGuard?: boolean
+  onBlindReadOnlyGuardChange?: (next: boolean) => void
+  /** 每泳道独立 Git Worktree 沙箱并跑开关 */
+  worktreeSandbox?: boolean
+  onWorktreeSandboxChange?: (next: boolean) => void
+  /** 变更前确认模式的内联工具审批卡片 */
+  permissionDialog?: ReactNode
   /** 待发送附件列表（选文件 / 粘贴截图 / 拖拽文件统一进此状态） */
   attachments?: ChatAttachment[]
   hasUploadingAttachments?: boolean
@@ -73,6 +109,82 @@ interface CollabInputComposerProps {
 }
 
 const TEXTAREA_MAX_HEIGHT = 150
+
+/**
+ * 底栏自适应收拢阶梯（从宽松到紧凑，逐级将次要胶囊文字收拢为小图标，彻底杜绝孤立按钮掉至第二行）：
+ *   0: 全展开默认间距
+ *   1: 紧凑间距/字号（所有文字仍保留）
+ *   2: 「只读护栏 / 沙箱并跑 / 直写主区」先缩为小图标胶囊 [盾牌 ▾]
+ *   3: 「纯净盲审」缩为图标按钮
+ *   4: 「指定发言」（未选时）缩为图标按钮（已选时隐藏「编辑」提示）
+ *   5: 右侧执行权限（「自动执行 / 变更前确认 / 只读分析」）缩为小图标
+ *   6: 超窄兜底：「依次轮答 | 并行盲答」缩为图标，已选发言人胶囊允许截断
+ */
+const TOOLBAR_COMPACT_LEVELS = ['0', '1', '2', '3', '4', '5', '6'] as const
+type ToolbarCompactLevel = (typeof TOOLBAR_COMPACT_LEVELS)[number]
+
+function measureToolbarFits(
+  toolbarEl: HTMLDivElement,
+  leftEl: HTMLDivElement,
+  rightEl: HTMLDivElement,
+): boolean {
+  const toolbarRect = toolbarEl.getBoundingClientRect()
+  // JSDOM 或隐藏态（宽度为 0）：保持默认完整态，不做盲目折叠
+  if (toolbarRect.width <= 0) return true
+
+  const leftRect = leftEl.getBoundingClientRect()
+  const rightRect = rightEl.getBoundingClientRect()
+
+  // 仅统计左侧真实流内按钮（跳过隐藏 file input 与 position:absolute 弹层），
+  // 确保打开「指定发言」或「只读护栏」浮层时绝不误判溢出。
+  let contentRight = leftRect.left
+  for (let i = 0; i < leftEl.children.length; i += 1) {
+    const child = leftEl.children[i] as HTMLElement
+    if (!child.hasAttribute('data-toolbar-item')) continue
+    const rect = child.getBoundingClientRect()
+    if (rect.width <= 0) continue
+    if (rect.right > contentRight) {
+      contentRight = rect.right
+    }
+  }
+
+  const maxAllowedRight = Math.min(leftRect.right, rightRect.left)
+  return contentRight <= maxAllowedRight + 0.5 && rightRect.right <= toolbarRect.right + 0.5
+}
+
+type ParallelPolicyKey = 'readonly' | 'sandbox' | 'direct'
+
+interface ParallelPolicyOption {
+  key: ParallelPolicyKey
+  label: string
+  description: string
+  accent: 'readonly' | 'confirm' | 'auto'
+  icon: typeof Shield
+}
+
+const PARALLEL_POLICY_OPTIONS: ParallelPolicyOption[] = [
+  {
+    key: 'readonly',
+    label: '只读护栏',
+    description: '默认仅允许只读调研，拦截写文件与命令执行，防止多角色并发写坏同一工作区',
+    accent: 'readonly',
+    icon: Shield,
+  },
+  {
+    key: 'sandbox',
+    label: '沙箱并跑',
+    description: '每路独立 Git Worktree 分支并发改码与跑单测，支持 Diff 横评与一键合并（非 Git 时降级只读）',
+    accent: 'confirm',
+    icon: GitBranch,
+  },
+  {
+    key: 'direct',
+    label: '直写主区',
+    description: '解除并行护栏，各角色按右侧执行权限操作同一工作区（注意并发写文件可能互相覆盖）',
+    accent: 'auto',
+    icon: ShieldOff,
+  },
+]
 
 /**
  * 协作模式输入框（多人聊天）。
@@ -96,6 +208,9 @@ export default function CollabInputComposer({
   participants,
   agents,
   availableModels = [],
+  loadingModels = false,
+  modelCatalogError = null,
+  onRefreshModels,
   agentModels,
   savingModelAgentId = null,
   onChangeAgentModel,
@@ -103,6 +218,13 @@ export default function CollabInputComposer({
   collabMode,
   cleanBlind = false,
   onCleanBlindChange,
+  permissionMode = 'auto',
+  onPermissionModeChange,
+  blindReadOnlyGuard = true,
+  onBlindReadOnlyGuardChange,
+  worktreeSandbox = false,
+  onWorktreeSandboxChange,
+  permissionDialog,
   attachments = [],
   hasUploadingAttachments = false,
   onChooseFiles,
@@ -121,11 +243,171 @@ export default function CollabInputComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const composerShellRef = useRef<HTMLDivElement>(null)
+  const toolbarRef = useRef<HTMLDivElement>(null)
+  const toolbarLeftRef = useRef<HTMLDivElement>(null)
+  const toolbarRightRef = useRef<HTMLDivElement>(null)
+  const lastShellWidthRef = useRef<number>(-1)
   const dragDepthRef = useRef(0)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [policyPickerOpen, setPolicyPickerOpen] = useState(false)
+  const policyPickerRef = useRef<HTMLDivElement>(null)
+  const [permPickerOpen, setPermPickerOpen] = useState(false)
+  const permPickerRef = useRef<HTMLDivElement>(null)
   const [isDragOver, setIsDragOver] = useState(false)
   const [activeMention, setActiveMention] = useState<ActiveCollabMention | null>(null)
   const [mentionIdx, setMentionIdx] = useState(0)
+
+  const selectedPermOption = getExecutionPermissionOption(permissionMode)
+  const SelectedPermIcon = selectedPermOption.icon
+
+  const parallelPolicyOptions = useMemo(
+    () =>
+      PARALLEL_POLICY_OPTIONS.filter((opt) =>
+        opt.key === 'sandbox' ? Boolean(onWorktreeSandboxChange) : Boolean(onBlindReadOnlyGuardChange),
+      ),
+    [onBlindReadOnlyGuardChange, onWorktreeSandboxChange],
+  )
+  const parallelPolicyKey: ParallelPolicyKey = worktreeSandbox
+    ? 'sandbox'
+    : blindReadOnlyGuard
+      ? 'readonly'
+      : 'direct'
+  const selectedParallelPolicy =
+    parallelPolicyOptions.find((opt) => opt.key === parallelPolicyKey)
+    || PARALLEL_POLICY_OPTIONS.find((opt) => opt.key === parallelPolicyKey)
+    || PARALLEL_POLICY_OPTIONS[0]
+  const SelectedPolicyIcon = selectedParallelPolicy.icon
+  const showParallelPolicy =
+    parallelPolicyOptions.length > 0 && (collabMode === 'parallel' || hasActiveParallelWave)
+  const speakersKey = speakers.join(',')
+
+  const syncToolbarCompactLevel = useCallback(() => {
+    const toolbarEl = toolbarRef.current
+    const leftEl = toolbarLeftRef.current
+    const rightEl = toolbarRightRef.current
+    if (!toolbarEl || !leftEl || !rightEl) return
+
+    const shellWidth = composerShellRef.current?.getBoundingClientRect().width
+      ?? toolbarEl.getBoundingClientRect().width
+    lastShellWidthRef.current = Math.round(shellWidth * 2) / 2
+
+    const width = toolbarEl.getBoundingClientRect().width
+    if (width <= 0) {
+      toolbarEl.dataset.compact = '0'
+      return
+    }
+
+    let chosen: ToolbarCompactLevel = TOOLBAR_COMPACT_LEVELS[TOOLBAR_COMPACT_LEVELS.length - 1]
+    for (const level of TOOLBAR_COMPACT_LEVELS) {
+      toolbarEl.dataset.compact = level
+      if (measureToolbarFits(toolbarEl, leftEl, rightEl)) {
+        chosen = level
+        break
+      }
+    }
+    toolbarEl.dataset.compact = chosen
+  }, [])
+
+  // 根据底栏真实可用宽度在绘制前同步选定最小收拢阶梯，避免「只读护栏」先掉行再缩成小图标
+  useLayoutEffect(() => {
+    syncToolbarCompactLevel()
+  }, [
+    syncToolbarCompactLevel,
+    showParallelPolicy,
+    selectedParallelPolicy.key,
+    permissionMode,
+    speakersKey,
+    agents,
+    isChatting,
+    onChooseFiles,
+    onCleanBlindChange,
+    onPermissionModeChange,
+  ])
+
+  useEffect(() => {
+    const observeTarget = composerShellRef.current ?? toolbarRef.current
+    if (!observeTarget) return undefined
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        const currentWidth = observeTarget.getBoundingClientRect().width
+        const rounded = Math.round(currentWidth * 2) / 2
+        if (rounded === lastShellWidthRef.current) return
+        syncToolbarCompactLevel()
+      })
+      ro.observe(observeTarget)
+    }
+
+    let cancelled = false
+    const fontSet = typeof document !== 'undefined' ? document.fonts : undefined
+    fontSet?.ready.then(() => {
+      if (!cancelled) syncToolbarCompactLevel()
+    }).catch(() => { /* ignore */ })
+
+    return () => {
+      cancelled = true
+      ro?.disconnect()
+    }
+  }, [syncToolbarCompactLevel])
+
+  const handleSelectParallelPolicy = (next: ParallelPolicyKey) => {
+    if (next === 'sandbox') {
+      onWorktreeSandboxChange?.(true)
+      // 保留只读护栏作为非 Git 仓库或沙箱降级时的安全兜底
+      if (!blindReadOnlyGuard) onBlindReadOnlyGuardChange?.(true)
+    } else if (next === 'readonly') {
+      onWorktreeSandboxChange?.(false)
+      onBlindReadOnlyGuardChange?.(true)
+    } else {
+      onWorktreeSandboxChange?.(false)
+      onBlindReadOnlyGuardChange?.(false)
+    }
+    setPolicyPickerOpen(false)
+  }
+
+  useEffect(() => {
+    if (!showParallelPolicy || isChatting || disabled) {
+      setPolicyPickerOpen(false)
+    }
+  }, [disabled, isChatting, showParallelPolicy])
+
+  useEffect(() => {
+    if (!policyPickerOpen) return undefined
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!policyPickerRef.current?.contains(event.target as Node)) {
+        setPolicyPickerOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPolicyPickerOpen(false)
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [policyPickerOpen])
+
+  useEffect(() => {
+    if (!permPickerOpen) return undefined
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!permPickerRef.current?.contains(event.target as Node)) {
+        setPermPickerOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPermPickerOpen(false)
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [permPickerOpen])
 
   const readyAttachmentCount = attachments.filter((att) => att.status === 'ok' && Boolean(att.path)).length
   const canSubmit = !isChatting
@@ -346,7 +628,10 @@ export default function CollabInputComposer({
 
   return (
     <div className="collab-input-shell">
-      <div className={`collab-composer-shell${showTray ? '' : ' is-bare'}`}>
+      <div ref={composerShellRef} className={`collab-composer-shell${showTray ? '' : ' is-bare'}`}>
+        {permissionDialog && (
+          <div className="collab-permission-dialog-slot">{permissionDialog}</div>
+        )}
         {showTray && (
           <div className="collab-input-tray">
             <div className="collab-input-tray-left">
@@ -358,6 +643,9 @@ export default function CollabInputComposer({
                   participants={participants}
                   agents={agents}
                   models={availableModels}
+                  loading={loadingModels}
+                  loadError={modelCatalogError}
+                  onRefresh={onRefreshModels}
                   agentModels={agentModels || {}}
                   savingAgentId={savingModelAgentId}
                   disabled={isChatting || disabled}
@@ -500,8 +788,8 @@ export default function CollabInputComposer({
           rows={1}
           className="collab-input-textarea"
         />
-        <div className="collab-input-toolbar">
-          <div className="collab-input-toolbar-left">
+        <div className="collab-input-toolbar" ref={toolbarRef}>
+          <div className="collab-input-toolbar-left" ref={toolbarLeftRef}>
             {onChooseFiles && (
               <>
                 <input
@@ -520,6 +808,7 @@ export default function CollabInputComposer({
                 <button
                   type="button"
                   className="collab-attach-btn"
+                  data-toolbar-item="true"
                   disabled={isChatting || disabled}
                   onClick={() => fileInputRef.current?.click()}
                   title="上传图片或文件附件（也支持直接粘贴截图 / 拖拽文件到输入框）"
@@ -531,6 +820,7 @@ export default function CollabInputComposer({
             )}
             <div
               className={`collab-mode-switch${collabMode === 'parallel' ? ' is-parallel' : ''}${followUpAgent ? ' is-muted' : ''}`}
+              data-toolbar-item="true"
               role="group"
               aria-label="发言协作模式"
             >
@@ -565,13 +855,18 @@ export default function CollabInputComposer({
               value={speakers}
               agents={agents}
               isOpen={pickerOpen}
-              onToggle={() => setPickerOpen((prev) => !prev)}
+              onToggle={() => {
+                setPolicyPickerOpen(false)
+                setPermPickerOpen(false)
+                setPickerOpen((prev) => !prev)
+              }}
               buttonRef={triggerRef}
             />
             {onCleanBlindChange && (
               <button
                 type="button"
                 className={`collab-clean-blind-btn${cleanBlind ? ' is-active' : ''}`}
+                data-toolbar-item="true"
                 disabled={isChatting || disabled}
                 aria-pressed={cleanBlind}
                 onClick={() => onCleanBlindChange(!cleanBlind)}
@@ -585,6 +880,68 @@ export default function CollabInputComposer({
                 <span>纯净盲审</span>
               </button>
             )}
+            {showParallelPolicy && (
+              <div className="collab-parallel-policy-anchor" data-toolbar-item="true" ref={policyPickerRef}>
+                <button
+                  type="button"
+                  className={`collab-parallel-policy-btn is-${selectedParallelPolicy.key}${policyPickerOpen ? ' open' : ''}`}
+                  data-policy={selectedParallelPolicy.key}
+                  disabled={isChatting || disabled}
+                  aria-expanded={policyPickerOpen}
+                  aria-haspopup="menu"
+                  aria-label={`并行隔离策略：${selectedParallelPolicy.label}`}
+                  onClick={() => {
+                    setPickerOpen(false)
+                    setPermPickerOpen(false)
+                    setPolicyPickerOpen((prev) => !prev)
+                  }}
+                  title={`并行隔离策略：${selectedParallelPolicy.label}（${selectedParallelPolicy.description}）`}
+                >
+                  <SelectedPolicyIcon size={12.5} strokeWidth={1.9} className="collab-parallel-policy-icon" />
+                  <span className="collab-parallel-policy-label">{selectedParallelPolicy.label}</span>
+                  <ChevronDown size={11} strokeWidth={2} className="collab-parallel-policy-chevron" />
+                </button>
+                {policyPickerOpen && (
+                  <div
+                    className="mode-picker-panel perm-picker-panel collab-parallel-policy-panel"
+                    role="menu"
+                    aria-label="并行隔离策略"
+                  >
+                    <div className="perm-picker-header">
+                      <span className="perm-picker-heading">并行隔离策略</span>
+                    </div>
+                    <div className="perm-picker-list">
+                      {parallelPolicyOptions.map((option) => {
+                        const Icon = option.icon
+                        const isActive = option.key === selectedParallelPolicy.key
+                        return (
+                          <button
+                            key={option.key}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={isActive}
+                            data-policy-option={option.key}
+                            className={`mode-picker-item perm-picker-item is-${option.accent} ${isActive ? 'is-active' : ''}`}
+                            onClick={() => handleSelectParallelPolicy(option.key)}
+                          >
+                            <span className={`mode-picker-icon perm-picker-badge is-${option.accent}`}>
+                              <Icon size={13.5} strokeWidth={2} />
+                            </span>
+                            <span className="mode-picker-copy">
+                              <span className="mode-picker-label">{option.label}</span>
+                              <span className="mode-picker-description">{option.description}</span>
+                            </span>
+                            {isActive && (
+                              <Check size={13.5} strokeWidth={2.2} className={`mode-picker-check is-${option.accent}`} />
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {pickerOpen && (
               <CollabSpeakerPicker
                 participants={participants}
@@ -596,7 +953,63 @@ export default function CollabInputComposer({
               />
             )}
           </div>
-          <div className="collab-input-toolbar-right">
+          <div className="collab-input-toolbar-right" ref={toolbarRightRef}>
+            {onPermissionModeChange && (
+              <div className="mode-selector-anchor collab-perm-anchor" ref={permPickerRef}>
+                <button
+                  type="button"
+                  className={`mode-selector perm-selector collab-perm-selector is-${selectedPermOption.accent} ${permPickerOpen ? 'open' : ''}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setPickerOpen(false)
+                    setPolicyPickerOpen(false)
+                    setPermPickerOpen((prev) => !prev)
+                  }}
+                  title={`当前执行权限：${selectedPermOption.label}（${selectedPermOption.description}）`}
+                  aria-expanded={permPickerOpen}
+                  aria-haspopup="menu"
+                >
+                  <SelectedPermIcon size={13} strokeWidth={1.9} className="perm-selector-icon" />
+                  <span className="perm-selector-label">{selectedPermOption.label}</span>
+                  <ChevronDown size={11} strokeWidth={2} className="perm-selector-chevron" />
+                </button>
+                {permPickerOpen && (
+                  <div className="mode-picker-panel perm-picker-panel collab-perm-picker-panel" role="menu">
+                    <div className="perm-picker-header">
+                      <span className="perm-picker-heading">议事厅执行权限</span>
+                    </div>
+                    <div className="perm-picker-list">
+                      {EXECUTION_PERMISSION_OPTIONS.map((option) => {
+                        const Icon = option.icon
+                        const isActive = option.key === permissionMode
+                        return (
+                          <button
+                            key={option.key}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={isActive}
+                            className={`mode-picker-item perm-picker-item is-${option.accent} ${isActive ? 'is-active' : ''}`}
+                            onClick={() => {
+                              onPermissionModeChange(option.key)
+                              setPermPickerOpen(false)
+                            }}
+                          >
+                            <span className={`mode-picker-icon perm-picker-badge is-${option.accent}`}>
+                              <Icon size={13.5} strokeWidth={2} />
+                            </span>
+                            <span className="mode-picker-copy">
+                              <span className="mode-picker-label">{option.label}</span>
+                              <span className="mode-picker-description">{option.description}</span>
+                            </span>
+                            {isActive && <Check size={13.5} strokeWidth={2.2} className={`mode-picker-check is-${option.accent}`} />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {isChatting ? (
               <button
                 type="button"

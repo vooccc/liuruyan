@@ -11,12 +11,14 @@ import {
   RefreshCw,
   ShieldCheck,
   Sliders,
-  Sparkles,
 } from 'lucide-react'
+import { DevinLogoIcon } from '../../compute_accounts/DevinSection'
+import TransportDropdown, { type TransportOption } from './TransportDropdown'
 import {
   getFastContextSettings,
   updateFastContextSettings,
   fetchLocalDevinTokenForFastContext,
+  type DevinAuthSource,
   type FastContextSettingsResponse,
 } from '../../api/fast_context'
 import { listProviders, type ProviderView } from '../../api/providers'
@@ -38,7 +40,10 @@ export default function FastContextPane() {
   const [customProvider, setCustomProvider] = useState<string>('')
   const [customModel, setCustomModel] = useState<string>('')
   const [customModelManual, setCustomModelManual] = useState<boolean>(false)
+  const [devinAuthSource, setDevinAuthSource] = useState<DevinAuthSource>('compute_pool')
+  const [devinAccountId, setDevinAccountId] = useState<string>('')
   const [devinToken, setDevinToken] = useState<string>('')
+  const [devinLocalAccount, setDevinLocalAccount] = useState<string>('')
   const [showToken, setShowToken] = useState<boolean>(false)
   const [maxTurns, setMaxTurns] = useState<number>(3)
 
@@ -66,7 +71,13 @@ export default function FastContextPane() {
       setMode(res.mode || 'session')
       setCustomProvider(res.custom_provider || '')
       setCustomModel(res.custom_model || '')
+      setDevinAuthSource(
+        res.devin_auth_source ||
+          (res.devin_token ? 'manual' : res.compute_pool_devin?.available ? 'compute_pool' : 'manual'),
+      )
+      setDevinAccountId(res.devin_account_id || '')
       setDevinToken(res.devin_token || '')
+      setDevinLocalAccount(res.devin_local_account || '')
       setMaxTurns(res.max_turns || 3)
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e))
@@ -81,6 +92,7 @@ export default function FastContextPane() {
 
     const onChanged = () => {
       void refreshProviders()
+      void refreshConfig()
     }
     window.addEventListener(MODELS_CATALOG_CHANGED_EVENT, onChanged)
     return () => window.removeEventListener(MODELS_CATALOG_CHANGED_EVENT, onChanged)
@@ -120,9 +132,11 @@ export default function FastContextPane() {
       const res = await fetchLocalDevinTokenForFastContext()
       if (res.success && res.token) {
         setDevinToken(res.token)
+        const acc = (res.account_label || '').trim()
+        setDevinLocalAccount(acc)
         setSyncMsg({
           type: 'ok',
-          text: `已成功读取本机 Devin 登录态 (${res.masked})，点击下方保存即可生效`,
+          text: acc ? `已读取账号 ${acc}，点击保存生效` : `已读取 (${res.masked})，点击保存生效`,
         })
       } else {
         setSyncMsg({
@@ -144,14 +158,49 @@ export default function FastContextPane() {
   // 检查脏数据
   const isDirty = useMemo(() => {
     if (!data) return false
+    const savedSource: DevinAuthSource =
+      data.devin_auth_source ||
+      (data.devin_token ? 'manual' : data.compute_pool_devin?.available ? 'compute_pool' : 'manual')
     return (
       mode !== data.mode ||
       customProvider !== (data.custom_provider || '') ||
       customModel !== (data.custom_model || '') ||
+      devinAuthSource !== savedSource ||
+      devinAccountId !== (data.devin_account_id || '') ||
       devinToken.trim() !== (data.devin_token || '') ||
+      devinLocalAccount.trim() !== (data.devin_local_account || '') ||
       maxTurns !== (data.max_turns || 3)
     )
-  }, [data, mode, customProvider, customModel, devinToken, maxTurns])
+  }, [data, mode, customProvider, customModel, devinAuthSource, devinAccountId, devinToken, devinLocalAccount, maxTurns])
+
+  const poolAccounts = useMemo(
+    () => data?.compute_pool_devin?.accounts || [],
+    [data?.compute_pool_devin?.accounts],
+  )
+
+  const poolAccountOptions = useMemo<TransportOption<string>[]>(() => {
+    const primaryName =
+      data?.compute_pool_devin?.primary_label || data?.compute_pool_devin?.primary_email || '主力账号'
+    const opts: TransportOption<string>[] = [
+      {
+        value: '',
+        label: `自动跟随主力（${primaryName}）`,
+        hint: poolAccounts.length > 1 ? `池中 ${poolAccounts.length} 个账号，异常自动轮换` : '自动同步算力账号池主力节点',
+      },
+    ]
+    for (const acc of poolAccounts) {
+      const roleTag = acc.is_primary ? '主力' : '备用'
+      opts.push({
+        value: acc.id,
+        label: `${acc.name} · ${roleTag}`,
+        hint: acc.email && acc.email !== acc.name ? acc.email : undefined,
+      })
+    }
+    return opts
+  }, [data?.compute_pool_devin, poolAccounts])
+
+  const localDevinVersion =
+    data?.detected_devin?.extensionVersion || data?.detected_devin?.ideVersion || ''
 
   // 保存配置
   const handleSave = async () => {
@@ -163,10 +212,24 @@ export default function FastContextPane() {
         mode,
         custom_provider: customProvider.trim(),
         custom_model: customModel.trim(),
+        devin_auth_source: devinAuthSource,
+        devin_account_id: devinAccountId,
         devin_token: devinToken.trim(),
+        devin_local_account: devinToken.trim() ? devinLocalAccount.trim() : '',
         max_turns: maxTurns,
       })
       setData(res)
+      setMode(res.mode || 'session')
+      setCustomProvider(res.custom_provider || '')
+      setCustomModel(res.custom_model || '')
+      setDevinAuthSource(
+        res.devin_auth_source ||
+          (res.devin_token ? 'manual' : res.compute_pool_devin?.available ? 'compute_pool' : 'manual'),
+      )
+      setDevinAccountId(res.devin_account_id || '')
+      setDevinToken(res.devin_token || '')
+      setDevinLocalAccount(res.devin_local_account || '')
+      setMaxTurns(res.max_turns || 3)
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 3500)
     } catch (e) {
@@ -420,13 +483,17 @@ export default function FastContextPane() {
               <div className="fc-mode-info">
                 <div className="fc-mode-title-row">
                   <span className="fc-mode-title">
-                    <Sparkles size={14} color="#94a3b8" />
+                    <DevinLogoIcon size={16} />
                     <span>Devin 官方子代理 (Devstral)</span>
                   </span>
-                  <span className="fc-badge-backup">实验 · 外部备选</span>
+                  {data?.compute_pool_devin?.available ? (
+                    <span className="fc-badge-recommended">已连通算力池</span>
+                  ) : (
+                    <span className="fc-badge-backup">实验 · 外部备选</span>
+                  )}
                 </div>
                 <p className="fc-mode-desc">
-                  借用 Devin 官方云端 SWE-grep 深度代码检索子代理（需本机已安装并登录 Devin IDE），仅作为备用方案。
+                  使用 Devin 官方云端 SWE-grep 深度代码检索子代理
                 </p>
               </div>
             </div>
@@ -434,75 +501,134 @@ export default function FastContextPane() {
             {/* Devin 凭据展开配置 */}
             {mode === 'devin' && (
               <div className="fc-mode-subpanel" onClick={(e) => e.stopPropagation()}>
-                {/* 状态与获取按钮 */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: 10,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {data?.detected_devin?.installed ? (
-                      <span className="search-card-detected-pill" title={data.detected_devin.path}>
-                        <ShieldCheck size={13} />
-                        已检测到本机 Devin (v{data.detected_devin.ideVersion} / 核心 v{data.detected_devin.extensionVersion})
-                      </span>
-                    ) : (
-                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        未检测到本机 Devin 安装目录（仍支持手动填入 Token）
-                      </span>
-                    )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-color)' }}>
+                    凭据来源：
+                  </span>
+                  <div className="fc-segmented-control">
+                    <button
+                      type="button"
+                      className={`fc-segment-item ${devinAuthSource === 'compute_pool' ? 'active' : ''}`}
+                      onClick={() => setDevinAuthSource('compute_pool')}
+                    >
+                      <span>算力账号池</span>
+                      {data?.compute_pool_devin?.available && (
+                        <span className="fc-segment-badge">
+                          {data.compute_pool_devin.account_count}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className={`fc-segment-item ${devinAuthSource === 'manual' ? 'active' : ''}`}
+                      onClick={() => setDevinAuthSource('manual')}
+                    >
+                      <span>本机登录态</span>
+                    </button>
                   </div>
-
-                  <button
-                    type="button"
-                    className="search-sync-token-btn"
-                    onClick={handleFetchDevinToken}
-                    disabled={syncingToken}
-                    title="按需从本机 Devin SQLite 读取当前已登录的 sessionToken"
-                  >
-                    <RefreshCw size={12} className={syncingToken ? 'spin' : ''} />
-                    <span>{syncingToken ? '读取中…' : '获取本机登录态'}</span>
-                  </button>
                 </div>
 
-                {/* 同步结果提示 */}
-                {syncMsg && (
-                  <div className={`search-sync-msg ${syncMsg.type}`}>
-                    {syncMsg.type === 'ok' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
-                    <span>{syncMsg.text}</span>
+                {devinAuthSource === 'compute_pool' ? (
+                  data?.compute_pool_devin?.available ? (
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: 12.5,
+                          fontWeight: 500,
+                          marginBottom: 6,
+                          color: 'var(--text-color)',
+                        }}
+                      >
+                        使用账号
+                      </label>
+                      <TransportDropdown
+                        value={devinAccountId}
+                        options={poolAccountOptions}
+                        onChange={setDevinAccountId}
+                        ariaLabel="选择 Devin 算力账号"
+                        fullWidth
+                      />
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      算力账号池暂无 Devin 账号，请先前往「算力账号 → Devin」登录
+                    </span>
+                  )
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {data?.detected_devin?.installed ? (
+                          <span className="search-card-detected-pill" title={data.detected_devin.path}>
+                            <ShieldCheck size={13} />
+                            本机 Devin{localDevinVersion ? ` v${localDevinVersion}` : ''}
+                            {devinLocalAccount ? ` · ${devinLocalAccount}` : ''}
+                          </span>
+                        ) : devinLocalAccount ? (
+                          <span className="search-card-detected-pill">
+                            <ShieldCheck size={13} />
+                            {devinLocalAccount}
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            未检测到本机 Devin 客户端
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="search-sync-token-btn"
+                        onClick={handleFetchDevinToken}
+                        disabled={syncingToken}
+                      >
+                        <RefreshCw size={12} className={syncingToken ? 'spin' : ''} />
+                        <span>{syncingToken ? '读取中…' : '获取本机登录态'}</span>
+                      </button>
+                    </div>
+
+                    {syncMsg && (
+                      <div className={`search-sync-msg ${syncMsg.type}`}>
+                        {syncMsg.type === 'ok' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+                        <span>{syncMsg.text}</span>
+                      </div>
+                    )}
+
+                    <div className="fc-token-input-row">
+                      <input
+                        type={showToken ? 'text' : 'password'}
+                        className="voice-input search-key-input"
+                        value={devinToken}
+                        onChange={(e) => {
+                          setDevinToken(e.target.value)
+                          setDevinLocalAccount('')
+                        }}
+                        placeholder="devin-session-token$xxxxxxxxxxxxxxxxxxxx"
+                        autoComplete="off"
+                        spellCheck={false}
+                        style={{ flex: 1, height: 36 }}
+                      />
+                      <button
+                        type="button"
+                        className="toolbar-action-btn"
+                        onClick={() => setShowToken((prev) => !prev)}
+                        title={showToken ? '隐藏' : '显示'}
+                        style={{ flexShrink: 0, height: 36, width: 36 }}
+                      >
+                        {showToken ? <Eye size={14} /> : <EyeOff size={14} />}
+                      </button>
+                    </div>
                   </div>
                 )}
-
-                {/* Token 输入行 */}
-                <div className="fc-token-input-row">
-                  <input
-                    type={showToken ? 'text' : 'password'}
-                    className="voice-input search-key-input"
-                    value={devinToken}
-                    onChange={(e) => setDevinToken(e.target.value)}
-                    placeholder="devin-session-token$xxxxxxxxxxxxxxxxxxxx"
-                    autoComplete="off"
-                    spellCheck={false}
-                    style={{ flex: 1, height: 36 }}
-                  />
-                  <button
-                    type="button"
-                    className="toolbar-action-btn"
-                    onClick={() => setShowToken((prev) => !prev)}
-                    title={showToken ? '隐藏' : '显示'}
-                    style={{ flexShrink: 0, height: 36, width: 36 }}
-                  >
-                    {showToken ? <Eye size={14} /> : <EyeOff size={14} />}
-                  </button>
-                </div>
-
-                <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                  点击<strong>「获取本机登录态」</strong>可自动读取本机已登录凭据；留空则自动回退至环境变量或搜索引擎已配置凭据。
-                </p>
               </div>
             )}
           </div>

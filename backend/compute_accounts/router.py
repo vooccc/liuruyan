@@ -510,4 +510,25 @@ try:
 except ImportError:
     pass
 
+# [Optional Plugin: Devin]
+try:
+    from .services.devin_plugin import register_devin_routes
+    register_devin_routes(router)
+except ImportError:
+    pass
+
+# [Optional Plugin: Trae]
+try:
+    from .services.trae_plugin import register_trae_routes
+    register_trae_routes(router)
+except ImportError:
+    pass
+
+# [Optional Plugin: Qoder]
+try:
+    from .services.qoder_plugin import register_qoder_routes
+    register_qoder_routes(router)
+except ImportError:
+    pass
+
 

@@ -45,10 +45,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset({
     # 编排与交互
     "spawn_subagent",
     "ask_user_question",
-    "task_create",
-    "task_update",
-    "task_list",
-    "task_get",
+    "todo_write",
     # 扩展工具发现器自身
     "tool_search",
 })

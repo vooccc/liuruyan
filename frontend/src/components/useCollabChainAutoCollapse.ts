@@ -42,8 +42,9 @@ export function useCollabChainAutoCollapse({
 
       if (isStreamActive) {
         clearAutoCollapseTimer(bubble.id)
-      } else if (wasStreamActive && bubble.chainExpanded && hasDetailedChain(bubble.segments)) {
-        scheduleAutoCollapse(bubble.id)
+      } else if (wasStreamActive && bubble.chainExpanded && !bubble.chainUserToggled && hasDetailedChain(bubble.segments)) {
+        // 兜底：若角色仅思考/调工具而未输出可见正文，流式结束时短延迟自然收起（不强盖用户手动展开）
+        scheduleAutoCollapse(bubble.id, 600)
       }
 
       nextThinking[bubble.id] = isStreamActive

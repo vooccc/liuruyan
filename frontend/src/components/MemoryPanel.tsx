@@ -1,13 +1,11 @@
 import { useState, useEffect, useRef } from 'react'
 import {
-  BookOpen, Brain, RefreshCw,
-  Save, X, ChevronRight, Eye, BarChart3, Thermometer,
+  BookOpen, RefreshCw,
+  Save, X, ChevronRight, Eye, Sparkles,
   ChevronDown, Plus, Trash2, MessageSquare, User, FolderKanban
 } from 'lucide-react'
 import {
-  getLongTermMemory,
-  updateLongTermMemory,
-  getReflections, getTempStats, getMemoryReport,
+  getReflections,
   saveReflections, deleteReflectionItem,
   listSessionsByAgent, getSession,
   listNamespaces, setSessionProject,
@@ -19,33 +17,11 @@ import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
 import UserProfileView from './UserProfileView'
 import NamespaceProjectsView from './NamespaceProjectsView'
+import MemoryDreamHubView from './MemoryDreamHubView'
 
-// v4 (2026-05-22): tab 'today' / 'diaries' 已废除（diary 注入下线）。
-// 新增 'user' tab（用户画像与认知）+ 'sessions' tab（会话浏览器）
-// 'longterm' / 'reflections' / 'stats' 保持不变。
-// v5 (2026-10-24): 新增 'projects' tab（项目档案：命名空间状态卡 + 全局层）。
-type Tab = 'user' | 'sessions' | 'projects' | 'longterm' | 'reflections' | 'stats'
-
-interface TempStats {
-  total: number; burning: number; warm: number; cold: number; unlabeled: number
-}
-
-interface MemoryReport {
-  agent_id: string
-  files: Record<string, { bytes: number; lines: number; tokens: number; exceeds_limit?: boolean }>
-  conversation_history_tokens: number
-  conversation_history_messages: number
-  total_tokens_estimate: number
-  namespaces?: {
-    active?: boolean
-    total_projects?: number
-    active_projects?: number
-    archived_projects?: number
-    global_chars?: number
-    total_card_chars?: number
-    total_timeline_entries?: number
-  }
-}
+// v6: 移除已废弃的 'longterm' (MEMORY.md 归档) tab，
+// 并将旧 'stats' 升级为 'hub'（记忆中枢：观测遥测 + AutoDream 睡眠整理 + 一键回滚 + 存储容量）。
+type Tab = 'user' | 'sessions' | 'projects' | 'reflections' | 'hub'
 
 interface MemoryPanelProps {
   onClose: () => void
@@ -66,29 +42,21 @@ export default function MemoryPanel({
   const [viewAgentId, setViewAgentId] = useState(initialAgentId || 'default')
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
-  const [longTermContent, setLongTermContent] = useState('')
-  // v5 记忆分层：该角色是否已启用项目命名空间。启用后 MEMORY.md 冻结为归档
-  // （注入层不读、refiner 不写），「长期记忆」tab 降级为归档查看器。
   const [nsActive, setNsActive] = useState(false)
   const [namespaces, setNamespaces] = useState<ProjectNamespace[]>([])
   const [sessionProjectFilter, setSessionProjectFilter] = useState<string>('all')
   const [bindingSession, setBindingSession] = useState(false)
-  // 会话浏览器（v4 取代旧 diaries tab）
+  // 会话浏览器
   const [sessionList, setSessionList] = useState<Session[]>([])
   const [sessionListLoading, setSessionListLoading] = useState(false)
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
   const [selectedSessionMessages, setSelectedSessionMessages] = useState<Message[]>([])
   const [selectedSessionLoading, setSelectedSessionLoading] = useState(false)
-  const [editingLT, setEditingLT] = useState(false)
-  const [editLTContent, setEditLTContent] = useState('')
   const [saving, setSaving] = useState(false)
   const [reflections, setReflections] = useState('')
   const [editingR, setEditingR] = useState(false)
   const [editRContent, setEditRContent] = useState('')
   const [addingInsight, setAddingInsight] = useState(false)
-  const [tempStats, setTempStats] = useState<TempStats | null>(null)
-  const [memReport, setMemReport] = useState<MemoryReport | null>(null)
-  const [statsTab, setStatsTab] = useState<'temp' | 'report'>('temp')
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
@@ -115,35 +83,19 @@ export default function MemoryPanel({
 
   async function loadAll() {
     try {
-      const [lt, ref, sessions, nsList] = await Promise.all([
-        getLongTermMemory(viewAgentId),
+      const [ref, sessions, nsList] = await Promise.all([
         getReflections(viewAgentId),
         listSessionsByAgent(viewAgentId),
         listNamespaces(viewAgentId).catch(() => null),
       ])
-      setLongTermContent(lt.content)
-      setEditLTContent(lt.content)
       setReflections(ref.content)
       setSessionList(sessions)
       setNsActive(Boolean(nsList?.active))
       setNamespaces(nsList?.namespaces || [])
-      // 切换角色时重置选中 session 和统计
+      // 切换角色时重置选中 session
       setSelectedSessionId(currentSessionId && sessions.some(s => s.id === currentSessionId) ? currentSessionId : null)
       setSelectedSessionMessages([])
       setSessionProjectFilter('all')
-      setTempStats(null)
-      setMemReport(null)
-    } catch {}
-  }
-
-  async function loadStats() {
-    try {
-      const [ts, rp] = await Promise.all([
-        getTempStats(viewAgentId),
-        getMemoryReport(viewAgentId),
-      ])
-      setTempStats(ts)
-      setMemReport(rp)
     } catch {}
   }
 
@@ -205,16 +157,6 @@ export default function MemoryPanel({
     setSelectedSessionLoading(false)
   }
 
-  async function saveLongTerm() {
-    setSaving(true)
-    try {
-      await updateLongTermMemory(editLTContent, viewAgentId)
-      setLongTermContent(editLTContent)
-      setEditingLT(false)
-    } catch { await alertAction('保存失败') }
-    setSaving(false)
-  }
-
   async function saveReflectionsFn() {
     setSaving(true)
     try {
@@ -251,33 +193,30 @@ export default function MemoryPanel({
 
   function handleTabChange(tab: Tab) {
     setActiveTab(tab)
-    if (tab === 'stats' && !tempStats) loadStats()
     if (tab === 'reflections') {
-      // refresh reflections
       getReflections(viewAgentId).then(r => setReflections(r.content)).catch(() => {})
     }
   }
 
-  const tabs: { key: Tab; label: string; icon: typeof MessageSquare }[] = [
+  const tabs: { key: Tab; label: string; icon: typeof MessageSquare; badge?: number; accent?: boolean }[] = [
     { key: 'user', label: '用户画像', icon: User },
-    { key: 'sessions', label: '会话', icon: MessageSquare },
-    { key: 'projects', label: '项目档案', icon: FolderKanban },
-    { key: 'longterm', label: nsActive ? '长期记忆·归档' : '长期记忆', icon: Brain },
+    { key: 'sessions', label: '会话', icon: MessageSquare, badge: sessionList.length > 0 ? sessionList.length : undefined },
+    { key: 'projects', label: '项目档案', icon: FolderKanban, badge: activeNamespaces.length > 0 ? activeNamespaces.length : undefined },
     { key: 'reflections', label: '反思', icon: Eye },
-    { key: 'stats', label: '统计', icon: BarChart3 },
+    { key: 'hub', label: '记忆中枢', icon: Sparkles, accent: true },
   ]
-
-  function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  }
 
   return (
     <div className={standalone ? 'memory-window-root' : 'panel-overlay'}>
       <div className={`panel memory-panel ${standalone ? 'standalone' : ''}`}>
-        <div className="panel-header" data-tauri-drag-region={standalone ? true : undefined}>
-          <h2><BookOpen size={18} /> 记忆浏览器</h2>
+        <div className="panel-header memory-panel-header" data-tauri-drag-region={standalone ? true : undefined}>
+          <div className="memory-panel-brand">
+            <span className="memory-panel-emblem">
+              <BookOpen size={15} />
+            </span>
+            <h2>记忆浏览器</h2>
+            <span className="memory-panel-edition">知识图谱 · 睡眠整理</span>
+          </div>
           <div className="panel-header-actions" data-tauri-drag-region={false}>
             {/* 角色下拉选择器 */}
             {agents && agents.length > 0 && (
@@ -309,7 +248,6 @@ export default function MemoryPanel({
                           setDropdownOpen(false)
                           setSelectedSessionId(null)
                           setSelectedSessionMessages([])
-                          setEditingLT(false)
                         }}
                       >
                         <span className="agent-option-avatar">
@@ -333,18 +271,23 @@ export default function MemoryPanel({
           </div>
         </div>
 
-        {/* Tab 切换 */}
-        <div className="panel-tabs">
-          {tabs.map(tab => (
-            <button
-              key={tab.key}
-              className={`panel-tab ${activeTab === tab.key ? 'active' : ''}`}
-              onClick={() => handleTabChange(tab.key)}
-            >
-              <tab.icon size={14} />
-              <span>{tab.label}</span>
-            </button>
-          ))}
+        {/* 精致分段 Tab 导航 */}
+        <div className="panel-tabs memory-panel-tabs">
+          <div className="memory-tabs-rail">
+            {tabs.map(tab => (
+              <button
+                key={tab.key}
+                className={`panel-tab memory-panel-tab ${activeTab === tab.key ? 'active' : ''} ${tab.accent ? 'is-hub' : ''}`}
+                onClick={() => handleTabChange(tab.key)}
+              >
+                <tab.icon size={14} />
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && (
+                  <span className="memory-tab-badge">{tab.badge}</span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* 内容区 */}
@@ -469,50 +412,10 @@ export default function MemoryPanel({
                   <div className="empty-state">
                     <MessageSquare size={32} />
                     <p>选择一个会话查看完整对话</p>
-                    <p className="hint">v4: 已废除全 agent 合并日记，改用 per-session transcript</p>
+                    <p className="hint">点击左侧任意会话可回溯完整记录，并支持一键调整归属项目</p>
                   </div>
                 )}
               </div>
-            </div>
-          )}
-
-          {activeTab === 'longterm' && (
-            <div className="memory-section">
-              {nsActive && (
-                <div className="memory-archive-banner">
-                  🧊 该角色已启用<b>项目记忆分层</b>：此文件已冻结为归档，不再注入对话、不再写入新内容。
-                  日常记忆请看「项目档案」与「反思」；此处仅供追溯历史。
-                </div>
-              )}
-              <div className="section-toolbar">
-                <h3>长期记忆{nsActive ? '（已归档）' : ''}</h3>
-                {!editingLT ? (
-                  <button className="text-btn" onClick={() => setEditingLT(true)}>编辑</button>
-                ) : (
-                  <div className="edit-actions">
-                    <button className="icon-btn-sm success" onClick={saveLongTerm} disabled={saving}>
-                      <Save size={14} /> {saving ? '...' : '保存'}
-                    </button>
-                    <button className="icon-btn-sm" onClick={() => { setEditingLT(false); setEditLTContent(longTermContent) }}>
-                      取消
-                    </button>
-                  </div>
-                )}
-              </div>
-              {!editingLT ? (
-                longTermContent ? (
-                  <pre className="memory-text">{longTermContent}</pre>
-                ) : (
-                  <div className="empty-state"><Brain size={32} /><p>暂无长期记忆</p></div>
-                )
-              ) : (
-                <textarea
-                  className="memory-editor"
-                  value={editLTContent}
-                  onChange={e => setEditLTContent(e.target.value)}
-                  rows={15}
-                />
-              )}
             </div>
           )}
 
@@ -558,23 +461,10 @@ export default function MemoryPanel({
               ) : reflections && reflections.trim() ? (
                 /* 非编辑模式：分段显示，每条带删除按钮 */
                 <div className="reflections-list">
-                  {reflections.split('\n').reduce<{ lines: string[]; sections: { header: string; body: string; index: number }[] }>((acc, line) => {
-                    if (line.startsWith('## ') && (acc.lines.length > 0 || acc.sections.length > 0)) {
-                      // 新条目开始，保存前一个
-                      const body = acc.lines.join('\n')
-                      if (body.trim() || acc.sections.length > 0) {
-                        acc.sections.push({ header: '', body, index: acc.sections.length })
-                        acc.lines = []
-                      }
-                      acc.lines.push(line)
-                    } else {
-                      acc.lines.push(line)
-                    }
-                    return acc
-                  }, { lines: [], sections: [] }).sections.map((sec, idx) => (
+                  {parseReflectionSections(reflections).map((sec, idx) => (
                     <div key={idx} className="reflection-item-card">
                       <div className="reflection-item-header">
-                        <span className="reflection-item-title">{sec.header || sec.body.split('\n').find(l => l.startsWith('## '))?.slice(3) || `洞察 #${idx + 1}`}</span>
+                        <span className="reflection-item-title">{sec.header || `洞察 #${idx + 1}`}</span>
                         <button
                           className="icon-btn-sm danger"
                           onClick={() => deleteReflectionItemFn(idx)}
@@ -598,118 +488,11 @@ export default function MemoryPanel({
             </div>
           )}
 
-          {activeTab === 'stats' && (
-            <div className="memory-section">
-              <div className="section-toolbar">
-                <h3><BarChart3 size={16} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 6 }} />记忆统计</h3>
-                <button className="text-btn" onClick={loadStats}>
-                  <RefreshCw size={12} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 4 }} />刷新
-                </button>
-              </div>
-
-              {/* 统计子Tab */}
-              <div className="stats-subtabs">
-                <button
-                  className={`stats-subtab ${statsTab === 'temp' ? 'active' : ''}`}
-                  onClick={() => setStatsTab('temp')}
-                >
-                  <Thermometer size={14} /> 温度分布
-                </button>
-                <button
-                  className={`stats-subtab ${statsTab === 'report' ? 'active' : ''}`}
-                  onClick={() => setStatsTab('report')}
-                >
-                  <BarChart3 size={14} /> 容量报告
-                </button>
-              </div>
-
-              {statsTab === 'temp' && (
-                <div className="stats-content">
-                  {tempStats ? (
-                    <div className="temp-stats-grid">
-                      <div className="temp-stat-card burning">
-                        <span className="temp-emoji">🔥</span>
-                        <div className="temp-info">
-                          <span className="temp-label">燃烧</span>
-                          <span className="temp-count">{tempStats.burning}</span>
-                          <span className="temp-desc">始终加载</span>
-                        </div>
-                      </div>
-                      <div className="temp-stat-card warm">
-                        <span className="temp-emoji">🌡️</span>
-                        <div className="temp-info">
-                          <span className="temp-label">温热</span>
-                          <span className="temp-count">{tempStats.warm}</span>
-                          <span className="temp-desc">优先加载</span>
-                        </div>
-                      </div>
-                      <div className="temp-stat-card cold">
-                        <span className="temp-emoji">❄️</span>
-                        <div className="temp-info">
-                          <span className="temp-label">冷存</span>
-                          <span className="temp-count">{tempStats.cold}</span>
-                          <span className="temp-desc">按需加载</span>
-                        </div>
-                      </div>
-                      <div className="temp-stat-card unlabeled">
-                        <span className="temp-emoji">📝</span>
-                        <div className="temp-info">
-                          <span className="temp-label">未标记</span>
-                          <span className="temp-count">{tempStats.unlabeled}</span>
-                          <span className="temp-desc">默认冷存</span>
-                        </div>
-                      </div>
-                      <div className="temp-summary">
-                        总计 <strong>{tempStats.total}</strong> 行记忆
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="empty-state"><Thermometer size={32} /><p>加载中...</p></div>
-                  )}
-                </div>
-              )}
-
-              {statsTab === 'report' && (
-                <div className="stats-content">
-                  {memReport ? (
-                    <div className="report-grid">
-                      {Object.entries(memReport.files).map(([name, info]: [string, any]) => (
-                        <div key={name} className={`report-file-row ${info.exceeds_limit ? 'over-limit' : ''}`}>
-                          <span className="report-filename">{name}</span>
-                          <div className="report-file-info">
-                            <span>{formatBytes(info.bytes)}</span>
-                            <span>{info.lines} 行</span>
-                            <span>{info.tokens} tok</span>
-                            {info.exceeds_limit && <span className="report-warning">⚠️ 超限</span>}
-                          </div>
-                        </div>
-                      ))}
-                      <div className="report-summary">
-                        {memReport.namespaces?.active && (
-                          <div className="report-summary-row">
-                            <span>项目档案</span>
-                            <span>
-                              {memReport.namespaces.active_projects || 0} 活跃 / {memReport.namespaces.archived_projects || 0} 归档 ·{' '}
-                              {memReport.namespaces.total_timeline_entries || 0} 条时间线
-                            </span>
-                          </div>
-                        )}
-                        <div className="report-summary-row">
-                          <span>对话历史</span>
-                          <span>{memReport.conversation_history_messages || 0} 条 / {memReport.conversation_history_tokens || 0} tok</span>
-                        </div>
-                        <div className="report-summary-row total">
-                          <span>总估算</span>
-                          <span><strong>{memReport.total_tokens_estimate || 0}</strong> tokens</span>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="empty-state"><BarChart3 size={32} /><p>加载中...</p></div>
-                  )}
-                </div>
-              )}
-            </div>
+          {activeTab === 'hub' && (
+            <MemoryDreamHubView
+              agentId={viewAgentId}
+              onMemoryMutated={loadAll}
+            />
           )}
         </div>
       </div>
@@ -720,6 +503,28 @@ export default function MemoryPanel({
 }
 
 // ===== v4 (2026-05-22): Session 浏览器辅助 =====
+
+/** 将 REFLECTIONS.md 按 `## ` 二级标题拆成独立洞察卡片（修复末条漏显）。 */
+function parseReflectionSections(content: string): { header: string; body: string }[] {
+  const sections: { header: string; body: string }[] = []
+  let currentLines: string[] = []
+  let currentHeader = ''
+  for (const line of content.split('\n')) {
+    if (line.startsWith('## ')) {
+      if (currentLines.length > 0 && currentLines.join('\n').trim()) {
+        sections.push({ header: currentHeader, body: currentLines.join('\n').trim() })
+      }
+      currentHeader = line.slice(3).trim()
+      currentLines = [line]
+    } else {
+      currentLines.push(line)
+    }
+  }
+  if (currentLines.length > 0 && currentLines.join('\n').trim()) {
+    sections.push({ header: currentHeader, body: currentLines.join('\n').trim() })
+  }
+  return sections
+}
 
 /** 格式化 ISO 时间戳为短形式：今天 → HH:mm；本年 → MM-DD HH:mm；否则 → YYYY-MM-DD。 */
 function formatTimeStamp(iso?: string): string {

@@ -689,9 +689,16 @@ class NamespaceManager:
                 merged_content=merged_content,
             )
 
+    def get_topic_link_graph(self, ns_id: str) -> Dict[str, Any]:
+        """返回该项目命名空间的 Markdown Wiki 互链图谱（出链/入链/跨项目链/断链）。"""
+        from .namespace_topics import build_topic_link_graph
+
+        with self._lock:
+            return build_topic_link_graph(self._ns_dir(ns_id))
+
     # ── 注入渲染 ──────────────────────────────────────────────
 
-    def render_chat_context(
+    def render_chat_context_split(
         self,
         session_ns: Optional[str] = None,
         workspace: Optional[str] = None,
@@ -699,17 +706,17 @@ class NamespaceManager:
         global_max_chars: int = GLOBAL_MAX_CHARS,
         card_max_chars: int = CARD_MAX_CHARS,
         user_text: str = "",
-    ) -> str:
-        """拼装命名空间模式的记忆上下文。
+        surfaced_keys: Optional[set] = None,
+    ) -> Tuple[str, str, List[str]]:
+        """将命名空间记忆拆分为「会话稳定前缀」与「本轮动态挂载」两段（KV-Cache 友好）。
 
-        结构（与 legacy 路径互斥，永不注入 MEMORY.md）：
-        1. ``## 全局记忆`` —— GLOBAL.md（关系层 + 跨项目习惯），常驻；
-        2. ``## 当前项目档案`` —— 会话绑定项目的根节点 FACTS.md + 树叉目录 + 按当前话题摘取的 1~2 个相关树叉；
-        3. ``## 本轮提及的项目档案`` —— 用户本轮消息命中了**另一个**项目时，
-           临时带出该项目的卡（仅本轮参考，不改会话主绑定）。这是"中途
-           聊到别的项目自动带记忆"的机制：不抢切、不劫持，随提随取。
-        4. ``## 其他项目索引`` —— 每个项目一行（名字 + summary），
-           模型看到索引即可主动 recall_memory / 问用户，细节不进上下文。
+        Returns:
+            (stable_text, turn_delta_text, newly_surfaced_keys)
+            - stable_text: GLOBAL.md + 当前项目根卡 + 树叉目录（按名称稳定排序）+ 其他项目索引；
+              同一会话内字节稳定，适合冻结进 system 前缀。
+            - turn_delta_text: 按本轮 user_text 动态摘取的相关树叉 + 本轮临时提及的其他项目档案；
+              应以 append-only 方式挂在当轮 user 尾部，绝不改写历史前缀。
+            - newly_surfaced_keys: 本轮新挂载的动态记忆键，供会话层去重避免重复塞入上下文。
         """
         from .namespace_topics import (
             list_topics as _list_topics,
@@ -717,40 +724,88 @@ class NamespaceManager:
             select_relevant_topics,
         )
 
+        already = surfaced_keys or set()
+        newly_surfaced: List[str] = []
+
         ns_entry = self.get_namespace(session_ns) if session_ns else None
         ns_id = ns_entry["id"] if (ns_entry and ns_entry.get("status") != "archived") else None
         if ns_id is None:
             ns_id = self.resolve_from_workspace(workspace)
 
-        parts: List[str] = []
+        stable_parts: List[str] = []
+        turn_parts: List[str] = []
 
         global_text = self.read_global().strip()
         if global_text:
-            parts.append("## 全局记忆\n" + _tail(global_text, global_max_chars))
+            stable_parts.append("## 全局记忆\n" + _tail(global_text, global_max_chars))
 
         if ns_id:
             entry = self.get_namespace(ns_id) or {}
             card = self.read_card(ns_id).strip()
+            effective_ws = workspace or entry.get("workspace_path")
             if card and _has_substantive_content(card):
-                parts.append(
+                stable_parts.append(
                     f"## 当前项目档案 · {entry.get('name', ns_id)}\n" + _truncate_card(card, card_max_chars)
                 )
-            # 树叉层：常驻目录 + 按当前话题动态摘取 1~2 个相关树叉
+                # Phase 2 Active Drift Guard：仅当存在 🟡已改 / 🔴已删 锚点时在尾部动态块发出提醒，
+                # 绝不污染冻结的 stable 前缀缓存！
+                card_drift_key = f"drift_card:{ns_id}"
+                if effective_ws and card_drift_key not in already:
+                    try:
+                        from .memory_anchor_guard import format_drift_guard_note, verify_anchors
+
+                        card_path = self._ns_dir(ns_id) / "FACTS.md"
+                        card_mtime = card_path.stat().st_mtime if card_path.exists() else None
+                        drift_rep = verify_anchors(card, effective_ws, doc_mtime=card_mtime)
+                        drift_note = format_drift_guard_note(
+                            drift_rep,
+                            label=f"项目卡 {entry.get('name', ns_id)}",
+                            doc_mtime=card_mtime,
+                            only_on_alert=True,
+                        )
+                        if drift_note:
+                            newly_surfaced.append(card_drift_key)
+                            turn_parts.append(drift_note)
+                    except Exception:
+                        pass
+            # 树叉层：常驻目录（按名称字典序保持前缀字节稳定）+ 本轮话题动态摘取 1~2 个相关树叉
             ns_dir = self._ns_dir(ns_id)
             topics = _list_topics(ns_dir)
             if topics:
-                catalog = render_topics_catalog(topics)
-                parts.append(
+                stable_topics = sorted(topics, key=lambda t: str(t.get("name") or ""))
+                catalog = render_topics_catalog(stable_topics)
+                stable_parts.append(
                     f"### 项目树叉目录（共 {len(topics)} 个专题，需要细节可调 project_archive read_topic 读取）\n"
                     + catalog
                 )
                 picked = select_relevant_topics(ns_dir, user_text)
                 for pt in picked:
-                    parts.append(
-                        f"### 当前话题相关树叉 · {pt['name']}\n{pt['content']}"
+                    key = f"topic:{ns_id}:{pt['name']}"
+                    if key in already:
+                        continue
+                    newly_surfaced.append(key)
+                    drift_line = ""
+                    if effective_ws:
+                        try:
+                            from .memory_anchor_guard import format_drift_guard_note, verify_anchors
+
+                            tp = ns_dir / "topics" / f"{pt['name']}.md"
+                            t_mtime = tp.stat().st_mtime if tp.exists() else None
+                            rep = verify_anchors(pt["content"], effective_ws, doc_mtime=t_mtime)
+                            drift_line = format_drift_guard_note(
+                                rep,
+                                label=pt["name"],
+                                doc_mtime=t_mtime,
+                                only_on_alert=True,
+                            )
+                        except Exception:
+                            drift_line = ""
+                    body_out = f"{drift_line}\n{pt['content']}" if drift_line else pt["content"]
+                    turn_parts.append(
+                        f"### 当前话题相关树叉 · {pt['name']}\n{body_out}"
                     )
 
-        # 本轮临时提及的项目（≠ 会话主绑定）：带卡进上下文，标注临时性
+        # 本轮临时提及的项目（≠ 会话主绑定）：仅挂在当轮尾部，不改主绑定、不污染前缀缓存
         turn_entry = self.get_namespace(turn_ns) if turn_ns else None
         if (
             turn_ns
@@ -758,16 +813,23 @@ class NamespaceManager:
             and turn_entry
             and turn_entry.get("status") != "archived"
         ):
-            turn_card = self.read_card(turn_ns).strip()
-            if turn_card and _has_substantive_content(turn_card):
-                parts.append(
-                    f"## 本轮提及的项目档案 · {turn_entry.get('name', turn_ns)}"
-                    "（用户这轮消息提到，仅本轮参考；会话主项目未变）\n"
-                    + _truncate_card(turn_card, card_max_chars)
-                )
+            card_key = f"turn_card:{turn_ns}"
+            if card_key not in already:
+                turn_card = self.read_card(turn_ns).strip()
+                if turn_card and _has_substantive_content(turn_card):
+                    newly_surfaced.append(card_key)
+                    turn_parts.append(
+                        f"## 本轮提及的项目档案 · {turn_entry.get('name', turn_ns)}"
+                        "（用户这轮消息提到，仅本轮参考；会话主项目未变）\n"
+                        + _truncate_card(turn_card, card_max_chars)
+                    )
             turn_picked = select_relevant_topics(self._ns_dir(turn_ns), user_text, max_count=1)
             for pt in turn_picked:
-                parts.append(
+                tkey = f"topic:{turn_ns}:{pt['name']}"
+                if tkey in already:
+                    continue
+                newly_surfaced.append(tkey)
+                turn_parts.append(
                     f"### 本轮提及树叉 · {turn_entry.get('name', turn_ns)} / {pt['name']}\n{pt['content']}"
                 )
 
@@ -779,14 +841,34 @@ class NamespaceManager:
             suffix = f"—— {summary}" if summary else ""
             index_lines.append(f"- [{entry.get('name')}] {suffix}".rstrip())
         if index_lines:
-            parts.append(
+            stable_parts.append(
                 "## 其他项目索引（仅目录，细节按需检索，勿主动联想）\n"
                 + "\n".join(index_lines)
                 + "\n（用户明确要求切换到某项目时，可调用 set_project_binding 工具切换本会话的项目记忆；"
                 "跨项目参考用 recall_memory 检索即可，不必切换。）"
             )
 
-        return "\n\n".join(parts)
+        return "\n\n".join(stable_parts), "\n\n".join(turn_parts), newly_surfaced
+
+    def render_chat_context(
+        self,
+        session_ns: Optional[str] = None,
+        workspace: Optional[str] = None,
+        turn_ns: Optional[str] = None,
+        global_max_chars: int = GLOBAL_MAX_CHARS,
+        card_max_chars: int = CARD_MAX_CHARS,
+        user_text: str = "",
+    ) -> str:
+        """拼装完整命名空间记忆上下文（兼容旧调用方；内部复用 render_chat_context_split）。"""
+        stable, turn_delta, _ = self.render_chat_context_split(
+            session_ns=session_ns,
+            workspace=workspace,
+            turn_ns=turn_ns,
+            global_max_chars=global_max_chars,
+            card_max_chars=card_max_chars,
+            user_text=user_text,
+        )
+        return "\n\n".join(p for p in (stable, turn_delta) if p)
 
     def stats(self) -> Dict[str, Any]:
         namespaces = self.list_namespaces()

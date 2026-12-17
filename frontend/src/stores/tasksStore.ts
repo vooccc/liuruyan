@@ -19,9 +19,13 @@ export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 's
 
 export interface Task {
   id: string
+  step_key?: string
   title: string
   description: string
   status: TaskStatus
+  priority?: 'high' | 'medium' | 'low'
+  owner?: string | null
+  position?: number
   created_at: number
   started_at?: number | null
   updated_at: number
@@ -41,6 +45,8 @@ interface TasksStore {
    * 切换被 unmount/remount，重 mount 时仍能算出对应 phase 而非倒回 normal。
    */
   allDoneAt: Record<string, number>
+  /** 每个会话的托盘折叠态（默认 false = 展开），遵循 per-sid 隔离与 LRU 清理 */
+  collapsedBySession: Record<string, boolean>
   /** LRU 顺序：访问时移到末尾；写入超出容量时砍头。 */
   accessOrder: string[]
   setTasks: (sid: string, tasks: Task[]) => void
@@ -50,12 +56,18 @@ interface TasksStore {
   markAllDone: (sid: string) => void
   /** 清掉 allDone 标记（任何任务回到非 completed 时调用） */
   clearAllDone: (sid: string) => void
+  /** 切换某会话任务托盘折叠/展开态 */
+  toggleCollapsed: (sid: string) => void
+  setCollapsed: (sid: string, collapsed: boolean) => void
+  /** 清除某会话的手动折叠覆盖（整批任务归档后恢复智能默认） */
+  clearCollapsed: (sid: string) => void
 }
 
 export const useTasksStore = create<TasksStore>((set, get) => ({
   tasksBySession: {},
   lastFetchAt: {},
   allDoneAt: {},
+  collapsedBySession: {},
   accessOrder: [],
 
   setTasks: (sid, tasks) => set((state) => {
@@ -65,6 +77,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
     let nextTasks = { ...state.tasksBySession, [sid]: tasks }
     let nextLastFetch = { ...state.lastFetchAt, [sid]: Date.now() }
     let nextAllDoneAt = { ...state.allDoneAt }
+    let nextCollapsed = { ...state.collapsedBySession }
     let finalOrder = nextOrder
 
     // LRU evict：超出容量砍最旧的
@@ -73,12 +86,14 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
       delete nextTasks[evict]
       delete nextLastFetch[evict]
       delete nextAllDoneAt[evict]
+      delete nextCollapsed[evict]
     }
 
     return {
       tasksBySession: nextTasks,
       lastFetchAt: nextLastFetch,
       allDoneAt: nextAllDoneAt,
+      collapsedBySession: nextCollapsed,
       accessOrder: finalOrder,
     }
   }),
@@ -89,10 +104,12 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
     const { [sid]: _, ...rest } = state.tasksBySession
     const { [sid]: __, ...restFetch } = state.lastFetchAt
     const { [sid]: ___, ...restAllDone } = state.allDoneAt
+    const { [sid]: ____, ...restCollapsed } = state.collapsedBySession
     return {
       tasksBySession: rest,
       lastFetchAt: restFetch,
       allDoneAt: restAllDone,
+      collapsedBySession: restCollapsed,
       accessOrder: state.accessOrder.filter((s) => s !== sid),
     }
   }),
@@ -106,6 +123,26 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
     if (state.allDoneAt[sid] === undefined) return state
     const { [sid]: _, ...rest } = state.allDoneAt
     return { allDoneAt: rest }
+  }),
+
+  toggleCollapsed: (sid) => set((state) => ({
+    collapsedBySession: {
+      ...state.collapsedBySession,
+      [sid]: !state.collapsedBySession[sid],
+    },
+  })),
+
+  setCollapsed: (sid, collapsed) => set((state) => ({
+    collapsedBySession: {
+      ...state.collapsedBySession,
+      [sid]: collapsed,
+    },
+  })),
+
+  clearCollapsed: (sid) => set((state) => {
+    if (!(sid in state.collapsedBySession)) return state
+    const { [sid]: _, ...rest } = state.collapsedBySession
+    return { collapsedBySession: rest }
   }),
 }))
 

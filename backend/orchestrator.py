@@ -20,7 +20,7 @@ import uuid
 import time
 import math
 from dataclasses import dataclass, field, asdict
-from typing import Dict, List, Optional, Tuple, Set
+from typing import Any, Dict, List, Optional, Tuple, Set
 from pathlib import Path
 from datetime import datetime
 from collections import defaultdict
@@ -496,6 +496,121 @@ class Orchestrator:
         self._save()
         return scene, ""
 
+    def update_role_assignments(
+        self,
+        scene_id: str,
+        role_assignments: Dict[str, Dict[str, str]],
+    ) -> Tuple[Optional[Scene], str]:
+        """更新场景内各角色的差异化分工视角（会中可随时调整）。"""
+        scene = self._scenes.get(scene_id)
+        if not scene:
+            return None, "场景不存在"
+        if not scene.is_active:
+            return None, "场景已结束"
+
+        cleaned: Dict[str, Dict[str, str]] = {}
+        for aid, spec in (role_assignments or {}).items():
+            if not isinstance(aid, str) or not aid.strip() or not isinstance(spec, dict):
+                continue
+            role = str(spec.get("role") or "").strip()
+            instruction = str(spec.get("instruction") or "").strip()
+            if role or instruction:
+                cleaned[aid.strip()] = {
+                    "role": role,
+                    "instruction": instruction,
+                }
+
+        scene.shared_context["role_assignments"] = cleaned
+        scene.updated_at = datetime.now().isoformat()
+        self._save()
+        return scene, ""
+
+    def upsert_lane_worktrees(
+        self,
+        scene_id: str,
+        parallel_group_id: str,
+        *,
+        repo_root: str,
+        base_branch: str = "",
+        base_commit: str = "",
+        lanes: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Tuple[Optional[Scene], str]:
+        """写入或合并某并行波次的每泳道 Git Worktree 沙箱元数据并持久化。"""
+        scene = self._scenes.get(scene_id)
+        if not scene:
+            return None, "场景不存在"
+        if not parallel_group_id:
+            return None, "缺少 parallel_group_id"
+
+        all_waves = scene.shared_context.get("lane_worktrees")
+        if not isinstance(all_waves, dict):
+            all_waves = {}
+        wave = all_waves.get(parallel_group_id)
+        if not isinstance(wave, dict):
+            wave = {
+                "repo_root": repo_root,
+                "base_branch": base_branch,
+                "base_commit": base_commit,
+                "lanes": {},
+            }
+        else:
+            if repo_root:
+                wave["repo_root"] = repo_root
+            if base_branch:
+                wave["base_branch"] = base_branch
+            if base_commit:
+                wave["base_commit"] = base_commit
+            if not isinstance(wave.get("lanes"), dict):
+                wave["lanes"] = {}
+
+        for aid, info in (lanes or {}).items():
+            if not isinstance(aid, str) or not aid.strip() or not isinstance(info, dict):
+                continue
+            wave["lanes"][aid.strip()] = dict(info)
+
+        all_waves[parallel_group_id] = wave
+        scene.shared_context["lane_worktrees"] = all_waves
+        scene.updated_at = datetime.now().isoformat()
+        self._save()
+        return scene, ""
+
+    def update_lane_worktree_status(
+        self,
+        scene_id: str,
+        parallel_group_id: str,
+        agent_id: str,
+        status: str,
+    ) -> Tuple[Optional[Scene], str]:
+        """更新指定泳道 Worktree 的生命周期状态（active / merged / removed）。"""
+        scene = self._scenes.get(scene_id)
+        if not scene:
+            return None, "场景不存在"
+        clean_status = (status or "").strip().lower()
+        if clean_status not in ("active", "merged", "removed"):
+            return None, f"无效状态: {status}"
+
+        all_waves = scene.shared_context.get("lane_worktrees")
+        if not isinstance(all_waves, dict):
+            return None, "该场景尚无沙箱 Worktree 记录"
+        wave = all_waves.get(parallel_group_id)
+        if not isinstance(wave, dict) or not isinstance(wave.get("lanes"), dict):
+            return None, f"波次 {parallel_group_id} 无沙箱 Worktree 记录"
+        lane_entry = wave["lanes"].get(agent_id)
+        if not isinstance(lane_entry, dict):
+            return None, f"角色 {agent_id} 无沙箱 Worktree 记录"
+
+        now_iso = datetime.now().isoformat()
+        lane_entry["status"] = clean_status
+        lane_entry["updated_at"] = now_iso
+        if clean_status == "merged":
+            lane_entry["merged_at"] = now_iso
+        elif clean_status == "removed":
+            lane_entry["removed_at"] = now_iso
+
+        scene.updated_at = now_iso
+        self._save()
+        return scene, ""
+
     # ====== 叙事节奏 ======
 
     def add_energy(self, agent_id: str, amount: float = ENERGY_PER_INTERACT):
@@ -612,10 +727,39 @@ class Orchestrator:
             user_relation_info: {current_line, bond_depth}
             blind_parallel: 是否为并行盲答模式（本轮互不见他人回复，鼓励独立视角）
         """
-        others_str = "、".join(
-            f"{info.get('name', aid)}（{info.get('bond_type', '未知')}，好感度{info.get('affinity', 0):.1f}）"
-            for aid, info in other_agents_info.items()
-        )
+        role_assignments = scene.shared_context.get("role_assignments")
+        if not isinstance(role_assignments, dict):
+            role_assignments = {}
+
+        def _format_other(aid: str, info: Dict) -> str:
+            name = info.get("name", aid)
+            assigned = role_assignments.get(aid)
+            role_label = str(assigned.get("role") or "").strip() if isinstance(assigned, dict) else ""
+            role_part = f"负责「{role_label}」、" if role_label else ""
+            return f"{name}（{role_part}{info.get('bond_type', '未知')}，好感度{info.get('affinity', 0):.1f}）"
+
+        others_str = "、".join(_format_other(aid, info) for aid, info in other_agents_info.items())
+
+        playbook_label = str(scene.shared_context.get("playbook_label") or "").strip()
+        playbook_instruction = str(scene.shared_context.get("playbook_instruction") or "").strip()
+        playbook_section = ""
+        if playbook_label or playbook_instruction:
+            pb_lines = [f"## 议事剧本：{playbook_label or '专项协作'}"]
+            if playbook_instruction:
+                pb_lines.append(playbook_instruction)
+            playbook_section = "\n" + "\n".join(pb_lines) + "\n"
+
+        own_assignment = role_assignments.get(agent_id)
+        role_section = ""
+        if isinstance(own_assignment, dict):
+            own_role = str(own_assignment.get("role") or "").strip()
+            own_inst = str(own_assignment.get("instruction") or "").strip()
+            if own_role or own_inst:
+                r_lines = [f"## 你在本场议事中的专属分工视角：{own_role or '专项审查'}"]
+                if own_inst:
+                    r_lines.append(f"- 你的核心职责：{own_inst}")
+                r_lines.append("- 请优先深挖你负责的视角并给出实证判断，避免泛泛重复其他角色负责的维度")
+                role_section = "\n" + "\n".join(r_lines) + "\n"
 
         user_relation_str = ""
         if user_relation_info:
@@ -661,7 +805,7 @@ class Orchestrator:
         return f"""## 当前场景
 你正处于「{scene.label}」场景中，与{others_str}共处。
 场景描述：{scene.trigger}
-{stage_line}
+{stage_line}{playbook_section}{role_section}
 {dialogue_context}
 {user_relation_str}
 ## 场景规则

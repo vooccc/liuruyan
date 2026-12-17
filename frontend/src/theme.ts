@@ -31,7 +31,12 @@ export const THEMES: Record<Theme, Record<string, string>> = {
     '--sidebar-bg': '#13181f',
     '--input-bg': '#13181f',
     '--scrollbar-track': '#161b22',
-    '--scrollbar-thumb': '#30363d',
+    '--scrollbar-thumb': 'rgba(255, 255, 255, 0.28)',
+    '--scrollbar-thumb-fade-1': 'rgba(255, 255, 255, 0.20)',
+    '--scrollbar-thumb-fade-2': 'rgba(255, 255, 255, 0.12)',
+    '--scrollbar-thumb-fade-3': 'rgba(255, 255, 255, 0.05)',
+    '--scrollbar-thumb-hover': 'rgba(208, 184, 148, 0.64)',
+    '--scrollbar-thumb-active': 'rgba(202, 175, 134, 0.86)',
   },
   light: {
     '--primary-color': '#8f7040',
@@ -63,7 +68,12 @@ export const THEMES: Record<Theme, Record<string, string>> = {
     '--sidebar-bg': '#f5f5f5',
     '--input-bg': '#ffffff',
     '--scrollbar-track': '#f2f2f2',
-    '--scrollbar-thumb': '#d0d0d0',
+    '--scrollbar-thumb': 'rgba(31, 31, 31, 0.28)',
+    '--scrollbar-thumb-fade-1': 'rgba(31, 31, 31, 0.20)',
+    '--scrollbar-thumb-fade-2': 'rgba(31, 31, 31, 0.12)',
+    '--scrollbar-thumb-fade-3': 'rgba(31, 31, 31, 0.05)',
+    '--scrollbar-thumb-hover': 'rgba(116, 92, 54, 0.62)',
+    '--scrollbar-thumb-active': 'rgba(116, 90, 52, 0.85)',
   },
 }
 

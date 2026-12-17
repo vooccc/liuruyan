@@ -35,6 +35,27 @@ EMOTION_KEYWORDS = {
 # 否定词列表
 NEGATION_WORDS = {"不", "没", "别", "不要", "不是", "没法", "无法", "不能", "不会"}
 
+# Phase 2 情感与工作态解耦：技术编码/排查场景下屏蔽易误触的脆弱词面（如"我想修个bug问题"）
+_WORK_CONTEXT_PATTERNS = (
+    re.compile(r"```"),
+    re.compile(r"\.(?:py|ts|tsx|js|jsx|rs|go|java|cpp|h|json|yaml|yml|toml|sql|sh)\b", re.IGNORECASE),
+    re.compile(r"\b(?:pytest|traceback|exception|stack|error|bug|refactor|debug|git|sql|api|http|css|html)\b", re.IGNORECASE),
+    re.compile(r"(?:代码|函数|接口|脚本|重构|排查|报错|单测|编译|架构|缓存|数据库|中间件)"),
+)
+_EXPLICIT_PERSONAL_EMOTION_RE = re.compile(r"(?:想你|好想|好难受|很难受|好焦虑|好担心|抱抱|心累|安慰|寂寞|委屈死了|陪陪我)")
+_WORK_MODE_SUPPRESSED_KEYWORDS: Dict[str, set] = {
+    "思念": {"想", "不在", "多久"},
+    "担忧": {"问题", "出错了", "失败", "报错", "错误", "bug", "急"},
+}
+
+
+def _is_technical_work_context(user_message: str, assistant_response: str) -> bool:
+    """判断本轮是否处于工程/技术工作语境（用于屏蔽脆弱词面误触思念/担忧）。"""
+    sample = f"{user_message or ''}\n{assistant_response or ''}"
+    if _EXPLICIT_PERSONAL_EMOTION_RE.search(user_message or ""):
+        return False
+    return any(p.search(sample) for p in _WORK_CONTEXT_PATTERNS)
+
 # 强度修饰符
 INTENSITY_MODIFIERS = {
     # 增强
@@ -160,20 +181,22 @@ class EmotionUpdaterV2:
 
         return {}
 
-    def analyze_emotion(self, user_message: str, assistant_response: str,
-                        agent_id: str = None) -> Optional[Dict[str, Any]]:
-        """分析对话内容，推断情感变化（v2: 语境感知）
-
-        Args:
-            user_message: 用户消息
-            assistant_response: 助手回复
-            agent_id: 智能体ID（用于加载角色光谱）
-
-        Returns:
-            情感更新信息，或 None（无变化）
-        """
+    def analyze_emotion(
+        self,
+        user_message: str,
+        assistant_response: str,
+        agent_id: str = None,
+        *,
+        work_mode: Optional[bool] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """分析对话内容，推断情感变化（v2: 语境感知 + Phase 2 工作态门控）"""
         combined = f"{user_message} {assistant_response}"
         combined_lower = combined.lower()
+        in_work = (
+            bool(work_mode)
+            if work_mode is not None
+            else _is_technical_work_context(user_message, assistant_response)
+        )
 
         # 加载角色光谱
         spectrum = self._load_spectrum(agent_id) if agent_id else {}
@@ -185,8 +208,11 @@ class EmotionUpdaterV2:
         for emotion, keywords in EMOTION_KEYWORDS.items():
             score = 0.0
             matched_keywords = []
-            
+            suppressed_kws = _WORK_MODE_SUPPRESSED_KEYWORDS.get(emotion, set()) if in_work else set()
+
             for keyword in keywords:
+                if keyword in suppressed_kws:
+                    continue
                 pos = combined_lower.find(keyword)
                 if pos == -1:
                     continue

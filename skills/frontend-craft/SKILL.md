@@ -2,6 +2,12 @@
 name: frontend-craft
 description: 前端审美/UX 纪律——做 UI/动效/布局时的判断标准。强调"克制 > 装饰"、状态完整性、可访问性、动效服务于信息层级。装备给前端工种或全栈角色。
 category: discipline
+discipline_role: domain
+trigger_patterns:
+  - "\\.(?:tsx|jsx|css|scss|less|html|vue|svelte)\\b"
+  - "前端"
+  - "\\b(?:ui|ux|css|tailwind|react|vite|dom|aria|wcag|cls|60fps)\\b"
+  - "样式|布局|动效|动画|配色|排版|组件|页面|界面|按钮|弹窗|抽屉|页签|响应式"
 tags: [frontend, ui, ux, design, work-mode]
 ---
 

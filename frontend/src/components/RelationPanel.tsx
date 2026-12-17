@@ -210,10 +210,6 @@ export function RelationPanel({ currentAgentId, agents }: RelationPanelProps) {
 
         .rp-loading { text-align: center; padding: 30px 20px; color: var(--text-secondary); font-size: 13px; }
         .rp-empty-state { text-align: center; padding: 26px 0; color: var(--text-secondary); font-size: 12px; opacity: 0.6; }
-
-        .rp-panel::-webkit-scrollbar { width: 4px; }
-        .rp-panel::-webkit-scrollbar-track { background: transparent; }
-        .rp-panel::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.2); border-radius: 2px; }
       `}</style>
 
       {/* 心形按钮 */}

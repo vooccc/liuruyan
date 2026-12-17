@@ -9,13 +9,15 @@ import {
   listArchivedNamespaces, restoreArchivedNamespace,
   getGlobalMemory, updateGlobalMemory,
   listSessionsByAgent, setSessionProject,
-  type ProjectNamespace, type Session, type TimelineEntry, type ArchivedNamespaceBackup, type NamespaceTopic,
+  type ProjectNamespace, type Session, type TimelineEntry, type ArchivedNamespaceBackup,
+  type NamespaceTopic, type AnchorDriftReport, type TopicLinkGraph,
 } from '../api/chat'
 import { useAlertDialog, useConfirmDialog } from './ConfirmDialog'
 import NamespaceMetaBar from './projects/NamespaceMetaBar'
 import NamespaceSessionLinker from './projects/NamespaceSessionLinker'
 import NamespaceTopicsPanel from './projects/NamespaceTopicsPanel'
 import NamespaceTimelineView from './projects/NamespaceTimelineView'
+import AnchorDriftBadge from './projects/AnchorDriftBadge'
 
 interface NamespaceProjectsViewProps {
   agentId: string
@@ -52,8 +54,10 @@ export default function NamespaceProjectsView({
   const [saving, setSaving] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
 
-  // 时间线分页与检索 & 树叉列表
+  // 时间线分页与检索 & 树叉列表 & Wiki 互链 / 漂移守卫
   const [topics, setTopics] = useState<NamespaceTopic[]>([])
+  const [topicLinks, setTopicLinks] = useState<TopicLinkGraph | undefined>(undefined)
+  const [cardDrift, setCardDrift] = useState<AnchorDriftReport | null>(null)
   const [timeline, setTimeline] = useState<TimelineEntry[]>([])
   const [timelineTotal, setTimelineTotal] = useState(0)
   const [timelineLoading, setTimelineLoading] = useState(false)
@@ -127,7 +131,9 @@ export default function NamespaceProjectsView({
         if (!append) {
           setDetailCard(res.card)
           setEditContent(res.card)
+          setCardDrift(res.card_drift ?? null)
           setTopics(res.topics || [])
+          setTopicLinks(res.topic_links)
           setTimeline(res.timeline || [])
         } else {
           setTimeline(prev => [...prev, ...(res.timeline || [])])
@@ -136,7 +142,9 @@ export default function NamespaceProjectsView({
       } catch {
         if (!append) {
           setDetailCard('')
+          setCardDrift(null)
           setTopics([])
+          setTopicLinks(undefined)
           setTimeline([])
           setTimelineTotal(0)
         }
@@ -152,13 +160,17 @@ export default function NamespaceProjectsView({
     setTimelineQuery('')
     if (!selection) {
       setDetailCard('')
+      setCardDrift(null)
       setTopics([])
+      setTopicLinks(undefined)
       setTimeline([])
       setTimelineTotal(0)
       return
     }
     if (selection.kind === 'global') {
+      setCardDrift(null)
       setTopics([])
+      setTopicLinks(undefined)
       getGlobalMemory(agentId)
         .then(r => { setDetailCard(r.content); setEditContent(r.content) })
         .catch(() => setDetailCard(''))
@@ -533,11 +545,16 @@ export default function NamespaceProjectsView({
 
             {/* 状态卡 / 全局层工具栏 */}
             <div className="section-toolbar">
-              <h3>
-                {selection.kind === 'global'
-                  ? '全局记忆（关系与跨项目习惯）'
-                  : '当前状态卡（FACTS.md）'}
-              </h3>
+              <div className="ns-card-title-row">
+                <h3>
+                  {selection.kind === 'global'
+                    ? '全局记忆（关系与跨项目习惯）'
+                    : '当前状态卡（FACTS.md）'}
+                </h3>
+                {selection.kind === 'project' && cardDrift && cardDrift.status === 'clean' && (
+                  <AnchorDriftBadge drift={cardDrift} compact />
+                )}
+              </div>
               <div className="edit-actions" style={{ gap: 6 }}>
                 {selection.kind === 'project' && !editing && (
                   <button
@@ -550,7 +567,13 @@ export default function NamespaceProjectsView({
                     {rebuilding ? '重算中...' : '从时间线重算'}
                   </button>
                 )}
-                {!editing ? (
+                {selection.kind === 'project' && cardDrift && cardDrift.status !== 'clean' && cardDrift.status !== 'none' && (
+              <div className="ns-card-drift-bar">
+                <AnchorDriftBadge drift={cardDrift} />
+              </div>
+            )}
+
+            {!editing ? (
                   <button className="text-btn" onClick={() => setEditing(true)}>编辑</button>
                 ) : (
                   <>
@@ -564,6 +587,12 @@ export default function NamespaceProjectsView({
                 )}
               </div>
             </div>
+
+            {selection.kind === 'project' && cardDrift && cardDrift.status !== 'clean' && cardDrift.status !== 'none' && (
+              <div className="ns-card-drift-bar">
+                <AnchorDriftBadge drift={cardDrift} />
+              </div>
+            )}
 
             {!editing ? (
               detailCard ? (
@@ -590,7 +619,9 @@ export default function NamespaceProjectsView({
                 nsId={selectedProjectId}
                 agentId={agentId}
                 topics={topics}
+                topicLinks={topicLinks}
                 onTopicsChanged={setTopics}
+                onGraphDirty={() => loadProjectDetail(selectedProjectId, timelineQuery, 0, false)}
                 onError={msg => void alertAction(msg)}
               />
             )}

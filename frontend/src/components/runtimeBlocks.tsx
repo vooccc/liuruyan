@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import {
-  Brain,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -24,6 +23,7 @@ import type { Agent, ContentSegment } from '../api/chat'
 import { highlightCodeHtml } from './chatMarkdown'
 import { translateText } from '../api/utility'
 import SubAgentCard from './SubAgentCard'
+import ArchivedTasksBadge, { type ArchivedTaskBatch } from './ArchivedTasksBadge'
 import AskUserQuestionCard, {
   type AskExecutionState,
   type AskUserAnswer,
@@ -55,14 +55,6 @@ import {
   buildSyntheticChunksForFastContext,
   findLiveChunksForFastContext,
 } from './FastContextCard'
-import {
-  AcpDelegateCard,
-  buildSyntheticChunksFromAcpResult,
-  collectChunksForDelegate,
-  findChunksForAcpDelegate,
-  getAcpDelegateChunkId,
-  isFirstChunkForDelegate,
-} from './AcpDelegateCard'
 import { getToolDisplaySummary } from './toolDisplayLabel'
 import { buildToolStages, type ToolStage } from './toolConcurrency'
 
@@ -90,6 +82,10 @@ function getRuntimeNoticeTitle(kind?: string) {
     case 'aggregate_tool_calls_exhausted': return '工具调用预算已耗尽'
     case 'aggregate_tool_output_exhausted': return '工具输出预算已耗尽'
     case 'aggregate_wall_clock_exhausted': return '运行时间预算已耗尽'
+    case 'acp_steer': return '实时插话引导'
+    case 'acp_steer_error': return '插话未送达'
+    case 'acp_plan': return '执行计划'
+    case 'acp_auth_required': return '需要官方登录'
     default: return '系统通知'
   }
 }
@@ -102,6 +98,8 @@ function getRuntimeNoticeTone(kind?: string) {
       return 'danger'
     case 'aggregate_budget_warning':
     case 'llm_upstream_retry':
+    case 'acp_steer_error':
+    case 'acp_auth_required':
       return 'retry'
     default:
       return 'default'
@@ -220,7 +218,8 @@ function getToolVisualMeta(toolName?: string): ToolVisualMeta {
     return { Icon: Search, tone: 'gold' }
   }
   if (
-    name.startsWith('task_')
+    name === 'todo_write'
+    || name.startsWith('task_')
     || name.startsWith('cron_')
   ) {
     return { Icon: ListChecks, tone: 'gold' }
@@ -245,7 +244,6 @@ function getToolVisualMeta(toolName?: string): ToolVisualMeta {
   }
   if (
     name === 'spawn_subagent'
-    || name === 'delegate_acp_agent'
     || name === 'spawn_worker'
     || name === 'save_project_memory'
     || name === 'create_memory'
@@ -460,7 +458,7 @@ function isToolCallInDisplayLock(
 // 比 calling 锁更长 → done 状态有 ~400ms 停留期再收起，避免"绿勾闪一下就走"。
 // 组级用法：groupBlocksCollapse = members.some(...) 自动取最晚 firstSeenAt 语义，
 //   保证整组所有成员都过 collapse 锁后才一起折叠（用户期望的"全部一起平滑消失"）。
-function isToolCallBlockingAutoCollapse(
+export function isToolCallBlockingAutoCollapse(
   segment: ContentSegment,
   hasResult: boolean,
   nowMs: number,
@@ -486,7 +484,7 @@ function isToolCallBlockingAutoCollapse(
 //
 // 修复：deps 用 firstSeenAt 数组的 join 字符串，tool_call 入队后值不变，思考
 // 流入不会触发 timer 重排，定时器按预期在 firstSeenAt+500ms 准时触发。
-function useToolCallDisplayLockTick(segments: ContentSegment[]): void {
+export function useToolCallDisplayLockTick(segments: ContentSegment[]): void {
   const [, forceTick] = useReducer((x: number) => x + 1, 0)
   // 锁的"身份"= 所有 tool_call 的 firstSeenAt 列表（稳定值，入队后不变）。
   // 用 useMemo 算出字符串 key，segments 内容变化时只要 firstSeenAt 集合不变，
@@ -680,43 +678,9 @@ export function RuntimeThinkingBlock({
     setEverExpanded(true)
   }
 
-  if (!content.trim()) return null
-
-  if (variant === 'collab') {
-    // 2026-09-30 P1 打磨：collab 思考块支持独立折叠（头部可点 + 渐进收起），
-    // 不再只能整条链路一起收。onToggle 未接线时退化为纯展示。
-    return (
-      <div key={blockKey} className="collab-chain-segment thinking">
-        <button
-          type="button"
-          className="collab-chain-segment-head is-toggle"
-          onClick={onToggle}
-          aria-expanded={expanded}
-        >
-          <span className="collab-chain-segment-badge">
-            <Brain size={13} />
-            <span>思考</span>
-          </span>
-          {onToggle && (
-            <ChevronDown
-              size={13}
-              className={`collab-chain-chevron${expanded ? '' : ' is-folded'}`}
-            />
-          )}
-        </button>
-        <div
-          className={`collab-chain-thinking-body${expanded ? '' : ' is-collapsed'}`}
-          aria-hidden={!expanded}
-        >
-          {everExpanded ? content : null}
-        </div>
-      </div>
-    )
-  }
-
-  // 流式思考体验（2026-05-16，对齐 Cascade）：思考过程中的 body 加 max-height +
-  // 内部滚动 + 自动滚到底，让"思考区域"保持固定高度而不是随内容疯涨把页面顶得乱跳。
-  // 思考结束后（streaming=false）恢复正常高度，用户点开就是完整内容。
+  // 流式思考体验（对齐单聊与 Cascade）：思考过程中的 body 加 max-height +
+  // 内部滚动 + 自动滚到底，让"思考区域"保持克制高度、实时跟底，避免把整页顶乱。
+  // hooks 统一置于早退 return 之前，保持 chat 与 collab 两条分支共用同一贴底逻辑。
   const thinkingBodyRef = useRef<HTMLDivElement | null>(null)
   const userScrolledUpInThinkingRef = useRef(false)
 
@@ -736,6 +700,51 @@ export function RuntimeThinkingBlock({
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop
     userScrolledUpInThinkingRef.current = distanceFromBottom > 24
+  }
+
+  if (!content.trim()) return null
+
+  if (variant === 'collab') {
+    // 议事厅思绪竖轨内思考段：去掉旧版冰蓝圆角框与粗重脑图标，改为轻盈无框编排 prose；
+    // 折叠态附带一行首句预览，流式展开态限高自滚贴底，进入工具调用时自动折起不叠罗汉。
+    const firstLinePreview = !expanded
+      ? content.trim().split(/\r?\n/).find((line) => line.trim())?.trim() || ''
+      : ''
+    const previewSnippet = firstLinePreview.length > 52
+      ? `${firstLinePreview.slice(0, 52)}…`
+      : firstLinePreview
+    return (
+      <div key={blockKey} className="collab-chain-segment thinking">
+        <button
+          type="button"
+          className="collab-chain-segment-head is-toggle"
+          onClick={onToggle}
+          aria-expanded={expanded}
+        >
+          <span className="collab-chain-segment-badge">
+            <span className={`collab-thought-step-dot${streaming ? ' is-live' : ''}`} aria-hidden="true" />
+            <span className="collab-chain-segment-name">{streaming ? '思考中' : '思考过程'}</span>
+            {previewSnippet && (
+              <span className="collab-chain-thinking-preview">{previewSnippet}</span>
+            )}
+          </span>
+          {onToggle && (
+            <ChevronDown
+              size={12}
+              className={`collab-chain-chevron${expanded ? '' : ' is-folded'}`}
+            />
+          )}
+        </button>
+        <div
+          ref={thinkingBodyRef}
+          onScroll={streaming && expanded ? handleThinkingScroll : undefined}
+          className={`collab-chain-thinking-body${expanded ? '' : ' is-collapsed'}${streaming && expanded ? ' collab-chain-thinking-streaming' : ''}`}
+          aria-hidden={!expanded}
+        >
+          {everExpanded ? content : null}
+        </div>
+      </div>
+    )
   }
 
   const bodyClassName = `chain-segment-body${expanded ? '' : ' collapsed'}${streaming && expanded ? ' chain-thinking-streaming' : ''}`
@@ -847,8 +856,12 @@ export function RuntimeThinkingBlock({
         <span className="chain-arrow chain-thinking-arrow">
           {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </span>
-        <span className="chain-label">
-          思考过程
+        <span className={`chain-label${streaming ? ' is-live-thinking' : ''}`}>
+          {streaming ? (
+            <span className="agent-shimmer-text">思考中…</span>
+          ) : (
+            '思考过程'
+          )}
           {durationLabel && (
             <span className="chain-thinking-duration">{durationLabel}</span>
           )}
@@ -1281,6 +1294,7 @@ export function RuntimeChainSegments({
   renderMarkdown,
   askStatesByAskId,
   onSubmitAskAnswer,
+  archivedTaskBatch,
 }: {
   segments: ContentSegment[]
   variant: Extract<RuntimeVariant, 'chat' | 'collab'>
@@ -1295,6 +1309,7 @@ export function RuntimeChainSegments({
   renderMarkdown?: (text: string) => string
   askStatesByAskId?: AskStatesByAskId
   onSubmitAskAnswer?: (askId: string, toolUseId: string | undefined, answers: AskUserAnswer[]) => void
+  archivedTaskBatch?: ArchivedTaskBatch | null
 }) {
   // calling 最小展示时长锁的"到点重渲染"驱动：锁过期后 forceTick，
   // 让 RuntimeToolBlock 的 status 从 calling 切到 done。详见文件头部 helper。
@@ -1382,6 +1397,20 @@ export function RuntimeChainSegments({
     return map
   }, [segments])
 
+  // 本条消息内最后一个 todo_write / task_update / task_create 工具下标：
+  // 归档胶囊精确落在该工具（或其所属并发工具组）正下方、收尾总结正文之前，
+  // 贴合真实完成时间点，而非提前挂在消息开头。
+  const lastTaskSegmentIndex = useMemo(() => {
+    if (variant !== 'chat' || streaming || !archivedTaskBatch) return -1
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const seg = segments[i]
+      if (!seg || seg.type !== 'tool_call') continue
+      const tName = seg.tool_name || seg.name
+      if (tName === 'todo_write' || tName === 'task_update' || tName === 'task_create') return i
+    }
+    return -1
+  }, [variant, streaming, archivedTaskBatch, segments])
+
   return (
     <>
       {segments.map((segment, segmentIndex) => {
@@ -1421,17 +1450,32 @@ export function RuntimeChainSegments({
             )
           }
 
-          // 2026-09-30 P1 打磨：collab 思考块接入独立折叠（键位规则与 chat 一致）
+          // 议事厅思绪竖轨：与单聊对齐接力自动折叠——
+          // 一旦这段思考后面出现了工具调用、下一段思考或正文，立即自然折成单行（附首句预览），
+          // 仅当前最新一段思考保持展开并限高自滚贴底；用户随时可点按单项展开/收起。
+          // （单段纯思考已在 CollabMessageItem 里一键直展 .collab-thought-prose，不走此分支）
+          const hasMeaningfulContentAfter = segments.slice(segmentIndex + 1).some((candidate) => (
+            candidate.type === 'tool_call'
+            || (candidate.type === 'thinking' && Boolean(candidate.content?.trim()))
+            || (candidate.type === 'text' && Boolean(candidate.content?.trim()))
+            || (candidate.type === 'system_notice'
+              && candidate.kind !== 'command_chunk'
+              && candidate.kind !== 'fast_context_chunk'
+              && Boolean(candidate.content?.trim()))
+          ))
+          const collabNaturalExpanded = !hasMeaningfulContentAfter
+          const collabThinkingStreaming = Boolean(streaming) && !hasMeaningfulContentAfter
           const collabThinkingKey = `${messageId}-think-${segmentIndex}`
           const collabUserToggled = expandedThinking?.has(collabThinkingKey)
+          const collabThinkingExpanded = collabUserToggled ? !collabNaturalExpanded : collabNaturalExpanded
           return (
             <RuntimeThinkingBlock
               key={`${messageId}-thinking-${segmentIndex}`}
               blockKey={`${messageId}-thinking-${segmentIndex}`}
               content={segment.content}
               variant="collab"
-              expanded={collabUserToggled ? !naturalExpanded : naturalExpanded}
-              streaming={isThinkingStreaming}
+              expanded={collabThinkingExpanded}
+              streaming={collabThinkingStreaming}
               onToggle={onToggleThinking ? () => onToggleThinking(collabThinkingKey) : undefined}
             />
           )
@@ -1553,35 +1597,6 @@ export function RuntimeChainSegments({
                   renderCustomResult={() => {
                     const parsed = tryParseReadFilePayload(rawResultStr, memberSeg.tool_name)
                     return parsed ? <ReadFileCard payload={parsed} toolArgs={isChat ? readArgsObj : undefined} /> : undefined
-                  }}
-                />
-              )
-            }
-
-            // delegate_acp_agent —— 折叠态跳过 O(N) live chunk 扫描与合成，首次展开时再计算
-            if (memberSeg.tool_name === 'delegate_acp_agent') {
-              const syntheticDid = `${messageId}-acp-${memberIdx}`
-              const { expanded: acpExpanded, onToggle: acpOnToggle } = expandWithUserToggle(!memberResult)
-              return (
-                <RuntimeToolBlock
-                  key={memberKey}
-                  blockKey={memberIdx}
-                  segment={memberSeg}
-                  resultSegment={memberResult}
-                  variant={variant}
-                  expanded={acpExpanded}
-                  onToggle={acpOnToggle}
-                  renderCustomResult={() => {
-                    const liveChunks = findChunksForAcpDelegate(segments, memberSeg, memberResult)
-                    const chunks = liveChunks.length > 0
-                      ? liveChunks
-                      : buildSyntheticChunksFromAcpResult(memberSeg, memberResult, syntheticDid)
-                    const did = (chunks.length > 0
-                      ? (chunks[0].payload as { delegate_id?: string } | undefined)?.delegate_id
-                      : undefined)
-                      || memberSeg.tool_use_id
-                      || syntheticDid
-                    return <AcpDelegateCard delegateId={did} chunks={chunks} />
                   }}
                 />
               )
@@ -1725,7 +1740,12 @@ export function RuntimeChainSegments({
 
               const handleGroupToggle = onToggleToolCall ? () => onToggleToolCall(groupKey) : undefined
 
-              return (
+              const showArchivedAfterGroup =
+                Boolean(archivedTaskBatch) &&
+                lastTaskSegmentIndex >= 0 &&
+                groupInfo.members.includes(lastTaskSegmentIndex)
+
+              const groupCard = (
                 <RuntimeToolGroupCard
                   key={groupKey}
                   groupKey={groupKey}
@@ -1768,10 +1788,29 @@ export function RuntimeChainSegments({
                   }}
                 />
               )
+
+              if (showArchivedAfterGroup && archivedTaskBatch) {
+                return (
+                  <Fragment key={`${groupKey}-with-archive`}>
+                    {groupCard}
+                    <ArchivedTasksBadge batch={archivedTaskBatch} />
+                  </Fragment>
+                )
+              }
+              return groupCard
             }
 
             // 非组：单条 tool_call 直接走工厂
-            return renderUniversalToolBlock(segment, segmentIndex, resultSegment)
+            const toolNode = renderUniversalToolBlock(segment, segmentIndex, resultSegment)
+            if (archivedTaskBatch && segmentIndex === lastTaskSegmentIndex) {
+              return (
+                <Fragment key={`${messageId}-tc-${segmentIndex}-with-archive`}>
+                  {toolNode}
+                  <ArchivedTasksBadge batch={archivedTaskBatch} />
+                </Fragment>
+              )
+            }
+            return toolNode
           }
 
           // collab：单条直接走通用工厂（并发组外壳是 chat-only）
@@ -1828,28 +1867,6 @@ export function RuntimeChainSegments({
 
           // command_chunk / fast_context_chunk segment 不再独立渲染
           if (segment.kind === 'command_chunk' || segment.kind === 'fast_context_chunk') {
-            return null
-          }
-
-          // delegate_acp_agent 的 chunks 已经在 member tool 分支里通过 customResult 嵌进工具卡了，
-          // 这里 standalone 渲染仅作为 fallback——只在 segments[] 里找不到对应 tool_call 时才渲染独立卡片
-          // （兼容历史消息或 tool_call 跨消息的边缘场景）。
-          if (variant === 'chat' && segment.kind === 'acp_delegate_chunk') {
-            const did = getAcpDelegateChunkId(segment)
-            const hasMatchingToolCall = !!did && segments.some((s) => {
-              if (s.type !== 'tool_call' || s.tool_name !== 'delegate_acp_agent') return false
-              return true
-            })
-            if (did && !hasMatchingToolCall && isFirstChunkForDelegate(segments, segmentIndex)) {
-              const chunks = collectChunksForDelegate(segments, did)
-              return (
-                <AcpDelegateCard
-                  key={`${messageId}-acp-${segmentIndex}`}
-                  delegateId={did}
-                  chunks={chunks}
-                />
-              )
-            }
             return null
           }
 

@@ -41,7 +41,61 @@ export interface CreateWorktreeResponse {
 
 export interface RemoveWorktreeResponse {
   removed_path: string
+  removed_branch?: string | null
+  deleted_branch?: string | null
   main_repo_root: string
+  status: GitRepoStatus
+}
+
+export interface WorktreeChangedFile {
+  path: string
+  status: string
+  additions: number
+  deletions: number
+}
+
+export interface WorktreeDiffResult {
+  exists: boolean
+  worktree_path: string
+  main_repo_root?: string
+  branch?: string
+  base_ref?: string
+  commit_count: number
+  commits: string[]
+  dirty_count: number
+  changed_files: WorktreeChangedFile[]
+  files_changed: number
+  insertions: number
+  deletions: number
+  diff_text: string
+  diff_truncated: boolean
+  has_changes: boolean
+  error?: string
+}
+
+export interface WorktreeVerifyResult {
+  ok: boolean
+  returncode: number
+  timed_out: boolean
+  duration_ms: number
+  command: string
+  worktree_path: string
+  branch?: string | null
+  stdout: string
+  stderr: string
+}
+
+export interface WorktreeMergeResult {
+  merged: boolean
+  no_changes?: boolean
+  strategy: 'squash' | 'merge'
+  branch: string
+  main_repo_root: string
+  auto_committed_lane?: boolean
+  staged_files?: string[]
+  commit_hash?: string | null
+  cleaned_up: boolean
+  message?: string
   status: GitRepoStatus
 }
 
@@ -102,11 +156,76 @@ export async function removeGitWorktree(
   workspacePath: string,
   worktreePath: string,
   force = false,
+  deleteBranch = false,
 ): Promise<RemoveWorktreeResponse> {
   const res = await fetch(`${API_BASE}/api/git/worktree/remove`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: workspacePath, worktree_path: worktreePath, force }),
+    body: JSON.stringify({
+      path: workspacePath,
+      worktree_path: worktreePath,
+      force,
+      delete_branch: deleteBranch,
+    }),
   })
   return parseJsonOrThrow<RemoveWorktreeResponse>(res, '移除 Worktree 失败')
+}
+
+export async function inspectWorktreeDiff(
+  workspacePath: string,
+  worktreePath: string,
+  baseRef?: string,
+): Promise<WorktreeDiffResult> {
+  const res = await fetch(`${API_BASE}/api/git/worktree/diff`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      path: workspacePath,
+      worktree_path: worktreePath,
+      base_ref: baseRef || undefined,
+    }),
+  })
+  return parseJsonOrThrow<WorktreeDiffResult>(res, '读取沙箱 Diff 失败')
+}
+
+export async function runWorktreeVerification(
+  workspacePath: string,
+  worktreePath: string,
+  command: string,
+  timeoutSec = 90,
+): Promise<WorktreeVerifyResult> {
+  const res = await fetch(`${API_BASE}/api/git/worktree/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      path: workspacePath,
+      worktree_path: worktreePath,
+      command,
+      timeout_sec: timeoutSec,
+    }),
+  })
+  return parseJsonOrThrow<WorktreeVerifyResult>(res, '执行沙箱验证命令失败')
+}
+
+export async function mergeWorktreeToMain(
+  workspacePath: string,
+  worktreePath: string,
+  options?: {
+    strategy?: 'squash' | 'merge'
+    commitMessage?: string
+    cleanup?: boolean
+  },
+): Promise<WorktreeMergeResult> {
+  const res = await fetch(`${API_BASE}/api/git/worktree/merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      path: workspacePath,
+      worktree_path: worktreePath,
+      strategy: options?.strategy || 'squash',
+      commit_message: options?.commitMessage || undefined,
+      cleanup: Boolean(options?.cleanup),
+    }),
+  })
+  return parseJsonOrThrow<WorktreeMergeResult>(res, '合并沙箱分支失败')
 }

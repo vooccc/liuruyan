@@ -166,7 +166,7 @@ export default function AddMcpServerModal({
           <div className="mcp-form-row-group">
             <span className="mcp-form-row-label">传输方式</span>
             <div className="mcp-transport-switch">
-              <label>
+              <label className={transport === 'stdio' ? 'is-active' : ''}>
                 <input
                   type="radio"
                   name="mcp-transport"
@@ -175,7 +175,7 @@ export default function AddMcpServerModal({
                 />
                 stdio（本地命令，如 npx / uvx）
               </label>
-              <label>
+              <label className={transport === 'streamable_http' ? 'is-active' : ''}>
                 <input
                   type="radio"
                   name="mcp-transport"
@@ -304,12 +304,17 @@ export default function AddMcpServerModal({
         </div>
 
         <footer className="mcp-modal-foot">
-          <button type="button" className="mcp-btn-secondary" onClick={onCancel} disabled={submitting}>
+          <button
+            type="button"
+            className="mcp-btn mcp-btn-secondary"
+            onClick={onCancel}
+            disabled={submitting}
+          >
             取消
           </button>
           <button
             type="button"
-            className="mcp-btn-primary"
+            className="mcp-btn mcp-btn-primary"
             onClick={() => void handleSubmit()}
             disabled={submitting}
           >
@@ -356,7 +361,7 @@ function KeyValueEditor({ title, rows, onAdd, onDelete, onUpdate }: KVProps) {
                 value={v}
                 onChange={(e) => onUpdate(idx, k, e.target.value)}
               />
-              <button type="button" className="mcp-link-btn-danger" onClick={() => onDelete(idx)}>
+              <button type="button" className="mcp-link-btn mcp-link-btn-danger" onClick={() => onDelete(idx)}>
                 删除
               </button>
             </li>

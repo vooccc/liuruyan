@@ -1335,6 +1335,7 @@ class SessionManager:
         scene_type: Optional[str] = None,
         participants: Optional[List[str]] = None,
         derived_from: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Session:
         """创建新会话
 
@@ -1378,6 +1379,7 @@ class SessionManager:
             model=model,
             provider=provider,
             task_description=task_description,
+            metadata=dict(metadata) if isinstance(metadata, dict) else {},
         )
 
         # 计算并创建终点目录（一次落位，避免两阶段写盘）

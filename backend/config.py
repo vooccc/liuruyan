@@ -75,7 +75,7 @@ class ConfigLoader:
 
         for filename in self.AGENT_CONFIGS:
             content = self.read_file(filename, agent_id)
-            if content:
+            if content and content.strip():
                 configs[filename.replace(".md", "")] = content
 
         for filename in self.SHARED_CONFIGS:
@@ -92,8 +92,8 @@ class ConfigLoader:
         Returns:
             dict with keys:
                 - 'full': complete system prompt (for non-caching providers)
-                - 'static': static parts (GENOME, IDENTITY, SOUL, PERSONALITY)
-                - 'dynamic': dynamic parts (REFLECTIONS, USER, env_info, task_tools)
+                - 'static': static parts (GENOME, IDENTITY, SOUL, PERSONALITY, todo_write guidance)
+                - 'dynamic': dynamic parts (REFLECTIONS, USER, env_info)
                 - 'enable_caching': whether to enable prompt caching
         """
         configs = self.load_all(agent_id)
@@ -110,18 +110,22 @@ class ConfigLoader:
 
         if agent_id:
             agent_dir = self._get_agent_dir(agent_id)
-            static_sections.append(
-                f"""## 你的配置文件路径
-
-你的配置文件位于以下目录.用户要求查看设定时,优先读取这些文件:
-- 基因:{agent_dir}/GENOME.md
-- 身份:{agent_dir}/IDENTITY.md
-- 内核:{agent_dir}/SOUL.md
-- 性格:{agent_dir}/PERSONALITY.md
-- 反思:{agent_dir}/REFLECTIONS.md
-- 用户:{agent_dir}/USER.md
-- 记忆:{agent_dir}/MEMORY.md"""
-            )
+            path_lines = [
+                "## 你的配置文件路径",
+                "",
+                "你的配置文件位于以下目录.用户要求查看设定时,优先读取这些文件:",
+                f"- 基因:{agent_dir}/GENOME.md",
+                f"- 身份:{agent_dir}/IDENTITY.md",
+                f"- 内核:{agent_dir}/SOUL.md",
+            ]
+            if "PERSONALITY" in configs:
+                path_lines.append(f"- 性格:{agent_dir}/PERSONALITY.md")
+            path_lines.extend([
+                f"- 反思:{agent_dir}/REFLECTIONS.md",
+                f"- 用户:{agent_dir}/USER.md",
+                f"- 记忆:{agent_dir}/MEMORY.md",
+            ])
+            static_sections.append("\n".join(path_lines))
 
         if "GENOME" in configs:
             static_sections.append(
@@ -138,6 +142,25 @@ class ConfigLoader:
 
         if "PERSONALITY" in configs:
             static_sections.append(f"""## 你的性格\n{configs["PERSONALITY"]}""")
+
+        # Phase 2 语感示范（Few-Shot 对话示例）：放静态缓存区紧跟 SOUL 之后，强锁口吻与节奏
+        if agent_id:
+            tuning = self.agent_manager.get_companion_tuning(agent_id)
+            examples = tuning.get("dialogue_examples") or []
+            if examples:
+                ex_lines = [
+                    "## 语感示范（对话示例）",
+                    "> 以下示例用于锚定你的说话节奏、句式与口吻。切勿生搬硬套原句，只需延续同等质感。",
+                ]
+                for idx, pair in enumerate(examples, start=1):
+                    u_text = pair.get("user") or ""
+                    a_text = pair.get("assistant") or ""
+                    ex_lines.append("")
+                    ex_lines.append(f"### 示例 {idx}")
+                    if u_text:
+                        ex_lines.append(f"用户：{u_text}")
+                    ex_lines.append(f"你：{a_text}")
+                static_sections.append("\n".join(ex_lines))
 
         # 动态部分（会变化的内容，不缓存）
         # 注意：能放 static 的全放 static，缓存才有意义。当前 dynamic 只保留：
@@ -252,29 +275,21 @@ class ConfigLoader:
         )
 
         static_sections.append(
-            """## 任务追踪工具使用指引
+            """## 执行计划工具使用指引（`todo_write`）
 
-当你遇到复杂的多步骤任务时,使用任务追踪工具让用户看到你的工作计划和进度:
+当你遇到 3 步以上的复杂任务时，用 `todo_write` 一次性向用户展示并同步执行计划：
 
-**何时使用:**
-✓ 用户要求复杂工作(重构、分析、多文件修改)
-✓ 你即将执行 3 步以上的操作
-✓ 任务需要较长时间完成
-✓ 用户明确要求查看工作计划
+**何时使用：**
+✓ 3 步以上的重构、排查、多文件改动或长流程操作
+✓ 用户明确要求列出计划或追踪进度
 
-**如何使用:**
-1. 使用 `task_create` 创建任务,描述每个步骤
-2. 开始工作前用 `task_update` 将状态改为 `in_progress`
-3. 完成后用 `task_update` 将状态改为 `completed`
-4. 遇到错误时用 `task_update` 将状态改为 `failed` 并说明原因
-5. 使用 `task_add_progress` 添加进度更新(可选)
+**不要使用：**
+✗ 简单的单步操作、纯问答或日常闲聊
 
-**不要使用的情况:**
-✗ 简单的单步操作
-✗ 快速回答问题
-✗ 用户只是闲聊
-
-用户可以通过顶部工具栏的任务面板实时查看你的工作进度."""
+**高效用法：**
+1. **一次建完并开工**：首次调用 `todo_write` 直接传入完整 `todos` 数组，同时把第 1 步设为 `in_progress`；**可与第 1 步的业务工具同轮发出**，无需额外多跑一轮。
+2. **推进即同步**：每完成一步、开始下一步时，在一次 `todo_write` 中把已完成项改为 `completed`、下一项改为 `in_progress`（失败则标 `failed` 并在 `description` 说明原因）。
+3. **支持并行与多角色协作**：并行子代理或多角色同时推进时允许多个 `in_progress`；默认 `merge=false` 仅替换当前角色清单（不覆盖同会话其他角色），多人共写同一份清单时可传 `merge=true` 局部更新并标注 `owner`。"""
         )
 
         static_text = "\n\n---\n\n".join(static_sections)

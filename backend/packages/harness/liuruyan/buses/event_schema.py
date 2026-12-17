@@ -37,7 +37,7 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # Cron 列表变更（add/remove/set_enabled）— 让前端面板免轮询实时刷新；
     # payload {action, job_id, agent_id}，UI 收到后自己 refetch
     "cron_jobs_changed",
-    # Tasks 列表变更（task_create/update/delete/clear）— 前端 InlineTasksPanel
+    # Tasks 列表变更（todo_write/delete/clear）— 前端 InlineTasksPanel
     # 订阅做免轮询实时刷新；payload {action, task_id?, session_id, agent_id}
     "tasks_changed",
     # 错误

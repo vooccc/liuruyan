@@ -160,8 +160,6 @@ export function AchievementPanel({ onClose }: AchievementPanelProps) {
           .ach-list {
             padding: 12px 16px; overflow-y: auto; max-height: 50vh;
           }
-          .ach-list::-webkit-scrollbar { width: 4px; }
-          .ach-list::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.2); border-radius: 2px; }
 
           .ach-item {
             display: flex; align-items: center; gap: 12px;

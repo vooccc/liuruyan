@@ -8,7 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, Check, ChevronDown, Cpu, RotateCcw, Search, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, Cpu, Loader2, RotateCcw, Search, X } from 'lucide-react'
 import type { Agent, Model } from '../api/chat'
 import type { ActiveModelView } from '../api/providers'
 import AgentAvatar from './AgentAvatar'
@@ -16,6 +16,7 @@ import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import { getBrandName } from './BrandIcon'
 import { ProviderAvatar, type ProviderLike } from './ProviderAvatar'
 import { formatCollabModelShortName } from './collabRuntime'
+import { AcpModelOptionPanel } from './AcpRoleModelPicker'
 
 function modelToProviderLike(m: Model | null | undefined): ProviderLike {
   return {
@@ -60,6 +61,9 @@ function groupModelsByProvider(models: Model[]) {
 
 interface SearchableModelListProps {
   models: Model[]
+  loading?: boolean
+  loadError?: string | null
+  onRefresh?: () => void
   currentModel?: string
   currentProvider?: string
   saving?: boolean
@@ -70,6 +74,9 @@ interface SearchableModelListProps {
 
 function SearchableModelList({
   models,
+  loading = false,
+  loadError = null,
+  onRefresh,
   currentModel,
   currentProvider,
   saving = false,
@@ -157,7 +164,30 @@ function SearchableModelList({
       <div className="collab-model-list" role="listbox">
         {flatItems.length === 0 ? (
           <div className="collab-model-empty">
-            {models.length === 0 ? '暂无可用模型，请先在设置中心配置模型' : '没有匹配的模型'}
+            {loading && models.length === 0 ? (
+              <span className="collab-model-loading-row">
+                <Loader2 size={13} className="animate-spin" />
+                <span>正在拉取可用模型…</span>
+              </span>
+            ) : models.length === 0 ? (
+              <div className="collab-model-empty-stack">
+                <span>
+                  {loadError ? '模型列表拉取失败，请检查后端服务状态' : '暂无可用模型，请先在设置中心配置模型'}
+                </span>
+                {onRefresh && (
+                  <button
+                    type="button"
+                    className="collab-model-retry-btn"
+                    onClick={onRefresh}
+                  >
+                    <RotateCcw size={11.5} />
+                    <span>重新拉取</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              '没有匹配的模型'
+            )}
           </div>
         ) : (
           grouped.map((group) => (
@@ -227,6 +257,9 @@ export interface CollabSingleAgentModelPopoverProps {
   agentName: string
   anchorEl: HTMLElement | null
   models: Model[]
+  loading?: boolean
+  loadError?: string | null
+  onRefresh?: () => void
   currentModel?: string
   currentProvider?: string
   saving?: boolean
@@ -239,6 +272,9 @@ export function CollabSingleAgentModelPopover({
   agentName,
   anchorEl,
   models,
+  loading = false,
+  loadError = null,
+  onRefresh,
   currentModel,
   currentProvider,
   saving = false,
@@ -246,7 +282,7 @@ export function CollabSingleAgentModelPopover({
   onClose,
 }: CollabSingleAgentModelPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ top: number; left: number; openUp: boolean }>({
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; openUp: boolean }>({
     top: 0,
     left: 0,
     openUp: false,
@@ -255,15 +291,26 @@ export function CollabSingleAgentModelPopover({
   useLayoutEffect(() => {
     if (!anchorEl) return
     const rect = anchorEl.getBoundingClientRect()
-    const panelWidth = 300
+    const panelWidth = 308
     const panelEstHeight = 320
     const vw = window.innerWidth
     const vh = window.innerHeight
     const left = Math.max(12, Math.min(rect.left, vw - panelWidth - 12))
     const spaceBelow = vh - rect.bottom
     const openUp = spaceBelow < panelEstHeight && rect.top > spaceBelow
-    const top = openUp ? Math.max(12, rect.top - 6) : Math.min(vh - 12, rect.bottom + 6)
-    setPos({ top, left, openUp })
+    if (openUp) {
+      setPos({
+        bottom: Math.max(12, vh - rect.top + 6),
+        left,
+        openUp: true,
+      })
+    } else {
+      setPos({
+        top: Math.min(vh - 12, rect.bottom + 6),
+        left,
+        openUp: false,
+      })
+    }
   }, [anchorEl])
 
   useEffect(() => {
@@ -288,13 +335,19 @@ export function CollabSingleAgentModelPopover({
     }
   }, [anchorEl, onClose])
 
+  useEffect(() => {
+    if (anchorEl && models.length === 0 && !loading && onRefresh) {
+      onRefresh()
+    }
+  }, [anchorEl, models.length, loading, onRefresh])
+
   if (!anchorEl) return null
 
   return createPortal(
     <div
       ref={popoverRef}
       className={`collab-model-popover is-single${pos.openUp ? ' is-open-up' : ''}`}
-      style={{ top: pos.top, left: pos.left }}
+      style={pos.openUp ? { bottom: pos.bottom, left: pos.left } : { top: pos.top, left: pos.left }}
       role="dialog"
       aria-label={`切换 ${agentName} 的模型`}
     >
@@ -309,21 +362,36 @@ export function CollabSingleAgentModelPopover({
           <X size={13} />
         </button>
       </div>
-      <SearchableModelList
-        models={models}
-        currentModel={currentModel}
-        currentProvider={currentProvider}
-        saving={saving}
-        onSelect={(modelId, providerId) => {
-          onSelect(agentId, modelId, providerId)
-          onClose()
-        }}
-        onResetDefault={() => {
-          onSelect(agentId, '', '')
-          onClose()
-        }}
-        onCancel={onClose}
-      />
+      {currentProvider?.startsWith('acp:') ? (
+        <AcpModelOptionPanel
+          agentId={agentId}
+          currentModel={currentModel}
+          onChanged={(nextModel) => {
+            onSelect(agentId, nextModel || '', currentProvider)
+          }}
+          onClose={onClose}
+          onOpenAcpSettings={() => window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))}
+        />
+      ) : (
+        <SearchableModelList
+          models={models}
+          loading={loading}
+          loadError={loadError}
+          onRefresh={onRefresh}
+          currentModel={currentModel}
+          currentProvider={currentProvider}
+          saving={saving}
+          onSelect={(modelId, providerId) => {
+            onSelect(agentId, modelId, providerId)
+            onClose()
+          }}
+          onResetDefault={() => {
+            onSelect(agentId, '', '')
+            onClose()
+          }}
+          onCancel={onClose}
+        />
+      )}
     </div>,
     document.body,
   )
@@ -337,6 +405,9 @@ export interface CollabTeamModelsButtonProps {
   participants: string[]
   agents: Agent[]
   models: Model[]
+  loading?: boolean
+  loadError?: string | null
+  onRefresh?: () => void
   agentModels: Record<string, ActiveModelView>
   savingAgentId?: string | null
   disabled?: boolean
@@ -347,6 +418,9 @@ export function CollabTeamModelsButton({
   participants,
   agents,
   models,
+  loading = false,
+  loadError = null,
+  onRefresh,
   agentModels,
   savingAgentId = null,
   disabled = false,
@@ -412,8 +486,13 @@ export function CollabTeamModelsButton({
         disabled={disabled}
         onClick={() => {
           setOpen((prev) => {
-            if (prev) setEditingAgentId(null)
-            return !prev
+            const next = !prev
+            if (!next) {
+              setEditingAgentId(null)
+            } else if (models.length === 0 && !loading && onRefresh) {
+              onRefresh()
+            }
+            return next
           })
         }}
         title="查看并直接切换本场各位参与角色的大模型（立即生效，同步保存至角色配置）"
@@ -455,21 +534,45 @@ export function CollabTeamModelsButton({
                   <X size={13} />
                 </button>
               </div>
-              <SearchableModelList
-                models={models}
-                currentModel={editingModelInfo?.model}
-                currentProvider={editingModelInfo?.provider_id}
-                saving={savingAgentId === editingAgentId}
-                onSelect={(modelId, providerId) => {
-                  onSelectAgentModel(editingAgentId, modelId, providerId)
-                  setEditingAgentId(null)
-                }}
-                onResetDefault={() => {
-                  onSelectAgentModel(editingAgentId, '', '')
-                  setEditingAgentId(null)
-                }}
-                onCancel={() => setEditingAgentId(null)}
-              />
+              {editingAgent?.runtime?.type === 'acp' || editingModelInfo?.provider_id?.startsWith('acp:') ? (
+                <AcpModelOptionPanel
+                  agentId={editingAgentId}
+                  currentModel={editingAgent?.runtime?.model ?? editingModelInfo?.model}
+                  currentThoughtLevel={editingAgent?.runtime?.thought_level}
+                  onChanged={(nextModel) => {
+                    onSelectAgentModel(
+                      editingAgentId,
+                      nextModel || '',
+                      editingModelInfo?.provider_id || `acp:${editingAgent?.runtime?.engine || ''}`,
+                    )
+                  }}
+                  onClose={() => setEditingAgentId(null)}
+                  onOpenAcpSettings={() => {
+                    setOpen(false)
+                    setEditingAgentId(null)
+                    window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))
+                  }}
+                />
+              ) : (
+                <SearchableModelList
+                  models={models}
+                  loading={loading}
+                  loadError={loadError}
+                  onRefresh={onRefresh}
+                  currentModel={editingModelInfo?.model}
+                  currentProvider={editingModelInfo?.provider_id}
+                  saving={savingAgentId === editingAgentId}
+                  onSelect={(modelId, providerId) => {
+                    onSelectAgentModel(editingAgentId, modelId, providerId)
+                    setEditingAgentId(null)
+                  }}
+                  onResetDefault={() => {
+                    onSelectAgentModel(editingAgentId, '', '')
+                    setEditingAgentId(null)
+                  }}
+                  onCancel={() => setEditingAgentId(null)}
+                />
+              )}
             </>
           ) : (
             <>
@@ -497,7 +600,12 @@ export function CollabTeamModelsButton({
                       type="button"
                       className="collab-team-model-row"
                       disabled={isSaving}
-                      onClick={() => setEditingAgentId(aid)}
+                      onClick={() => {
+                        setEditingAgentId(aid)
+                        if (models.length === 0 && !loading && onRefresh) {
+                          onRefresh()
+                        }
+                      }}
                       title={`点击切换 ${name} 的大模型`}
                     >
                       <span className="collab-team-model-agent">
@@ -512,9 +620,18 @@ export function CollabTeamModelsButton({
                           />
                         </span>
                         <span className="collab-team-model-name">{name}</span>
+                        {agent?.runtime?.type === 'acp' && (
+                          <span className="acp-inline-tag">ACP</span>
+                        )}
                       </span>
                       <span className="collab-team-model-pill" title={active?.model || '跟随默认'}>
-                        <span>{isSaving ? '保存中…' : shortModel || '默认模型'}</span>
+                        <span>
+                          {isSaving
+                            ? '保存中…'
+                            : agent?.runtime?.type === 'acp'
+                              ? (agent.runtime.model && agent.runtime.model !== 'default' ? agent.runtime.model : 'CLI 默认')
+                              : shortModel || '默认模型'}
+                        </span>
                         <ChevronDown size={11} />
                       </span>
                     </button>

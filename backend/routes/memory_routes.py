@@ -38,7 +38,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from backend.agent import get_agent
+from backend.agent import get_agent, invalidate_session_context_snapshot
 from backend.memory_manager import get_memory_manager
 
 router = APIRouter(tags=["memory"])
@@ -88,12 +88,28 @@ class UserProfileEvolveRequest(BaseModel):
     agent_id: Optional[str] = None
 
 
+class DreamRunRequest(BaseModel):
+    agent_id: Optional[str] = None
+    use_llm: bool = True
+    dry_run: bool = False
+    force: bool = True
+
+
+class DreamConfigUpdateRequest(BaseModel):
+    auto_enabled: Optional[bool] = None
+    provider_id: Optional[str] = None
+    model: Optional[str] = None
+    min_interval_hours: Optional[float] = None
+    min_new_sessions: Optional[int] = None
+
+
 @router.post("/memory")
 async def add_memory(request: MemoryRequest):
     """添加记忆"""
     agent_id = request.agent_id or "default"
     agent = get_agent(agent_id)
     agent.remember(request.content, request.memory_type)
+    invalidate_session_context_snapshot(agent_id=agent_id)
     return {"status": "success", "message": "已记住"}
 
 
@@ -144,8 +160,10 @@ async def update_diary(date: str, request: MemoryUpdateRequest, agent_id: Option
 @router.put("/memory/long-term")
 async def update_long_term_memory(request: MemoryUpdateRequest, agent_id: Optional[str] = None):
     """更新长期记忆"""
-    memory_manager = get_memory_manager(agent_id=agent_id or "default")
+    aid = agent_id or "default"
+    memory_manager = get_memory_manager(agent_id=aid)
     memory_manager.write_long_term_memory(request.content)
+    invalidate_session_context_snapshot(agent_id=aid)
     return {"status": "success"}
 
 
@@ -164,6 +182,7 @@ async def save_reflections(request: Request):
     agent_id = data.get("agent_id", "default")
     memory_manager = get_memory_manager(agent_id=agent_id)
     memory_manager.write_reflections(content)
+    invalidate_session_context_snapshot(agent_id=agent_id)
     return {"ok": True, "message": f"{agent_id} 的行为洞察已保存"}
 
 
@@ -201,6 +220,7 @@ async def delete_reflection_item(agent_id: str, request: Request):
         del sections[index]
         new_text = "\n".join(s for sec in sections for s in sec)
         memory_manager.write_reflections(new_text)
+        invalidate_session_context_snapshot(agent_id=agent_id)
         return {"ok": True, "message": f'已删除洞察: "{removed_name}"'}
     else:
         raise HTTPException(status_code=400, detail=f"索引 {index} 超出范围（共 {len(sections)} 条）")
@@ -231,8 +251,10 @@ async def get_user_profile(agent_id: Optional[str] = None):
 @router.put("/memory/user")
 async def update_user_profile(request: MemoryUpdateRequest, agent_id: Optional[str] = None):
     """更新用户画像 USER.md"""
-    memory_manager = get_memory_manager(agent_id=agent_id or "default")
+    aid = agent_id or "default"
+    memory_manager = get_memory_manager(agent_id=aid)
     memory_manager.write_user_profile(request.content)
+    invalidate_session_context_snapshot(agent_id=aid)
     return {"status": "success", "ok": True}
 
 
@@ -256,6 +278,7 @@ async def reset_user_profile(agent_id: Optional[str] = None):
             kind="reset",
         )
     memory_manager.write_user_profile(DEFAULT_USER_MD)
+    invalidate_session_context_snapshot(agent_id=aid)
     return {"status": "success", "ok": True, "content": DEFAULT_USER_MD}
 
 
@@ -274,11 +297,13 @@ async def rollback_user_profile(entry_id: str, agent_id: Optional[str] = None):
     """将 USER.md 回滚到指定历史条目修改前的版本。"""
     from backend.user_profile_evolver import UserProfileEvolver
 
-    memory_manager = get_memory_manager(agent_id=agent_id or "default")
+    aid = agent_id or "default"
+    memory_manager = get_memory_manager(agent_id=aid)
     evolver = UserProfileEvolver(None, memory_manager)
     restored = evolver.rollback(entry_id)
     if restored is None:
         raise HTTPException(status_code=404, detail=f"画像历史条目不存在: {entry_id}")
+    invalidate_session_context_snapshot(agent_id=aid)
     return {"status": "success", "ok": True, "content": restored}
 
 
@@ -299,6 +324,8 @@ async def evolve_user_profile(request: UserProfileEvolveRequest, agent_id: Optio
         reason=request.reason or "用户在记忆浏览器手动补充",
         kind="manual",
     )
+    if res.get("updated"):
+        invalidate_session_context_snapshot(agent_id=aid)
     return {
         "status": "success",
         "ok": True,
@@ -339,6 +366,7 @@ async def create_namespace(request: NamespaceCreateRequest):
         aliases=request.aliases,
         workspace_path=request.workspace_path,
     )
+    invalidate_session_context_snapshot(agent_id=request.agent_id or "default")
     return {"status": "success", "namespace": entry, "active": manager.is_active()}
 
 
@@ -356,6 +384,7 @@ async def update_namespace(ns_id: str, request: NamespaceUpdateRequest):
     )
     if entry is None:
         raise HTTPException(status_code=404, detail=f"项目命名空间不存在: {ns_id}")
+    invalidate_session_context_snapshot(agent_id=request.agent_id or "default")
     return {"status": "success", "namespace": entry}
 
 
@@ -365,6 +394,7 @@ async def delete_namespace(ns_id: str, agent_id: Optional[str] = None):
     manager = _ns_manager(agent_id)
     if not manager.delete_namespace(ns_id):
         raise HTTPException(status_code=404, detail=f"项目命名空间不存在: {ns_id}")
+    invalidate_session_context_snapshot(agent_id=agent_id or "default")
     return {"status": "success", "message": f"项目 {ns_id} 已注销（数据已归档）"}
 
 
@@ -382,10 +412,24 @@ async def get_namespace(
     entry = manager.get_namespace(ns_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"项目命名空间不存在: {ns_id}")
+    card_text = manager.read_card(ns_id)
+    card_drift = None
+    ws_path = entry.get("workspace_path")
+    if ws_path and card_text.strip():
+        try:
+            from backend.memory_anchor_guard import verify_anchors
+
+            card_p = manager._ns_dir(ns_id) / "FACTS.md"
+            mtime = card_p.stat().st_mtime if card_p.exists() else None
+            card_drift = verify_anchors(card_text, ws_path, doc_mtime=mtime)
+        except Exception:
+            card_drift = None
     return {
         "namespace": entry,
-        "card": manager.read_card(ns_id),
+        "card": card_text,
+        "card_drift": card_drift,
         "topics": manager.list_topics(ns_id),
+        "topic_links": manager.get_topic_link_graph(ns_id),
         "timeline": manager.read_timeline(
             ns_id,
             limit=timeline_limit,
@@ -403,12 +447,24 @@ async def get_namespace_topic(
 ):
     """读取项目下单个专题树叉正文。"""
     manager = _ns_manager(agent_id)
-    if manager.get_namespace(ns_id) is None:
+    entry = manager.get_namespace(ns_id)
+    if entry is None:
         raise HTTPException(status_code=404, detail=f"项目命名空间不存在: {ns_id}")
     content = manager.read_topic(ns_id, topic_name)
     if not content:
         raise HTTPException(status_code=404, detail=f"专题树叉不存在: {topic_name}")
-    return {"topic": topic_name, "content": content}
+    drift = None
+    ws_path = entry.get("workspace_path")
+    if ws_path:
+        try:
+            from backend.memory_anchor_guard import verify_anchors
+
+            tp = manager._ns_dir(ns_id) / "topics" / f"{topic_name}.md"
+            mtime = tp.stat().st_mtime if tp.exists() else None
+            drift = verify_anchors(content, ws_path, doc_mtime=mtime)
+        except Exception:
+            drift = None
+    return {"topic": topic_name, "content": content, "drift": drift}
 
 
 @router.put("/memory/namespaces/{ns_id}/topics/{topic_name}")
@@ -426,6 +482,7 @@ async def update_namespace_topic(
         saved_name = manager.write_topic(ns_id, topic_name, request.content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    invalidate_session_context_snapshot(agent_id=agent_id or "default")
     return {"status": "success", "ok": True, "topic": saved_name, "topics": manager.list_topics(ns_id)}
 
 
@@ -440,6 +497,7 @@ async def delete_namespace_topic(
     ok = manager.delete_topic(ns_id, topic_name)
     if not ok:
         raise HTTPException(status_code=404, detail=f"专题树叉不存在: {topic_name}")
+    invalidate_session_context_snapshot(agent_id=agent_id or "default")
     return {"status": "success", "ok": True, "topics": manager.list_topics(ns_id)}
 
 
@@ -464,6 +522,7 @@ async def merge_namespace_topics(
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    invalidate_session_context_snapshot(agent_id=request.agent_id or agent_id or "default")
     return {
         "status": "success",
         "ok": True,
@@ -485,6 +544,7 @@ async def update_namespace_card(
     manager.write_card(ns_id, request.content)
     summary = extract_card_summary(request.content, max_len=100)
     updated_entry = manager.update_namespace(ns_id, summary=summary) if summary else manager.get_namespace(ns_id)
+    invalidate_session_context_snapshot(agent_id=agent_id or "default")
     return {"status": "success", "ok": True, "namespace": updated_entry}
 
 
@@ -512,6 +572,7 @@ async def rebuild_namespace_card(
             llm_client = None
     refiner = MemoryRefinerV2(llm_client, mm)
     card = refiner.rebuild_card_from_timeline(ns_id, use_llm=use_llm)
+    invalidate_session_context_snapshot(agent_id=aid)
     return {
         "status": "success",
         "ok": True,
@@ -534,6 +595,7 @@ async def restore_archived_namespace(folder_name: str, agent_id: Optional[str] =
     entry = manager.restore_archived_backup(folder_name)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"归档备份不存在: {folder_name}")
+    invalidate_session_context_snapshot(agent_id=agent_id or "default")
     return {"status": "success", "ok": True, "namespace": entry}
 
 
@@ -548,5 +610,135 @@ async def update_global_memory(
     request: MemoryUpdateRequest, agent_id: Optional[str] = None
 ):
     """覆写全局层（用户在记忆面板手动编辑）"""
-    _ns_manager(agent_id).write_global(request.content)
+    aid = agent_id or "default"
+    _ns_manager(aid).write_global(request.content)
+    invalidate_session_context_snapshot(agent_id=aid)
     return {"status": "success", "ok": True}
+
+
+# ====== Phase 1 AutoDream 睡眠记忆整合与一键回滚 ======
+
+
+def _dream_engine(agent_id: Optional[str], *, with_llm: bool = False):
+    from backend.memory_dream import MemoryDreamEngine, resolve_dream_llm_client
+
+    aid = agent_id or "default"
+    mm = get_memory_manager(agent_id=aid)
+    llm_client = None
+    if with_llm:
+        llm_client, _ = resolve_dream_llm_client(aid)
+    return MemoryDreamEngine(mm, llm_client=llm_client, agent_id=aid)
+
+
+@router.get("/memory/dream/config")
+async def get_dream_config_endpoint():
+    """读取 AutoDream 全局开关、专用模型与触发门槛配置。"""
+    import asyncio
+    from backend.memory_dream import load_dream_config
+
+    return await asyncio.to_thread(load_dream_config)
+
+
+@router.put("/memory/dream/config")
+async def update_dream_config_endpoint(request: DreamConfigUpdateRequest):
+    """更新并持久化 AutoDream 全局开关、专用模型与触发门槛配置。"""
+    import asyncio
+    from backend.memory_dream import save_dream_config
+
+    patch = {k: v for k, v in request.model_dump().items() if v is not None}
+    return await asyncio.to_thread(save_dream_config, patch)
+
+
+@router.get("/memory/dream/status")
+async def get_dream_status(agent_id: Optional[str] = None):
+    """查询 AutoDream 睡眠整合水位、新增会话计数与触发就绪状态。"""
+    import asyncio
+
+    engine = _dream_engine(agent_id, with_llm=False)
+    return await asyncio.to_thread(engine.get_status)
+
+
+@router.post("/memory/dream/run")
+async def run_memory_dream(
+    request: Optional[DreamRunRequest] = None,
+    agent_id: Optional[str] = None,
+):
+    """手动触发或预检（dry_run=true）一轮 AutoDream 睡眠记忆整合。"""
+    import asyncio
+
+    aid = (request.agent_id if request else None) or agent_id or "default"
+    use_llm = request.use_llm if request is not None else True
+    dry_run = request.dry_run if request is not None else False
+    force = request.force if request is not None else True
+    engine = _dream_engine(aid, with_llm=use_llm and not dry_run)
+    return await asyncio.to_thread(engine.run, use_llm=use_llm, dry_run=dry_run, force=force)
+
+
+@router.get("/memory/dream/history")
+async def list_dream_history(agent_id: Optional[str] = None, limit: int = 20):
+    """列出历史梦境整理简报及可回滚快照列表。"""
+    import asyncio
+
+    engine = _dream_engine(agent_id, with_llm=False)
+    return {"history": await asyncio.to_thread(engine.list_history, limit)}
+
+
+@router.post("/memory/dream/rollback/{dream_id}")
+async def rollback_memory_dream(dream_id: str, agent_id: Optional[str] = None):
+    """一键将记忆文件原子回滚至指定梦境整理执行前的快照。"""
+    import asyncio
+
+    engine = _dream_engine(agent_id, with_llm=False)
+    res = await asyncio.to_thread(engine.rollback, dream_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "回滚失败"))
+    return res
+
+
+@router.get("/memory/telemetry")
+async def get_memory_telemetry_report(agent_id: Optional[str] = None):
+    """获取角色记忆系统综合健康遥测（引用率、漂移告警、AutoDream 状态、串行队列与模型治理档位）。"""
+    import asyncio
+
+    aid = agent_id or "default"
+
+    def _collect():
+        from backend.memory_citations import get_memory_telemetry
+        from backend.memory_dream import load_dream_config
+        from backend.memory_governance import get_governance_policy
+        from backend.memory_refine_queue import get_refine_queue
+
+        model_id = None
+        try:
+            from backend.llm_call_config import resolve_call_model_config
+
+            model_id = resolve_call_model_config(agent_id=aid).model
+        except Exception:
+            try:
+                model_id = getattr(get_agent(aid).llm_client, "model", None)
+            except Exception:
+                model_id = None
+        policy = get_governance_policy(model_id)
+        dream_status = _dream_engine(aid, with_llm=False).get_status()
+        dream_config = load_dream_config()
+        telemetry = get_memory_telemetry(aid).summary()
+        try:
+            queue_stats = get_refine_queue().stats()
+        except Exception:
+            queue_stats = {}
+        return {
+            "agent_id": aid,
+            "telemetry": telemetry,
+            "dream": dream_status,
+            "dream_config": dream_config,
+            "refine_queue": queue_stats,
+            "governance": {
+                "model": model_id,
+                "tier": policy.tier,
+                "topics_soft_limit": policy.topics_soft_limit,
+                "allow_wiki_linking": policy.allow_wiki_linking,
+                "prompt_style": policy.prompt_style,
+            },
+        }
+
+    return await asyncio.to_thread(_collect)

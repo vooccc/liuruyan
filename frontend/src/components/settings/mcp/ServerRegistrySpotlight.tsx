@@ -3,8 +3,9 @@
  */
 
 import { useMemo, useState } from 'react'
-import { CheckCircle2, KeyRound, Search } from 'lucide-react'
+import { CheckCircle2, KeyRound, Plus, Search, X } from 'lucide-react'
 import type { MCPCatalogEntry } from '../../../api/mcp'
+import McpServerIcon from './McpServerIcon'
 
 interface Props {
   entries: MCPCatalogEntry[]
@@ -37,108 +38,106 @@ export default function ServerRegistrySpotlight({ entries, installed, onPick }: 
 
   return (
     <div className="mcp-spotlight">
-      <div className="mcp-spotlight-search">
-        <Search size={16} />
-        <input
-          type="search"
-          placeholder="搜索 MCP server（如 github / 浏览器 / 搜索…）"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-      </div>
-      {allTags.length > 0 ? (
-        <div className="mcp-spotlight-tags">
-          <button
-            type="button"
-            className={`mcp-tag-chip ${activeTag === null ? 'active' : ''}`}
-            onClick={() => setActiveTag(null)}
-          >
-            全部
-          </button>
-          {allTags.map((tag) => (
+      <div className="mcp-spotlight-bar">
+        <div className="mcp-search">
+          <Search size={15} />
+          <input
+            type="text"
+            placeholder="搜索 MCP 服务（如 github / 浏览器 / 搜索…）"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          {q ? (
             <button
-              key={tag}
               type="button"
-              className={`mcp-tag-chip ${activeTag === tag ? 'active' : ''}`}
-              onClick={() => setActiveTag(activeTag === tag ? null : tag)}
+              className="mcp-search-clear"
+              onClick={() => setQ('')}
+              aria-label="清空搜索"
             >
-              {tag}
+              <X size={13} />
             </button>
-          ))}
+          ) : null}
         </div>
-      ) : null}
-      <ul className="mcp-catalog-grid">
-        {filtered.map((entry) => {
-          const isInstalled = installed.has(entry.name)
-          return (
-            <li key={entry.name}>
+
+        {allTags.length > 0 ? (
+          <div className="mcp-tag-row">
+            <button
+              type="button"
+              className={`mcp-tag-chip ${activeTag === null ? 'active' : ''}`}
+              onClick={() => setActiveTag(null)}
+            >
+              全部
+            </button>
+            {allTags.map((tag) => (
               <button
+                key={tag}
                 type="button"
-                className="mcp-catalog-card"
-                disabled={isInstalled}
-                onClick={() => onPick(entry)}
+                className={`mcp-tag-chip ${activeTag === tag ? 'active' : ''}`}
+                onClick={() => setActiveTag(activeTag === tag ? null : tag)}
               >
-                <div className="mcp-catalog-card-icon">
-                  <CatalogIcon entry={entry} />
-                </div>
-                <div className="mcp-catalog-card-body">
-                  <div className="mcp-catalog-card-title-row">
-                    <h4>{entry.title}</h4>
+                {tag}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      {filtered.length === 0 ? (
+        <p className="mcp-empty-hint">没有找到匹配的 MCP 服务。</p>
+      ) : (
+        <ul className="mcp-catalog-grid">
+          {filtered.map((entry) => {
+            const isInstalled = installed.has(entry.name)
+            return (
+              <li key={entry.name}>
+                <button
+                  type="button"
+                  className={`mcp-catalog-card ${isInstalled ? 'is-installed' : ''}`}
+                  disabled={isInstalled}
+                  onClick={() => onPick(entry)}
+                >
+                  <div className="mcp-catalog-card-top">
+                    <McpServerIcon
+                      iconUrl={entry.icon}
+                      monogramTitle={entry.title}
+                      size="sm"
+                    />
+                    <h4 className="mcp-catalog-name">{entry.title}</h4>
                     {isInstalled ? (
-                      <span className="mcp-catalog-installed-pill">
-                        <CheckCircle2 size={12} /> 已安装
+                      <span className="mcp-catalog-installed">
+                        <CheckCircle2 size={11.5} /> 已安装
                       </span>
                     ) : entry.requires_token ? (
                       <span
-                        className="mcp-catalog-token-pill"
+                        className="mcp-catalog-token"
                         title="需要 API token 才能使用"
                       >
-                        <KeyRound size={12} /> 需 token
+                        <KeyRound size={11.5} /> 需 token
                       </span>
-                    ) : null}
+                    ) : (
+                      <span className="mcp-catalog-add-hint">
+                        <Plus size={12} /> 添加
+                      </span>
+                    )}
                   </div>
-                  <p className="mcp-catalog-card-desc">{entry.description}</p>
+
+                  <p className="mcp-catalog-desc">{entry.description}</p>
+
                   {entry.tags.length > 0 ? (
-                    <div className="mcp-catalog-card-tags">
+                    <div className="mcp-catalog-tags">
                       {entry.tags.map((t) => (
-                        <span key={t} className="mcp-catalog-card-tag">
+                        <span key={t} className="mcp-catalog-tag">
                           {t}
                         </span>
                       ))}
                     </div>
                   ) : null}
-                </div>
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      {filtered.length === 0 ? <p className="mcp-empty-inline">没有找到匹配的 server。</p> : null}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </div>
-  )
-}
-
-/**
- * Catalog 卡片图标。`onError` 时降级到首字母占位，避免一直显示破图。
- *
- * 注意：不能直接用 `entry.icon ? <img/> : <span/>`——浏览器拿到 404 会显示破图标
- * 而不是触发 React 的条件分支。必须监听 `<img onError>` 主动切换状态。
- */
-function CatalogIcon({ entry }: { entry: MCPCatalogEntry }) {
-  const [broken, setBroken] = useState(false)
-  if (!entry.icon || broken) {
-    return (
-      <span className="mcp-catalog-card-icon-fallback">
-        {entry.title[0]?.toUpperCase()}
-      </span>
-    )
-  }
-  return (
-    <img
-      src={entry.icon}
-      alt=""
-      loading="lazy"
-      onError={() => setBroken(true)}
-    />
   )
 }

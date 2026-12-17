@@ -88,6 +88,27 @@ def get_pro_providers() -> List[Dict[str, Any]]:
     except ImportError:
         pass
 
+    # [Optional Plugin: Devin]
+    try:
+        from .services.devin_plugin import get_devin_pro_providers
+        providers.extend(get_devin_pro_providers(mgr))
+    except ImportError:
+        pass
+
+    # [Optional Plugin: Trae]
+    try:
+        from .services.trae_plugin import get_trae_pro_providers
+        providers.extend(get_trae_pro_providers(mgr))
+    except ImportError:
+        pass
+
+    # [Optional Plugin: Qoder]
+    try:
+        from .services.qoder_plugin import get_qoder_pro_providers
+        providers.extend(get_qoder_pro_providers(mgr))
+    except ImportError:
+        pass
+
     return providers
 
 
@@ -109,6 +130,27 @@ def is_pro_provider(provider_id: Optional[str]) -> bool:
     try:
         from .services.raccoon_plugin import RACCOON_PROVIDER_IDS, is_raccoon_enabled
         if is_raccoon_enabled() and pid_l in RACCOON_PROVIDER_IDS:
+            return True
+    except ImportError:
+        pass
+    # [Optional Plugin: Devin]
+    try:
+        from .services.devin_plugin import DEVIN_PROVIDER_IDS, is_devin_enabled
+        if is_devin_enabled() and pid_l in DEVIN_PROVIDER_IDS:
+            return True
+    except ImportError:
+        pass
+    # [Optional Plugin: Trae]
+    try:
+        from .services.trae_plugin import TRAE_PROVIDER_IDS, is_trae_enabled
+        if is_trae_enabled() and pid_l in TRAE_PROVIDER_IDS:
+            return True
+    except ImportError:
+        pass
+    # [Optional Plugin: Qoder]
+    try:
+        from .services.qoder_plugin import QODER_PROVIDER_IDS, is_qoder_enabled
+        if is_qoder_enabled() and pid_l in QODER_PROVIDER_IDS:
             return True
     except ImportError:
         pass
@@ -172,6 +214,15 @@ async def stream_pro_chat(
                             last_error_chunk = chunk
                             failover_triggered = True
                             break
+                        if err_code in ("TRAE_PLAN_RESTRICTED", "TRAE_QUEUE_TIMEOUT", "QODER_MODEL_DISABLED", "QODER_QUEUED"):
+                            # 仅该模型不在此账号套餐内或该通道排队拥堵，不冷却整号；若池内有其它账号则尝试切号，否则直接透出清晰提示
+                            next_token = await mgr.get_valid_access_token(target_provider, exclude_tokens=tried_tokens)
+                            if not next_token:
+                                yield chunk
+                                return
+                            last_error_chunk = chunk
+                            failover_triggered = True
+                            break
                         if is_auth:
                             if err_code == "VALIDATION_REQUIRED" and hasattr(mgr, "record_auth_error_by_token"):
                                 mgr.record_auth_error_by_token(
@@ -213,6 +264,13 @@ async def stream_pro_chat(
                             return
                         if is_429:
                             cooldown = int(chunk.get("cooldown_seconds") or 300)
+                            if err_code == "TRAE_REFUSED_4011" and hasattr(mgr, "record_auth_error_by_token"):
+                                mgr.record_auth_error_by_token(
+                                    target_provider,
+                                    access_token,
+                                    error_code="TRAE_REFUSED_4011",
+                                    error_message=err_txt,
+                                )
                             mgr.mark_cooling(
                                 target_provider,
                                 cooldown_seconds=cooldown,

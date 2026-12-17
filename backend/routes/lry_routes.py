@@ -28,12 +28,16 @@ rules / workflows / memory / NOTES / CODE_MAP。
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 
 from backend.lry_workspace import (
     CODE_MAP_FILE,
@@ -409,6 +413,109 @@ async def get_memory_file(
     if private:
         response["private"] = True
     return response
+
+
+class CouncilNoteSaveRequest(BaseModel):
+    topic: str
+    content: str
+    target: Literal["memory", "notes"] = "memory"
+    workspace_path: Optional[str] = None
+    session_id: Optional[str] = None
+    participants: Optional[List[str]] = None
+    private: bool = False
+
+
+def _slugify_council_topic(raw_topic: str) -> str:
+    """将议题名规范化为符合 lry_workspace_tools 的 kebab-case slug（纯中文标题附稳定短哈希）。"""
+    text = (raw_topic or "").strip()
+    ascii_part = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if ascii_part and re.match(r"^[a-z0-9]", ascii_part):
+        slug = ascii_part[:48].rstrip("-")
+        if len(slug) >= 2:
+            return slug
+    digest = hashlib.sha1((text or "council").encode("utf-8")).hexdigest()[:8]
+    return f"council-{digest}"
+
+
+def _write_council_note_sync(body: CouncilNoteSaveRequest) -> Dict[str, Any]:
+    from backend.lry_workspace_tools import save_project_memory, update_project_notes
+    from backend.tools.builtin.file_tools import _current_working_directory_var
+
+    wd_token = None
+    resolved_ws: Optional[Path] = None
+    if body.workspace_path and body.workspace_path.strip():
+        candidate = Path(body.workspace_path.strip()).expanduser().resolve()
+        if not candidate.exists() or not candidate.is_dir():
+            raise HTTPException(status_code=400, detail=f"工作区目录不存在: {candidate}")
+        resolved_ws = candidate
+        wd_token = _current_working_directory_var.set(str(candidate))
+    else:
+        resolved_ws = resolve_workspace_root()
+        if resolved_ws is None:
+            raise HTTPException(status_code=400, detail="未能解析项目工作区路径")
+
+    by_label = "council"
+    if body.participants:
+        cleaned_names = [str(p).strip() for p in body.participants if str(p).strip()]
+        if cleaned_names:
+            by_label = ",".join(cleaned_names[:8])
+
+    try:
+        if body.target == "notes":
+            raw_result = update_project_notes(
+                content=body.content,
+                append=True,
+                auto_archive=True,
+                agent_id=by_label,
+                session_id=body.session_id,
+            )
+        else:
+            slug = _slugify_council_topic(body.topic)
+            raw_result = save_project_memory(
+                topic=slug,
+                content=body.content,
+                kind="adr",
+                private=bool(body.private),
+                agent_id=by_label,
+                session_id=body.session_id,
+            )
+    finally:
+        if wd_token is not None:
+            _current_working_directory_var.reset(wd_token)
+
+    try:
+        parsed = json.loads(raw_result)
+    except Exception:
+        parsed = {"error": raw_result}
+
+    if not parsed.get("success"):
+        raise HTTPException(status_code=400, detail=parsed.get("error") or "写入 .lry/ 失败")
+
+    saved_path = Path(str(parsed.get("path", "")))
+    rel_path = str(saved_path)
+    if resolved_ws is not None:
+        try:
+            rel_path = str(saved_path.resolve().relative_to(resolved_ws.resolve())).replace("\\", "/")
+        except ValueError:
+            rel_path = str(saved_path)
+
+    return {
+        "success": True,
+        "target": body.target,
+        "action": parsed.get("action", "created"),
+        "path": str(saved_path),
+        "relative_path": rel_path,
+        "workspace_root": str(resolved_ws) if resolved_ws else None,
+        "archived_to": parsed.get("archived_to"),
+    }
+
+
+@router.post("/council-notes")
+async def save_council_note(body: CouncilNoteSaveRequest) -> Dict[str, Any]:
+    """将议事厅决议纪要一键沉淀到当前工作区的 `.lry/memory/`（ADR）或 `.lry/PROJECT_NOTES.md`。"""
+    if not (body.content or "").strip():
+        raise HTTPException(status_code=400, detail="纪要内容不能为空")
+    return await asyncio.to_thread(_write_council_note_sync, body)
 
 
 __all__ = ["router"]

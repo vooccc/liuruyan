@@ -182,14 +182,40 @@
 }
 
 .ca-logo-codex {
-  color: var(--ca-accent-deep);
-  background: var(--ca-accent-soft);
-  border-color: var(--ca-accent-border);
+  color: var(--text-color);
+  background: var(--bg-card);
+  border-color: var(--border-color);
 }
 
 .ca-logo-raccoon {
   background: rgba(25, 40, 66, 0.08);
   border-color: rgba(25, 40, 66, 0.16);
+}
+
+.ca-logo-devin {
+  background: transparent;
+  border-color: transparent;
+  padding: 0;
+  overflow: hidden;
+}
+
+.ca-logo-trae {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.1);
+  border-color: rgba(22, 163, 74, 0.24);
+}
+
+.ca-logo-qoder {
+  color: #6366f1;
+  background: rgba(99, 102, 241, 0.1);
+  border-color: rgba(99, 102, 241, 0.24);
+}
+
+.ca-native-icon-img {
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
 }
 
 .ca-subnav-item-content {
@@ -253,24 +279,6 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-/* 自定义轻量滚动条 */
-.ca-subnav-pane::-webkit-scrollbar {
-  width: 8px;
-}
-
-.ca-subnav-pane::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.ca-subnav-pane::-webkit-scrollbar-thumb {
-  background: var(--border-color, rgba(128, 128, 128, 0.28));
-  border-radius: 9999px;
-}
-
-.ca-subnav-pane::-webkit-scrollbar-thumb:hover {
-  background: rgba(14, 159, 110, 0.5);
 }
 
 /* ── 1. 顶部网关横幅操作栏 ───────────────────────────────────── */
@@ -578,6 +586,7 @@
   box-shadow: var(--ca-shadow-card);
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   overflow: hidden;
   transition: box-shadow 0.2s ease, border-color 0.2s ease;
 }
@@ -1928,9 +1937,47 @@
    [Optional Plugin: WorkBuddy] 可随时删除以下区块以移除 WorkBuddy 样式
    ============================================================================ */
 .ca-logo-workbuddy {
-  color: #059669;
-  background: rgba(5, 150, 105, 0.1);
-  border-color: rgba(5, 150, 105, 0.24);
+  background: transparent;
+  border-color: transparent;
+  padding: 0;
+  overflow: hidden;
+}
+
+.ca-empty-avatar-icon.ca-logo-devin,
+.ca-empty-avatar-icon.ca-logo-workbuddy {
+  border-radius: 14px;
+}
+
+.ca-devin-pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ca-devin-pool-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ca-devin-pool-search {
+  width: 170px;
+  height: 26px;
+  padding: 0 8px;
+}
+
+.ca-account-cards-stack.is-scrollable-pool {
+  max-height: 460px;
+  overflow-y: auto;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.ca-account-cards-stack.is-scrollable-pool > * {
+  flex-shrink: 0;
 }
 
 .ca-wb-site-switcher {

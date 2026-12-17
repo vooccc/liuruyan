@@ -207,6 +207,11 @@ class UserProfileEvolver:
         if self.llm_client is None:
             return {"updated": False, "history_id": None, "skipped_reason": "no_llm_client"}
 
+        from .memory_secret_guard import scrub_text
+
+        clean_insight = scrub_text(clean_insight)
+        reason = scrub_text(reason)
+
         with _get_lock(self._lock_key()):
             existing = self._read_profile()
             base_doc = existing if existing.strip() else self._default_template()
@@ -268,7 +273,7 @@ class UserProfileEvolver:
                 )
                 return {"updated": False, "history_id": None, "skipped_reason": "exceeds_max_chars"}
 
-            final_text = merged.rstrip() + "\n"
+            final_text = scrub_text(merged).rstrip() + "\n"
             history_id = self._append_history(
                 insight=clean_insight,
                 reason=reason,

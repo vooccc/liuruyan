@@ -22,6 +22,8 @@ interface SummonButtonProps {
   }) => void
   /** 跳转到议事厅（供“要多人深谈”入口使用） */
   onGoRoundtable?: () => void
+  /** 带当前对话上下文与工作区一键拉去议事厅评审 */
+  onEscalateToCouncil?: () => void
 }
 
 const EMOTION_COLORS: Record<string, string> = {
@@ -44,7 +46,7 @@ function getAgentName(agentId: string | undefined, agents: Agent[]): string {
   return agentId.charAt(0).toUpperCase() + agentId.slice(1)
 }
 
-export function SummonButton({ currentAgentId, currentSessionId, agents, onConsultEvent, onGoRoundtable }: SummonButtonProps) {
+export function SummonButton({ currentAgentId, currentSessionId, agents, onConsultEvent, onGoRoundtable, onEscalateToCouncil }: SummonButtonProps) {
   const [showPanel, setShowPanel] = useState(false)
   const [showInbox, setShowInbox] = useState(false)
   const [summonReason, setSummonReason] = useState('')
@@ -297,11 +299,6 @@ export function SummonButton({ currentAgentId, currentSessionId, agents, onConsu
           display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
         }
         .sum-empty { text-align: center; padding: 30px 0; color: var(--text-secondary); font-size: 12px; opacity: 0.55; }
-
-        /* 滚动条 */
-        .sum-agent-list::-webkit-scrollbar, .sum-msg-body::-webkit-scrollbar { width: 3px; }
-        .sum-agent-list::-webkit-scrollbar-track, .sum-msg-body::-webkit-scrollbar-track { background: transparent; }
-        .sum-agent-list::-webkit-scrollbar-thumb, .sum-msg-body::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.15); border-radius: 2px; }
       `}</style>
 
       <div className="sum-shell">
@@ -362,15 +359,29 @@ export function SummonButton({ currentAgentId, currentSessionId, agents, onConsu
               <div className="sum-panel-tip">
                 <b>征求意见</b>会把对方的一次性建议直接插回当前主聊天。
               </div>
-              {onGoRoundtable && (
-                <button className="sum-goto-roundtable"
-                  onClick={() => { setShowPanel(false); onGoRoundtable() }}>
-                  <span style={{ flex: 1 }}>
-                    要多人深谈？去<b>议事厅</b>发起协作
-                  </span>
-                  <ArrowRight size={12} />
-                </button>
-              )}
+            </div>
+          )}
+
+          {(onEscalateToCouncil || onGoRoundtable) && (
+            <div style={{ padding: selectedAgent && canSummon ? '0 16px 12px' : '10px 16px 12px', borderTop: selectedAgent && canSummon ? 'none' : '1px solid var(--border-light)' }}>
+              <button
+                className="sum-goto-roundtable"
+                style={{ marginTop: 0 }}
+                onClick={() => {
+                  setShowPanel(false)
+                  if (onEscalateToCouncil) onEscalateToCouncil()
+                  else onGoRoundtable?.()
+                }}
+              >
+                <span style={{ flex: 1 }}>
+                  {onEscalateToCouncil ? (
+                    <>带当前上下文与工作区去<b>议事厅盲审</b></>
+                  ) : (
+                    <>要多人深谈？去<b>议事厅</b>发起协作</>
+                  )}
+                </span>
+                <ArrowRight size={12} />
+              </button>
             </div>
           )}
         </div>

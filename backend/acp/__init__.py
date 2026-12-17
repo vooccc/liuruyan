@@ -1,17 +1,14 @@
-"""柳如烟 ACP (Agent Client Protocol) 集成模块。
-
-设计文档：@docs/acp_integration_design.md
+"""柳如烟 ACP (Agent Client Protocol) 原生角色集成模块。
 
 子模块：
-- server/  方向 A：把柳如烟暴露成 ACP server，被 Zed 等编辑器宿主调用
-- client/  方向 B：柳如烟当 ACP client，召唤外部 agent（Claude Code 等）当角色
-- tools/   方向 B 的 LLM 入口工具 delegate_acp_agent
+- `runtime/`  将官方外部 ACP CLI（Antigravity / Claude Code / Codex / Gemini CLI / 自定义）
+              原生接入为柳如烟的一等工作角色，支持单聊与议事厅并行/依次协作。
+- `routes.py` ACP 引擎探测、官方登录与角色管理 REST 接口。
 
-红线（实施时务必遵守）：
-1. stdout 只能输出 ACP JSON-RPC 帧，任何 print/log 必须走 stderr（serve.py 启动第一步重定向）
-2. 不允许给 LLMClient / SessionManager / WorkerScheduler / SSEManager 等单例加实例变量，
-   需要"当前 ACP session"用 ContextVar，参考 backend/llm_client.py:_current_session_id_var
-3. 跟 backend/mcp/ 的成熟范式对齐：插件式独立子包，核心代码零修改
+核心红线：
+1. 100% 原生合规：只启动官方未修改 CLI，不禁用内置工具、不篡改官方系统提示词、不触碰 OAuth 凭据。
+2. 单例无 per-call 状态：所有活跃会话按 `acp_session_id` / `(lry_session_id, agent_id)` 隔离。
+3. 进程树干净回收：应用退出通过 `get_acp_host_pool().close_all()` 彻底终止所有子进程。
 """
 
 __all__ = []

@@ -1,11 +1,14 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import Chat, { type ChatHandle } from './components/Chat'
+import Chat, { type ChatHandle, type PendingChatHandoff } from './components/Chat'
 import { Suspense, lazy } from 'react'
 import Sidebar from './components/Sidebar'
 import PrimaryRail, { type PrimaryView } from './components/PrimaryRail'
 import RoundtableList from './components/RoundtableList'
 import CollabEmptyState from './components/CollabEmptyState'
-import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, INITIAL_SESSION_PAGE_SIZE, getActiveScenes, type SceneInfo, getGameNotifications, type ConsultStreamEvent } from './api/chat'
+import ChatToCouncilModal from './components/ChatToCouncilModal'
+import type { CouncilHandoffPayload } from './components/CouncilHandoffModal'
+import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, createSession, updateSessionWorkspace, INITIAL_SESSION_PAGE_SIZE, getActiveScenes, type SceneInfo, getGameNotifications, type ConsultStreamEvent } from './api/chat'
+import { useAppStore } from './stores/useAppStore'
 import { API_BASE, waitForBackend } from './api/base'
 import { startPolling } from './lib/pollingLoop'
 import { SummonButton } from './components/SummonButton'
@@ -16,7 +19,7 @@ import { useGlobalEventStream } from './components/useGlobalEventStream'
 import { SessionTokenUsageBadge } from './components/SessionTokenUsageBadge'
 import { IdeStatusBar } from './components/IdeStatusBar'
 import {
-  Sun, Moon, BookOpen, Trophy, BarChart3, Clock,
+  Sun, Moon, BookOpen, Trophy, BarChart3, Clock, UsersRound,
   Minus, Square, Copy, X as CloseIcon, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react'
 import { getRuntime, type Runtime } from './runtime'
@@ -275,7 +278,11 @@ function AppInner() {
   const [activeScene, setActiveScene] = useState<SceneInfo | null>(null)
   const [showCollabChat, setShowCollabChat] = useState(false)
   const [existingCollabSessionId, setExistingCollabSessionId] = useState<string | undefined>(undefined)
+  const [activeCollabTitle, setActiveCollabTitle] = useState<string | undefined>(undefined)
   const [roundtableRefreshTick, setRoundtableRefreshTick] = useState(0)
+  // 单聊 ↔ 议事厅双向闭环弹窗与派单交接态
+  const [chatToCouncilOpen, setChatToCouncilOpen] = useState(false)
+  const [pendingChatHandoff, setPendingChatHandoff] = useState<PendingChatHandoff | null>(null)
 
   // 主视图：伙伴（单聊） | 议事厅（协作）
   const [primaryView, setPrimaryView] = useState<PrimaryView>(() => {
@@ -337,8 +344,24 @@ function AppInner() {
       setShowToolStats(false); setShowAchievements(false); setShowCron(false)
       setPrimaryView('settings')
     }
+    const onOpenAcp = () => {
+      setSettingsInitialTab('acp')
+      setSettingsFocusAgentId(null)
+      setShowMemory(false)
+      setShowToolStats(false); setShowAchievements(false); setShowCron(false)
+      setPrimaryView('settings')
+    }
+    const onAcpRolesChanged = () => {
+      syncAgentsFromBackend().then(setAgents).catch(() => {})
+    }
     window.addEventListener('liuruyan:open-model-settings', onOpen)
-    return () => window.removeEventListener('liuruyan:open-model-settings', onOpen)
+    window.addEventListener('liuruyan:open-acp-settings', onOpenAcp)
+    window.addEventListener('liuruyan:acp-roles-changed', onAcpRolesChanged)
+    return () => {
+      window.removeEventListener('liuruyan:open-model-settings', onOpen)
+      window.removeEventListener('liuruyan:open-acp-settings', onOpenAcp)
+      window.removeEventListener('liuruyan:acp-roles-changed', onAcpRolesChanged)
+    }
   }, [])
 
   // 追踪正在运行的会话ID（用于侧边栏转圈指示）
@@ -499,6 +522,7 @@ function AppInner() {
                     ? (activeScenesResp.scenes.find(s => s.id === sceneId) || null)
                     : null
                 setExistingCollabSessionId(savedCollabId)
+                setActiveCollabTitle(collabSess.title)
                 setActiveScene(matchedScene)
                 setShowCollabChat(true)
               } else {
@@ -674,6 +698,7 @@ function AppInner() {
     cleanupCollabBucketKeys(existingCollabSessionId, activeScene?.id)
     setShowCollabChat(false)
     setExistingCollabSessionId(undefined)
+    setActiveCollabTitle(undefined)
     setActiveScene(null)
     // 留在当前视图（议事厅下展示议事厅空态，不再强行跳回单聊）
     // 清掉持久化的协作会话，刷新后不再恢复已关闭/删除的协作
@@ -710,10 +735,17 @@ function AppInner() {
       cleanupCollabBucketKeys(existingCollabSessionId, activeScene?.id)
       setShowCollabChat(false)
       setExistingCollabSessionId(undefined)
+      setActiveCollabTitle(undefined)
       setActiveScene(null)
       localStorage.removeItem(LAST_COLLAB_KEY)
     }
     setRoundtableRefreshTick((t) => t + 1)
+  }
+
+  const handleCollabRenamed = (sessionId: string, nextTitle: string) => {
+    if (sessionId === existingCollabSessionId) {
+      setActiveCollabTitle(nextTitle)
+    }
   }
 
   const handlePrimaryViewChange = (next: PrimaryView) => {
@@ -846,19 +878,67 @@ function AppInner() {
     }
   }
 
-  /** 创建新协作后立即跳转进去（议事厅 CollabLauncher onCreated）
+  /** 创建新协作后立即跳转进去（议事厅 CollabLauncher / 单聊拉上会评审 onLaunched）
    *  后端 POST /social/scenes 同时建 session 并返回 session_id，前端直接用，无需 listSessions 反查
    */
-  const handleSceneCreated = (scene: SceneInfo, sessionId?: string) => {
+  const handleSceneCreated = (scene: SceneInfo, sessionId?: string, titleOverride?: string) => {
     setExistingCollabSessionId(sessionId)
+    setActiveCollabTitle(titleOverride || scene.title)
     setActiveScene(scene)
     setShowCollabChat(true)
     setPrimaryView('roundtable')
+    setRoundtableRefreshTick((t) => t + 1)
     if (sessionId) localStorage.setItem(LAST_COLLAB_KEY, sessionId)
   }
 
+  /** 会中拉专家进场后同步更新 activeScene 与左侧议事厅列表 */
+  const handleCollabSceneUpdated = (updatedScene: SceneInfo) => {
+    setActiveScene(updatedScene)
+    setRoundtableRefreshTick((t) => t + 1)
+  }
+
+  /** 议事厅采纳方案后一键派去单聊执行（新建执行单聊或回到来源单聊，自动继承工作区） */
+  const handleCouncilHandoffToChat = async (payload: CouncilHandoffPayload) => {
+    let targetSession: Session | null = null
+    if (payload.targetMode === 'source_session' && payload.sourceSessionId) {
+      try {
+        targetSession = await getSession(payload.sourceSessionId)
+      } catch {
+        targetSession = null
+      }
+    }
+
+    if (!targetSession) {
+      targetSession = await createSession(payload.taskTitle, payload.targetAgentId)
+      if (payload.workspacePath) {
+        await updateSessionWorkspace(targetSession.id, payload.workspacePath).catch(() => {})
+      }
+    }
+
+    const effectiveAgentId = targetSession.agent_id || payload.targetAgentId
+    if (effectiveAgentId) {
+      setCurrentAgentId(effectiveAgentId)
+    }
+    persistAndSetSession(targetSession)
+    setPendingChatHandoff({
+      id: `handoff-${Date.now()}`,
+      sessionId: targetSession.id,
+      text: payload.taskBrief,
+      autoSend: payload.autoSend,
+    })
+    setPrimaryView('companions')
+    addToast({
+      type: 'info',
+      title: payload.autoSend ? '已派单并切回单聊开工' : '执行任务书已填入单聊草稿',
+      desc: `${resolveAgentName(effectiveAgentId)} · ${targetSession.title}`,
+      icon: '✓',
+      urgency: 'low',
+      color: '#2e6b53',
+    })
+  }
+
   /** 从侧栏/议事厅/主聊重新打开协作会话 */
-  const handleOpenCollabSession = async (sessionId: string, metadata: Record<string, unknown>) => {
+  const handleOpenCollabSession = async (sessionId: string, metadata: Record<string, unknown>, title?: string) => {
     const sceneId = metadata.scene_id as string | undefined
     if (sceneId) {
       try {
@@ -872,6 +952,7 @@ function AppInner() {
       setActiveScene(null)
     }
     setExistingCollabSessionId(sessionId)
+    setActiveCollabTitle(title)
     setShowCollabChat(true)
     setPrimaryView('roundtable')
     // 记住打开的协作会话：刷新/重启后自动回到协作界面（2026-09-29）
@@ -1039,6 +1120,7 @@ function AppInner() {
             onOpenCollab={handleOpenCollabSession}
             onCollabCreated={handleSceneCreated}
             onCollabDeleted={handleCollabDeleted}
+            onCollabRenamed={handleCollabRenamed}
           />
         </div>
 
@@ -1097,7 +1179,17 @@ function AppInner() {
                     agents={agents}
                     onConsultEvent={handleConsultEvent}
                     onGoRoundtable={() => setPrimaryView('roundtable')}
+                    onEscalateToCouncil={() => setChatToCouncilOpen(true)}
                   />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setChatToCouncilOpen(true)}
+                    title="带当前对话与工作区拉去议事厅评审"
+                    aria-label="拉上会评审"
+                  >
+                    <UsersRound size={16.5} strokeWidth={1.8} />
+                  </button>
                   <RelationPanel
                     currentAgentId={currentAgentId || ''}
                     agents={agents}
@@ -1161,7 +1253,11 @@ function AppInner() {
                   agents={agents}
                   onClose={handleExitDeepCollab}
                   onDismissed={handleCollabDeleted}
+                  onSceneUpdated={handleCollabSceneUpdated}
+                  onHandoffToChat={handleCouncilHandoffToChat}
                   existingSessionId={existingCollabSessionId}
+                  sessionTitle={activeCollabTitle}
+                  backendOnline={backendOnline}
                   embedded
                   sidebarOpen={sidebarOpen}
                   onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -1198,6 +1294,10 @@ function AppInner() {
               userTitle={config?.user?.title}
               onSessionCreated={(session) => persistAndSetSession(session)}
               onLoadingChange={handleLoadingChange}
+              pendingHandoff={pendingChatHandoff}
+              onConsumeHandoff={(id) => {
+                setPendingChatHandoff((prev) => (prev?.id === id ? null : prev))
+              }}
             />
           </div>
 
@@ -1206,7 +1306,6 @@ function AppInner() {
           {primaryView === 'roundtable' && !isDeepCollabMode && (
             <div className="roundtable-empty-main">
               <CollabEmptyState
-                emoji="🏛️"
                 title="议事厅"
                 description="从左侧选择一个协作会话，或点击「发起协作」开一场新的"
                 tip="协作由两名以上角色同台参与"
@@ -1263,6 +1362,9 @@ function AppInner() {
             onClose={() => setWorkshopOpen(false)}
             mode={workshopMode}
             agentId={workshopAgentId}
+            onOpenMemoryBrowser={(aid) => {
+              void openMemoryBrowser(aid)
+            }}
             onAgentCreated={(newId) => {
               // 刷新 agents 列表
               syncAgentsFromBackend().then(setAgents).catch(() => {})
@@ -1289,6 +1391,17 @@ function AppInner() {
           />
         </Suspense>
       )}
+
+      {/* 单聊 → 议事厅拉上会评审弹窗 */}
+      <ChatToCouncilModal
+        open={chatToCouncilOpen}
+        onClose={() => setChatToCouncilOpen(false)}
+        agents={agents}
+        currentAgentId={currentAgentId}
+        currentSession={currentSession}
+        messages={useAppStore.getState().sessions[currentSession?.id || '']?.chatMessages ?? []}
+        onLaunched={handleSceneCreated}
+      />
 
       {/* 全局版本升级提示弹窗 */}
       <UpdateModal />

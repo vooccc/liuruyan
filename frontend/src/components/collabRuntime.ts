@@ -14,6 +14,37 @@ export function buildCollabTextSegment(content: string, agentId?: string): Conte
   return { id: 0, type: 'text', content, agent_id: agentId }
 }
 
+/**
+ * 拼接议事厅角色的正文文本段：
+ * 当两段非空正文之间穿插了工具调用或思考（如「我先读文件。」→ tool_call →「查完了……」），
+ * 自动在衔接处补一段空行，避免两段跨阶段台词黏成同一句。
+ */
+export function extractCollabTextFromSegments(segments?: ContentSegment[]): string {
+  if (!segments || segments.length === 0) return ''
+  let out = ''
+  let sawInterveningChain = false
+
+  for (const seg of segments) {
+    if (seg.type === 'text') {
+      const piece = seg.content || ''
+      if (!piece) continue
+      if (out.trim() && piece.trim() && sawInterveningChain) {
+        if (!/\n\s*$/.test(out) && !/^\s*\n/.test(piece)) {
+          out += '\n\n'
+        } else if (!/\n\s*\n\s*$/.test(out) && !/^\s*\n\s*\n/.test(piece)) {
+          out += '\n'
+        }
+      }
+      out += piece
+      if (piece.trim()) sawInterveningChain = false
+    } else if (seg.type === 'tool_call' || seg.type === 'tool_result' || seg.type === 'thinking') {
+      if (out.trim()) sawInterveningChain = true
+    }
+  }
+
+  return out
+}
+
 export function normalizeCollabSegments(
   segments: ContentSegment[] | undefined,
   fallbackText: string,
@@ -32,6 +63,180 @@ export function normalizeCollabSegments(
 
 export function hasCollabDetailedChain(segments: ContentSegment[]) {
   return hasDetailedRuntimeChain(segments)
+}
+
+export type CollabTimelineItem =
+  | { kind: 'thinking'; id: string; startIndex: number; segment: ContentSegment }
+  | { kind: 'tools'; id: string; startIndex: number; segments: ContentSegment[]; toolCount: number }
+  | { kind: 'notice'; id: string; startIndex: number; segment: ContentSegment }
+  | { kind: 'text'; id: string; startIndex: number; content: string }
+
+function isToolAssociatedChunk(seg: ContentSegment): boolean {
+  return (
+    seg.type === 'system_notice'
+    && (seg.kind === 'command_chunk'
+      || seg.kind === 'fast_context_chunk')
+  )
+}
+
+function isAskUserResultSegment(seg?: ContentSegment): boolean {
+  if (!seg || seg.type !== 'tool_result') return false
+  const raw = seg.result ?? seg.content
+  const str = typeof raw === 'string' ? raw : raw != null ? (() => { try { return JSON.stringify(raw) } catch { return '' } })() : ''
+  return Boolean(str && (str.includes('awaiting_user_choice') || str.includes('answered_user_choice')))
+}
+
+/**
+ * 将角色单轮的 segments 拆解为与单聊一致的扁平时间线项：
+ * - 思考过程（thinking）独立成项，彻底与工具调用分离，一键直展不套娃；
+ * - 连续工具调用（tool_call + 对应 tool_result / live chunks）聚成 tools 项：
+ *   单工具直接渲染工具卡本身（无外层「调用过程」套娃），≥2 个连续工具收成清爽一行工具组；
+ * - 正文（text）按真实时间顺序穿插在各自原位，流式新思考/新工具永远落在最底部。
+ */
+export function partitionCollabTimelineItems(segments: ContentSegment[]): CollabTimelineItem[] {
+  // 识别已经由独立 AskUserQuestionCard 呈现的 ask_user tool_use_id，避免在工具组里重复占行
+  const askToolUseIds = new Set<string>()
+  for (const seg of segments) {
+    if (isAskUserResultSegment(seg) && seg.tool_use_id) {
+      askToolUseIds.add(seg.tool_use_id)
+    }
+  }
+
+  const items: CollabTimelineItem[] = []
+  const toolItemByCallId = new Map<string, Extract<CollabTimelineItem, { kind: 'tools' }>>()
+  let latestToolItem: Extract<CollabTimelineItem, { kind: 'tools' }> | null = null
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    if (!seg) continue
+
+    if (seg.type === 'text') {
+      const piece = seg.content || ''
+      if (!piece) continue
+      const last = items[items.length - 1]
+      if (last && last.kind === 'text') {
+        last.content += piece
+      } else if (piece.trim()) {
+        items.push({ kind: 'text', id: `text-${i}`, startIndex: i, content: piece })
+      }
+      continue
+    }
+
+    if (seg.type === 'thinking') {
+      if (!seg.content?.trim()) continue
+      items.push({ kind: 'thinking', id: `think-${i}`, startIndex: i, segment: seg })
+      continue
+    }
+
+    if (seg.type === 'tool_call') {
+      if (seg.tool_use_id && askToolUseIds.has(seg.tool_use_id)) continue
+      const last = items[items.length - 1]
+      let target: Extract<CollabTimelineItem, { kind: 'tools' }>
+      if (last && last.kind === 'tools') {
+        target = last
+        target.segments.push(seg)
+        target.toolCount += 1
+      } else {
+        target = { kind: 'tools', id: `tools-${i}`, startIndex: i, segments: [seg], toolCount: 1 }
+        items.push(target)
+      }
+      if (seg.tool_use_id) {
+        toolItemByCallId.set(seg.tool_use_id, target)
+      }
+      latestToolItem = target
+      continue
+    }
+
+    if (seg.type === 'tool_result') {
+      if (seg.tool_use_id && askToolUseIds.has(seg.tool_use_id)) continue
+      const owner = (seg.tool_use_id && toolItemByCallId.get(seg.tool_use_id)) || latestToolItem
+      if (owner) {
+        owner.segments.push(seg)
+      }
+      continue
+    }
+
+    if (isToolAssociatedChunk(seg)) {
+      const payload = seg.payload as { tool_use_id?: string } | undefined
+      const owner = (payload?.tool_use_id && toolItemByCallId.get(payload.tool_use_id)) || latestToolItem
+      if (owner) {
+        owner.segments.push(seg)
+      }
+      continue
+    }
+
+    if (seg.type === 'system_notice' && seg.content?.trim()) {
+      items.push({ kind: 'notice', id: `notice-${i}`, startIndex: i, segment: seg })
+    }
+  }
+
+  return items.filter((item) => {
+    if (item.kind === 'text') return Boolean(item.content.trim())
+    if (item.kind === 'tools') return item.toolCount > 0
+    return true
+  })
+}
+
+export type CollabTimelineRun =
+  | { kind: 'chain'; id: string; startIndex: number; segments: ContentSegment[] }
+  | { kind: 'text'; id: string; startIndex: number; content: string }
+
+/**
+ * 将角色单轮的 segments 按真实时间顺序切分为交替的「过程段（思考/工具/系统提示）」与「正文段」。
+ *
+ * - 若所有思考/工具都在正文之前（普通问答/先查后答），仅产出 `[chain, text]`，保持简洁单轨；
+ * - 若角色在多轮工具调用之间穿插阶段性播报（如「先探代码」→ 工具×4 →「主链路找到了」→ 工具×3 →「结论」），
+ *   按时间顺序原位交错呈现，流式新思考/新工具永远顺着落在最底部，绝不跳回顶部导致不贴底或看不全。
+ */
+export function partitionCollabTimelineRuns(segments: ContentSegment[]): CollabTimelineRun[] {
+  const runs: CollabTimelineRun[] = []
+  const toolCallRunById = new Map<string, Extract<CollabTimelineRun, { kind: 'chain' }>>()
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    if (!seg) continue
+
+    if (seg.type === 'text') {
+      const piece = seg.content || ''
+      if (!piece) continue
+      const last = runs[runs.length - 1]
+      if (last && last.kind === 'text') {
+        last.content += piece
+      } else if (piece.trim()) {
+        runs.push({ kind: 'text', id: `text-${i}`, startIndex: i, content: piece })
+      }
+      continue
+    }
+
+    // 极罕见乱序到达的 tool_result 优先归回对应 tool_call 所在的过程段
+    if (seg.type === 'tool_result' && seg.tool_use_id) {
+      const ownerRun = toolCallRunById.get(seg.tool_use_id)
+      if (ownerRun) {
+        ownerRun.segments.push(seg)
+        continue
+      }
+    }
+
+    const last = runs[runs.length - 1]
+    let targetChain: Extract<CollabTimelineRun, { kind: 'chain' }>
+    if (last && last.kind === 'chain') {
+      targetChain = last
+      targetChain.segments.push(seg)
+    } else {
+      targetChain = { kind: 'chain', id: `chain-${i}`, startIndex: i, segments: [seg] }
+      runs.push(targetChain)
+    }
+
+    if (seg.type === 'tool_call' && seg.tool_use_id) {
+      toolCallRunById.set(seg.tool_use_id, targetChain)
+    }
+  }
+
+  return runs.filter((run) => (
+    run.kind === 'text'
+      ? Boolean(run.content.trim())
+      : hasDetailedRuntimeChain(run.segments)
+  ))
 }
 
 export interface CollabToolChip {
@@ -98,7 +303,6 @@ const COLLAB_TOOL_LABELS: Record<string, string> = {
   save_project_memory: '写入记忆',
   create_memory: '写入记忆',
   spawn_subagent: '子代理',
-  delegate_acp_agent: '外部代理',
   ask_user_question: '向你确认',
 }
 
@@ -301,6 +505,68 @@ export function normalizeCollabStreamEvent(event: CollabChatEvent): ChatStreamLi
   return event as ChatStreamLikeEvent
 }
 
+function hasPendingCollabToolCall(segments: ContentSegment[]): boolean {
+  const resolvedIds = new Set<string>()
+  for (const seg of segments) {
+    if (seg.type === 'tool_result' && seg.tool_use_id) {
+      resolvedIds.add(seg.tool_use_id)
+    }
+  }
+  return segments.some((seg) => (
+    seg.type === 'tool_call'
+      && (!seg.tool_use_id || !resolvedIds.has(seg.tool_use_id))
+  ))
+}
+
+/**
+ * 判断会话标题是否属于"参与者人名列表"默认标题（含老会话改名/截断省略号情况），
+ * 避免顶栏左侧标题和右侧副标题重复展示同一批角色名。
+ */
+export function isParticipantListTitle(
+  rawTitle: string,
+  participantNames: string[],
+  participantIds: string[] = [],
+): boolean {
+  const cleaned = rawTitle.trim()
+  if (!cleaned) return true
+
+  const joined = participantNames.join('、')
+  if (joined && cleaned === joined) return true
+
+  const withoutTail = cleaned
+    .replace(/\s*等\s*\d+\s*人$/, '')
+    .replace(/(?:\.\.\.|…)+$/, '')
+    .trim()
+  if (!withoutTail) return true
+
+  const tokens = withoutTail
+    .split(/[、,，]/)
+    .map((token) => token.trim())
+    .filter(Boolean)
+  if (tokens.length === 0) return true
+
+  const lowerNames = participantNames.map((n) => n.trim().toLowerCase()).filter(Boolean)
+  const lowerIds = participantIds.map((id) => id.trim().toLowerCase()).filter(Boolean)
+  const isTruncated = /(?:\.\.\.|…|等\s*\d+\s*人)$/.test(cleaned)
+
+  let matchedCount = 0
+  tokens.forEach((token, idx) => {
+    const t = token.toLowerCase()
+    const isLastTruncatedToken = isTruncated && idx === tokens.length - 1
+    const matched = lowerNames.some((name) => (
+      name === t
+      || (t.length >= 2 && name.includes(t))
+      || (isLastTruncatedToken && t.length >= 1 && name.startsWith(t))
+    )) || lowerIds.some((id) => id === t)
+    if (matched) matchedCount += 1
+  })
+
+  if (tokens.length === 1) {
+    return matchedCount === 1 && (participantNames.length <= 1 || isTruncated)
+  }
+  return matchedCount >= 2 && matchedCount / tokens.length >= 0.6
+}
+
 export function applyEventToCollabBubble(bubble: CollabBubble, event: CollabChatEvent): CollabBubble {
   const normalizedEvent = normalizeCollabStreamEvent(event)
   if (!normalizedEvent) return bubble
@@ -315,10 +581,25 @@ export function applyEventToCollabBubble(bubble: CollabBubble, event: CollabChat
   const updated = applyStreamEventToMessage(message, normalizedEvent)
   const nextSegments = normalizeCollabSegments(updated.segments, updated.content, bubble.agentId)
 
+  // 流式接力折叠：
+  // 1) 思考/工具事件到来时自动展开过程轨（除非用户在流式期间主动点按干预）；
+  // 2) 一旦开始吐出真实可见正文且当前没有未完成工具调用，过程轨立刻平滑收拢为单行，
+  //    避免"全篇输出完 1.8s 后再突然整块折叠"的违和跳变。
+  let nextChainExpanded = bubble.chainExpanded
+  if (!bubble.chainUserToggled) {
+    if (normalizedEvent.type !== 'content') {
+      nextChainExpanded = true
+    } else if ((normalizedEvent.content || '').trim().length > 0 && !hasPendingCollabToolCall(nextSegments)) {
+      nextChainExpanded = false
+    }
+  }
+
+  const nextContent = extractCollabTextFromSegments(nextSegments) || updated.content
+
   return {
     ...bubble,
-    content: updated.content,
+    content: nextContent,
     segments: nextSegments,
-    chainExpanded: bubble.chainExpanded || normalizedEvent.type !== 'content',
+    chainExpanded: nextChainExpanded,
   }
 }

@@ -46,6 +46,7 @@ import WorkspaceBar from './WorkspaceBar'
 import { GoalBar } from './GoalBar'
 import MentionDropdown, { useMentionController } from './MentionDropdown'
 import { createSession, deleteSessionMessage, editSessionMessage, truncateSession, getSessionGoal, type GoalState, type EditMessagePayload, type ScopeItem } from '../api/chat'
+import { cancelAcpSession, steerAcpSession } from '../api/acp'
 export type {
   ChatHandle,
   ChatExternalMessageInput,
@@ -80,6 +81,13 @@ function countReconciledBefore(messages: MessageType[], rawIdx: number): number 
   return count
 }
 
+export interface PendingChatHandoff {
+  id: string
+  sessionId: string
+  text: string
+  autoSend?: boolean
+}
+
 interface ChatProps {
   currentSession?: Session | null
   currentAgentId?: string | null
@@ -88,10 +96,13 @@ interface ChatProps {
   userTitle?: string | null
   onSessionCreated?: (session: Session) => void
   onLoadingChange?: (sessionId: string | null, loading: boolean) => void
+  /** 来自议事厅的一键派单任务（切入目标单聊后自动填入草稿或立即发送） */
+  pendingHandoff?: PendingChatHandoff | null
+  onConsumeHandoff?: (id: string) => void
 }
 
 const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
-  { currentSession, currentAgentId, backendOnline = true, agents: agentsProp, userTitle, onSessionCreated, onLoadingChange }: ChatProps,
+  { currentSession, currentAgentId, backendOnline = true, agents: agentsProp, userTitle, onSessionCreated, onLoadingChange, pendingHandoff, onConsumeHandoff }: ChatProps,
   ref,
 ) {
   // Stage B-1 / C-2 / D：messages & timelineMarkers 均直连 store，timelineItems 用 useMemo
@@ -123,6 +134,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   }, [])
   const [pendingPermissions, setPendingPermissions] = useState<ToolPermissionRequestEvent[]>([])
   const [permissionSubmitting, setPermissionSubmitting] = useState(false)
+  const [acpSteering, setAcpSteering] = useState(false)
   const [showCorridorPanel, setShowCorridorPanel] = useState(false)
   const [corridorTarget, setCorridorTarget] = useState<string | null>(null)
   const [corridorContent, setCorridorContent] = useState('')
@@ -532,11 +544,24 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       subtree: true,
       characterData: true,
     })
+    // 底部区域增高（如任务托盘弹出/展开、输入框换行增高、窗口缩放）会压矮
+    // .messages-container 的 clientHeight；浏览器默认保持 scrollTop 不变，
+    // 导致最底部的正文被遮挡。用 ResizeObserver 在渲染前同步推回底部（仅在用户
+    // 未主动上滑时生效），彻底消除“任务刚建出来把正文盖住”的现象。
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          if (!userScrolledUpRef.current) {
+            reflowCheck()
+          }
+        })
+      : null
+    ro?.observe(container)
     // 异步图片 load 完成后高度撑开但不会触发 MutationObserver，补 capture 监听
     container.addEventListener('load', schedule, true)
 
     return () => {
       mo.disconnect()
+      ro?.disconnect()
       container.removeEventListener('load', schedule, true)
       if (rafId) cancelAnimationFrame(rafId)
     }
@@ -635,10 +660,11 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     currentAgentId,
     currentAgent,
     // submitModel：仅当用户在该会话主动 override 过才有值；为空时不传，
-    // 让后端 resolve_call_model_config 走 agent.active_model / global fallback
-    selectedModel: submitModel,
+    // 让后端 resolve_call_model_config 走 agent.active_model / global fallback。
+    // ACP 角色不混传普通 LLM 模型覆盖，走角色自身的官方原生模型配置。
+    selectedModel: currentAgent?.runtime?.type === 'acp' ? '' : submitModel,
     // submitProvider：同 submitModel 语义，与其配对 → 后端按 (model, provider) 严格匹配。
-    submitProvider,
+    submitProvider: currentAgent?.runtime?.type === 'acp' ? '' : submitProvider,
     inputRef,
     userScrolledUpRef,
     sessionIdRef,
@@ -796,6 +822,29 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     void fetchSessionGoal()
   }, [fetchSessionGoal])
 
+  // 消费来自议事厅的一键派单：等目标单聊会话激活且加载完毕后再填框或立即发送，杜绝切会话竞态
+  const consumedHandoffIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!pendingHandoff) return
+    if (consumedHandoffIdRef.current === pendingHandoff.id) return
+    if (currentSession?.id !== pendingHandoff.sessionId) return
+    if (isSessionLoading || isLoading) return
+    consumedHandoffIdRef.current = pendingHandoff.id
+    onConsumeHandoff?.(pendingHandoff.id)
+    if (pendingHandoff.autoSend) {
+      void handleSubmit(undefined, pendingHandoff.text)
+    } else {
+      setInput(pendingHandoff.text)
+      requestAnimationFrame(() => {
+        const el = inputRef.current
+        if (!el) return
+        el.focus()
+        const end = el.value.length
+        el.setSelectionRange(end, end)
+      })
+    }
+  }, [currentSession?.id, handleSubmit, isLoading, isSessionLoading, onConsumeHandoff, pendingHandoff, setInput])
+
   const mention = useMentionController({
     textareaRef: inputRef,
     input,
@@ -862,11 +911,51 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     setShowModelPicker,
   })
 
-  // 包一层：mention dropdown 打开时拦截方向键/回车交给它，否则放行原 handler。
+  const canSteerAcp = Boolean(
+    currentAgent?.runtime?.type === 'acp'
+    && isLoading
+    && currentSession?.id
+    && input.trim().length > 0
+  )
+
+  const handleSteerAcp = useCallback(async () => {
+    const sid = currentSession?.id
+    const agentId = currentAgent?.id
+    const text = input.trim()
+    if (!sid || !agentId || !text || acpSteering || currentAgent?.runtime?.type !== 'acp') return
+    setAcpSteering(true)
+    try {
+      await steerAcpSession(sid, text, agentId)
+      setInput('')
+    } catch (err) {
+      addToast({
+        type: 'info',
+        title: '插话未送达',
+        desc: err instanceof Error ? err.message : String(err),
+        icon: '⚠️',
+        urgency: 'medium',
+        color: '#d97706',
+      })
+    } finally {
+      setAcpSteering(false)
+    }
+  }, [currentSession?.id, currentAgent?.id, currentAgent?.runtime?.type, input, acpSteering, setInput, addToast])
+
+  // 包一层：mention dropdown 打开时拦截方向键/回车交给它；ACP 运行中按回车直接实时插话引导。
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (mention.handleKeyDownIntercept(e)) return
+    if (
+      e.key === 'Enter'
+      && !e.shiftKey
+      && !e.nativeEvent.isComposing
+      && canSteerAcp
+    ) {
+      e.preventDefault()
+      void handleSteerAcp()
+      return
+    }
     rawHandleKeyDown(e)
-  }, [mention, rawHandleKeyDown])
+  }, [mention, rawHandleKeyDown, canSteerAcp, handleSteerAcp])
 
   // v4 (2026-05-22) L2 原地编辑：调 editSessionMessage 修改磁盘 + 重拉 session 刷新前端。
   // 与 handleInlineEditSend（截断+重发）严格区分：本方法不动后续对话。
@@ -1106,12 +1195,17 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         input={input}
         onInputChange={handleInputChange}
         onKeyDown={handleKeyDown}
-        placeholder={getChatInputPlaceholder(permissionMode, {
-          isEmpty: isEmptyStage,
-          agentName: currentAgentName,
-        })}
+        placeholder={
+          currentAgent?.runtime?.type === 'acp' && isLoading
+            ? `运行中，继续输入并按 Enter 可实时插话引导 ${currentAgentName}…`
+            : getChatInputPlaceholder(permissionMode, {
+              isEmpty: isEmptyStage,
+              agentName: currentAgentName,
+            })
+        }
         bottomToolbar={(
           <ChatInputBottomToolbar
+            currentAgent={currentAgent}
             leftActions={(
               <ChatInputTopToolbar
                 onInsertMention={handleInsertMention}
@@ -1135,8 +1229,16 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             onOpenModelSettings={openModelSettings}
             onSelectInputMode={setPermissionMode}
             onOpenPermissionSettings={handleOpenPermissionSettings}
-            onStop={handleStop}
+            onStop={() => {
+              if (currentAgent?.runtime?.type === 'acp' && currentSession?.id) {
+                void cancelAcpSession(currentSession.id, currentAgent.id).catch(() => {})
+              }
+              handleStop()
+            }}
             onSubmit={handleSubmit}
+            canSteer={canSteerAcp}
+            steering={acpSteering}
+            onSteer={() => { void handleSteerAcp() }}
             onVoiceTranscription={handleVoiceTranscription}
             onVoiceError={handleVoiceError}
             onVoiceDraft={handleVoiceDraft}

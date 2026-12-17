@@ -247,14 +247,17 @@ async def memory_audit_tool(
             pruned_count = len(records) - len(kept)
             records = kept
             total_pruned += pruned_count
-            # 同时清 embedding 索引里对应条目
+            # 同时清 embedding 索引里对应条目（单次批量落盘）
             try:
                 from backend.embedding_index import get_index
                 bucket_key, bucket_dir = _resolve_embedding_bucket(agent_id, scope_name)
                 idx = get_index(bucket_key, bucket_dir)
                 if idx is not None:
-                    for cid in cold_ids:
-                        idx.remove(cid)
+                    if callable(getattr(idx, "remove_batch", None)):
+                        idx.remove_batch(cold_ids)
+                    else:
+                        for cid in cold_ids:
+                            idx.remove(cid)
             except Exception as exc:
                 logger.warning("embedding cleanup after prune failed: %s", exc)
         bucket_summary["pruned"] = pruned_count
@@ -304,14 +307,17 @@ async def memory_audit_tool(
             if to_delete:
                 records = [r for r in records if r.get("id") not in to_delete]
                 deduped_count = len(to_delete)
-                # 同步清 embedding 索引
+                # 同步清 embedding 索引（单次批量落盘）
                 try:
                     from backend.embedding_index import get_index
                     bucket_key, bucket_dir = _resolve_embedding_bucket(agent_id, scope_name)
                     idx = get_index(bucket_key, bucket_dir)
                     if idx is not None:
-                        for did in to_delete:
-                            idx.remove(did)
+                        if callable(getattr(idx, "remove_batch", None)):
+                            idx.remove_batch(to_delete)
+                        else:
+                            for did in to_delete:
+                                idx.remove(did)
                 except Exception as exc:
                     logger.warning("embedding cleanup after dedupe failed: %s", exc)
         bucket_summary["deduped"] = deduped_count

@@ -1312,6 +1312,76 @@ def register(registry):
         handler=_handle_project_archive,
     )
 
+    # memory_hub（Phase 2 统一记忆门面：search / read / write / maintain 一站式聚合入口）
+    from ..memory_hub_tool import _handle_memory_hub
+
+    registry.register(
+        name="memory_hub",
+        description=(
+            "Unified memory facade across personal/shared KV, project namespaces (FACTS/topics/Wiki/timeline), "
+            "`.lry/memory/`, and past session transcripts, with automatic file-anchor drift verification.\n"
+            "- action='search': parallel search across stores (set include_sessions=true to also search transcripts)\n"
+            "- action='read': inspect target='overview' | 'card' | 'topic' | 'graph' | 'global' with drift guard\n"
+            "- action='write': persist durable facts to target='project' | 'kv' | 'workspace' (Secret-Guarded)\n"
+            "- action='maintain': run AutoDream hygiene audit (dry_run=true) or consolidation (dry_run=false)"
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["search", "read", "write", "maintain"],
+                    "description": "Operation to perform.",
+                },
+                "query": {"type": "string", "description": "For search: natural-language or keyword query."},
+                "target": {
+                    "type": "string",
+                    "description": "For read: overview/card/topic/graph/global. For write: project/kv/workspace.",
+                },
+                "project": {"type": "string", "description": "Project id/name/alias (defaults to current session binding)."},
+                "topic": {"type": "string", "description": "Topic branch name for read/write."},
+                "content": {"type": "string", "description": "For write: durable fact or markdown body."},
+                "title": {"type": "string", "description": "For write: concise title or one-line event summary."},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tags."},
+                "scope": {
+                    "type": "string",
+                    "enum": ["private", "shared", "all"],
+                    "default": "all",
+                    "description": "Memory scope for search/kv write.",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["append", "replace"],
+                    "default": "append",
+                    "description": "For project write: append line/timeline vs replace full card/topic.",
+                },
+                "top_k": {"type": "integer", "default": 8, "description": "Max hits per store for search."},
+                "include_sessions": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "For search: also search past conversation transcripts.",
+                },
+                "include_workspace": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "For search: also search `.lry/memory/` workspace notes.",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "For maintain: inspect memory health without modifying files.",
+                },
+                "use_llm": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "For maintain: allow LLM distillation when dry_run=false.",
+                },
+            },
+            "required": ["action"],
+        },
+        handler=_handle_memory_hub,
+    )
+
     # 语音转写工具（voice_transcription 孤立包）：删除 backend/voice_transcription/ 时自动静默跳过
     try:
         from backend.voice_transcription.tool import register as _register_voice_transcription

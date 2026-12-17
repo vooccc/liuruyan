@@ -52,6 +52,11 @@ async def _handle_set_project_binding(
     target = (project or "").strip()
     if not target or target.lower() in ("none", "null", "解绑", "取消"):
         session.set_project_namespace(None)
+        try:
+            from backend.agent import invalidate_session_context_snapshot
+            invalidate_session_context_snapshot(session_id=session_id)
+        except Exception:
+            pass
         return json.dumps(
             {"ok": True, "project_namespace": None, "message": "已解绑当前会话的项目记忆，切回全局视角"},
             ensure_ascii=False,
@@ -75,6 +80,11 @@ async def _handle_set_project_binding(
         )
 
     session.set_project_namespace(matched["id"])
+    try:
+        from backend.agent import invalidate_session_context_snapshot
+        invalidate_session_context_snapshot(session_id=session_id)
+    except Exception:
+        pass
     return json.dumps(
         {
             "ok": True,
@@ -106,6 +116,7 @@ async def _handle_project_archive(
     **kwargs,
 ) -> str:
     """结构化读写项目档案（FACTS.md / topics/*.md / timeline.jsonl / REGISTRY.json）。"""
+    from backend.memory_secret_guard import scrub_text
     from backend.namespace_manager import extract_card_summary
 
     _session_id, _agent_id, ns_manager, session = _resolve_session_and_manager(kwargs)
@@ -216,7 +227,7 @@ async def _handle_project_archive(
         if not t_name:
             return json.dumps({"ok": False, "error": "update_topic 需要提供 topic 名称"}, ensure_ascii=False)
         if topic_content is not None and topic_content.strip():
-            saved_name = ns_manager.write_topic(ns_id, t_name, topic_content)
+            saved_name = ns_manager.write_topic(ns_id, t_name, scrub_text(topic_content))
             return json.dumps(
                 {"ok": True, "ns_id": ns_id, "topic": saved_name, "mode": "replace"},
                 ensure_ascii=False,
@@ -225,7 +236,9 @@ async def _handle_project_archive(
             existing = ns_manager.read_topic(ns_id, t_name).rstrip()
             if not existing:
                 existing = f"# {t_name}"
-            saved_name = ns_manager.write_topic(ns_id, t_name, existing + "\n\n- " + append_line.strip())
+            saved_name = ns_manager.write_topic(
+                ns_id, t_name, existing + "\n\n- " + scrub_text(append_line.strip())
+            )
             return json.dumps(
                 {"ok": True, "ns_id": ns_id, "topic": saved_name, "mode": "append"},
                 ensure_ascii=False,
@@ -251,7 +264,12 @@ async def _handle_project_archive(
                 ensure_ascii=False,
             )
         try:
-            merged_name = ns_manager.merge_topics(ns_id, src, tgt, merged_content=topic_content)
+            merged_name = ns_manager.merge_topics(
+                ns_id,
+                src,
+                tgt,
+                merged_content=scrub_text(topic_content) if topic_content is not None else None,
+            )
             return json.dumps(
                 {"ok": True, "ns_id": ns_id, "source": src, "target": merged_name},
                 ensure_ascii=False,
@@ -260,13 +278,13 @@ async def _handle_project_archive(
             return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
 
     if act == "append_timeline":
-        ev = (event or "").strip()
+        ev = scrub_text((event or "").strip())
         if not ev:
             return json.dumps({"ok": False, "error": "append_timeline 需要提供 event 描述"}, ensure_ascii=False)
         payload: Dict[str, Any] = {
             "event": ev,
-            "decision": (decision or "").strip() or "无",
-            "cognition": (cognition or "").strip(),
+            "decision": scrub_text((decision or "").strip()) or "无",
+            "cognition": scrub_text((cognition or "").strip()),
             "tags": [str(t).strip() for t in (tags or []) if str(t).strip()],
             "temperature": temperature if temperature in ("burning", "warm", "cold") else "warm",
             "session_id": _session_id or "",
@@ -274,7 +292,7 @@ async def _handle_project_archive(
         if topic and topic.strip():
             payload["topic"] = topic.strip()
         if detail and detail.strip():
-            payload["detail"] = detail.strip()
+            payload["detail"] = scrub_text(detail.strip())
         ns_manager.append_timeline(ns_id, payload)
         return json.dumps(
             {"ok": True, "ns_id": ns_id, "appended": payload},
@@ -283,7 +301,7 @@ async def _handle_project_archive(
 
     if act == "update_card":
         if card_content is not None and card_content.strip():
-            text = card_content.rstrip() + "\n"
+            text = scrub_text(card_content).rstrip() + "\n"
             ns_manager.write_card(ns_id, text)
             new_summary = extract_card_summary(text, max_len=100)
             if new_summary:
@@ -293,7 +311,7 @@ async def _handle_project_archive(
                 ensure_ascii=False,
             )
         if append_line is not None and append_line.strip():
-            ns_manager.append_card_line(ns_id, append_line.strip())
+            ns_manager.append_card_line(ns_id, scrub_text(append_line.strip()))
             new_summary = extract_card_summary(ns_manager.read_card(ns_id), max_len=100)
             if new_summary:
                 ns_manager.update_namespace(ns_id, summary=new_summary)
@@ -311,7 +329,7 @@ async def _handle_project_archive(
             ns_id,
             aliases=aliases,
             workspace_path=workspace_path,
-            summary=summary,
+            summary=scrub_text(summary) if summary is not None else None,
         )
         return json.dumps({"ok": True, "namespace": updated}, ensure_ascii=False)
 

@@ -51,6 +51,9 @@ log = logging.getLogger(__name__)
 
 
 _MEMORY_PREFIX = "以下是你的记忆上下文：\n\n"
+_TURN_MEMORY_OPEN = "<turn-memory>"
+_TURN_MEMORY_CLOSE = "</turn-memory>"
+_TURN_MEMORY_HEADER = "## 本轮动态补充记忆（仅本轮参考）\n\n"
 
 
 class UserMemoryInjectMiddleware(AgentMiddleware):
@@ -63,21 +66,33 @@ class UserMemoryInjectMiddleware(AgentMiddleware):
             if state.get("memory_injected"):
                 return None
 
-            memory_text = state.get("memory_text") or ""
-            if not isinstance(memory_text, str):
+            raw_mem = state.get("memory_text")
+            if raw_mem is not None and not isinstance(raw_mem, str):
                 return None
-            memory_text = memory_text.strip()
-            if not memory_text:
+            memory_text = (raw_mem or "").strip()
+
+            raw_tail = state.get("memory_tail_text")
+            memory_tail_text = raw_tail.strip() if isinstance(raw_tail, str) else ""
+
+            if not memory_text and not memory_tail_text:
                 # 没记忆：标记 injected 防同 run 反复尝试 — 但不写 messages
                 return {"memory_injected": True}
 
-            content = _MEMORY_PREFIX + memory_text
-            new_messages = self._inject_before_first_user(
-                state.get("messages") or [], content
-            )
+            new_messages = list(state.get("messages") or [])
+            if memory_text:
+                content = _MEMORY_PREFIX + memory_text
+                new_messages = self._inject_before_first_user(new_messages, content)
+            if memory_tail_text:
+                new_messages = self._append_tail_memory_to_last_user(
+                    new_messages, memory_tail_text
+                )
+
             log.debug(
-                "UserMemoryInject: agent=%s session=%s memory_chars=%d",
-                ctx.agent_id, ctx.session_id, len(memory_text),
+                "UserMemoryInject: agent=%s session=%s stable_chars=%d tail_chars=%d",
+                ctx.agent_id,
+                ctx.session_id,
+                len(memory_text),
+                len(memory_tail_text),
             )
             return {"messages": new_messages, "memory_injected": True}
         except Exception:
@@ -104,6 +119,37 @@ class UserMemoryInjectMiddleware(AgentMiddleware):
                 insert_idx = i
                 break
         new_msgs.insert(insert_idx, {"role": "system", "content": content})
+        return new_msgs
+
+    @staticmethod
+    def _append_tail_memory_to_last_user(
+        messages: list[Any], tail_memory: str
+    ) -> list[Any]:
+        """以 append-only 方式把本轮动态记忆挂到最后一条 user 消息尾部，零改写前缀。"""
+        new_msgs = list(messages)
+        wrapped = f"{_TURN_MEMORY_OPEN}\n{_TURN_MEMORY_HEADER}{tail_memory}\n{_TURN_MEMORY_CLOSE}"
+        target_idx = -1
+        for i in range(len(new_msgs) - 1, -1, -1):
+            m = new_msgs[i]
+            if isinstance(m, dict) and m.get("role") == "user":
+                target_idx = i
+                break
+
+        if target_idx < 0:
+            new_msgs.append({"role": "system", "content": wrapped})
+            return new_msgs
+
+        orig = new_msgs[target_idx]
+        content = orig.get("content")
+        if isinstance(content, list):
+            new_blocks = list(content)
+            new_blocks.append({"type": "text", "text": wrapped})
+            new_msgs[target_idx] = {**orig, "content": new_blocks}
+            return new_msgs
+
+        base = str(content or "")
+        combined = f"{base}\n\n{wrapped}" if base else wrapped
+        new_msgs[target_idx] = {**orig, "content": combined}
         return new_msgs
 
 

@@ -31,6 +31,7 @@ import './index.css'
 import './styles/typewriter.css'
 import { initDevTelemetry } from './lib/devTelemetry'
 import { installExternalLinkInterceptor } from './lib/externalLinks'
+import { installSmartScrollbar } from './lib/smartScrollbar'
 import { registerPWA } from './remote/pwa'
 import { applyTheme, getStoredTheme } from './theme'
 import { Agent, ensureDefaultAgent } from './api/chat'
@@ -49,6 +50,9 @@ if (_telemetryAllowed) {
 // 把柳如烟整个界面替换掉。chatMarkdown 的 target=_blank 在某些 webview 里被吞 → 没反应，
 // 这里统一改走 window.open / Tauri shell.open。
 installExternalLinkInterceptor()
+
+// 全局智能悬浮滚动条：所有可滚容器统一获得「滚动/靠近边缘即显、静置 950ms 平滑淡隐」体验
+installSmartScrollbar()
 
 // M8a：PWA Service Worker 注册。
 // 仅在普通浏览器（runtime.kind === 'web'）注册；Tauri 桌面壳 / VSCode webview 自动跳过。

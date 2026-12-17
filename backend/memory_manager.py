@@ -139,32 +139,18 @@ HISTORY_TOOL_RESULT_CLEARED_MARKER = (
 )
 
 # 分层预算配置（单位: token）
+# 注：v4 已废除 diary / special_files 注入（逐字层归 transcript.jsonl，跨会话归 v5 命名空间或 MEMORY.md）
 MEMORY_BUDGET = {
     "identity_always": {
         # 三层人格架构：GENOME(0) → IDENTITY → SOUL(1) → PERSONALITY → REFLECTIONS(2) → USER
         "files": ["GENOME.md", "IDENTITY.md", "SOUL.md", "PERSONALITY.md", "REFLECTIONS.md", "USER.md"],
-        "max_tokens": 4000,       # 人格核心总预算（增加了 GENOME + REFLECTIONS）
-        "selectable": False,      # 不参与选择，永远加载
+        "max_tokens": 4000,
+        "selectable": False,
     },
     "memory_core": {
         "files": ["MEMORY.md"],
-        "max_tokens": 2000,       # 记忆索引总预算（超了就截断）
-        "selectable": False,      # 总是加载，但可能截断
-    },
-    "diary_today": {
-        "max_tokens": 2000,       # 今日日记预算
-        "max_lines": 100,         # 今日日记最大行数
-        "selectable": False,      # 今日日记总是加载
-    },
-    "diary_recent": {
-        "max_files": 3,           # 最近N天日记（不含今天）
-        "max_tokens": 1500,       # 最近日记总预算
-        "selectable": True,       # 按需选择
-    },
-    "special_files": {
-        "files": ["60_seconds_life.md", "60_seconds_thoughts.md", "real_thinking_log.md"],
-        "max_tokens": 1000,       # 特殊文件总预算
-        "selectable": True,       # 按需选择
+        "max_tokens": 2000,
+        "selectable": False,
     },
 }
 
@@ -237,24 +223,132 @@ def is_locked(line: str) -> bool:
     return bool(TEMP_LOCKED.search(line))
 
 
-def classify_memory_lines(content: str) -> List[Tuple[int, str]]:
-    """将 MEMORY.md 的每一行按温度分类
-    
+def parse_memory_blocks(content: str) -> Tuple[List[str], List[Tuple[int, str]]]:
+    """按条目块解析 legacy MEMORY.md，避免旧版逐行排序拆散 `<!-- temp:xx -->` 与正文。
+
+    支持两种书写形式：
+    1. 块级条目：`<!-- temp:warm -->` 独占一行，紧随 `### [YYYY-MM-DD] ...` + 正文直至 `---` 或下一条目；
+    2. 单行条目：`<!-- temp:burning -->- 重要事实` 或普通 `- ...` 列表项。
+
     Returns:
-        [(temperature, line), ...] — 按 temperature 降序排列
+        (header_lines, [(temperature, block_text), ...])
     """
     if not content:
-        return []
-    
+        return [], []
+
     lines = content.split("\n")
-    classified = []
-    
-    for line in lines:
-        temp = parse_line_temperature(line)
-        classified.append((temp, line))
-    
-    # 按温度降序排列（燃烧在前，冷存在后）
-    classified.sort(key=lambda x: x[0], reverse=True)
+    header_lines: List[str] = []
+    blocks: List[Tuple[int, str]] = []
+
+    i = 0
+    n = len(lines)
+    # 头部标题（# / ##）在第一条实质条目之前保留在最前
+    while i < n:
+        stripped = lines[i].strip()
+        if not stripped or (stripped.startswith("#") and not stripped.startswith("###")):
+            header_lines.append(lines[i])
+            i += 1
+        else:
+            break
+
+    while i < n:
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        # 顶层 / 二级分区标题保留为独立结构块（跟随之前或单独归位）
+        if stripped.startswith("# ") or stripped.startswith("## "):
+            header_lines.append(raw)
+            i += 1
+            continue
+
+        # 情况 1：温度标签独占一行 → 吞入整个后续 ### 条目块直到 --- 或下一个温度标签 / ### / ##
+        has_temp = bool(TEMP_TAG_PATTERN.search(raw))
+        tag_only = has_temp and TEMP_TAG_PATTERN.sub("", stripped).strip() == ""
+        if tag_only:
+            temp = parse_line_temperature(raw)
+            chunk = [raw]
+            i += 1
+            while i < n:
+                nxt = lines[i]
+                nxt_s = nxt.strip()
+                if nxt_s == "---":
+                    chunk.append(nxt)
+                    i += 1
+                    break
+                if (
+                    nxt_s.startswith("## ")
+                    or nxt_s.startswith("# ")
+                    or (TEMP_TAG_PATTERN.search(nxt) and len(chunk) > 1)
+                    or (nxt_s.startswith("### ") and any(c.strip().startswith("### ") for c in chunk))
+                ):
+                    break
+                chunk.append(nxt)
+                i += 1
+            blocks.append((temp, "\n".join(chunk).strip()))
+            continue
+
+        # 情况 2：### 标题开头的多行块（未带前置标签 → 默认 cold，除非标题行自身含标签）
+        if stripped.startswith("### "):
+            temp = parse_line_temperature(raw)
+            chunk = [raw]
+            i += 1
+            while i < n:
+                nxt = lines[i]
+                nxt_s = nxt.strip()
+                if nxt_s == "---":
+                    chunk.append(nxt)
+                    i += 1
+                    break
+                if (
+                    nxt_s.startswith("### ")
+                    or nxt_s.startswith("## ")
+                    or nxt_s.startswith("# ")
+                    or TEMP_TAG_PATTERN.search(nxt)
+                ):
+                    break
+                chunk.append(nxt)
+                i += 1
+            blocks.append((temp, "\n".join(chunk).strip()))
+            continue
+
+        # 情况 3：单行条目（含行内 temp 标记或普通列表项）
+        if stripped == "---":
+            i += 1
+            continue
+        blocks.append((parse_line_temperature(raw), raw))
+        i += 1
+
+    return header_lines, blocks
+
+
+def sort_memory_by_temperature(content: str) -> str:
+    """按条目块温度降序重排 legacy MEMORY.md，保持每条记忆的标题/标签/正文完整不拆散。"""
+    if not content:
+        return ""
+    header_lines, blocks = parse_memory_blocks(content)
+    # Python sort 稳定：同温度内保持原相对顺序
+    blocks.sort(key=lambda item: item[0], reverse=True)
+    header_text = "\n".join(header_lines).strip()
+    body_text = "\n\n".join(block for _, block in blocks if block.strip())
+    if header_text and body_text:
+        return header_text + "\n\n" + body_text
+    return header_text or body_text
+
+
+def classify_memory_lines(content: str) -> List[Tuple[int, str]]:
+    """兼容旧接口：按条目块归类温度并展开为 [(temperature, line), ...]，按温度降序排列。"""
+    if not content:
+        return []
+    _, blocks = parse_memory_blocks(content)
+    blocks.sort(key=lambda item: item[0], reverse=True)
+    classified: List[Tuple[int, str]] = []
+    for temp, block in blocks:
+        for line in block.split("\n"):
+            if line.strip():
+                classified.append((temp, line))
     return classified
 
 
@@ -1357,6 +1451,52 @@ class MemoryManager:
 
     # ===== 核心改造：带预算的上下文构建 =====
 
+    def get_context_for_chat_split(
+        self,
+        budget_tokens: int = 8000,
+        session_ns: Optional[str] = None,
+        workspace: Optional[str] = None,
+        turn_ns: Optional[str] = None,
+        user_message: Optional[str] = None,
+        surfaced_keys: Optional[set] = None,
+    ) -> Tuple[str, str, List[str]]:
+        """获取拆分为「会话稳定段」与「本轮动态挂载段」的记忆上下文（KV-Cache 友好）。
+
+        Returns:
+            (stable_context, turn_delta_context, newly_surfaced_keys)
+        """
+        # ── v5: 命名空间模式 ──────────────────────────────────
+        if self.namespace_manager.is_active():
+            stable, turn_delta, newly_surfaced = self.namespace_manager.render_chat_context_split(
+                session_ns=session_ns,
+                workspace=workspace,
+                turn_ns=turn_ns,
+                user_text=user_message or "",
+                surfaced_keys=surfaced_keys,
+            )
+            stable_budget = max(500, int(budget_tokens * 0.75)) if turn_delta else budget_tokens
+            if estimate_tokens(stable) > stable_budget:
+                stable = truncate_to_tokens(stable, stable_budget)
+            if turn_delta:
+                delta_budget = max(500, budget_tokens - estimate_tokens(stable))
+                if estimate_tokens(turn_delta) > delta_budget:
+                    turn_delta = truncate_to_tokens(turn_delta, delta_budget)
+            return stable, turn_delta, newly_surfaced
+
+        # ── legacy: 扁平 MEMORY.md 路径（块级温度排序 + 安全截断） ──
+        long_term = self.read_long_term_memory()
+        if not long_term:
+            return "", "", []
+
+        memory_budget = min(MEMORY_BUDGET["memory_core"]["max_tokens"], budget_tokens)
+        sorted_content = sort_memory_by_temperature(long_term)
+        truncated, _ = truncate_entrypoint(sorted_content)
+        truncated = truncate_to_tokens(truncated, memory_budget)
+        result = f"## 长期记忆\n{truncated}"
+        if estimate_tokens(result) > budget_tokens:
+            result = truncate_to_tokens(result, budget_tokens)
+        return result, "", []
+
     def get_context_for_chat(
         self,
         budget_tokens: int = 8000,
@@ -1365,89 +1505,18 @@ class MemoryManager:
         turn_ns: Optional[str] = None,
         user_message: Optional[str] = None,
     ) -> str:
-        """获取用于聊天的记忆上下文（带预算控制 + 温度排序）
-
-        v3 改造:
-        - v2: 分层预算制、MEMORY.md 截断、日记按需加载
-        - v3: MEMORY.md 按记忆温度排序后截断（🔥燃烧优先，❄️冷存最后）
-        - v4 (2026-05-22): **废除 diary 注入**。memory/{date}.md 是逐字日记，
-          按 agent+date 合并、无 session 隔离，被注入会导致跨会话串号
-          （在群聊 B 里能复述群聊 A 的原话）。逐字层的职责完全交给
-          ``transcript.jsonl``（按 session 严格隔离）；跨会话延续靠
-          MEMORY.md 提炼（MemoryRefinerV2 异步沉淀）+ recall_memory /
-          session_search 工具按需召回。旧的 memory/{date}.md 文件保留在
-          盘上做归档但不再读取/写入。详见
-          docs/architecture_spec.md（待补）。
-        - v5 (2026-10-24): **命名空间分流**。REGISTRY.json 存在时切换到
-          分层注入（全局层 GLOBAL.md + 会话绑定项目的状态卡 + 其他项目
-          单行索引），**不再读取 MEMORY.md**——跨项目内容物理隔离，
-          解决多项目串台。legacy 路径仅在未启用命名空间时兜底。
-
-        Args:
-            budget_tokens: 记忆上下文总 token 预算，默认 8000
-            session_ns: 会话绑定的项目命名空间 id（None = 未绑定，
-                尝试工作区自动锚定）
-            workspace: 会话当前工作区目录（编码项目自动锚定用）
-
-        Note:
-            人格核心文件(IDENTITY/SOUL/PERSONALITY/USER)由 config.py 的
-            build_system_prompt() 负责加载，此处不再重复加载，避免双重注入。
-        """
-        # ── v5: 命名空间模式 ──────────────────────────────────
-        if self.namespace_manager.is_active():
-            rendered = self.namespace_manager.render_chat_context(
-                session_ns=session_ns,
-                workspace=workspace,
-                turn_ns=turn_ns,
-                user_text=user_message or "",
-            )
-            if estimate_tokens(rendered) > budget_tokens:
-                rendered = truncate_to_tokens(rendered, budget_tokens)
-            return rendered
-
-        # ── legacy: 扁平 MEMORY.md 路径（未迁移时行为与 v4 一致） ──
-        context_parts = []
-        remaining_budget = budget_tokens
-
-        # 1. 长期记忆（MEMORY.md）— 温度排序后截断
-        memory_budget = MEMORY_BUDGET["memory_core"]["max_tokens"]
-        long_term = self.read_long_term_memory()
-        if long_term:
-            # v3: 按温度排序（燃烧→温热→冷存）
-            classified = classify_memory_lines(long_term)
-
-            # 分离标题行和内容行（标题行保持在前）
-            header_lines = []
-            content_lines = []
-            for temp, line in classified:
-                stripped = line.strip()
-                if stripped.startswith("#") and not stripped.startswith("<!--"):
-                    header_lines.append((temp, line))
-                else:
-                    content_lines.append((temp, line))
-
-            # 重构：标题 + 已按温排序的内容
-            reordered = header_lines + content_lines
-            sorted_content = "\n".join(line for _, line in reordered)
-
-            truncated, was_truncated = truncate_entrypoint(sorted_content)
-            truncated = truncate_to_tokens(truncated, min(memory_budget, remaining_budget))
-            context_parts.append(f"## 长期记忆\n{truncated}")
-            remaining_budget -= estimate_tokens(truncated)
-
-        # v4 (2026-05-22): 已废除"今日日记"和"近期日记"注入段。
-        # 原因：memory/{date}.md 按 agent+date 合并所有 session 的逐字摘录，
-        # 注入到 system prompt 会让模型在新会话里看到旧会话的原话，造成串号。
-        # 替代方案：transcript.jsonl（per-session 严格隔离） + MEMORY.md 提炼
-        # （跨 session 长期记忆） + recall_memory/session_search 工具（按需召回）。
-
-        result = "\n\n---\n\n".join(context_parts)
-
-        # 最终安全检查：总 token 不超预算
-        if estimate_tokens(result) > budget_tokens:
-            result = truncate_to_tokens(result, budget_tokens)
-
-        return result
+        """获取用于聊天的完整记忆上下文（兼容入口，内部委托 get_context_for_chat_split）。"""
+        stable, turn_delta, _ = self.get_context_for_chat_split(
+            budget_tokens=budget_tokens,
+            session_ns=session_ns,
+            workspace=workspace,
+            turn_ns=turn_ns,
+            user_message=user_message,
+        )
+        combined = "\n\n".join(p for p in (stable, turn_delta) if p)
+        if estimate_tokens(combined) > budget_tokens:
+            combined = truncate_to_tokens(combined, budget_tokens)
+        return combined
 
     def get_memory_size_report(self) -> Dict[str, Any]:
         """获取记忆系统各文件的大小报告
@@ -1777,6 +1846,7 @@ class MemoryManager:
         key_facts = _normalize_items(summary.get("key_facts"))
         decisions = _normalize_items(summary.get("decisions"))
         open_threads = _normalize_items(summary.get("open_threads"))
+        key_files = _normalize_items(summary.get("key_files"))
 
         parts = [
             f"[系统] 早期对话已压缩为摘要（原共 {original_count} 条非系统消息，保留最近 {keep_recent} 条原文）。",
@@ -1791,9 +1861,17 @@ class MemoryManager:
         parts.extend([f"  - {item}" for item in decisions[:4]] or ["  - 无"])
         parts.append("- 未完成事项：")
         parts.extend([f"  - {item}" for item in open_threads[:4]] or ["  - 无"])
+        if key_files:
+            parts.append("- 关键文件与路径：")
+            parts.extend([f"  - {item}" for item in key_files[:6]])
         parts.append("")
         parts.append("以上为早期上下文摘要，仅供延续任务和关系语义，不代表新的用户输入。")
-        return "\n".join(parts)
+        rendered = "\n".join(parts)
+        try:
+            from .memory_secret_guard import scrub_text
+            return scrub_text(rendered)
+        except Exception:
+            return rendered
 
     async def compress_conversation_history(
         self,
@@ -1931,7 +2009,8 @@ class MemoryManager:
                         '  "key_facts": ["最多5条关键事实"],\n'
                         '  "decisions": ["最多4条已经做出的决定或结论"],\n'
                         '  "emotional_state": "一句话概括情绪、关系或互动状态",\n'
-                        '  "open_threads": ["最多4条仍未完成或后续可能继续的话题"]\n'
+                        '  "open_threads": ["最多4条仍未完成或后续可能继续的话题"],\n'
+                        '  "key_files": ["如有涉及具体代码文件/文档路径，最多列出6条关键路径或符号，无则空数组"]\n'
                         "}\n\n"
                         f"待压缩对话：\n{older_text}\n"
                     ),

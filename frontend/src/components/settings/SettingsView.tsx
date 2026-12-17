@@ -4,7 +4,6 @@ import {
   FolderOpen,
   Hexagon,
   Monitor,
-  Puzzle,
   Radio,
   RefreshCw,
   Server,
@@ -15,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import CloudKey from '../icons/CloudKeyIcon'
+import McpIcon from '../icons/McpIcon'
 import ToolInspectIcon from '../icons/ToolInspectIcon'
 const ProviderSettings = lazy(() => import('./ProviderSettings'))
 const ChannelsSettings = lazy(() => import('./ChannelsSettings'))
@@ -103,14 +103,14 @@ const ALL_TABS: TabDef[] = [
   {
     id: 'mcp',
     label: 'MCP',
-    icon: <Puzzle size={18} />,
+    icon: <McpIcon size={17} />,
     description: '通过 Model Context Protocol 接入第三方工具',
   },
   {
     id: 'acp',
     label: 'ACP',
     icon: <Terminal size={18} />,
-    description: 'Agent Client Protocol — 召唤 Claude Code / Gemini CLI 等外部 ACP agent（从模型服务借 API key）',
+    description: '原生接入 Antigravity / Claude Code / Codex / Gemini CLI 为工作角色（单聊与议事厅通用）',
   },
   {
     id: 'channels',
@@ -227,7 +227,7 @@ export default function SettingsView({ initialTab, focusAgentId }: SettingsViewP
           {tab === 'channels' && <ChannelsSettings />}
           {tab === 'permissions' && <PermissionsSettings focusAgentId={focusAgentId} />}
           {tab === 'mcp' && <MCPSettings />}
-          {tab === 'acp' && <AcpSettings onJumpToProviders={() => setTab('providers')} />}
+          {tab === 'acp' && <AcpSettings />}
           {tab === 'gateway' && <GatewaySettings />}
           {tab === 'remote' && <RemoteAccessPanel />}
           {tab === 'aux' && <VoiceSettings />}

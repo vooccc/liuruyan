@@ -23,6 +23,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -167,7 +168,7 @@ async def ensure_indexed(
     client,
     budget: int,
 ) -> int:
-    """对 items=[(id, text)] 里尚未入库的，按 ``budget`` 上限 embed + add。
+    """对 items=[(id, text)] 里尚未入库的，按 ``budget`` 上限批量 embed + 一次落盘。
 
     Args:
         index: EmbeddingIndex（None 时直接返 0）。
@@ -180,29 +181,66 @@ async def ensure_indexed(
     """
     if index is None or client is None or budget <= 0 or not items:
         return 0
-    embedded = 0
-    remaining = budget
-    for id_str, text in items:
-        if remaining <= 0:
-            break
-        try:
-            if index.has(id_str):
+
+    # 先在工作线程做一次性的已存在检查（可能触发 .npy 懒加载），绝不阻塞事件循环
+    def _filter_missing() -> List[Tuple[str, str]]:
+        missing: List[Tuple[str, str]] = []
+        for id_str, text in items:
+            if len(missing) >= budget:
+                break
+            if not text or not text.strip():
                 continue
-        except Exception:  # noqa: BLE001
-            continue
-        if not text or not text.strip():
-            continue
+            try:
+                if index.has(id_str):
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            missing.append((id_str, text))
+        return missing
+
+    to_embed = await asyncio.to_thread(_filter_missing)
+    if not to_embed:
+        return 0
+
+    # 优先走真批量 embed_batch；兼容仅实现 embed() 的测试桩
+    embed_batch_fn = getattr(client, "embed_batch", None)
+    vecs: List[Any] = []
+    if callable(embed_batch_fn):
         try:
-            vec = await client.embed(text)
+            vecs = list(await embed_batch_fn([t for _, t in to_embed]))
         except Exception as exc:  # noqa: BLE001
-            logger.warning("transcript embed failed (%s): %s", id_str, exc)
-            remaining -= 1
-            continue
-        remaining -= 1  # 只要发起了 embed 调用就计预算（不论成功）
-        if vec is None:
-            continue
+            logger.warning("transcript embed_batch failed, fallback single: %s", exc)
+            vecs = []
+
+    if len(vecs) != len(to_embed):
+        vecs = []
+        for id_str, text in to_embed:
+            try:
+                vecs.append(await client.embed(text))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("transcript embed failed (%s): %s", id_str, exc)
+                vecs.append(None)
+
+    valid_pairs = [
+        (id_str, vec)
+        for (id_str, _), vec in zip(to_embed, vecs)
+        if vec is not None
+    ]
+    if not valid_pairs:
+        return 0
+
+    add_batch_fn = getattr(index, "add_batch", None)
+    if callable(add_batch_fn):
         try:
-            index.add(id_str, vec)
+            return int(await asyncio.to_thread(add_batch_fn, valid_pairs))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("transcript index add_batch failed: %s", exc)
+            return 0
+
+    embedded = 0
+    for id_str, vec in valid_pairs:
+        try:
+            await asyncio.to_thread(index.add, id_str, vec)
             embedded += 1
         except Exception as exc:  # noqa: BLE001
             logger.warning("transcript index add failed (%s): %s", id_str, exc)

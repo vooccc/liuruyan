@@ -1900,6 +1900,7 @@ dependencies = [
  "lry-fast",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -1907,6 +1908,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-shell",
  "tauri-plugin-updater",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

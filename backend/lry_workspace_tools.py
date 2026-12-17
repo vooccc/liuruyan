@@ -248,7 +248,9 @@ def update_project_notes(
         return _err("workspace root unresolved (no working_directory and no fallback)")
     target = root / LRY_DIR_NAME / NOTES_FILE
 
-    body = content.strip() + "\n"
+    from .memory_secret_guard import scrub_text
+
+    body = scrub_text(content).strip() + "\n"
     final_text: str
     archived_to: Optional[str] = None
 
@@ -402,7 +404,11 @@ def save_project_memory(
         frontmatter_lines.append("private: true")
     frontmatter_lines.extend(["---", ""])
     frontmatter = "\n".join(frontmatter_lines) + "\n"
-    body = content.strip() + "\n"
+    if private:
+        body = content.strip() + "\n"
+    else:
+        from .memory_secret_guard import scrub_text
+        body = scrub_text(content).strip() + "\n"
     target.write_text(frontmatter + body, encoding="utf-8")
 
     _audit_lry_write(

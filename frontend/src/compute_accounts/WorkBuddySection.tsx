@@ -30,6 +30,7 @@ import { API_BASE } from '../api/base'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import { getRuntime } from '../runtime'
 import { renderBillingBadge } from './billingBadge'
+import workbuddyIconUrl from './icons/workbuddy.png'
 import {
   deleteAccount,
   getEnabledModels,
@@ -49,6 +50,20 @@ import type {
 } from './types'
 
 type WorkBuddySiteId = 'workbuddy' | 'workbuddy-ai'
+
+export function WorkBuddyLogoIcon({ size = 24 }: { size?: number }) {
+  return (
+    <img
+      src={workbuddyIconUrl}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="ca-native-icon-img"
+    />
+  )
+}
 
 interface WorkBuddyAccountItem extends ComputeAccountItem {
   auth_type?: string
@@ -583,7 +598,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       <header className="ca-compact-header">
         <div className="ca-compact-header-left">
           <div className="ca-header-icon-badge ca-logo-workbuddy">
-            <Sparkles size={20} />
+            <WorkBuddyLogoIcon size={40} />
           </div>
           <div className="ca-compact-header-info">
             <div className="ca-compact-title-row">
@@ -877,7 +892,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
           <div className="ca-card-section ca-empty-account-card">
             <div className="ca-empty-card-inner">
               <div className="ca-empty-avatar-icon ca-logo-workbuddy">
-                <Sparkles size={24} />
+                <WorkBuddyLogoIcon size={44} />
               </div>
               <div className="ca-empty-card-text">
                 <h3>尚未关联 {siteMeta.label} 账号</h3>

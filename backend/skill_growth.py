@@ -297,10 +297,21 @@ class SkillGrowthManager:
                 else:
                     success_count += 1
 
-        relevant_skills = list(loaded_skills)
+        # 纪律类 skill（category=='discipline'）是被动行为护栏，不参与 XP 熟练度成长
+        try:
+            from .skill_loader import get_skill_loader
+            _loader = get_skill_loader()
+            _non_discipline = lambda n: (
+                (_loader.skills.get(n) is None) or (_loader.skills[n].category != "discipline")
+            )
+        except Exception:
+            _non_discipline = lambda _n: True
+
+        relevant_skills = [n for n in loaded_skills if _non_discipline(n)]
         if not relevant_skills and equipped_skills:
-            if len(equipped_skills) == 1 and tool_names:
-                relevant_skills = list(equipped_skills)
+            normal_equipped = [n for n in equipped_skills if _non_discipline(n)]
+            if len(normal_equipped) == 1 and tool_names:
+                relevant_skills = normal_equipped
 
         heuristics = self._derive_heuristics(tool_names)
         pitfalls = self._derive_pitfalls(failure_messages)

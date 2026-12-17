@@ -152,6 +152,41 @@ export function getToolDisplaySummary(
     case 'update_project_notes': {
       return trim(asString(args.title || args.name || args.path))
     }
+    case 'todo_write': {
+      const items = asArray<Record<string, unknown>>(
+        args.todos || args.tasks || args.steps || args.plan,
+      )
+      if (items.length === 0) return '清空计划'
+      const total = items.length
+      let completed = 0
+      const activeTitles: string[] = []
+      let firstTitle = ''
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue
+        const title = asString(
+          item.title || item.content || item.step || item.subject || item.name,
+        ).trim()
+        if (!firstTitle && title) firstTitle = title
+        const st = asString(item.status).trim().toLowerCase()
+        if (st === 'completed' || st === 'done') completed += 1
+        else if (st === 'in_progress' || st === 'in-progress' || st === 'doing' || st === 'running') {
+          if (title) activeTitles.push(title)
+        }
+      }
+      if (activeTitles.length > 1) {
+        return trim(`${activeTitles[0]} 等 ${activeTitles.length} 项进行中 (${completed}/${total})`)
+      }
+      if (activeTitles.length === 1) {
+        return trim(`${activeTitles[0]} (${completed}/${total})`)
+      }
+      if (completed === total) {
+        return trim(`全部完成 (${completed}/${total})`)
+      }
+      if (firstTitle) {
+        return trim(`${firstTitle} (${completed}/${total})`)
+      }
+      return trim(`${total} 项计划 (${completed}/${total})`)
+    }
     case 'task_create':
     case 'task_update':
     case 'task_get':

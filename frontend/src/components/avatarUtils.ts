@@ -1,8 +1,14 @@
 import { API_BASE } from '../api/base'
+import {
+  getAcpEngineIconUrl,
+  LEGACY_ACP_EMOJI_AVATARS,
+  parseAcpAvatarEngine,
+} from './AcpEngineIcon'
 
 export interface AvatarLike {
   avatar?: string | null
   avatar_url?: string | null
+  runtime?: { type?: string; engine?: string } | null
 }
 
 const LOCAL_BACKEND_ORIGIN = API_BASE
@@ -39,6 +45,20 @@ export function getAvatarSrc(entity?: AvatarLike | null): string | null {
   }
 
   if (isImageAvatar(entity.avatar)) return entity.avatar || null
+
+  // ACP 原生品牌头像：显式 `acp:<engine>` 或 ACP 角色未自定义头像时，全端统一用官方品牌 SVG
+  const explicitAcpEngine = parseAcpAvatarEngine(entity.avatar)
+  if (explicitAcpEngine) {
+    return getAcpEngineIconUrl(explicitAcpEngine)
+  }
+  if (
+    entity.runtime?.type === 'acp'
+    && entity.runtime.engine
+    && (!entity.avatar || LEGACY_ACP_EMOJI_AVATARS.has(entity.avatar.trim()))
+  ) {
+    return getAcpEngineIconUrl(entity.runtime.engine)
+  }
+
   return null
 }
 

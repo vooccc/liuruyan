@@ -127,6 +127,24 @@ class ComputeAccountsManager:
             register_raccoon_adapters(self)
         except ImportError:
             pass
+        # [Optional Plugin: Devin]
+        try:
+            from .services.devin_plugin import register_devin_adapters
+            register_devin_adapters(self)
+        except ImportError:
+            pass
+        # [Optional Plugin: Trae]
+        try:
+            from .services.trae_plugin import register_trae_adapters
+            register_trae_adapters(self)
+        except ImportError:
+            pass
+        # [Optional Plugin: Qoder]
+        try:
+            from .services.qoder_plugin import register_qoder_adapters
+            register_qoder_adapters(self)
+        except ImportError:
+            pass
         self._enabled_models: Dict[str, Optional[List[str]]] = {}
         self._synced_models: Dict[str, List[Dict[str, Any]]] = {}
         self._plugin_settings: Dict[str, Dict[str, Any]] = {}
@@ -292,6 +310,30 @@ class ComputeAccountsManager:
                 return raccoon_models
         except ImportError:
             pass
+        # [Optional Plugin: Devin]
+        try:
+            from .services.devin_plugin import get_devin_default_models
+            devin_models = get_devin_default_models(provider_id)
+            if devin_models:
+                return devin_models
+        except ImportError:
+            pass
+        # [Optional Plugin: Trae]
+        try:
+            from .services.trae_plugin import get_trae_default_models
+            trae_models = get_trae_default_models(provider_id)
+            if trae_models:
+                return trae_models
+        except ImportError:
+            pass
+        # [Optional Plugin: Qoder]
+        try:
+            from .services.qoder_plugin import get_qoder_default_models
+            qoder_models = get_qoder_default_models(provider_id)
+            if qoder_models:
+                return qoder_models
+        except ImportError:
+            pass
         return []
 
     def get_adapter(self, provider_id: str) -> Optional[BaseAccountAdapter]:
@@ -366,6 +408,24 @@ class ComputeAccountsManager:
         try:
             from .services.raccoon_plugin import get_raccoon_overview_entries
             channels.extend(get_raccoon_overview_entries(self))
+        except ImportError:
+            pass
+        # [Optional Plugin: Devin]
+        try:
+            from .services.devin_plugin import get_devin_overview_entries
+            channels.extend(get_devin_overview_entries(self))
+        except ImportError:
+            pass
+        # [Optional Plugin: Trae]
+        try:
+            from .services.trae_plugin import get_trae_overview_entries
+            channels.extend(get_trae_overview_entries(self))
+        except ImportError:
+            pass
+        # [Optional Plugin: Qoder]
+        try:
+            from .services.qoder_plugin import get_qoder_overview_entries
+            channels.extend(get_qoder_overview_entries(self))
         except ImportError:
             pass
         return channels
@@ -541,15 +601,31 @@ class ComputeAccountsManager:
                 expires_at = acc.get("expires_at", 0)
                 refresh_token = acc.get("refresh_token")
 
-                # 提前 60 秒自动刷新（加账号级异步锁，避免并发请求重复消费单次 refresh_token）
-                if expires_at and (expires_at - now < 60) and refresh_token:
+                # 提前 60 秒自动刷新；若 refresh_token 自身临近到期（如 Trae refresh_expires_at），也提前尝试续签
+                refresh_exp = float(acc.get("refresh_expires_at") or 0)
+                refresh_lead = float(acc.get("refresh_lead") or 86400)
+                due_access = bool(expires_at and (expires_at - now < 60))
+                due_refresh = bool(
+                    refresh_exp
+                    and not acc.get("refresh_end_settled")
+                    and (refresh_exp - now < refresh_lead)
+                )
+                if (due_access or due_refresh) and refresh_token:
                     lock_key = str(acc.get("id") or acc.get("email") or curr_idx)
                     async with self.get_refresh_lock(provider_id, lock_key):
                         now_inner = time.time()
                         access_token = acc.get("access_token")
                         expires_at = acc.get("expires_at", 0)
                         refresh_token = acc.get("refresh_token")
-                        if expires_at and (expires_at - now_inner < 60) and refresh_token:
+                        refresh_exp = float(acc.get("refresh_expires_at") or 0)
+                        refresh_lead = float(acc.get("refresh_lead") or 86400)
+                        due_access_inner = bool(expires_at and (expires_at - now_inner < 60))
+                        due_refresh_inner = bool(
+                            refresh_exp
+                            and not acc.get("refresh_end_settled")
+                            and (refresh_exp - now_inner < refresh_lead)
+                        )
+                        if (due_access_inner or due_refresh_inner) and refresh_token:
                             try:
                                 logger.info("[ComputeAccounts] Token 即将过期，自动调用 refresh_token: %s", acc.get("email"))
                                 refreshed = await adapter.refresh_access_token(refresh_token)
@@ -561,7 +637,12 @@ class ComputeAccountsManager:
                                 access_token = acc["access_token"]
                             except Exception as e:
                                 logger.warning("[ComputeAccounts] 自动刷新 Token 失败: %s", e)
-                                continue
+                                if not due_access_inner and expires_at and expires_at > now_inner:
+                                    # 仅因 refresh_expires_at 提前续签失败且现有 JWT 仍有效时，继续复用现有 JWT
+                                    acc["refresh_end_settled"] = True
+                                    self._save()
+                                else:
+                                    continue
 
                 if access_token and access_token not in excluded:
                     self._active_index[provider_id] = curr_idx
@@ -803,8 +884,7 @@ class ComputeAccountsManager:
                 token = new_token_data.get("access_token")
                 if token:
                     target_acc["access_token"] = token
-                exp_in = new_token_data.get("expires_in", 3599)
-                target_acc["expires_at"] = now + exp_in
+                target_acc["expires_at"] = new_token_data.get("expires_at") or (now + new_token_data.get("expires_in", 3599))
                 if new_token_data.get("refresh_token"):
                     target_acc["refresh_token"] = new_token_data["refresh_token"]
                 self._save()
@@ -860,7 +940,7 @@ class ComputeAccountsManager:
                     token = new_tok
                     live_acc = self._resolve_live_account(provider_id, target_id, target_acc)
                     live_acc["access_token"] = new_tok
-                    live_acc["expires_at"] = now + new_token_data.get("expires_in", 3599)
+                    live_acc["expires_at"] = new_token_data.get("expires_at") or (now + new_token_data.get("expires_in", 3599))
                     if new_token_data.get("refresh_token"):
                         live_acc["refresh_token"] = new_token_data["refresh_token"]
                     self._save()

@@ -169,6 +169,13 @@ async def lifespan(app: FastAPI):
 
     _maintenance_task = asyncio.create_task(asyncio.to_thread(_run_startup_maintenance))
 
+    # Phase 1: AutoDream 空闲期睡眠记忆整合巡检（默认 ON，带 15min 静默启动延迟 + 24h/3会话双门控）
+    try:
+        from backend.memory_dream import start_autodream_loop
+        start_autodream_loop()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[AutoDream] startup loop skipped (non-fatal): %s", e)
+
     # Phase 1B-1: AgentActor 心跳骨架（默认 OFF；LIURUYAN_AGENT_TICK=1 启用）
     from backend.core.runtime_bootstrap import (
         bootstrap_agent_actors,
@@ -358,6 +365,17 @@ async def lifespan(app: FastAPI):
         if cron_enabled:
             from backend.cron_scheduler import get_cron_scheduler
             await get_cron_scheduler().stop()
+        try:
+            from backend.memory_dream import stop_autodream_loop
+            await stop_autodream_loop()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[AutoDream] shutdown failed (non-fatal): %s", e)
+        try:
+            from backend.acp.runtime import get_acp_host_pool as _get_acp_pool_sd
+            await _get_acp_pool_sd().close_all()
+            logger.info("[ACP] host pool shutdown done")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[ACP] host pool shutdown failed (non-fatal): %s", e)
         await shutdown_agent_actors()
 
         # v2 E-3.5: 拆 channels 系统（先停未完成的后台建连 task，再停已建好的 channels）
@@ -1325,9 +1343,20 @@ async def chat(request: ChatRequest, http_request: Request = None):
 
 
     logger.debug("[CHAT] resolved agent_id=%s, session_id=%s, session_found=%s", agent_id, session_id, session is not None)
+    _is_acp_role = False
+    try:
+        from backend.acp.runtime import is_acp_agent as _is_acp_agent
+        _is_acp_role = _is_acp_agent(agent_id)
+    except Exception:
+        _is_acp_role = False
+
     # 传 agent_id 让 _resolve_runtime_model_id 走完整优先级链：
     # request.model > session.model > agent.active_model > global current_model
-    effective_model = _resolve_runtime_model_id(request.model, session, agent_id=agent_id)
+    effective_model = (
+        (request.model or (getattr(session, "model", None) if session else None))
+        if _is_acp_role
+        else _resolve_runtime_model_id(request.model, session, agent_id=agent_id)
+    )
     # ⏱️ session.model / session.provider 的语义是"用户在该会话主动切过 picker"
     # ——仅当 request.model 显式给了才应该锁进去。以前写的是 effective_model，
     # 会把 agent / global 兜底值也锁进 session → 后续改 agent.active_model
@@ -1346,20 +1375,22 @@ async def chat(request: ChatRequest, http_request: Request = None):
 
     # per-agent model routing 阶段 3 Commit 3.2：提前解析不可变模型配置（并发隔离），
     # 供下方附件 vision 判定与下游 use_call_config 共用同一份权威 tags，不再裸用正则复筛。
+    # ACP 角色走官方 CLI 原生模型，不触发普通 LLM provider 解析（彻底与 API / 算力账号隔离）。
     call_config = None
-    try:
-        override_provider = request.provider if request.model else None
-        call_config = resolve_call_model_config(
-            agent_id=agent_id,
-            override=request.model or None,
-            session=session,
-            override_provider=override_provider,
-        )
-    except ModelResolutionError as exc:
-        logger.warning(
-            "[CHAT-RESOLVE-FAIL] agent=%s req_model=%r req_provider=%r err=%s",
-            agent_id, request.model, request.provider, exc,
-        )
+    if not _is_acp_role:
+        try:
+            override_provider = request.provider if request.model else None
+            call_config = resolve_call_model_config(
+                agent_id=agent_id,
+                override=request.model or None,
+                session=session,
+                override_provider=override_provider,
+            )
+        except ModelResolutionError as exc:
+            logger.warning(
+                "[CHAT-RESOLVE-FAIL] agent=%s req_model=%r req_provider=%r err=%s",
+                agent_id, request.model, request.provider, exc,
+            )
 
     # 附件：拼 footer 到 user message 末尾。根据模型 vision 能力决定提示内容。
     # mutate request.message 是有意为之：下游 8 处 request.message 使用点（route、
@@ -1499,7 +1530,11 @@ async def chat(request: ChatRequest, http_request: Request = None):
         prefilled_user_message = True
         prefilled_user_message_index = session.message_count
 
-    agent = get_agent(agent_id)
+    if _is_acp_role:
+        from backend.acp.runtime import get_chat_agent as _get_chat_agent
+        agent = _get_chat_agent(agent_id)
+    else:
+        agent = get_agent(agent_id)
     # call_config 已在上方解析完毕（供附件 vision 判定与此处 use_call_config 共用）
 
     # 从 Session 恢复对话历史（不再覆盖 Agent 的 self.conversation_history）
@@ -1509,11 +1544,15 @@ async def chat(request: ChatRequest, http_request: Request = None):
 
     # 传递 session_id 给 Agent（用于跨会话感知注入）
     effective_session_id = session.id if session else session_id
-    recall_context, recall_message_span = await _build_recall_context(
-        session,
-        request.message,
-        agent,
-    )
+    if _is_acp_role:
+        # ACP 原生角色不注入柳如烟记忆召回，保持纯净工作上下文
+        recall_context, recall_message_span = None, None
+    else:
+        recall_context, recall_message_span = await _build_recall_context(
+            session,
+            request.message,
+            agent,
+        )
 
     if request.stream:
         async def generate():
@@ -1634,6 +1673,14 @@ async def chat(request: ChatRequest, http_request: Request = None):
                             # 时 no-op → LLMClient fallback 到 self 字段（老行为）。
                             cur_session_history = session.conversation_history.copy() if session else None
                             with use_call_config(call_config):
+                                _extra_chat_kw = (
+                                    {
+                                        "requested_model": request.model or (getattr(session, "model", None) if session else None),
+                                        "attachments": _attachments,
+                                    }
+                                    if getattr(agent, "is_acp", False)
+                                    else {}
+                                )
                                 async for event in agent.chat(
                                     current_user_message,
                                     stream=True,
@@ -1642,6 +1689,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
                                     recall_context=recall_context if is_first_turn else None,
                                     defer_refine=True,
                                     user_message_already_in_history=True,
+                                    **_extra_chat_kw,
                                 ):
                                     await merged_queue.put(("agent", event))
                         except Exception as e:
@@ -2011,6 +2059,14 @@ async def chat(request: ChatRequest, http_request: Request = None):
         try:
             # use_call_config 注入 per-request cfg；call_config=None 时 no-op。
             with use_call_config(call_config):
+                _extra_chat_kw_ns = (
+                    {
+                        "requested_model": request.model or (getattr(session, "model", None) if session else None),
+                        "attachments": _attachments,
+                    }
+                    if getattr(agent, "is_acp", False)
+                    else {}
+                )
                 async for event in agent.chat(
                     request.message,
                     stream=False,
@@ -2019,6 +2075,7 @@ async def chat(request: ChatRequest, http_request: Request = None):
                     recall_context=recall_context,
                     defer_refine=True,
                     user_message_already_in_history=prefilled_user_message,
+                    **_extra_chat_kw_ns,
                 ):
                     if isinstance(event, dict) and event.get("type") == "turn_usage" and event.get("credits_used") is not None:
                         try:
@@ -3619,6 +3676,10 @@ async def _finalize_chat_turn(
         current_span = [before_count + 1, before_count + 2]
     if recall_message_span:
         current_span = [min(recall_message_span[0], current_span[0]), current_span[1]]
+
+    if getattr(agent, "is_acp", False):
+        # ACP 工作角色不跑柳如烟记忆提炼、情感更新与面具系统
+        return
 
     agent.trigger_refine_for_turn(
         user_message,

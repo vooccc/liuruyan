@@ -7,12 +7,14 @@ v2: 记忆系统改造
 - 记忆上下文预算控制
 - get_context_for_chat() 不再无限制加载
 """
+from collections import OrderedDict
 from typing import List, Dict, AsyncIterator, Optional, Any, Awaitable, Callable
 from contextvars import ContextVar
 import asyncio
 import json
 import logging
 import os
+import threading
 import uuid
 from datetime import datetime
 import re
@@ -80,6 +82,101 @@ _PROMPT_SECTION_SEPARATOR = "\n\n---\n\n"
 # 有界 dict（最多 512 个活跃 session），不挂在 Agent 单例上以遵循并发隔离红线。
 _SESSION_SLIM_EPOCHS: Dict[str, tuple[int, int]] = {}
 _MAX_SLIM_EPOCHS = 512
+
+# 会话级前缀快照（Phase 0 KV-Cache 动静分离）：
+# 同一 session 在未切换项目/未触发检查点压缩/用户未手工编辑记忆前，冻结
+# dynamic system 段与稳定记忆段，避免后台 MemoryRefinerV2 中途改写
+# USER.md / REFLECTIONS.md / FACTS.md / GLOBAL.md 导致跨轮前缀缓存全部失效；
+# 同时维护 surfaced_keys，避免每轮尾部挂载重复塞入已出现过的专题树叉。
+_SESSION_CONTEXT_SNAPSHOTS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+_SESSION_SNAPSHOT_LOCK = threading.Lock()
+_MAX_SESSION_SNAPSHOTS = 512
+_RUNTIME_CONTEXT_OPEN = "<runtime-context>"
+_RUNTIME_CONTEXT_CLOSE = "</runtime-context>"
+
+
+def _get_or_init_session_snapshot(session_id: str, agent_id: str) -> Dict[str, Any]:
+    with _SESSION_SNAPSHOT_LOCK:
+        snap = _SESSION_CONTEXT_SNAPSHOTS.get(session_id)
+        if snap is not None and snap.get("agent_id") == agent_id:
+            _SESSION_CONTEXT_SNAPSHOTS.move_to_end(session_id)
+            return snap
+        snap = {
+            "agent_id": agent_id,
+            "workspace": None,
+            "bound_ns": None,
+            "dynamic_prompt": None,
+            "stable_memory": None,
+            "surfaced_keys": set(),
+        }
+        _SESSION_CONTEXT_SNAPSHOTS[session_id] = snap
+        while len(_SESSION_CONTEXT_SNAPSHOTS) > _MAX_SESSION_SNAPSHOTS:
+            _SESSION_CONTEXT_SNAPSHOTS.popitem(last=False)
+        return snap
+
+
+def invalidate_session_context_snapshot(
+    session_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+) -> None:
+    """失效会话级记忆/系统快照（用户手工编辑记忆、切换项目绑定或提交新检查点时调用）。"""
+    with _SESSION_SNAPSHOT_LOCK:
+        if session_id:
+            _SESSION_CONTEXT_SNAPSHOTS.pop(session_id, None)
+            return
+        if agent_id:
+            stale = [
+                sid
+                for sid, snap in _SESSION_CONTEXT_SNAPSHOTS.items()
+                if snap.get("agent_id") == agent_id
+            ]
+            for sid in stale:
+                _SESSION_CONTEXT_SNAPSHOTS.pop(sid, None)
+            return
+        _SESSION_CONTEXT_SNAPSHOTS.clear()
+
+
+def _attach_tail_context_to_last_user(
+    messages: List[Dict[str, Any]],
+    tail_text: str,
+    *,
+    provider_kind: str = "openai_compat",
+) -> bool:
+    """以 append-only 方式把本轮易变上下文挂载到最后一条 user 消息尾部（零改写历史前缀）。
+
+    不原地修改上游历史 dict / list 对象，防止污染调用方 conversation_history 或 transcript。
+    """
+    clean_tail = (tail_text or "").strip()
+    if not clean_tail or not messages:
+        return False
+
+    target_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], dict) and messages[i].get("role") == "user":
+            target_idx = i
+            break
+    if target_idx < 0:
+        return False
+
+    wrapped = f"{_RUNTIME_CONTEXT_OPEN}\n{clean_tail}\n{_RUNTIME_CONTEXT_CLOSE}"
+    orig = messages[target_idx]
+    content = orig.get("content")
+
+    if provider_kind == "anthropic" or isinstance(content, list):
+        if isinstance(content, list):
+            new_blocks = list(content)
+        elif isinstance(content, str) and content:
+            new_blocks = [{"type": "text", "text": content}]
+        else:
+            new_blocks = []
+        new_blocks.append({"type": "text", "text": wrapped})
+        messages[target_idx] = {**orig, "content": new_blocks}
+        return True
+
+    base_str = str(content or "")
+    combined = f"{base_str}\n\n{wrapped}" if base_str else wrapped
+    messages[target_idx] = {**orig, "content": combined}
+    return True
 
 
 def _get_session_slim_cutoff(session_id: Optional[str], covered_count: int, tail_len: int) -> int:
@@ -596,15 +693,24 @@ class Agent:
         if emotion_prompt and emotion_prompt.strip():
             volatile_extras.append(emotion_prompt.strip())
 
-        # 添加面具状态提示（仅对有mask系统的智能体生效）
+        # 添加面具状态提示（若角色已启用通用 LORE.json 境遇词条，则交由 Lorebook 统一按需触发，避免双重注入）
         try:
-            from .mask_system import get_mask_system
-            mask_sys = get_mask_system()
-            mask_prompt = mask_sys.get_mask_prompt(self.agent_id)
-            if mask_prompt and mask_prompt.strip():
-                volatile_extras.append(mask_prompt.strip())
+            from .agent_config import get_agent_manager
+            from .lorebook import has_active_lorebook
+            _agent_cfg = get_agent_manager().get_agent_config(self.agent_id)
+            _use_lorebook = bool(_agent_cfg and has_active_lorebook(_agent_cfg.agent_dir))
         except Exception:
-            pass  # 面具系统不是必需的
+            _use_lorebook = False
+
+        if not _use_lorebook:
+            try:
+                from .mask_system import get_mask_system
+                mask_sys = get_mask_system()
+                mask_prompt = mask_sys.get_mask_prompt(self.agent_id)
+                if mask_prompt and mask_prompt.strip():
+                    volatile_extras.append(mask_prompt.strip())
+            except Exception:
+                pass  # 面具系统不是必需的
 
         # 添加跨会话感知提示（Phase 1；纯净盲审模式下跳过，避免跨会话信息干扰）
         if session_id and not _skip_memory_context_var.get():
@@ -638,16 +744,30 @@ class Agent:
         except Exception:
             pass  # 消息总线不是必需的
 
-        dynamic_parts = [
+        # Phase 0 动静分离：
+        # - dynamic（放入 system 前缀）只保留会话级准静态内容（社交关系 / 技能清单 / MCP 路由 /
+        #   REFLECTIONS / USER / 粗时段），并按 session_id 冻结快照，防止后台 Refiner 写盘击穿缓存；
+        # - volatile（情绪 / 面具 / 跨会话感知 / 走廊收件箱）每轮易变，单独返回由 build_messages
+        #   以 append-only 方式挂在当轮 user 消息尾部，绝不污染历史对话前缀！
+        stable_dynamic_parts = [
             *semi_stable_extras,
             *(
                 [prompt_data["dynamic"].strip()]
                 if (prompt_data.get("dynamic") or "").strip()
                 else []
             ),
-            *volatile_extras,
         ]
-        combined_dynamic = "\n\n".join(p for p in dynamic_parts if p)
+        combined_dynamic = "\n\n".join(p for p in stable_dynamic_parts if p)
+        volatile_text = "\n\n".join(p for p in volatile_extras if p)
+
+        if session_id:
+            snap = _get_or_init_session_snapshot(session_id, self.agent_id)
+            with _SESSION_SNAPSHOT_LOCK:
+                if snap.get("dynamic_prompt") is None:
+                    snap["dynamic_prompt"] = combined_dynamic
+                else:
+                    combined_dynamic = snap["dynamic_prompt"]
+
         static_part = (prompt_data.get("static") or "").strip()
         if static_part and combined_dynamic:
             full_prompt = static_part + _PROMPT_SECTION_SEPARATOR + combined_dynamic
@@ -658,35 +778,37 @@ class Agent:
             "full": full_prompt,
             "static": prompt_data["static"],
             "dynamic": combined_dynamic,
-            "enable_caching": enable_caching
+            "volatile": volatile_text,
+            "enable_caching": enable_caching,
         }
 
-    def get_memory_context(
+    def get_memory_context_split(
         self,
         budget_tokens: int = 8000,
         session_id: Optional[str] = None,
         user_message: Optional[str] = None,
-    ) -> str:
-        """获取记忆上下文（带预算控制 + v5 命名空间分流）
+    ) -> tuple[str, str]:
+        """获取拆分为「会话稳定段」与「本轮动态挂载段」的记忆上下文（Phase 0 KV-Cache 友好）。
 
-        命名空间解析优先级：
-        1. 显式 session_id（v2 chain shim 不传时从 ContextVar 兜底）；
-        2. session.project_namespace（用户手动绑定 / 开篇自动绑定）；
-        3. session 工作区目录 → 注册表 workspace 锚定（编码项目自动绑定）。
-
-        Args:
-            budget_tokens: 记忆上下文 token 预算
-            session_id: 会话 ID；None 时读 llm_client 的会话 ContextVar
-            user_message: 本轮用户消息原文；开篇未绑定时用于项目自动识别
+        - 稳定段（GLOBAL.md + 绑定项目 FACTS.md + 树叉目录 + 其他项目索引）：按 session_id +
+          bound_ns + workspace 冻结快照，后台 refiner 中途写盘不击穿前缀缓存；
+        - 动态段（按本轮 user_message 摘取的相关树叉 + 本轮临时提及项目）：每轮新鲜计算，
+          并按 session 级 surfaced_keys 去重，挂在当轮 user 尾部。
         """
         if _skip_memory_context_var.get():
-            return ""
+            return "", ""
+
+        effective_sid = session_id
+        if effective_sid is None:
+            try:
+                from .llm_client import _current_session_id_var
+                effective_sid = _current_session_id_var.get()
+            except Exception:
+                effective_sid = None
+
         session_ns, workspace = self._resolve_session_namespace(
-            session_id, user_message=user_message
+            effective_sid, user_message=user_message
         )
-        # 本轮临时提及的项目：用户这条消息命中了非主绑定的项目 → 该轮
-        # 带出其状态卡（标注"仅本轮参考"），不改会话主绑定。中途聊到
-        # 别的项目"随提随取"，不抢切。
         turn_ns = None
         if user_message:
             try:
@@ -697,14 +819,63 @@ class Agent:
                         turn_ns = hit
             except Exception:
                 turn_ns = None
+
         self.memory_manager.prefetch(budget_tokens=budget_tokens)
-        return self.memory_manager.get_context_for_chat(
+
+        surfaced: Optional[set] = None
+        cached_stable: Optional[str] = None
+        snap: Optional[Dict[str, Any]] = None
+        if effective_sid:
+            snap = _get_or_init_session_snapshot(effective_sid, self.agent_id)
+            with _SESSION_SNAPSHOT_LOCK:
+                if (
+                    snap.get("stable_memory") is not None
+                    and snap.get("bound_ns") == session_ns
+                    and snap.get("workspace") == workspace
+                ):
+                    cached_stable = snap["stable_memory"]
+                    surfaced = set(snap.get("surfaced_keys") or ())
+                else:
+                    # 项目绑定或工作区变化 → 刷新稳定快照与已挂载去重集
+                    snap["bound_ns"] = session_ns
+                    snap["workspace"] = workspace
+                    snap["stable_memory"] = None
+                    snap["surfaced_keys"] = set()
+                    surfaced = set()
+
+        stable, turn_delta, newly_surfaced = self.memory_manager.get_context_for_chat_split(
             budget_tokens=budget_tokens,
             session_ns=session_ns,
             workspace=workspace,
             turn_ns=turn_ns,
             user_message=user_message,
+            surfaced_keys=surfaced,
         )
+
+        if effective_sid and snap is not None:
+            with _SESSION_SNAPSHOT_LOCK:
+                if cached_stable is not None:
+                    stable = cached_stable
+                else:
+                    snap["stable_memory"] = stable
+                if newly_surfaced:
+                    snap.setdefault("surfaced_keys", set()).update(newly_surfaced)
+
+        return stable, turn_delta
+
+    def get_memory_context(
+        self,
+        budget_tokens: int = 8000,
+        session_id: Optional[str] = None,
+        user_message: Optional[str] = None,
+    ) -> str:
+        """获取完整记忆上下文（兼容旧调用方，内部复用 get_memory_context_split）。"""
+        stable, turn_delta = self.get_memory_context_split(
+            budget_tokens=budget_tokens,
+            session_id=session_id,
+            user_message=user_message,
+        )
+        return "\n\n".join(p for p in (stable, turn_delta) if p)
 
     def _resolve_session_namespace(
         self,
@@ -799,6 +970,12 @@ class Agent:
 
         prompt_data = self.get_system_prompt(session_id=session_id)
         base_system = prompt_data["full"]
+        # Phase 0：本轮易变上下文统一收集到 turn_tail_parts，以 append-only 方式
+        # 挂在最后一条 user 消息尾部，绝不改动 system 前缀击穿历史对话 KV-Cache。
+        turn_tail_parts: list[str] = []
+        volatile_prompt = str(prompt_data.get("volatile") or "").strip()
+        if volatile_prompt:
+            turn_tail_parts.append(volatile_prompt)
 
         # cron 三件套 + sleep（FEATURE_CRON_TOOL 门控）
         _cron_env = os.getenv("FEATURE_CRON_TOOL", "")
@@ -828,6 +1005,8 @@ class Agent:
         if not getattr(self, "_wmh_logged", False):
             logger.debug("[WORK_MODE] FEATURE_WORK_MODE_HINT=%r inject=%s", _wmh_env, _wmh_on)
             self._wmh_logged = True
+        is_work = False
+        reason = ""
         if _wmh_on:
             is_work, reason = detect_work_mode(
                 user_message=user_message,
@@ -835,23 +1014,57 @@ class Agent:
                 session_id=session_id,
             )
             if is_work:
-                # 优先：用装备的 discipline skill 全文拼接
+                # 优先：用装备的 discipline skill 按角色/领域路由后拼接（互斥 stance + 领域条件触发）
                 # 兜底：装备列表为空时，用硬编码 5 条作 fallback（保证任何角色
                 # 进入工作模式都至少有纪律托底，不会裸奔）
                 disciplines = self.skill_loader.get_equipped_disciplines(self.agent_id)
                 if disciplines:
-                    names = ', '.join(d.name for d in disciplines)
-                    logger.info(
-                        "[WORK_MODE] activated session=%s reason=%s disciplines=[%s]",
-                        session_id, reason, names,
+                    from .skill_loader import select_active_disciplines
+                    try:
+                        from backend.agent_config import get_agent_manager
+                        _tuning = get_agent_manager().get_companion_tuning(self.agent_id)
+                        _active_stance = _tuning.get("discipline_stance")
+                    except Exception:
+                        _active_stance = None
+
+                    active_disciplines, route_meta = select_active_disciplines(
+                        disciplines,
+                        user_message=user_message,
+                        conversation_history=conversation_history,
+                        active_stance=_active_stance,
                     )
-                    body = "\n\n---\n\n".join(d.content.strip() for d in disciplines)
-                    work_hint = (
-                        "\n\n[工作模式启动]\n"
-                        f"信号：{reason}。已装备纪律：{names}。\n"
-                        "下面是做事时不可妥协的纪律——不是建议，是底线。\n\n"
-                        f"{body}"
-                    )
+                    # 若角色只装了 domain 纪律且本轮全未命中，仍回退到 fallback 保证基本工作底线
+                    if active_disciplines:
+                        names = ', '.join(d.name for d in active_disciplines)
+                        logger.info(
+                            "[WORK_MODE] activated session=%s reason=%s disciplines=[%s] skipped_domains=%s skipped_stances=%s",
+                            session_id,
+                            reason,
+                            names,
+                            route_meta.get("skipped_domains"),
+                            route_meta.get("skipped_stances"),
+                        )
+                        precedence_note = ""
+                        if route_meta.get("active_stance") and route_meta.get("bases"):
+                            precedence_note = (
+                                f"优先级：本次激活档位「{route_meta['active_stance']}」与通用底座条款存在取舍冲突时，以激活档位为准。\n"
+                            )
+                        body = "\n\n---\n\n".join(d.content.strip() for d in active_disciplines)
+                        work_hint = (
+                            "\n\n[工作模式启动]\n"
+                            f"信号：{reason}。已生效纪律：{names}。\n"
+                            f"{precedence_note}"
+                            "下面是做事时不可妥协的纪律——不是建议，是底线。\n\n"
+                            f"{body}"
+                        )
+                    else:
+                        try:
+                            from backend.agent_config import get_agent_manager
+                            _allowed = get_agent_manager().get_allowed_tools(self.agent_id)
+                        except Exception:
+                            _allowed = None
+                        _avail = {str(t) for t in _allowed} if _allowed is not None else None
+                        work_hint = build_fallback_work_hint(reason, _avail)
                 else:
                     logger.warning(
                         "[WORK_MODE] activated session=%s reason=%s disciplines=<fallback hardcoded>",
@@ -866,7 +1079,45 @@ class Agent:
                         _allowed = None  # 读取失败降级为全开视图，hint 全量渲染
                     _avail = {str(t) for t in _allowed} if _allowed is not None else None
                     work_hint = build_fallback_work_hint(reason, _avail)
-                system_extra = (system_extra or "") + work_hint
+                # 工作模式按轮次动态开关，放当轮尾部挂载而非 system_extra，既保最高注意力权重又不击穿前缀缓存
+                turn_tail_parts.append(work_hint.strip())
+
+        # Phase 2/3 陪伴态动态增强（表达短指令 + 按需境遇词条 Lorebook）：
+        # 非工作模式时挂到 turn_tail_parts 末尾——紧贴最新 user 消息对抗长对话稀释、
+        # 按需翻出境遇设定不常驻占 Token，同时绝不修改静态 system prompt，100% 保持历史 KV-Cache 命中。
+        if not is_work:
+            try:
+                from .lorebook import build_lore_prompt_for_turn
+                _lore_block, _lore_names = build_lore_prompt_for_turn(
+                    self.agent_id,
+                    user_message=user_message,
+                    conversation_history=conversation_history,
+                )
+                if _lore_block:
+                    logger.info(
+                        "[LOREBOOK] matched agent=%s entries=%s",
+                        self.agent_id,
+                        _lore_names,
+                    )
+                    turn_tail_parts.append(_lore_block)
+            except Exception as _lore_exc:
+                logger.debug("[LOREBOOK] match failed: %s", _lore_exc)
+
+            try:
+                from backend.agent_config import get_agent_manager
+                _directive = (
+                    get_agent_manager()
+                    .get_companion_tuning(self.agent_id)
+                    .get("response_directive")
+                    or ""
+                )
+            except Exception:
+                _directive = ""
+            if _directive:
+                turn_tail_parts.append(
+                    "[陪伴表达短指令]\n"
+                    f"{_directive}"
+                )
 
         # 注入 .lry/PROJECT_NOTES.md 到 system_extra（动态段，不缓存）。
         # 放在 system_extra 末尾、紧贴 user message 之前，注意力权重最高，
@@ -933,27 +1184,27 @@ class Agent:
             primary_system_message = {"role": "system", "content": system_content}
             messages.append(primary_system_message)
 
-        # 记忆上下文
-        # v2 C3-a：chain ON 时由 mw 03 UserMemoryInject 接管注入（避免重复）；
-        # chain OFF 时仍走 v1 主路径。chain shim 内部 LeadAgent._build_state
-        # 调 self.agent.get_memory_context() 拿同样的字符串塞 state["memory_text"]，
-        # mw 03 在 before_model 钩子注入到第一条 user 之前 — 行为跟 v1 等价。
+        # 记忆上下文（Phase 0 动静分离）：
+        # - 稳定记忆段（GLOBAL + 绑定项目卡 + 树叉目录 + 其他项目索引）放 system 前缀（会话内冻结）；
+        # - 本轮动态段（相关树叉 + 临时提及项目）挂当轮 user 尾部，绝不打穿历史 KV-Cache。
+        # v2 chain ON 时由 LeadAgent._build_state + mw 03 UserMemoryInject 统一负责双轨注入。
         if not self._should_use_v2_chain():
-            memory_context = self.get_memory_context(
+            stable_mem, delta_mem = self.get_memory_context_split(
                 session_id=session_id, user_message=user_message
             )
-            if memory_context:
+            if stable_mem:
                 messages.append({
                     "role": "system",
-                    "content": f"以下是你的记忆上下文：\n\n{memory_context}"
+                    "content": f"以下是你的记忆上下文：\n\n{stable_mem}"
                 })
+            if delta_mem:
+                turn_tail_parts.append(f"## 本轮动态补充记忆（仅本轮参考）\n\n{delta_mem}")
 
-        # 临时回忆上下文
+        # 临时回忆上下文：每轮变化，同样走尾部挂载不击穿前缀缓存
         if recall_context:
-            messages.append({
-                "role": "system",
-                "content": f"以下是你本轮临时回忆到的历史片段，仅用于回答这一次回忆请求：\n\n{recall_context}"
-            })
+            turn_tail_parts.append(
+                f"## 本轮临时回忆到的历史片段（仅用于回答这一次回忆请求）\n\n{recall_context}"
+            )
 
         # 对话历史：transcript 原文与模型工作上下文分轨。
         # checkpoint 只替代已覆盖前缀进入模型，不修改 raw_history / transcript。
@@ -1075,6 +1326,25 @@ class Agent:
                         history.pop(index)
                         break
 
+            # 压缩保活：若有活跃执行计划（pending / in_progress），追加到检查点摘要尾部，
+            # 避免上下文压缩后模型遗忘当前进度（无需额外的 todo_read 工具）。
+            if session_id and compression.summary_note is not None and active_checkpoint_summary:
+                try:
+                    from .tools.builtin.task_tools import (
+                        format_todos_for_context,
+                        get_task_manager,
+                    )
+                    _active_plan_text = format_todos_for_context(
+                        get_task_manager().list_tasks(session_id=session_id),
+                        current_agent_id=self.agent_id,
+                    )
+                    if _active_plan_text and _active_plan_text not in active_checkpoint_summary:
+                        active_checkpoint_summary = (
+                            f"{active_checkpoint_summary}\n\n{_active_plan_text}"
+                        )
+                except Exception:
+                    logger.debug("append active todos to compact summary failed", exc_info=True)
+
             # 仅成功摘要才持久化；LLM 摘要失败时沿用本轮 trim 兜底，下一轮可重试，
             # 绝不把信息不完整的裁剪说明固化成长期检查点。
             if (
@@ -1113,7 +1383,7 @@ class Agent:
                         for item in raw_history[:new_covered_count]
                         if item.get("role") != "system"
                     ),
-                    summary=compression.summary_note["content"],
+                    summary=active_checkpoint_summary or compression.summary_note["content"],
                     summary_data=compression.summary_data,
                     generation=old_generation + 1,
                     summary_model=summary_model,
@@ -1136,6 +1406,9 @@ class Agent:
                     committed = None
 
                 if committed is not None:
+                    # 压缩边界推进后失效本会话快照：释放已压缩历史中的 surfaced_keys 去重集，
+                    # 并让下一轮顺势刷新已沉淀的稳定记忆与画像（不额外多付一次 cache miss）。
+                    invalidate_session_context_snapshot(session_id=session_id)
                     # 并发压缩时 commit 可能返回已存在的同源/更前进版本。
                     # 当前请求也改用已提交的字节，保证下一轮前缀完全一致。
                     committed_count = int(
@@ -1281,6 +1554,32 @@ class Agent:
         # inline 路径的 user 消息提前持久化方案，解决并发乱序 / 失忆 bug）
         if not user_message_already_in_history:
             messages.append({"role": "user", "content": user_message})
+
+        # 活跃执行计划注入（尾部挂载，不破坏历史 KV-Cache 前缀；仅存在 pending/in_progress 时生效）
+        if session_id:
+            try:
+                from .tools.builtin.task_tools import (
+                    format_todos_for_context,
+                    get_task_manager,
+                )
+                _session_todos = get_task_manager().list_tasks(session_id=session_id)
+                _todo_ctx = format_todos_for_context(
+                    _session_todos,
+                    current_agent_id=self.agent_id,
+                )
+                if _todo_ctx:
+                    turn_tail_parts.append(_todo_ctx)
+            except Exception:
+                logger.debug("inject active todos into turn tail failed", exc_info=True)
+
+        # Phase 0 尾部挂载：把本轮易变上下文（情绪/面具/跨会话感知/收件箱/工作模式/临时回忆/
+        # v1 路径下的本轮动态记忆）附加到最后一条 user 消息尾部，历史前缀 100% 字节不变。
+        if turn_tail_parts:
+            _attach_tail_context_to_last_user(
+                messages,
+                "\n\n".join(p for p in turn_tail_parts if p),
+                provider_kind=str(provider_kind or "openai_compat"),
+            )
 
         prompt_cache_info = {
             "enable_caching": prompt_data["enable_caching"],
@@ -1677,6 +1976,13 @@ class Agent:
             message_span=message_span,
             turn_events=turn_events,
         )
+        # Phase 1: 非阻塞检查是否预热活会话检查点（跨过软阈值才后台跑）
+        if session_id:
+            try:
+                from .living_session_memory import maybe_schedule_living_checkpoint
+                maybe_schedule_living_checkpoint(self, session_id)
+            except Exception:
+                pass
         return growth_result
 
     def _build_skill_growth_notices(self, growth_result: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1720,16 +2026,28 @@ class Agent:
     ):
         """异步触发记忆提炼（按 session_id 隔离冷却；高信号轮次穿透冷却立即触发）"""
         from .refine_signals import (
+            build_recent_context_window,
+            detect_already_archived_by_agent,
             detect_high_signal_turn,
             extract_tool_actions_summary,
             unwrap_assistant_payload,
         )
 
         clean_asst, embedded_segs = unwrap_assistant_payload(assistant_response)
+        # Phase 2 记忆引用溯源遥测（零 LLM 开销、非致命）
+        try:
+            from .memory_citations import extract_memory_citations, get_memory_telemetry
+
+            cited = extract_memory_citations(clean_asst)
+            if cited:
+                get_memory_telemetry(self.agent_id).record_citations(cited)
+        except Exception:
+            pass
         effective_events = turn_events if turn_events is not None else embedded_segs
         is_high_signal, signal_reasons = detect_high_signal_turn(
             user_message, clean_asst, effective_events
         )
+        already_archived = detect_already_archived_by_agent(effective_events)
 
         cooldown_key = session_id or "__global__"
         remaining = self._refine_cooldowns.get(cooldown_key, 0)
@@ -1752,6 +2070,7 @@ class Agent:
 
         session_ns: Optional[str] = None
         session_obj = None
+        recent_context = ""
         main_loop = None
         try:
             main_loop = asyncio.get_running_loop()
@@ -1768,6 +2087,16 @@ class Agent:
                         session_ns, _ = ns_manager.resolve_session_binding(
                             session_obj, autobind=False
                         )
+                    # Phase 1 多轮滑窗：直接从内存 session.conversation_history 摘取前 3 轮精简对话
+                    hist = getattr(session_obj, "conversation_history", None)
+                    if hist:
+                        recent_context = build_recent_context_window(
+                            hist,
+                            max_messages=6,
+                            max_chars=1200,
+                            exclude_tail_user=user_message,
+                            exclude_tail_assistant=clean_asst,
+                        )
             except Exception:
                 session_ns = None
 
@@ -1783,22 +2112,18 @@ class Agent:
                 session_obj.set_project_namespace(new_ns_id)
 
         try:
-            import threading
-            t = threading.Thread(
-                target=self._run_refine,
-                args=(
-                    refiner,
-                    user_message,
-                    clean_asst,
-                    session_id,
-                    message_span,
-                    session_ns,
-                    _on_namespace_created if session_obj is not None else None,
-                    tool_summary,
-                ),
-                daemon=True,
+            self._enqueue_refine(
+                refiner=refiner,
+                user_msg=user_message,
+                asst_msg=clean_asst,
+                session_id=session_id,
+                message_span=message_span,
+                session_ns=session_ns,
+                on_namespace_created=_on_namespace_created if session_obj is not None else None,
+                tool_summary=tool_summary,
+                recent_context=recent_context or None,
+                already_archived_project=already_archived,
             )
-            t.start()
             # 设冷却：成功触发后本会话 5 轮内不再触发（并限制字典上限防长期积累）
             if len(self._refine_cooldowns) >= 256 and cooldown_key not in self._refine_cooldowns:
                 oldest_key = next(iter(self._refine_cooldowns))
@@ -1807,8 +2132,9 @@ class Agent:
         except Exception as e:
             logger.error("[Agent:%s] 提炼触发失败: %s", self.agent_id, e)
 
-    def _run_refine(
+    def _enqueue_refine(
         self,
+        *,
         refiner: MemoryRefinerV2,
         user_msg: str,
         asst_msg: str,
@@ -1817,30 +2143,31 @@ class Agent:
         session_ns: Optional[str] = None,
         on_namespace_created=None,
         tool_summary: Optional[str] = None,
-    ):
-        """在线程中运行记忆提炼"""
-        try:
-            result = refiner.process_and_save(
-                user_msg,
-                asst_msg,
-                session_id=session_id,
-                message_span=message_span,
-                session_ns=session_ns,
-                on_namespace_created=on_namespace_created,
-                tool_summary=tool_summary,
-            )
-            if result.get("memory_saved") or result.get("reflection_saved") or result.get("profile_updated"):
-                logger.info(
-                    "[Agent:%s] ✅ 记忆提炼完成: memory=%s, reflection=%s, profile=%s",
-                    self.agent_id,
-                    result.get("memory_saved"),
-                    result.get("reflection_saved"),
-                    result.get("profile_updated"),
-                )
-            else:
-                logger.info("[Agent:%s] ⏭️ 本次对话无需沉淀", self.agent_id)
-        except Exception as e:
-            logger.error("[Agent:%s] ⚠️ 提炼异常: %s", self.agent_id, e)
+        recent_context: Optional[str] = None,
+        already_archived_project: bool = False,
+    ) -> int:
+        """将本轮提炼任务写入按 agent_id 串行化的 SQLite 持久化队列。"""
+        from .memory_refine_queue import get_refine_queue
+
+        payload = {
+            "user_message": user_msg,
+            "assistant_message": asst_msg,
+            "session_id": session_id,
+            "message_span": message_span,
+            "session_ns": session_ns,
+            "tool_summary": tool_summary,
+            "recent_context": recent_context,
+            "already_archived_project": bool(already_archived_project),
+        }
+        return get_refine_queue().enqueue(
+            self.agent_id,
+            payload,
+            session_id=session_id or "",
+            ephemeral_ctx={
+                "refiner": refiner,
+                "on_namespace_created": on_namespace_created,
+            },
+        )
 
     def trigger_refine_for_turn(
         self,
@@ -1857,6 +2184,12 @@ class Agent:
             message_span=message_span,
             turn_events=turn_events,
         )
+        if session_id:
+            try:
+                from .living_session_memory import maybe_schedule_living_checkpoint
+                maybe_schedule_living_checkpoint(self, session_id)
+            except Exception:
+                pass
 
     def remember(self, content: str, memory_type: str = "diary"):
         """主动记忆"""

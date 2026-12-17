@@ -50,12 +50,26 @@ import type {
   ModelCatalogItem,
 } from './types'
 import { useAccountQuota, AccountQuotaBars } from './AccountQuotaCard'
-import { WorkBuddySection } from './WorkBuddySection'
+import { WorkBuddySection, WorkBuddyLogoIcon } from './WorkBuddySection'
 import { RaccoonSection, RaccoonLogoIcon } from './RaccoonSection'
+import { DevinSection, DevinLogoIcon } from './DevinSection'
+import { TraeSection, TraeLogoIcon } from './TraeSection'
+import { QoderSection, QoderLogoIcon } from './QoderSection'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import './compute-accounts.css'
 
-type ComputeSubTab = 'google' | 'grok' | 'codex' | 'workbuddy' | 'raccoon'
+function CodexLogoIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M13.795 23.856q-1.188 0-2.256-.448a6.1 6.1 0 0 1-1.9-1.247 5.8 5.8 0 0 1-1.875.306 5.8 5.8 0 0 1-2.944-.777 6.1 6.1 0 0 1-2.184-2.12q-.807-1.34-.808-2.99 0-.682.19-1.482a6.3 6.3 0 0 1-1.472-2.002 5.76 5.76 0 0 1 .024-4.85q.546-1.177 1.52-2.024a5.5 5.5 0 0 1 2.303-1.2A5.55 5.55 0 0 1 5.485 2.62 6.06 6.06 0 0 1 7.575.925 5.85 5.85 0 0 1 10.21.313q1.187 0 2.255.447a6.1 6.1 0 0 1 1.9 1.248 5.8 5.8 0 0 1 1.875-.306q1.59 0 2.944.776a5.9 5.9 0 0 1 2.16 2.12q.832 1.34.832 2.99 0 .682-.19 1.483a6.2 6.2 0 0 1 1.472 2.024q.522 1.13.522 2.378 0 1.272-.546 2.449a6.1 6.1 0 0 1-1.543 2.048 5.45 5.45 0 0 1-2.28 1.177 5.4 5.4 0 0 1-1.115 2.402 5.8 5.8 0 0 1-2.066 1.695 5.85 5.85 0 0 1-2.635.612M7.93 20.913q1.188 0 2.066-.495l4.463-2.542a.52.52 0 0 0 .238-.448v-2.024L8.95 18.676a.97.97 0 0 1-1.044 0L3.419 16.11a.7.7 0 0 1-.024.165v.282q0 1.201.57 2.213.594.99 1.639 1.554 1.044.59 2.326.589m.238-3.838q.143.07.26.07a.46.46 0 0 0 .238-.07l1.781-1.012-5.722-3.296q-.522-.306-.522-.918v-5.11a4.27 4.27 0 0 0-1.9 1.602 4.13 4.13 0 0 0-.712 2.354q0 1.155.594 2.213.593 1.06 1.543 1.601zm5.627 5.227q1.258 0 2.279-.565a4.25 4.25 0 0 0 1.614-1.554q.594-.99.594-2.213v-5.085q0-.283-.237-.424l-1.805-1.036v6.568q0 .613-.522.919l-4.487 2.566q1.163.825 2.564.824m.902-8.617v-3.202l-2.683-1.507-2.707 1.507v3.202l2.707 1.507zm-6.933-7.51q0-.612.522-.918l4.488-2.567a4.34 4.34 0 0 0-2.564-.824q-1.26 0-2.28.565a4.25 4.25 0 0 0-1.614 1.554q-.57.99-.57 2.213v5.062q0 .283.237.447l1.781 1.036zm12.061 11.253a4.13 4.13 0 0 0 1.876-1.6 4.2 4.2 0 0 0 .712-2.355q0-1.154-.593-2.213-.594-1.06-1.544-1.6l-4.44-2.543q-.142-.095-.26-.071a.46.46 0 0 0-.238.07l-1.78.99 5.745 3.319q.26.141.38.377a.9.9 0 0 1 .142.518zm-4.772-11.96q.522-.33 1.045 0l4.51 2.614v-.424q0-1.13-.57-2.142a4.1 4.1 0 0 0-1.59-1.648q-1.02-.613-2.374-.613-1.187 0-2.066.495L9.545 6.292a.52.52 0 0 0-.238.448v2.025z"
+        fill="currentColor"
+      />
+    </svg>
+  )
+}
+
+type ComputeSubTab = 'google' | 'grok' | 'codex' | 'workbuddy' | 'raccoon' | 'devin' | 'trae' | 'qoder'
 const COMPUTE_SUBTAB_KEY = 'lr:settings-compute-subtab'
 
 const RECOMMENDED_PRO_MODELS = [
@@ -116,6 +130,30 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     name: '小浣熊',
     fullName: 'SenseNova Raccoon',
     subtitle: '小浣熊官方模型网关 · 独立账号池',
+    tag: '实验插件',
+  },
+  // [Optional Plugin: Devin]
+  devin: {
+    id: 'devin',
+    name: 'Devin',
+    fullName: 'Cognition Devin',
+    subtitle: 'Devin CLI 直连通道 · 支持 cog_ 自动续签与本机导入',
+    tag: '实验插件',
+  },
+  // [Optional Plugin: Trae]
+  trae: {
+    id: 'trae',
+    name: 'Trae',
+    fullName: 'ByteDance Trae',
+    subtitle: '国内版 + 国际版双区直连 · 积分配额与官方模型同步',
+    tag: '实验插件',
+  },
+  // [Optional Plugin: Qoder]
+  qoder: {
+    id: 'qoder',
+    name: 'Qoder',
+    fullName: 'Alibaba Qoder',
+    subtitle: '国内版 / 国际版 / 团队版 · 设备授权、PAT、企业 VPC 与每日签到',
     tag: '实验插件',
   },
 }
@@ -560,7 +598,16 @@ export function ComputeAccountsPanel() {
   const [subTab, setSubTab] = useState<ComputeSubTab>(() => {
     try {
       const saved = localStorage.getItem(COMPUTE_SUBTAB_KEY)
-      if (saved === 'google' || saved === 'grok' || saved === 'codex' || saved === 'workbuddy' || saved === 'raccoon') {
+      if (
+        saved === 'google' ||
+        saved === 'grok' ||
+        saved === 'codex' ||
+        saved === 'workbuddy' ||
+        saved === 'raccoon' ||
+        saved === 'devin' ||
+        saved === 'trae' ||
+        saved === 'qoder'
+      ) {
         return saved
       }
     } catch {
@@ -676,7 +723,7 @@ export function ComputeAccountsPanel() {
   }, [fetchOverview])
 
   useEffect(() => {
-    if (subTab === 'workbuddy' || subTab === 'raccoon') return
+    if (subTab === 'workbuddy' || subTab === 'raccoon' || subTab === 'devin' || subTab === 'trae' || subTab === 'qoder') return
     void fetchCurrentTabAccounts(subTab)
     if (subTab === 'google') {
       void fetchGoogleModels()
@@ -703,6 +750,39 @@ export function ComputeAccountsPanel() {
       setSubTab('google')
     }
   }, [overviewLoading, overviewChannels.length, subTab, hasWorkBuddyPlugin])
+
+  // [Optional Plugin: Devin]
+  const hasDevinPlugin = useMemo(
+    () => overviewChannels.some((c) => c.id === 'devin'),
+    [overviewChannels]
+  )
+  useEffect(() => {
+    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'devin' && !hasDevinPlugin) {
+      setSubTab('google')
+    }
+  }, [overviewLoading, overviewChannels.length, subTab, hasDevinPlugin])
+
+  // [Optional Plugin: Trae]
+  const hasTraePlugin = useMemo(
+    () => overviewChannels.some((c) => c.id === 'trae-cn' || c.id === 'trae-global'),
+    [overviewChannels]
+  )
+  useEffect(() => {
+    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'trae' && !hasTraePlugin) {
+      setSubTab('google')
+    }
+  }, [overviewLoading, overviewChannels.length, subTab, hasTraePlugin])
+
+  // [Optional Plugin: Qoder]
+  const hasQoderPlugin = useMemo(
+    () => overviewChannels.some((c) => c.id === 'qoder-cn' || c.id === 'qoder' || c.id === 'qoder-team'),
+    [overviewChannels]
+  )
+  useEffect(() => {
+    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'qoder' && !hasQoderPlugin) {
+      setSubTab('google')
+    }
+  }, [overviewLoading, overviewChannels.length, subTab, hasQoderPlugin])
 
   // 授权状态轮询（仅在打开授权引导等待浏览器 OAuth 回调时启用，避免常态后台轮询）
   useEffect(() => {
@@ -1009,10 +1089,7 @@ export function ComputeAccountsPanel() {
                         <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
                       </svg>
                     ) : (
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="16 18 22 12 16 6"></polyline>
-                        <polyline points="8 6 2 12 8 18"></polyline>
-                      </svg>
+                      <CodexLogoIcon size={18} />
                     )}
                   </div>
 
@@ -1076,11 +1153,105 @@ export function ComputeAccountsPanel() {
                   onClick={() => setSubTab('workbuddy')}
                 >
                   <div className="ca-subnav-item-icon ca-logo-workbuddy">
-                    <Sparkles size={16} />
+                    <WorkBuddyLogoIcon size={30} />
                   </div>
                   <div className="ca-subnav-item-content">
                     <div className="ca-subnav-item-row">
                       <span className="ca-subnav-item-name">WorkBuddy</span>
+                      <span
+                        className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
+                        title={hasAccounts ? '已配置活跃' : '未配置'}
+                      />
+                    </div>
+                    <span className="ca-subnav-item-sub">
+                      {hasAccounts ? `${totalCount} 个账号` : '实验接入'}
+                    </span>
+                  </div>
+                </button>
+              )
+            })()}
+            {/* [Optional Plugin: Devin] 仅在后端返回 devin 渠道时展示入口 */}
+            {hasDevinPlugin && (() => {
+              const dv = overviewChannels.find((c) => c.id === 'devin')
+              const dvCount = dv?.account_count ?? 0
+              const dvConfigured = dvCount > 0
+              return (
+                <button
+                  key="devin"
+                  type="button"
+                  className={`ca-subnav-item ${subTab === 'devin' ? 'active' : ''}`}
+                  onClick={() => setSubTab('devin')}
+                >
+                  <div className="ca-subnav-item-icon ca-logo-devin">
+                    <DevinLogoIcon size={30} />
+                  </div>
+                  <div className="ca-subnav-item-content">
+                    <div className="ca-subnav-item-row">
+                      <span className="ca-subnav-item-name">Devin</span>
+                      <span
+                        className={`ca-subnav-status-dot ${dvConfigured ? 'configured' : ''}`}
+                        title={dvConfigured ? '已配置活跃' : '未配置'}
+                      />
+                    </div>
+                    <span className="ca-subnav-item-sub">
+                      {dvConfigured ? `${dvCount} 个账号` : '实验接入'}
+                    </span>
+                  </div>
+                </button>
+              )
+            })()}
+            {/* [Optional Plugin: Trae] 仅在后端返回 trae 渠道时展示入口 */}
+            {hasTraePlugin && (() => {
+              const trCn = overviewChannels.find((c) => c.id === 'trae-cn')
+              const trGl = overviewChannels.find((c) => c.id === 'trae-global')
+              const totalCount = (trCn?.account_count ?? 0) + (trGl?.account_count ?? 0)
+              const hasAccounts = totalCount > 0
+              return (
+                <button
+                  key="trae"
+                  type="button"
+                  className={`ca-subnav-item ${subTab === 'trae' ? 'active' : ''}`}
+                  onClick={() => setSubTab('trae')}
+                >
+                  <div className="ca-subnav-item-icon ca-logo-trae">
+                    <TraeLogoIcon size={17} />
+                  </div>
+                  <div className="ca-subnav-item-content">
+                    <div className="ca-subnav-item-row">
+                      <span className="ca-subnav-item-name">Trae</span>
+                      <span
+                        className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
+                        title={hasAccounts ? '已配置活跃' : '未配置'}
+                      />
+                    </div>
+                    <span className="ca-subnav-item-sub">
+                      {hasAccounts ? `${totalCount} 个账号` : '实验接入'}
+                    </span>
+                  </div>
+                </button>
+              )
+            })()}
+            {/* [Optional Plugin: Qoder] 仅在后端返回 qoder 渠道时展示入口 */}
+            {hasQoderPlugin && (() => {
+              const qCn = overviewChannels.find((c) => c.id === 'qoder-cn')
+              const qGl = overviewChannels.find((c) => c.id === 'qoder')
+              const qTm = overviewChannels.find((c) => c.id === 'qoder-team')
+              const totalCount =
+                (qCn?.account_count ?? 0) + (qGl?.account_count ?? 0) + (qTm?.account_count ?? 0)
+              const hasAccounts = totalCount > 0
+              return (
+                <button
+                  key="qoder"
+                  type="button"
+                  className={`ca-subnav-item ${subTab === 'qoder' ? 'active' : ''}`}
+                  onClick={() => setSubTab('qoder')}
+                >
+                  <div className="ca-subnav-item-icon ca-logo-qoder">
+                    <QoderLogoIcon size={17} />
+                  </div>
+                  <div className="ca-subnav-item-content">
+                    <div className="ca-subnav-item-row">
+                      <span className="ca-subnav-item-name">Qoder</span>
                       <span
                         className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
                         title={hasAccounts ? '已配置活跃' : '未配置'}
@@ -1101,6 +1272,12 @@ export function ComputeAccountsPanel() {
       <main className="ca-subnav-pane" aria-label="算力平台详情配置">
         {subTab === 'raccoon' ? (
           <RaccoonSection onAccountsChanged={refreshComputeOverview} />
+        ) : subTab === 'devin' ? (
+          <DevinSection onAccountsChanged={refreshComputeOverview} />
+        ) : subTab === 'trae' ? (
+          <TraeSection onAccountsChanged={refreshComputeOverview} />
+        ) : subTab === 'qoder' ? (
+          <QoderSection onAccountsChanged={refreshComputeOverview} />
         ) : subTab === 'workbuddy' ? (
           <WorkBuddySection
             onAccountsChanged={() => {
@@ -1125,10 +1302,7 @@ export function ComputeAccountsPanel() {
                       <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
                     </svg>
                   ) : (
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="16 18 22 12 16 6"></polyline>
-                      <polyline points="8 6 2 12 8 18"></polyline>
-                    </svg>
+                    <CodexLogoIcon size={23} />
                   )}
                 </div>
 
@@ -1238,8 +1412,8 @@ export function ComputeAccountsPanel() {
               ) : currentAccounts.length === 0 ? (
                 <div className="ca-card-section ca-empty-account-card">
                   <div className="ca-empty-card-inner">
-                    <div className="ca-empty-avatar-icon">
-                      <UserPlus size={24} />
+                    <div className={`ca-empty-avatar-icon ${subTab === 'codex' ? 'ca-logo-codex' : ''}`}>
+                      {subTab === 'codex' ? <CodexLogoIcon size={26} /> : <UserPlus size={24} />}
                     </div>
                     <div className="ca-empty-card-text">
                       <h3>尚未关联 {activeMeta.name} 官方平台账号</h3>

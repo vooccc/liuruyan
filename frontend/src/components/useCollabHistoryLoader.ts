@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { type Agent, getSession, type ContentSegment } from '../api/chat'
 import { parseStoredRuntimeMessageContent } from './runtimeMessageContent'
-import { extractTextFromSegments } from './chatStreamMessage'
+import { extractCollabTextFromSegments } from './collabRuntime'
 import type { CollabBubble } from './CollabMessageItem'
 import { COLLAB_UI_TEXT } from './collabUiText'
 import { useCollabStreamStore } from '../stores/collabStreamStore'
@@ -94,7 +94,7 @@ export function useCollabHistoryLoader({
 
           const parsed = message.segments && message.segments.length > 0
             ? {
-                text: extractTextFromSegments(message.segments),
+                text: extractCollabTextFromSegments(message.segments),
                 segments: message.segments,
                 agentId: message.segments.find((segment) => segment.agent_id)?.agent_id,
               }

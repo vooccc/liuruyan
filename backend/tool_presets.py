@@ -17,6 +17,11 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 PRESETS: Dict[str, Dict[str, Any]] = {
+    "companion": {
+        "name": "纯陪伴",
+        "description": "不加载代码、文件或命令类工具，零工具 schema 开销，专注日常陪伴与情感交流。",
+        "tools": [],
+    },
     "minimal": {
         "name": "极简",
         "description": "只加载干最小活所需的 6 个工具：读/写/改文件、grep、"

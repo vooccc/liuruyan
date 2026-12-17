@@ -11,15 +11,23 @@ import { ChevronDown } from 'lucide-react'
 import {
   type Agent,
   type CollabChatEvent,
+  type CollabRoleAssignment,
   type SceneInfo,
   type EditMessagePayload,
   type Model,
+  type ToolPermissionDecision,
+  type ToolPermissionRequestEvent,
+  type WaveWorktreesManifest,
   MODELS_CATALOG_CHANGED_EVENT,
   dismissCollabScene,
   deleteSession,
   isCollabRuntimeEventType,
   listModels,
   submitAskAnswer,
+  respondToolPermission,
+  summonToScene,
+  updateSceneRoles,
+  getSessionWorkspace,
   deleteSessionMessage,
   editSessionMessage,
   truncateSession,
@@ -41,12 +49,25 @@ import CollabHeaderBar from './CollabHeaderBar'
 import CollabInputComposer from './CollabInputComposer'
 import CollabMessageItem, { type CollabBubble } from './CollabMessageItem'
 import CollabParallelDeck from './CollabParallelDeck'
+import CouncilArchiveModal from './CouncilArchiveModal'
+import CouncilHandoffModal, { type CouncilHandoffPayload } from './CouncilHandoffModal'
+import CouncilRolesModal from './CouncilRolesModal'
+import CouncilWorktreeModal from './CouncilWorktreeModal'
+import ToolPermissionCard from './ToolPermissionCard'
+import {
+  DEFAULT_MATRIX_CONVERGENCE_PROMPT,
+  extractScenePlaybook,
+  extractSceneRoleAssignments,
+} from './collabPlaybooks'
+import { getStoredPermissionMode, saveStoredPermissionMode, type ExecutionPermissionMode } from './chatInputModes'
+import { parseUserMessageAttachments } from './userAttachmentFooter'
 import {
   applyEventToCollabBubble,
   buildCollabTextSegment,
   extractCollabMentions,
   formatCollabModelShortName,
   hasCollabDetailedChain,
+  isParticipantListTitle,
   normalizeCollabSegments,
 } from './collabRuntime'
 import {
@@ -76,7 +97,15 @@ interface CollabChatProps {
   onClose?: () => void
   /** 解散并删除当前协作会话后的回调（供外层同步清理列表与活跃态） */
   onDismissed?: (sessionId?: string, sceneId?: string) => void
+  /** 会中拉人进场导致 scene 参与者变更时回调外层同步 activeScene 与侧栏 */
+  onSceneUpdated?: (scene: SceneInfo) => void
+  /** 采纳议事厅方案后一键派去单聊执行 */
+  onHandoffToChat?: (payload: CouncilHandoffPayload) => Promise<void> | void
   existingSessionId?: string
+  /** 当前协作会话的自定义标题（若用户重命名过，顶栏优先展示此议题名） */
+  sessionTitle?: string
+  /** 后端在线状态（从断线/重启恢复时自动重拉模型目录，防止目录永远停在空态） */
+  backendOnline?: boolean
   embedded?: boolean
   /** Sidebar 开关状态 + toggle 回调（embedded 模式下透传给 CollabHeaderBar 渲染 hamburger）。 */
   sidebarOpen?: boolean
@@ -120,20 +149,49 @@ export function CollabChat({
   agents,
   onClose,
   onDismissed,
+  onSceneUpdated,
+  onHandoffToChat,
   existingSessionId,
+  sessionTitle,
+  backendOnline = true,
   embedded = false,
   sidebarOpen,
   onToggleSidebar,
 }: CollabChatProps) {
   // ── per-session bucket key（流首 session_info 到来后同步切到真实 session_id）──
-  const [resolvedSessionId, setResolvedSessionId] = useState<string | undefined>(existingSessionId)
+  const sceneIdRef = useRef<string | undefined>(scene?.id)
+  sceneIdRef.current = scene?.id
+
+  const [resolvedSessionState, setResolvedSessionState] = useState<{
+    sceneId?: string
+    sessionId?: string
+  }>({ sceneId: scene?.id, sessionId: existingSessionId })
   const realSessionIdRef = useRef<string | undefined>(existingSessionId)
-  useEffect(() => {
-    setResolvedSessionId(existingSessionId)
+  // 同步追踪当前 scene.id 在流内 session_info 解析出的真实 session_id：
+  // 避免 rekeyBucket 触发同步重渲染时（setResolvedSessionState 尚未 commit）把
+  // sessionKey / activeSessionKeyRef 覆盖回临时 'scene::xxx' 桶，导致首轮回复丢失。
+  const resolvedForSceneRef = useRef<{ sceneId?: string; sessionId?: string }>({
+    sceneId: scene?.id,
+    sessionId: existingSessionId,
+  })
+  if (existingSessionId) {
+    resolvedForSceneRef.current = { sceneId: scene?.id, sessionId: existingSessionId }
     realSessionIdRef.current = existingSessionId
+  } else if (resolvedForSceneRef.current.sceneId !== scene?.id) {
+    resolvedForSceneRef.current = { sceneId: scene?.id, sessionId: undefined }
+    realSessionIdRef.current = undefined
+  }
+  useEffect(() => {
+    setResolvedSessionState({ sceneId: scene?.id, sessionId: existingSessionId })
+    realSessionIdRef.current = existingSessionId
+    resolvedForSceneRef.current = { sceneId: scene?.id, sessionId: existingSessionId }
   }, [existingSessionId, scene?.id])
 
-  const effectiveSessionId = existingSessionId || resolvedSessionId
+  const stateResolvedSessionId =
+    resolvedSessionState.sceneId === scene?.id ? resolvedSessionState.sessionId : undefined
+  const refResolvedSessionId =
+    resolvedForSceneRef.current.sceneId === scene?.id ? resolvedForSceneRef.current.sessionId : undefined
+  const effectiveSessionId = existingSessionId || stateResolvedSessionId || refResolvedSessionId
   const sessionKey = deriveSessionKey(scene, effectiveSessionId)
   // ref 同步追踪当前权威 key：同一条流里 session_info 触发 rekey 后，紧随其后的
   // agent_start / agent_content / finally(setIsChatting) 立即落到新 key，不写回旧临时桶。
@@ -148,6 +206,11 @@ export function CollabChat({
   const loadingHistory = useCollabStreamStore((s) => s.buckets[sessionKey]?.loadingHistory ?? false)
   const collabMode = useCollabStreamStore((s) => s.buckets[sessionKey]?.collabMode ?? 'sequential')
   const cleanBlind = useCollabStreamStore((s) => s.buckets[sessionKey]?.cleanBlind ?? false)
+  const permissionMode = useCollabStreamStore((s) => s.buckets[sessionKey]?.permissionMode ?? getStoredPermissionMode())
+  const blindReadOnlyGuard = useCollabStreamStore((s) => s.buckets[sessionKey]?.blindReadOnlyGuard ?? true)
+  const worktreeSandbox = useCollabStreamStore((s) => s.buckets[sessionKey]?.worktreeSandbox ?? false)
+  const pendingAutoLaunch = useCollabStreamStore((s) => s.buckets[sessionKey]?.pendingAutoLaunch ?? null)
+  const storedSourceHandoff = useCollabStreamStore((s) => s.buckets[sessionKey]?.sourceHandoff ?? null)
 
   // ── store actions（稳定引用，不需 useMemo）──
   const setBubbles = useCollabStreamStore.getState().setBubbles
@@ -158,6 +221,10 @@ export function CollabChat({
   const setLoadingHistory = useCollabStreamStore.getState().setLoadingHistory
   const setCollabMode = useCollabStreamStore.getState().setCollabMode
   const setCleanBlind = useCollabStreamStore.getState().setCleanBlind
+  const setPermissionMode = useCollabStreamStore.getState().setPermissionMode
+  const setBlindReadOnlyGuard = useCollabStreamStore.getState().setBlindReadOnlyGuard
+  const setWorktreeSandbox = useCollabStreamStore.getState().setWorktreeSandbox
+  const setPendingAutoLaunch = useCollabStreamStore.getState().setPendingAutoLaunch
   const nextBubbleSeq = useCollabStreamStore.getState().nextBubbleSeq
   const ensureBucket = useCollabStreamStore.getState().ensureBucket
   const rekeyBucket = useCollabStreamStore.getState().rekeyBucket
@@ -179,13 +246,85 @@ export function CollabChat({
   // 定向追问（一次性覆盖）：点击卡片「追问」后填入，下一条消息仅让该角色串行独立回应，发完自动清空。
   const [followUpAgentId, setFollowUpAgentId] = useState<string | null>(null)
   const [focusSignal, setFocusSignal] = useState(0)
-  // 议事厅内角色大模型列表与实时生效模型（支持顶栏托盘一键调配 & 泳道模型标签点击即换）
+  // 议事厅内角色大模型列表与实时生效模型（支持顶栏托盘一键调配 & 泳道输入栏原地即换）
   const [availableModels, setAvailableModels] = useState<Model[]>([])
+  const [loadingModels, setLoadingModels] = useState(false)
+  const [modelCatalogError, setModelCatalogError] = useState<string | null>(null)
   const [agentModels, setAgentModels] = useState<Record<string, ActiveModelView>>({})
   const [savingModelAgentId, setSavingModelAgentId] = useState<string | null>(null)
+  const loadingModelsRef = useRef(false)
   // 场景实时状态：scene_update 事件回写（ref 供 handler 同步读 prev，state 驱动渲染）
   const [liveScene, setLiveScene] = useState<LiveSceneState | undefined>(undefined)
   const liveSceneRef = useRef<LiveSceneState | undefined>(undefined)
+  // 会中拉人进场后的实时参与者覆盖（切场景时重置）
+  const [liveParticipants, setLiveParticipants] = useState<string[] | null>(null)
+  const [summoningAgentId, setSummoningAgentId] = useState<string | null>(null)
+  // 变更前确认（confirm）模式的工具权限审批队列
+  const [pendingPermissions, setPendingPermissions] = useState<ToolPermissionRequestEvent[]>([])
+  const [permissionSubmitting, setPermissionSubmitting] = useState(false)
+  // 采纳派单 & 沉淀 .lry/ 决议纪要 & 角色视角分工弹窗态
+  const [handoffBubble, setHandoffBubble] = useState<CollabBubble | null>(null)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [archiveFocusedBubble, setArchiveFocusedBubble] = useState<CollabBubble | null>(null)
+  const [modalWorkspacePath, setModalWorkspacePath] = useState<string | null>(null)
+  const [rolesModalOpen, setRolesModalOpen] = useState(false)
+  const [liveRoleAssignments, setLiveRoleAssignments] = useState<Record<string, CollabRoleAssignment> | null>(null)
+  // 每波次泳道独立 Git Worktree 沙箱实时表（合并 scene.shared_context.lane_worktrees 与 SSE worktree_ready）
+  const [liveWaveWorktrees, setLiveWaveWorktrees] = useState<Record<string, WaveWorktreesManifest>>({})
+  const [worktreeModalState, setWorktreeModalState] = useState<{ groupId: string; agentId?: string } | null>(null)
+
+  const sceneWaveWorktrees = useMemo<Record<string, WaveWorktreesManifest>>(() => {
+    const base: Record<string, WaveWorktreesManifest> = {}
+    const raw = (scene?.shared_context as Record<string, unknown> | undefined)?.lane_worktrees
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [gid, wave] of Object.entries(raw as Record<string, any>)) {
+        if (!wave || typeof wave !== 'object' || !wave.lanes || typeof wave.lanes !== 'object') continue
+        base[gid] = {
+          repo_root: String(wave.repo_root || ''),
+          base_branch: typeof wave.base_branch === 'string' ? wave.base_branch : undefined,
+          base_commit: typeof wave.base_commit === 'string' ? wave.base_commit : undefined,
+          lanes: { ...wave.lanes },
+        }
+      }
+    }
+    for (const [gid, liveWave] of Object.entries(liveWaveWorktrees)) {
+      const prev = base[gid]
+      base[gid] = {
+        repo_root: liveWave.repo_root || prev?.repo_root || '',
+        base_branch: liveWave.base_branch || prev?.base_branch,
+        base_commit: liveWave.base_commit || prev?.base_commit,
+        lanes: {
+          ...(prev?.lanes || {}),
+          ...(liveWave.lanes || {}),
+        },
+      }
+    }
+    return base
+  }, [liveWaveWorktrees, scene?.shared_context])
+
+  const handleWorktreeStatusChanged = useCallback((
+    groupId: string,
+    agentId: string,
+    status: 'active' | 'merged' | 'removed',
+  ) => {
+    setLiveWaveWorktrees((prev) => {
+      const existing = prev[groupId] || sceneWaveWorktrees[groupId]
+      if (!existing || !existing.lanes?.[agentId]) return prev
+      return {
+        ...prev,
+        [groupId]: {
+          ...existing,
+          lanes: {
+            ...existing.lanes,
+            [agentId]: {
+              ...existing.lanes[agentId],
+              status,
+            },
+          },
+        },
+      }
+    })
+  }, [sceneWaveWorktrees])
 
   // 切到别的场景时丢弃上一场的流内状态，回落到新 scene 快照。
   // 挂 scene?.id 而非 sessionKey：流中 rekey（scene::xxx → 真实 session_id）
@@ -193,6 +332,11 @@ export function CollabChat({
   useEffect(() => {
     liveSceneRef.current = undefined
     setLiveScene(undefined)
+    setLiveParticipants(null)
+    setLiveRoleAssignments(null)
+    setLiveWaveWorktrees({})
+    setWorktreeModalState(null)
+    setPendingPermissions([])
   }, [scene?.id])
 
   const [showScrollBottom, setShowScrollBottom] = useState(false)
@@ -242,39 +386,125 @@ export function CollabChat({
   }, [sessionKey, setAskState])
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const messageListRef = useRef<HTMLDivElement>(null)
   // 滚动锁定是 view-local 状态：用户切群时能在新群独立判断"是否被人为往上翻"，
-  // 没必要持久化到 store。
+  // 没必要持久化到 store。lastScrollTopRef 记录上一次 scrollTop，用滚动方向单调性
+  // 区分"用户真往上翻"与"流式思考增高导致的 distanceFromBottom 瞬间变大"。
   const userScrolledUpRef = useRef(false)
+  const lastScrollTopRef = useRef(0)
+  const lastPinAtRef = useRef(0)
+  const pointerActiveRef = useRef(false)
+  const userScrollInputAtRef = useRef(0)
 
   const cfg = COLLAB_SCENE_CONFIGS[scene?.scene_type || 'free'] || COLLAB_SCENE_CONFIGS.free
+  const scenePlaybook = useMemo(() => extractScenePlaybook(scene), [scene])
+  const sceneRoleAssignments = useMemo(
+    () => liveRoleAssignments ?? extractSceneRoleAssignments(scene),
+    [liveRoleAssignments, scene],
+  )
+  const hasRoleAssignments = Object.keys(sceneRoleAssignments).length > 0
   const hasNarrativePhases = Boolean(scene && scene.scene_type !== 'free')
   const canDismissSession = hasSession && Boolean(scene)
-  const activeParticipants = scene?.participants || []
+  const activeParticipants = liveParticipants ?? (scene?.participants || [])
   const participantsKey = activeParticipants.join(',')
 
-  // 加载全量可用模型目录（订阅模型设置变更事件，实时同步）
-  useEffect(() => {
-    let cancelled = false
-    const loadCatalog = async () => {
-      try {
-        const data = await listModels()
-        if (!cancelled) {
-          setAvailableModels(data?.custom_models_display || [])
-        }
-      } catch {
-        // 离线或单测未配置模型时不阻塞主流程
+  const effectiveSourceHandoff = useMemo(() => {
+    if (storedSourceHandoff?.sessionId) return storedSourceHandoff
+    const sc = scene?.shared_context
+    if (sc && typeof sc === 'object' && typeof sc.source_session_id === 'string' && sc.source_session_id) {
+      return {
+        sessionId: sc.source_session_id,
+        agentId: typeof sc.source_agent_id === 'string' ? sc.source_agent_id : undefined,
+        sessionTitle: typeof sc.source_session_title === 'string' ? sc.source_session_title : undefined,
       }
     }
-    void loadCatalog()
+    return null
+  }, [scene?.shared_context, storedSourceHandoff])
+
+  // 加载全量可用模型目录：
+  // 1) 优先读 custom_models_display，缺失时回落 custom_models；
+  // 2) 后端冷启动/重载瞬断时自动短延迟重试一次，且在 backendOnline 恢复或点开选择器时按需重拉，
+  //    避免 mount 那一次失败后永久卡在「暂无可用模型」。
+  const refreshModelCatalog = useCallback(async () => {
+    if (loadingModelsRef.current) return
+    loadingModelsRef.current = true
+    setLoadingModels(true)
+    try {
+      const data = await listModels()
+      const list = Array.isArray(data?.custom_models_display) && data.custom_models_display.length > 0
+        ? data.custom_models_display
+        : Array.isArray(data?.custom_models)
+          ? data.custom_models.map((item) => ({
+              id: item.id,
+              name: item.name || item.id,
+              provider: item.provider,
+              is_custom: true,
+            }))
+          : []
+      setAvailableModels(list)
+      setModelCatalogError(null)
+    } catch (err: any) {
+      setModelCatalogError(String(err?.message || '拉取模型列表失败'))
+    } finally {
+      loadingModelsRef.current = false
+      setLoadingModels(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    const bootLoad = async () => {
+      try {
+        loadingModelsRef.current = true
+        setLoadingModels(true)
+        const data = await listModels()
+        if (cancelled) return
+        const list = Array.isArray(data?.custom_models_display) && data.custom_models_display.length > 0
+          ? data.custom_models_display
+          : Array.isArray(data?.custom_models)
+            ? data.custom_models.map((item) => ({
+                id: item.id,
+                name: item.name || item.id,
+                provider: item.provider,
+                is_custom: true,
+              }))
+            : []
+        setAvailableModels(list)
+        setModelCatalogError(null)
+      } catch (err: any) {
+        if (cancelled) return
+        setModelCatalogError(String(err?.message || '拉取模型列表失败'))
+        // 后端启动/热重载竞态：1.5s 后自动静默补拉一次
+        retryTimer = setTimeout(() => {
+          if (!cancelled) void refreshModelCatalog()
+        }, 1500)
+      } finally {
+        loadingModelsRef.current = false
+        if (!cancelled) setLoadingModels(false)
+      }
+    }
+    void bootLoad()
     const onCatalogChanged = () => {
-      void loadCatalog()
+      void refreshModelCatalog()
     }
     window.addEventListener(MODELS_CATALOG_CHANGED_EVENT, onCatalogChanged)
     return () => {
       cancelled = true
+      if (retryTimer) clearTimeout(retryTimer)
       window.removeEventListener(MODELS_CATALOG_CHANGED_EVENT, onCatalogChanged)
     }
-  }, [])
+  }, [refreshModelCatalog])
+
+  // 后端从离线恢复在线且目录仍为空时，自动重拉模型目录（仅在离线→在线切换时触发，不重复打 mount 请求）
+  const prevBackendOnlineRef = useRef(backendOnline)
+  useEffect(() => {
+    const wasOffline = !prevBackendOnlineRef.current
+    prevBackendOnlineRef.current = backendOnline
+    if (wasOffline && backendOnline && availableModels.length === 0) {
+      void refreshModelCatalog()
+    }
+  }, [backendOnline, availableModels.length, refreshModelCatalog])
 
   // 加载当前场景各参与角色的生效模型（订阅人设工坊 / 议事厅内模型变更事件）
   useEffect(() => {
@@ -366,10 +596,24 @@ export function CollabChat({
   const participantNames = activeParticipants.map((agentId) => (
     agents.find((agent) => agent.id === agentId)?.name || agentId
   ))
-  const title = participantNames.join('、') || scene?.title || cfg.label
-  const subtitle = sceneEnded
-    ? `${cfg.label} · ${COLLAB_UI_TEXT.sceneEndedLabel}`
-    : `${cfg.label} · 第 ${activeTurn + 1} 轮`
+  const joinedNames = participantNames.join('、')
+  const normalizedCustomTitle = (sessionTitle || '')
+    .replace(/^场景：[^（]+（(.+)）$/, '$1')
+    .trim()
+  const hasDistinctCustomTitle = Boolean(
+    normalizedCustomTitle
+    && normalizedCustomTitle !== '新对话'
+    && normalizedCustomTitle !== '新会话'
+    && !isParticipantListTitle(normalizedCustomTitle, participantNames, activeParticipants),
+  )
+  const title = hasDistinctCustomTitle
+    ? normalizedCustomTitle
+    : (joinedNames || scene?.title || cfg.label)
+  const turnText = sceneEnded
+    ? COLLAB_UI_TEXT.sceneEndedLabel
+    : `第 ${activeTurn + 1} 轮`
+  // 顶栏右侧已有参与者头像墙（hover 可见人名），场景印章后统一只显示轮次，避免冗余
+  const subtitle = turnText
   const followUpAgent = useMemo(
     () => (followUpAgentId ? agents.find((agent) => agent.id === followUpAgentId) ?? null : null),
     [agents, followUpAgentId],
@@ -378,7 +622,7 @@ export function CollabChat({
   // 聚合成同一个多泳道对比组：即便中途插入了 __system__ 报错/阶段通知气泡，
   // 也不会把同一个 parallelGroupId 撕裂成两个卡片组。
   // 最后一个非系统项若为并行组，标记为活跃未合流波次（可继续列内追问）。
-  const { renderItems, hasActiveParallelWave } = useMemo(() => {
+  const { renderItems, hasActiveParallelWave, activeParallelWave } = useMemo(() => {
     type ParallelRenderItem = {
       kind: 'parallel'
       groupId: string
@@ -451,16 +695,35 @@ export function CollabChat({
     }
 
     let activeWave = false
+    let activeWaveInfo: { groupId: string; wavePrompt?: string } | null = null
     if (lastNonSystemIdx >= 0) {
       const lastItem = out[lastNonSystemIdx]
       if (lastItem.kind === 'parallel') {
         lastItem.isActiveWave = true
         activeWave = !sceneEnded
+        if (activeWave) {
+          activeWaveInfo = { groupId: lastItem.groupId, wavePrompt: lastItem.wavePrompt }
+        }
       }
     }
 
-    return { renderItems: out, hasActiveParallelWave: activeWave }
+    return { renderItems: out, hasActiveParallelWave: activeWave, activeParallelWave: activeWaveInfo }
   }, [bubbles, sceneEnded])
+
+  // 为当前会话每位角色稳定分配一枚沉稳矿物色（优先按参与者顺序，确保与并行泳道同色连贯；
+  // 历史会话若 scene 已散会无 participants，则按发言先后去重分配，保证相邻角色必不同色）
+  const roleAccentMap = useMemo(() => {
+    const map = new Map<string, string>()
+    let idx = 0
+    const assign = (aid?: string) => {
+      if (!aid || aid === '__user__' || aid === '__system__' || map.has(aid)) return
+      map.set(aid, `var(--collab-lane-${idx % 10})`)
+      idx += 1
+    }
+    activeParticipants.forEach(assign)
+    bubbles.forEach((b) => assign(b.agentId))
+    return map
+  }, [activeParticipants, bubbles])
 
   const inputPlaceholder = sceneEnded
     ? COLLAB_UI_TEXT.sceneEndedPlaceholder
@@ -477,12 +740,12 @@ export function CollabChat({
     : COLLAB_UI_TEXT.freeInputPlaceholder
   const collabThemeStyle = useMemo<CSSProperties>(() => ({
     ['--collab-accent' as string]: cfg.color,
-    ['--collab-accent-soft' as string]: `${cfg.color}14`,
-    ['--collab-accent-soft-strong' as string]: `${cfg.color}10`,
-    ['--collab-accent-border' as string]: `${cfg.color}35`,
-    ['--collab-accent-border-soft' as string]: `${cfg.color}2a`,
-    ['--collab-accent-avatar-border' as string]: `${cfg.color}20`,
-    ['--collab-stream-caret' as string]: cfg.color,
+    ['--collab-accent-soft' as string]: `color-mix(in srgb, ${cfg.color} 9%, transparent)`,
+    ['--collab-accent-soft-strong' as string]: `color-mix(in srgb, ${cfg.color} 6%, transparent)`,
+    ['--collab-accent-border' as string]: `color-mix(in srgb, ${cfg.color} 26%, transparent)`,
+    ['--collab-accent-border-soft' as string]: `color-mix(in srgb, ${cfg.color} 18%, transparent)`,
+    ['--collab-accent-avatar-border' as string]: `color-mix(in srgb, ${cfg.color} 20%, transparent)`,
+    ['--collab-stream-caret' as string]: 'var(--primary-color)',
   }), [cfg.color])
 
   // ── bucket 初始化 / sessionKey 同步 ──
@@ -522,18 +785,76 @@ export function CollabChat({
     reloadTick: historyTick,
   })
 
+  const handleTimelineWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+    // 对齐单聊 ChatTimeline：用户滚轮向上即标记主动上滑，流式增高本身绝不误锁自动贴底
+    if (event.deltaY < -5) {
+      userScrolledUpRef.current = true
+    }
+  }, [])
+
+  const handleTimelinePointerDown = useCallback(() => {
+    pointerActiveRef.current = true
+    userScrollInputAtRef.current = Date.now()
+    if (typeof window !== 'undefined') {
+      const release = () => {
+        pointerActiveRef.current = false
+        userScrollInputAtRef.current = Date.now()
+      }
+      window.addEventListener('pointerup', release, { once: true })
+      window.addEventListener('pointercancel', release, { once: true })
+      window.addEventListener('mouseup', release, { once: true })
+    }
+  }, [])
+
+  const handleTimelineTouchStart = useCallback(() => {
+    userScrollInputAtRef.current = Date.now()
+  }, [])
+
+  const handleTimelineKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') {
+      userScrollInputAtRef.current = Date.now()
+    }
+  }, [])
+
   const syncScrollLock = useCallback(() => {
     const element = scrollRef.current
     if (!element) return
-    const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight
-    userScrolledUpRef.current = distanceFromBottom > 72
+    const { scrollTop, scrollHeight, clientHeight } = element
+    const now = Date.now()
+    const distanceFromBottom = scrollHeight - scrollTop - clientHeight
+    const lastTop = lastScrollTopRef.current
+    lastScrollTopRef.current = scrollTop
+
+    if (distanceFromBottom <= 80) {
+      userScrolledUpRef.current = false
+      setShowScrollBottom(false)
+      return
+    }
+
     setShowScrollBottom(distanceFromBottom > 120)
+    const userInitiatedScroll = pointerActiveRef.current || (now - userScrollInputAtRef.current < 400)
+    if (!pointerActiveRef.current && now - lastPinAtRef.current < 80) {
+      return
+    }
+    if (!userInitiatedScroll) {
+      return
+    }
+    // 只有真实用户向上拖拽/键控滚动且离底较远时才锁定，杜绝工具折叠收缩导致的假上滑误锁
+    if (scrollTop < lastTop - 2 && distanceFromBottom > 120) {
+      userScrolledUpRef.current = true
+    }
   }, [])
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const element = scrollRef.current
     if (!element) return
-    element.scrollTo({ top: element.scrollHeight, behavior })
+    lastPinAtRef.current = Date.now()
+    if (behavior === 'auto') {
+      element.scrollTop = element.scrollHeight
+    } else {
+      element.scrollTo({ top: element.scrollHeight, behavior })
+    }
+    lastScrollTopRef.current = element.scrollTop
     userScrolledUpRef.current = false
     setShowScrollBottom(false)
   }, [])
@@ -593,21 +914,52 @@ export function CollabChat({
     if (event.type === 'session_info') {
       if (event.session_id) {
         // 后端首次创建 session 时回吐真实 session_id；
-        // 把临时 key 'scene::xxx' 的 bucket 与资源迁到真实 session_id，
-        // 并同步更新 ref 与 state，让同流后续事件与 React selector 都命中新桶。
+        // 先同步写入 ref 与权威 key，再迁移 bucket 与资源，最后推进 React state，
+        // 防止 rekeyBucket 引起的中间态重渲染把 activeSessionKeyRef 回写回 'scene::xxx'。
+        const activeSceneId = sceneIdRef.current
         realSessionIdRef.current = event.session_id
+        resolvedForSceneRef.current = { sceneId: activeSceneId, sessionId: event.session_id }
         if (currentKey !== event.session_id) {
+          activeSessionKeyRef.current = event.session_id
           rekeyBucket(currentKey, event.session_id)
           rekeyResources(currentKey, event.session_id)
-          activeSessionKeyRef.current = event.session_id
         }
         setHasSession(event.session_id, true)
-        setResolvedSessionId(event.session_id)
+        setResolvedSessionState({ sceneId: activeSceneId, sessionId: event.session_id })
       }
       return
     }
 
     if (event.type === 'parallel_start' || event.type === 'parallel_end') {
+      return
+    }
+
+    if (event.type === 'worktree_ready') {
+      if (event.parallel_group_id && event.lanes && typeof event.lanes === 'object') {
+        const pgId = event.parallel_group_id
+        setLiveWaveWorktrees((prev) => {
+          const existing = prev[pgId]
+          return {
+            ...prev,
+            [pgId]: {
+              repo_root: event.repo_root || existing?.repo_root || '',
+              base_branch: event.base_branch || existing?.base_branch,
+              base_commit: event.base_commit || existing?.base_commit,
+              lanes: {
+                ...(existing?.lanes || {}),
+                ...event.lanes,
+              },
+            },
+          }
+        })
+      }
+      return
+    }
+
+    if (event.type === 'worktree_error') {
+      if (event.error) {
+        appendSystemNoticeBubble(`⚠️ ${event.error}`)
+      }
       return
     }
 
@@ -623,6 +975,7 @@ export function CollabChat({
         isStreaming: true,
         segments: [buildCollabTextSegment('', event.agent_id)],
         chainExpanded: false,
+        chainUserToggled: false,
         parallelGroupId: event.parallel_group_id || undefined,
         laneAgentId: event.lane_agent_id || undefined,
         model: event.model || undefined,
@@ -756,6 +1109,24 @@ export function CollabChat({
       return
     }
 
+    if (event.type === 'tool_permission_request' && event.approval_id) {
+      const req: ToolPermissionRequestEvent = {
+        type: 'tool_permission_request',
+        approval_id: event.approval_id,
+        session_id: event.session_id || realSessionIdRef.current || effectiveSessionId || '',
+        agent_id: event.agent_id || '',
+        tool_name: event.tool_name || event.name || '',
+        trace_id: event.trace_id,
+        title: event.title || '请求执行变更操作',
+        detail: event.detail || '',
+        kind: (event.kind as ToolPermissionRequestEvent['kind']) || 'other',
+      }
+      setPendingPermissions((prev) => (
+        prev.some((item) => item.approval_id === req.approval_id) ? prev : [...prev, req]
+      ))
+      return
+    }
+
     if (isCollabRuntimeEventType(event.type)) {
       updateLatestStreamingBubble(event.agent_id, (bubble) => applyEventToCollabBubble(bubble, event))
     }
@@ -764,6 +1135,7 @@ export function CollabChat({
     appendBubble,
     appendSystemNoticeBubble,
     createBubbleId,
+    effectiveSessionId,
     hasNarrativePhases,
     rekeyBucket,
     scene?.phase,
@@ -780,6 +1152,9 @@ export function CollabChat({
     speakers,
     collabMode,
     cleanBlind,
+    permissionMode,
+    blindReadOnlyGuard,
+    worktreeSandbox,
     sessionKey,
     getActiveSessionKey,
     existingSessionId: effectiveSessionId,
@@ -793,26 +1168,203 @@ export function CollabChat({
     handleCollabEvent,
   })
 
-  // 并行盲答一键收敛动作：单次以串行模式点名汇总 / 全员互评，封口上方独立泳道
+  // 流结束时清理残余权限审批卡
+  useEffect(() => {
+    if (!isChatting && pendingPermissions.length > 0) {
+      setPendingPermissions([])
+    }
+  }, [isChatting, pendingPermissions.length])
+
+  const handlePermissionModeChange = useCallback((nextMode: ExecutionPermissionMode) => {
+    setPermissionMode(activeSessionKeyRef.current, nextMode)
+    saveStoredPermissionMode(nextMode)
+  }, [setPermissionMode])
+
+  const activePermissionRequest = useMemo(() => {
+    if (pendingPermissions.length === 0) return null
+    const sid = effectiveSessionId || realSessionIdRef.current
+    if (!sid) return pendingPermissions[0]
+    return pendingPermissions.find((item) => !item.session_id || item.session_id === sid) || pendingPermissions[0]
+  }, [effectiveSessionId, pendingPermissions])
+
+  const handlePermissionDecision = useCallback(async (decision: ToolPermissionDecision) => {
+    const target = activePermissionRequest
+    if (!target || permissionSubmitting) return
+    const sid = target.session_id || realSessionIdRef.current || effectiveSessionId || ''
+    if (!sid) return
+    setPermissionSubmitting(true)
+    try {
+      await respondToolPermission({
+        session_id: sid,
+        approval_id: target.approval_id,
+        decision,
+      })
+      setPendingPermissions((prev) => prev.filter((item) => item.approval_id !== target.approval_id))
+      if (decision === 'allow_session') {
+        handlePermissionModeChange('auto')
+        setPendingPermissions((prev) => prev.filter((item) => item.session_id !== sid))
+      }
+    } catch (err: any) {
+      addToast({
+        type: 'info',
+        title: '权限审批提交失败',
+        desc: String(err?.message || err || '请重试或停止当前回合'),
+        icon: '⚠️',
+        urgency: 'medium',
+        color: '#ef4444',
+      })
+    } finally {
+      setPermissionSubmitting(false)
+    }
+  }, [activePermissionRequest, addToast, effectiveSessionId, handlePermissionModeChange, permissionSubmitting])
+
+  // 消费「单聊一键拉上会评审」携带的待启动任务（自动填入草稿或立即开启首波评审）
+  useEffect(() => {
+    if (!pendingAutoLaunch || isChatting || loadingHistory || !scene?.id) return
+    const task = pendingAutoLaunch
+    setPendingAutoLaunch(sessionKey, null)
+    if (task.autoSend) {
+      // 发起并行盲答后把底部主框回落为依次轮答（合流态），与手动发盲答语义一致
+      if (task.mode === 'parallel') {
+        setCollabMode(sessionKey, 'sequential')
+      }
+      void sendWithText(task.prompt, { mode: task.mode })
+    } else {
+      setInput(task.prompt)
+      setFocusSignal((prev) => prev + 1)
+    }
+  }, [isChatting, loadingHistory, pendingAutoLaunch, scene?.id, sendWithText, sessionKey, setCollabMode, setPendingAutoLaunch])
+
+  // 打开派单或归档弹窗前拉取当前协作会话绑定的工作区路径
+  const loadCurrentWorkspaceForModal = useCallback(async () => {
+    const sid = realSessionIdRef.current || effectiveSessionId
+    if (!sid) {
+      setModalWorkspacePath(null)
+      return
+    }
+    try {
+      const res = await getSessionWorkspace(sid)
+      setModalWorkspacePath(res.workspace_path || null)
+    } catch {
+      setModalWorkspacePath(null)
+    }
+  }, [effectiveSessionId])
+
+  const handleOpenHandoffModal = useCallback((bubble: CollabBubble) => {
+    setHandoffBubble(bubble)
+    void loadCurrentWorkspaceForModal()
+  }, [loadCurrentWorkspaceForModal])
+
+  const handleOpenArchiveModal = useCallback((focused?: CollabBubble | null) => {
+    setArchiveFocusedBubble(focused ?? null)
+    setArchiveOpen(true)
+    void loadCurrentWorkspaceForModal()
+  }, [loadCurrentWorkspaceForModal])
+
+  // 会中拉专家进场（支持为新入席角色直接补跑当前并行盲答泳道）
+  const handleSummonParticipant = useCallback(async (agentId: string, backfillWave: boolean) => {
+    if (!scene?.id || !agentId || isChatting || sceneEnded) return
+    setSummoningAgentId(agentId)
+    const agentName = agents.find((a) => a.id === agentId)?.name || agentId
+    try {
+      const res = await summonToScene(scene.id, agentId)
+      const updatedScene = res.scene
+      const nextParticipants = updatedScene?.participants || [...activeParticipants, agentId]
+      setLiveParticipants(nextParticipants)
+      if (updatedScene) {
+        onSceneUpdated?.(updatedScene)
+      }
+      appendSystemNoticeBubble(`已邀请 ${agentName} 入席参与讨论`)
+
+      if (backfillWave && activeParallelWave?.groupId && activeParallelWave.wavePrompt) {
+        const parsed = parseUserMessageAttachments(activeParallelWave.wavePrompt)
+        const attPaths = parsed.attachments.map((att) => att.path)
+        void sendWithText(parsed.cleanedText, {
+          mode: 'lane',
+          speakers: [agentId],
+          parallelGroupId: activeParallelWave.groupId,
+          laneAgentId: agentId,
+          attachments: attPaths.length > 0 ? attPaths : undefined,
+          retryLane: true,
+        })
+      }
+    } catch (err: any) {
+      addToast({
+        type: 'info',
+        title: `邀请 ${agentName} 失败`,
+        desc: String(err?.message || err || '未知错误'),
+        icon: '⚠️',
+        urgency: 'medium',
+        color: '#ef4444',
+      })
+    } finally {
+      setSummoningAgentId(null)
+    }
+  }, [
+    activeParallelWave,
+    activeParticipants,
+    addToast,
+    agents,
+    appendSystemNoticeBubble,
+    isChatting,
+    onSceneUpdated,
+    scene?.id,
+    sceneEnded,
+    sendWithText,
+  ])
+
+  // 会中更新各角色差异化分工视角
+  const handleSaveRoleAssignments = useCallback(async (nextRoles: Record<string, CollabRoleAssignment>) => {
+    if (!scene?.id) return
+    const res = await updateSceneRoles(scene.id, nextRoles)
+    setLiveRoleAssignments(nextRoles)
+    if (res.scene) {
+      onSceneUpdated?.(res.scene)
+    }
+    const assignedCount = Object.keys(nextRoles).length
+    addToast({
+      type: 'info',
+      title: assignedCount > 0 ? '角色视角分工已更新' : '已清空本场角色分工',
+      desc: assignedCount > 0 ? `已为 ${assignedCount} 位成员配置专属视角，下一轮发言即刻生效` : '各角色将恢复自由视角讨论',
+      icon: '✓',
+      urgency: 'low',
+      color: '#2e6b53',
+    })
+  }, [addToast, onSceneUpdated, scene?.id])
+
+  // 并行盲答一键收敛动作：单次以串行模式点名汇总 / 全员互评 / 结构化共识分歧矩阵，封口上方独立泳道
   const handleParallelSynthesize = useCallback((agentId: string) => {
     if (!agentId || isChatting || sceneEnded) return
     setFollowUpAgentId(null)
     setCollabMode(activeSessionKeyRef.current, 'sequential')
-    void sendWithText(COLLAB_UI_TEXT.parallelSynthesisPrompt, {
+    const promptText = scenePlaybook.def?.synthesisPrompt || COLLAB_UI_TEXT.parallelSynthesisPrompt
+    void sendWithText(promptText, {
       mode: 'sequential',
       speakers: [agentId],
     })
-  }, [isChatting, sceneEnded, sendWithText, setCollabMode])
+  }, [isChatting, sceneEnded, scenePlaybook.def?.synthesisPrompt, sendWithText, setCollabMode])
 
   const handleParallelCritique = useCallback((agentIds: string[]) => {
     if (agentIds.length === 0 || isChatting || sceneEnded) return
     setFollowUpAgentId(null)
     setCollabMode(activeSessionKeyRef.current, 'sequential')
-    void sendWithText(COLLAB_UI_TEXT.parallelCritiquePrompt, {
+    const promptText = scenePlaybook.def?.critiquePrompt || COLLAB_UI_TEXT.parallelCritiquePrompt
+    void sendWithText(promptText, {
       mode: 'sequential',
       speakers: agentIds,
     })
-  }, [isChatting, sceneEnded, sendWithText, setCollabMode])
+  }, [isChatting, sceneEnded, scenePlaybook.def?.critiquePrompt, sendWithText, setCollabMode])
+
+  const handleParallelMatrixConverge = useCallback((agentId: string) => {
+    if (!agentId || isChatting || sceneEnded) return
+    setFollowUpAgentId(null)
+    setCollabMode(activeSessionKeyRef.current, 'sequential')
+    const promptText = scenePlaybook.def?.matrixPrompt || DEFAULT_MATRIX_CONVERGENCE_PROMPT
+    void sendWithText(promptText, {
+      mode: 'sequential',
+      speakers: [agentId],
+    })
+  }, [isChatting, sceneEnded, scenePlaybook.def?.matrixPrompt, sendWithText, setCollabMode])
 
   // 独立泳道内单角色追问（发进该角色专属列，上下文严格隔离，不触发合流；支持随列传附件）
   const handleLaneSend = useCallback((
@@ -1078,9 +1630,75 @@ export function CollabChat({
     }
   }, [])
 
+  // 同步当前消息视口精确高度给并行泳道定高舞台（--collab-viewport-h），
+  // 写 CSS 变量而非 React state，窗口拖拽/底部托盘高度变化时零重渲染、零抖动。
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    const syncViewportHeight = () => {
+      const h = Math.round(container.clientHeight)
+      if (h > 0) {
+        container.style.setProperty('--collab-viewport-h', `${h}px`)
+      }
+    }
+    syncViewportHeight()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(syncViewportHeight)
+    ro.observe(container)
+    return () => ro.disconnect()
+  }, [])
+
+  // DOM reflow + ResizeObserver 贴底安全网（对齐单聊 Chat.tsx）：流式思考展开、
+  // FastContextCard/工具卡动画撑开、markdown 表格异步排版导致高度增长时，只要用户未上滑即跟底。
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container) return
+    let rafId = 0
+
+    const reflowPin = () => {
+      rafId = 0
+      if (userScrolledUpRef.current) return
+      const distance = container.scrollHeight - container.clientHeight - container.scrollTop
+      if (distance < 2) {
+        lastScrollTopRef.current = container.scrollTop
+        return
+      }
+      lastPinAtRef.current = Date.now()
+      container.scrollTop = container.scrollHeight
+      lastScrollTopRef.current = container.scrollTop
+    }
+
+    const schedulePin = () => {
+      if (rafId) return
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(reflowPin)
+      } else {
+        reflowPin()
+      }
+    }
+
+    const observer = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedulePin) : null
+    observer?.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    const listEl = messageListRef.current
+    const ro = typeof ResizeObserver !== 'undefined' && listEl ? new ResizeObserver(schedulePin) : null
+    if (ro && listEl) ro.observe(listEl)
+    return () => {
+      observer?.disconnect()
+      ro?.disconnect()
+      if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+    }
+  }, [sessionKey, bubbles.length > 0])
+
   // 切群时滚动锁重置（视图态 only，bucket 状态自己持久）
   useEffect(() => {
     userScrolledUpRef.current = false
+    lastScrollTopRef.current = 0
   }, [sessionKey])
 
   // 切群时清发言序列、定向追问与未发送附件草稿：换场景后防串场。
@@ -1146,7 +1764,8 @@ export function CollabChat({
       removeBucket(key)
     }
     realSessionIdRef.current = undefined
-    setResolvedSessionId(undefined)
+    resolvedForSceneRef.current = { sceneId: scene?.id, sessionId: undefined }
+    setResolvedSessionState({ sceneId: scene?.id, sessionId: undefined })
 
     if (scene) {
       await dismissCollabScene(scene.id)
@@ -1166,7 +1785,7 @@ export function CollabChat({
     clearAutoCollapseTimer(bubbleId)
     updateBubbles(currentKey, (prev) => prev.map((bubble) => (
       bubble.id === bubbleId
-        ? { ...bubble, chainExpanded: !bubble.chainExpanded }
+        ? { ...bubble, chainExpanded: !bubble.chainExpanded, chainUserToggled: true }
         : bubble
     )))
   }, [clearAutoCollapseTimer, updateBubbles])
@@ -1179,13 +1798,22 @@ export function CollabChat({
       <CollabHeaderBar
         embedded={embedded}
         themeStyle={collabThemeStyle}
-        emoji={cfg.emoji}
+        sceneLabel={scenePlaybook.label || cfg.label}
         currentPhaseLabel={currentPhase.label}
         phaseIndex={phaseIdx}
         title={title}
         subtitle={subtitle}
         activeParticipants={activeParticipants}
         agents={agents}
+        canSummonParticipant={Boolean(scene?.id) && !sceneEnded && !isChatting}
+        summoningAgentId={summoningAgentId}
+        hasActiveParallelWave={hasActiveParallelWave}
+        onSummonParticipant={(aid, backfill) => { void handleSummonParticipant(aid, backfill) }}
+        canEditRoles={Boolean(scene?.id) && !sceneEnded && !isChatting && activeParticipants.length > 0}
+        hasRoleAssignments={hasRoleAssignments}
+        onOpenRoles={() => setRolesModalOpen(true)}
+        canArchiveDecision={bubbles.some((b) => b.agentId !== '__system__' && !b.isStreaming && Boolean((b.content || '').trim()))}
+        onOpenArchive={() => handleOpenArchiveModal(null)}
         canDismissSession={canDismissSession}
         dismissTitle={COLLAB_UI_TEXT.dismissTitle}
         closeTitle={COLLAB_UI_TEXT.closeTitle}
@@ -1196,18 +1824,26 @@ export function CollabChat({
       />
 
       <div className="collab-timeline-wrapper">
-        <div ref={scrollRef} className="collab-messages-container" onScroll={syncScrollLock}>
+        <div
+          ref={scrollRef}
+          className="collab-messages-container"
+          onWheel={handleTimelineWheel}
+          onMouseDown={handleTimelinePointerDown}
+          onPointerDown={handleTimelinePointerDown}
+          onTouchStart={handleTimelineTouchStart}
+          onKeyDown={handleTimelineKeyDown}
+          onScroll={syncScrollLock}
+        >
           {loadingHistory ? (
             <CollabEmptyState loading title={COLLAB_UI_TEXT.loadingHistory} />
           ) : bubbles.length === 0 ? (
             <CollabEmptyState
-              emoji={cfg.emoji}
               title={COLLAB_UI_TEXT.emptySceneTitle}
               description={formatCollabEmptyDescription(participantNames)}
               tip={COLLAB_UI_TEXT.emptyTip}
             />
           ) : (
-            <div className="collab-message-list">
+            <div ref={messageListRef} className="collab-message-list">
               {renderItems.map((item) => {
                 if (item.kind === 'parallel') {
                   return (
@@ -1227,7 +1863,11 @@ export function CollabChat({
                       onLaneToolVerify={handleLaneToolVerify}
                       onLaneRetry={handleLaneRetry}
                       onLaneContinueConclusion={handleLaneContinueConclusion}
+                      onLaneDispatchToChat={onHandoffToChat ? handleOpenHandoffModal : undefined}
                       availableModels={availableModels}
+                      loadingModels={loadingModels}
+                      modelCatalogError={modelCatalogError}
+                      onRefreshModels={refreshModelCatalog}
                       agentModels={agentModels}
                       savingModelAgentId={savingModelAgentId}
                       onChangeAgentModel={handleChangeAgentModel}
@@ -1235,8 +1875,14 @@ export function CollabChat({
                       onSubmitAskAnswer={handleSubmitAskAnswer}
                       onEditSave={handleEditSave}
                       onDelete={handleDeleteCollabMessage}
+                      roleAssignments={sceneRoleAssignments}
+                      waveWorktrees={sceneWaveWorktrees[item.groupId] || null}
+                      onOpenWorktreeCompare={(gid, focusAid) => {
+                        setWorktreeModalState({ groupId: gid, agentId: focusAid })
+                      }}
                       onSynthesize={handleParallelSynthesize}
                       onCritique={handleParallelCritique}
+                      onMatrixConverge={handleParallelMatrixConverge}
                     />
                   )
                 }
@@ -1252,10 +1898,15 @@ export function CollabChat({
                     agents={agents}
                     isMe={isMe}
                     isSystem={isSystem}
+                    roleAccent={!isMe && !isSystem ? roleAccentMap.get(bubble.agentId) : undefined}
+                    roleLabel={!isMe && !isSystem ? sceneRoleAssignments[bubble.agentId]?.role : undefined}
+                    roleInstruction={!isMe && !isSystem ? sceneRoleAssignments[bubble.agentId]?.instruction : undefined}
                     copied={copiedBubbleId === bubble.id}
                     onCopy={handleCopyBubble}
                     onToggleChain={toggleBubbleChain}
                     onFollowUp={!isMe && !isSystem && !sceneEnded ? handleStartFollowUp : undefined}
+                    onDispatchToChat={!isMe && !isSystem && onHandoffToChat ? handleOpenHandoffModal : undefined}
+                    onArchiveDecision={!isMe && !isSystem ? handleOpenArchiveModal : undefined}
                     askStatesByAskId={askStates}
                     onSubmitAskAnswer={handleSubmitAskAnswer}
                     onEditSave={handleEditSave}
@@ -1295,6 +1946,9 @@ export function CollabChat({
         participants={activeParticipants}
         agents={agents}
         availableModels={availableModels}
+        loadingModels={loadingModels}
+        modelCatalogError={modelCatalogError}
+        onRefreshModels={refreshModelCatalog}
         agentModels={agentModels}
         savingModelAgentId={savingModelAgentId}
         onChangeAgentModel={handleChangeAgentModel}
@@ -1302,6 +1956,25 @@ export function CollabChat({
         collabMode={collabMode}
         cleanBlind={cleanBlind}
         onCleanBlindChange={(next) => setCleanBlind(activeSessionKeyRef.current, next)}
+        permissionMode={permissionMode}
+        onPermissionModeChange={handlePermissionModeChange}
+        blindReadOnlyGuard={blindReadOnlyGuard}
+        onBlindReadOnlyGuardChange={(next) => setBlindReadOnlyGuard(activeSessionKeyRef.current, next)}
+        worktreeSandbox={worktreeSandbox}
+        onWorktreeSandboxChange={(next) => setWorktreeSandbox(activeSessionKeyRef.current, next)}
+        permissionDialog={activePermissionRequest ? (
+          <ToolPermissionCard
+            request={activePermissionRequest}
+            agentName={
+              activePermissionRequest.agent_id
+                ? (agents.find((a) => a.id === activePermissionRequest.agent_id)?.name || activePermissionRequest.agent_id)
+                : undefined
+            }
+            pendingCount={pendingPermissions.length}
+            submitting={permissionSubmitting}
+            onDecision={(decision) => { void handlePermissionDecision(decision) }}
+          />
+        ) : null}
         attachments={attachments}
         hasUploadingAttachments={hasUploadingAttachments}
         onChooseFiles={handleChooseFiles}
@@ -1319,6 +1992,79 @@ export function CollabChat({
 
       {/* 删除确认弹窗（useConfirmDialog 的节点必须渲染） */}
       {confirmDialog}
+
+      {/* 采纳方案 → 一键派去单聊执行弹窗 */}
+      {onHandoffToChat && (
+        <CouncilHandoffModal
+          open={Boolean(handoffBubble)}
+          onClose={() => setHandoffBubble(null)}
+          agents={agents}
+          councilTitle={title}
+          adoptedAgentId={handoffBubble?.agentId || ''}
+          adoptedAgentName={handoffBubble?.agentName || ''}
+          adoptedContent={handoffBubble?.content || ''}
+          workspacePath={modalWorkspacePath}
+          sourceHandoff={effectiveSourceHandoff}
+          onConfirm={onHandoffToChat}
+        />
+      )}
+
+      {/* 会中查看/调整角色视角分工弹窗 */}
+      <CouncilRolesModal
+        open={rolesModalOpen}
+        onClose={() => setRolesModalOpen(false)}
+        participants={activeParticipants}
+        agents={agents}
+        initialRoles={sceneRoleAssignments}
+        onSave={handleSaveRoleAssignments}
+      />
+
+      {/* 每泳道独立 Git Worktree 沙箱 Diff / 单测横评 / 一键合并抽屉 */}
+      <CouncilWorktreeModal
+        open={Boolean(worktreeModalState)}
+        onClose={() => setWorktreeModalState(null)}
+        groupId={worktreeModalState?.groupId || ''}
+        wave={worktreeModalState ? (sceneWaveWorktrees[worktreeModalState.groupId] || null) : null}
+        initialAgentId={worktreeModalState?.agentId || null}
+        agents={agents}
+        sceneId={scene?.id}
+        onWorktreeStatusChanged={handleWorktreeStatusChanged}
+        onMergedSuccess={(summary) => {
+          addToast({
+            type: 'info',
+            title: '沙箱分支已合并入主仓',
+            desc: summary,
+            icon: '✓',
+            urgency: 'low',
+            color: '#2e6b53',
+          })
+        }}
+      />
+
+      {/* 一键沉淀决议纪要到 .lry/ 弹窗 */}
+      <CouncilArchiveModal
+        open={archiveOpen}
+        onClose={() => {
+          setArchiveOpen(false)
+          setArchiveFocusedBubble(null)
+        }}
+        councilTitle={title}
+        participantNames={participantNames}
+        sessionId={effectiveSessionId}
+        workspacePath={modalWorkspacePath}
+        bubbles={bubbles}
+        focusedBubble={archiveFocusedBubble}
+        onSaved={(res) => {
+          addToast({
+            type: 'info',
+            title: '决议纪要已沉淀到 .lry/',
+            desc: res.relative_path || res.path,
+            icon: '✓',
+            urgency: 'low',
+            color: '#2e6b53',
+          })
+        }}
+      />
     </div>
   )
 

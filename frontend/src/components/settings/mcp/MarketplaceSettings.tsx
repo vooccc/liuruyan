@@ -73,8 +73,19 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
 
   return (
     <div className="mcp-marketplace-settings">
-      <h4>Marketplace 订阅</h4>
-      <p className="mcp-form-hint">
+      <div className="mcp-marketplace-head">
+        <h4>Marketplace 订阅</h4>
+        {onCatalogChanged ? (
+          <button
+            type="button"
+            className="mcp-link-btn"
+            onClick={() => onCatalogChanged()}
+          >
+            <RefreshCw size={12} /> 刷新目录
+          </button>
+        ) : null}
+      </div>
+      <p className="mcp-marketplace-hint">
         从远程 URL 拉 MCP server 目录条目（schema 同内置目录）。1 小时缓存；
         URL 拉失败不影响内置和其它订阅。同名条目以内置为准。
       </p>
@@ -94,7 +105,7 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
         />
         <button
           type="button"
-          className="mcp-btn-primary"
+          className="mcp-btn mcp-btn-primary"
           disabled={saving || !draft.trim()}
           onClick={() => void handleAdd()}
         >
@@ -105,11 +116,11 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
       {error ? <div className="mcp-error-banner">{error}</div> : null}
 
       {loading && urls.length === 0 ? (
-        <div className="mcp-empty-inline">
-          <Loader2 size={14} className="lr-spin" /> 加载中…
+        <div className="mcp-marketplace-empty">
+          <Loader2 size={14} className="mcp-spin" /> 加载中…
         </div>
       ) : urls.length === 0 ? (
-        <p className="mcp-empty-inline">
+        <p className="mcp-marketplace-empty">
           （暂无订阅。例：raycast / 自家镜像 / 团队内部 catalog）
         </p>
       ) : (
@@ -130,16 +141,6 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
           ))}
         </ul>
       )}
-
-      {onCatalogChanged ? (
-        <button
-          type="button"
-          className="mcp-link-btn"
-          onClick={() => onCatalogChanged()}
-        >
-          <RefreshCw size={12} /> 强制刷新目录
-        </button>
-      ) : null}
     </div>
   )
 }

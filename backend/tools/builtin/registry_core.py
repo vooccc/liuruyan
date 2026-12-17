@@ -83,8 +83,6 @@ _DEFAULT_CONCURRENCY_CLASSES: Dict[str, str] = {
     "read_frontend_events": CONCURRENCY_READ,  # 前端遥测语义化读取（路径 A 配套）
     "session_search": CONCURRENCY_READ,  # 只读扫盘 transcript.jsonl，无副作用
     "recall_memory": CONCURRENCY_READ,
-    "task_get": CONCURRENCY_READ,
-    "task_list": CONCURRENCY_READ,
     "tool_self_reflect": CONCURRENCY_READ,
     # 后台命令状态查询（拉快照，无副作用——kill 是显式参数，调用方自己控制语义）
     "command_status": CONCURRENCY_READ,
@@ -95,8 +93,7 @@ _DEFAULT_CONCURRENCY_CLASSES: Dict[str, str] = {
     "notebook_edit": CONCURRENCY_WRITE,
     "create_memory": CONCURRENCY_WRITE,
     "memory_audit": CONCURRENCY_WRITE,  # 可能写盘删记忆/合并；带 dry-run 时实质是 read 但保守归类 write
-    "task_create": CONCURRENCY_WRITE,
-    "task_update": CONCURRENCY_WRITE,
+    "todo_write": CONCURRENCY_WRITE,  # 写 session 执行计划（同批串行防乱序覆写；权限门内免审批）
     # 独占：长阻塞 / 与外部强交互
     "execute_command": CONCURRENCY_EXCLUSIVE,
     "execute_powershell": CONCURRENCY_EXCLUSIVE,
@@ -941,7 +938,6 @@ _BUDGET = _ToolResultBudget.from_env()
 # Budget 豁免名单：返回结构化协议载荷的工具（非自由文本），截断会破坏前端形态识别
 _BUDGET_EXEMPT_TOOLS = frozenset({
     "ask_user_question",  # awaiting_user_choice JSON 必须完整，前端据此渲染选项卡片
-    "delegate_acp_agent",  # output/delegate_id JSON 必须完整，前端 AcpDelegateCard 合成 chunks 依赖此
     "fast_context_search",  # 完整 JSON 结构（rounds, results, _meta）用于前端 FastContextCard 回放
     # file_diff sentinel（_runtime_block: file_diff）—— FileDiffCard 依赖完整 hunks JSON
     "edit",

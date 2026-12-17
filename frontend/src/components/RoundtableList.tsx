@@ -9,6 +9,7 @@ import {
   type SceneInfo,
 } from '../api/chat'
 import { COLLAB_SCENE_CONFIGS } from './collabUiText'
+import { getCollabPlaybook } from './collabPlaybooks'
 
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
@@ -28,11 +29,13 @@ interface RoundtableListProps {
   /** 进行中（正在流式响应）的会话 ID 集合 */
   runningSessionIds?: Set<string>
   /** 点击某条协作 session */
-  onOpenCollab: (sessionId: string, metadata: Record<string, unknown>) => void
+  onOpenCollab: (sessionId: string, metadata: Record<string, unknown>, title?: string) => void
   /** 创建新协作后的跳转回调（来自 CollabLauncher） */
   onCollabCreated?: (scene: SceneInfo, sessionId?: string) => void
   /** 删除协作会话后的回调（供外层清理右侧 CollabChat 与 stream bucket） */
   onCollabDeleted?: (sessionId: string, sceneId?: string) => void
+  /** 重命名协作会话后的回调（同步刷新右侧顶栏议题名） */
+  onCollabRenamed?: (sessionId: string, newTitle: string) => void
   /** 定时外部刷新时机（毫秒） */
   refreshIntervalMs?: number
 }
@@ -40,6 +43,8 @@ interface RoundtableListProps {
 interface CollabItem {
   session: Session
   sceneType?: string
+  playbookId?: string
+  playbookLabel?: string
   participants: string[]
   updatedAtMs: number
   isRunning: boolean
@@ -63,6 +68,7 @@ export default function RoundtableList({
   onOpenCollab,
   onCollabCreated,
   onCollabDeleted,
+  onCollabRenamed,
   refreshIntervalMs = 10000,
 }: RoundtableListProps) {
   const [sessions, setSessions] = useState<Session[]>([])
@@ -116,6 +122,8 @@ export default function RoundtableList({
         return {
           session,
           sceneType: typeof meta.scene_type === 'string' ? (meta.scene_type as string) : undefined,
+          playbookId: typeof meta.playbook_id === 'string' ? (meta.playbook_id as string) : undefined,
+          playbookLabel: typeof meta.playbook_label === 'string' ? (meta.playbook_label as string) : undefined,
           participants,
           updatedAtMs: new Date(session.updatedAt).getTime() || 0,
           isRunning: runningSessionIds?.has(session.id) || false,
@@ -175,6 +183,7 @@ export default function RoundtableList({
     try {
       const updated = await updateSessionTitle(sessionId, next)
       setSessions((prev) => prev.map((s) => s.id === sessionId ? updated : s))
+      onCollabRenamed?.(sessionId, updated.title || next)
     } catch { /* silent */ }
     setEditingId(null)
   }
@@ -238,7 +247,7 @@ export default function RoundtableList({
                 onStartRename={(e) => startRename(item.session, e)}
                 onCommitRename={() => commitRename(item.session.id)}
                 onCancelRename={() => setEditingId(null)}
-                onOpen={() => onOpenCollab(item.session.id, item.session.metadata || {})}
+                onOpen={() => onOpenCollab(item.session.id, item.session.metadata || {}, item.session.title)}
                 onDelete={(e) => handleDelete(item.session.id, e)}
               />
             ))}
@@ -266,7 +275,7 @@ export default function RoundtableList({
                 onStartRename={(e) => startRename(item.session, e)}
                 onCommitRename={() => commitRename(item.session.id)}
                 onCancelRename={() => setEditingId(null)}
-                onOpen={() => onOpenCollab(item.session.id, item.session.metadata || {})}
+                onOpen={() => onOpenCollab(item.session.id, item.session.metadata || {}, item.session.title)}
                 onDelete={(e) => handleDelete(item.session.id, e)}
               />
             ))}
@@ -374,10 +383,11 @@ function CollabCard({
   onOpen,
   onDelete,
 }: CollabCardProps) {
-  const { session, sceneType, participants, isRunning } = item
+  const { session, sceneType, playbookId, playbookLabel, participants, isRunning } = item
   const sceneCfg = sceneType ? COLLAB_SCENE_CONFIGS[sceneType] : null
-  const typeLabel = sceneCfg?.label || '协作'
-  const typeColor = sceneCfg?.color || '#7fb8ff'
+  const playbookDef = playbookId ? getCollabPlaybook(playbookId) : null
+  const typeLabel = playbookLabel || playbookDef?.shortLabel || sceneCfg?.label || '协作'
+  const typeColor = playbookDef?.accent || sceneCfg?.color || 'var(--scene-free)'
   const cleanTitle = stripLegacySceneTitle(session.title)
   const maxAvatars = calcMaxAvatars(panelWidth, participants.length)
   const hasMore = participants.length > maxAvatars
@@ -421,10 +431,7 @@ function CollabCard({
       </div>
 
       <div className="roundtable-card-row2">
-        <span
-          className="roundtable-card-tag"
-          style={{ color: typeColor, borderColor: `${typeColor}55`, background: `${typeColor}12` }}
-        >
+        <span className="roundtable-card-tag">
           {typeLabel}
         </span>
         <div className="roundtable-card-avatars" aria-hidden="true">

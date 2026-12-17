@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -24,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _MAX_CACHED_ENGINES = 8
 _MAX_INDEX_CHARS = 32_768
 
@@ -390,8 +391,9 @@ class SQLiteSearchIndex:
             if fts_clauses:
                 match_expr = " OR ".join(fts_clauses)
                 sql = f"""
-                    SELECT sm.id, sm.session_dir, sm.role, sm.content, sm.ts_raw, sm.ts_epoch,
-                           sf.session_id, sf.title, sf.source, sf.last_active_at, sf.last_active_epoch
+                    SELECT sm.id, sm.session_dir, sm.ordinal, sm.role, sm.content, sm.ts_raw, sm.ts_epoch,
+                           sf.session_id, sf.title, sf.source, sf.last_active_at, sf.last_active_epoch,
+                           -bm25(session_messages_fts) AS bm25_score
                     FROM session_messages_fts f
                     JOIN session_messages sm ON sm.id = f.rowid
                     JOIN session_files sf ON sf.session_dir = sm.session_dir
@@ -403,7 +405,9 @@ class SQLiteSearchIndex:
                     rows = conn.execute(sql, [match_expr, *base_params, candidate_limit]).fetchall()
                     for r in rows:
                         if r["session_dir"] in allowed_keys:
-                            hits_by_id[r["id"]] = dict(r)
+                            row_dict = dict(r)
+                            row_dict["bm25_score"] = max(0.0, float(row_dict.get("bm25_score") or 0.0))
+                            hits_by_id[r["id"]] = row_dict
                 except sqlite3.OperationalError as exc:
                     logger.warning("FTS5 session query fallback (%s): %s", match_expr, exc)
                     like_kws.extend(k.lower() for k in keywords)
@@ -412,8 +416,9 @@ class SQLiteSearchIndex:
                 like_conds = " OR ".join("lower(sm.content) LIKE ?" for _ in like_kws)
                 like_params = [f"%{kw}%" for kw in like_kws]
                 sql_like = f"""
-                    SELECT sm.id, sm.session_dir, sm.role, sm.content, sm.ts_raw, sm.ts_epoch,
-                           sf.session_id, sf.title, sf.source, sf.last_active_at, sf.last_active_epoch
+                    SELECT sm.id, sm.session_dir, sm.ordinal, sm.role, sm.content, sm.ts_raw, sm.ts_epoch,
+                           sf.session_id, sf.title, sf.source, sf.last_active_at, sf.last_active_epoch,
+                           0.0 AS bm25_score
                     FROM session_messages sm
                     JOIN session_files sf ON sf.session_dir = sm.session_dir
                     WHERE ({like_conds}) AND {extra_sql}
@@ -439,6 +444,110 @@ class SQLiteSearchIndex:
 
     # ── KV Memory 索引与查询 ──────────────────────────────────────────────
 
+    def _replace_memory_bucket_rows(
+        self,
+        conn: sqlite3.Connection,
+        key: str,
+        fp_mtime: int,
+        fp_size: int,
+        records: List[Dict[str, Any]],
+    ) -> None:
+        with conn:
+            conn.execute(
+                """
+                DELETE FROM memory_records_fts
+                WHERE rowid IN (SELECT id FROM memory_records WHERE file_path = ?)
+                """,
+                (key,),
+            )
+            conn.execute("DELETE FROM memory_records WHERE file_path = ?", (key,))
+            conn.execute(
+                "INSERT OR REPLACE INTO memory_files(file_path, mtime_ns, size) VALUES (?, ?, ?)",
+                (key, fp_mtime, fp_size),
+            )
+            for rec in records:
+                mem_id = str(rec.get("id") or "")
+                rec_json = json.dumps(rec, ensure_ascii=False)
+                cur = conn.execute(
+                    "INSERT INTO memory_records(file_path, mem_id, record_json) VALUES (?, ?, ?)",
+                    (key, mem_id, rec_json),
+                )
+                rowid = cur.lastrowid
+                searchable = " ".join(
+                    filter(
+                        None,
+                        [
+                            str(rec.get("title") or ""),
+                            str(rec.get("content") or ""),
+                            " ".join(str(t) for t in (rec.get("tags") or [])),
+                        ],
+                    )
+                )
+                tokens = to_fts_tokens(searchable)
+                if tokens:
+                    conn.execute(
+                        "INSERT INTO memory_records_fts(rowid, tokens) VALUES (?, ?)",
+                        (rowid, tokens),
+                    )
+
+    def _query_memory_bucket(
+        self,
+        conn: sqlite3.Connection,
+        key: str,
+        query_tokens: Sequence[str],
+        candidate_limit: int,
+    ) -> Optional[List[Dict[str, Any]]]:
+        fts_clauses: List[str] = []
+        like_kws: List[str] = []
+        for tok in query_tokens:
+            clause, like_kw = _keyword_to_fts_clause(tok)
+            if clause:
+                fts_clauses.append(clause)
+            if like_kw:
+                like_kws.append(like_kw)
+
+        hits_by_id: Dict[int, Dict[str, Any]] = {}
+        if fts_clauses:
+            match_expr = " OR ".join(fts_clauses)
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT mr.id, mr.record_json, -bm25(memory_records_fts) AS bm25_score
+                    FROM memory_records_fts f
+                    JOIN memory_records mr ON mr.id = f.rowid
+                    WHERE memory_records_fts MATCH ? AND mr.file_path = ?
+                    ORDER BY bm25(memory_records_fts)
+                    LIMIT ?
+                    """,
+                    (match_expr, key, candidate_limit),
+                ).fetchall()
+                for r in rows:
+                    rec = json.loads(r["record_json"])
+                    rec["_bm25_score"] = max(0.0, float(r["bm25_score"] or 0.0))
+                    hits_by_id[r["id"]] = rec
+            except sqlite3.OperationalError as exc:
+                logger.warning("FTS5 memory query fallback: %s", exc)
+                return None
+
+        if like_kws and len(hits_by_id) < 20:
+            like_conds = " OR ".join("lower(mr.record_json) LIKE ?" for _ in like_kws)
+            like_params = [f"%{kw}%" for kw in like_kws]
+            for r in conn.execute(
+                f"""
+                SELECT mr.id, mr.record_json
+                FROM memory_records mr
+                WHERE mr.file_path = ? AND ({like_conds})
+                LIMIT ?
+                """,
+                [key, *like_params, candidate_limit],
+            ):
+                if r["id"] not in hits_by_id:
+                    rec = json.loads(r["record_json"])
+                    rec["_bm25_score"] = 0.0
+                    hits_by_id[r["id"]] = rec
+
+        return list(hits_by_id.values())
+
     def sync_and_search_memory_file(
         self,
         file_path: Path,
@@ -447,7 +556,7 @@ class SQLiteSearchIndex:
         load_records_fn: Callable[[Path], List[Dict[str, Any]]],
         candidate_limit: int = 300,
     ) -> Optional[List[Dict[str, Any]]]:
-        """增量同步单个 kv_memories.jsonl 并用 FTS5 召回候选记录。
+        """增量同步单个 kv_memories.jsonl 并用 FTS5 真 BM25 召回候选记录。
 
         返回 None 表示无需/无法使用 FTS5（由调用方平滑回退全量列表）。
         """
@@ -468,90 +577,75 @@ class SQLiteSearchIndex:
             ).fetchone()
             if row is None or row["mtime_ns"] != st.st_mtime_ns or row["size"] != st.st_size:
                 records = load_records_fn(file_path)
-                with conn:
-                    conn.execute(
-                        """
-                        DELETE FROM memory_records_fts
-                        WHERE rowid IN (SELECT id FROM memory_records WHERE file_path = ?)
-                        """,
-                        (key,),
-                    )
-                    conn.execute("DELETE FROM memory_records WHERE file_path = ?", (key,))
-                    conn.execute(
-                        "INSERT OR REPLACE INTO memory_files(file_path, mtime_ns, size) VALUES (?, ?, ?)",
-                        (key, st.st_mtime_ns, st.st_size),
-                    )
-                    for rec in records:
-                        mem_id = str(rec.get("id") or "")
-                        rec_json = json.dumps(rec, ensure_ascii=False)
-                        cur = conn.execute(
-                            "INSERT INTO memory_records(file_path, mem_id, record_json) VALUES (?, ?, ?)",
-                            (key, mem_id, rec_json),
-                        )
-                        rowid = cur.lastrowid
-                        searchable = " ".join(
-                            filter(
-                                None,
-                                [
-                                    str(rec.get("title") or ""),
-                                    str(rec.get("content") or ""),
-                                    " ".join(str(t) for t in (rec.get("tags") or [])),
-                                ],
-                            )
-                        )
-                        tokens = to_fts_tokens(searchable)
-                        if tokens:
-                            conn.execute(
-                                "INSERT INTO memory_records_fts(rowid, tokens) VALUES (?, ?)",
-                                (rowid, tokens),
-                            )
+                self._replace_memory_bucket_rows(conn, key, st.st_mtime_ns, st.st_size, records)
+            return self._query_memory_bucket(conn, key, query_tokens, candidate_limit)
 
-            fts_clauses: List[str] = []
-            like_kws: List[str] = []
-            for tok in query_tokens:
-                clause, like_kw = _keyword_to_fts_clause(tok)
-                if clause:
-                    fts_clauses.append(clause)
-                if like_kw:
-                    like_kws.append(like_kw)
+    @staticmethod
+    def _fingerprint_namespace_dir(ns_dir: Path) -> Tuple[int, int]:
+        """计算 v5 namespaces 目录的轻量 stat 指纹（不读正文）。"""
+        entries: List[str] = []
+        total_size = 0
 
-            hits_by_id: Dict[int, Dict[str, Any]] = {}
-            if fts_clauses:
-                match_expr = " OR ".join(fts_clauses)
-                try:
-                    rows = conn.execute(
-                        """
-                        SELECT mr.id, mr.record_json
-                        FROM memory_records_fts f
-                        JOIN memory_records mr ON mr.id = f.rowid
-                        WHERE memory_records_fts MATCH ? AND mr.file_path = ?
-                        ORDER BY bm25(memory_records_fts)
-                        LIMIT ?
-                        """,
-                        (match_expr, key, candidate_limit),
-                    ).fetchall()
-                    for r in rows:
-                        hits_by_id[r["id"]] = json.loads(r["record_json"])
-                except sqlite3.OperationalError as exc:
-                    logger.warning("FTS5 memory query fallback: %s", exc)
-                    return None
+        def _add_file(p: Path, rel: str) -> None:
+            nonlocal total_size
+            try:
+                st = p.stat()
+                entries.append(f"{rel}:{st.st_mtime_ns}:{st.st_size}")
+                total_size += st.st_size
+            except OSError:
+                pass
 
-            if like_kws and len(hits_by_id) < 20:
-                like_conds = " OR ".join("lower(mr.record_json) LIKE ?" for _ in like_kws)
-                like_params = [f"%{kw}%" for kw in like_kws]
-                for r in conn.execute(
-                    f"""
-                    SELECT mr.id, mr.record_json
-                    FROM memory_records mr
-                    WHERE mr.file_path = ? AND ({like_conds})
-                    LIMIT ?
-                    """,
-                    [key, *like_params, candidate_limit],
-                ):
-                    if r["id"] not in hits_by_id:
-                        hits_by_id[r["id"]] = json.loads(r["record_json"])
+        _add_file(ns_dir / "REGISTRY.json", "REGISTRY.json")
+        _add_file(ns_dir / "GLOBAL.md", "GLOBAL.md")
+        try:
+            with os.scandir(ns_dir) as it:
+                for de in sorted(it, key=lambda e: e.name):
+                    if not de.is_dir() or de.name.startswith("_"):
+                        continue
+                    sub = Path(de.path)
+                    _add_file(sub / "FACTS.md", f"{de.name}/FACTS.md")
+                    _add_file(sub / "timeline.jsonl", f"{de.name}/timeline.jsonl")
+                    topics_dir = sub / "topics"
+                    if topics_dir.is_dir():
+                        try:
+                            with os.scandir(topics_dir) as tit:
+                                for te in sorted(tit, key=lambda e: e.name):
+                                    if te.is_file() and te.name.endswith(".md"):
+                                        _add_file(Path(te.path), f"{de.name}/topics/{te.name}")
+                        except OSError:
+                            pass
+        except OSError:
+            pass
 
-            return list(hits_by_id.values())
+        digest = hashlib.blake2b("|".join(entries).encode("utf-8"), digest_size=8).digest()
+        fp_int = int.from_bytes(digest, "big") & ((1 << 63) - 1)
+        return fp_int, total_size
+
+    def sync_and_search_namespaces(
+        self,
+        ns_dir: Path,
+        query_tokens: Sequence[str],
+        *,
+        load_records_fn: Callable[[], List[Dict[str, Any]]],
+        candidate_limit: int = 300,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """增量同步 v5 namespaces 目录（GLOBAL + FACTS + topics + timeline）并执行 FTS5 真 BM25 检索。"""
+        if not query_tokens or not ns_dir.exists():
+            return None
+
+        fp_hash, total_size = self._fingerprint_namespace_dir(ns_dir)
+        key = "ns::" + os.path.normcase(os.path.abspath(str(ns_dir)))
+
+        with self._lock:
+            conn = self._ensure_conn()
+            row = conn.execute(
+                "SELECT mtime_ns, size FROM memory_files WHERE file_path = ?",
+                (key,),
+            ).fetchone()
+            if row is None or row["mtime_ns"] != fp_hash or row["size"] != total_size:
+                records = load_records_fn()
+                self._replace_memory_bucket_rows(conn, key, fp_hash, total_size, records)
+            return self._query_memory_bucket(conn, key, query_tokens, candidate_limit)
 
 
 _ENGINES_LOCK = threading.Lock()

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
-import { Check, ChevronDown, ChevronRight, Square } from 'lucide-react'
-import type { Model } from '../api/chat'
+import { Check, ChevronDown, ChevronRight, CornerDownLeft, Loader2, Square } from 'lucide-react'
+import type { Agent, Model } from '../api/chat'
 import ChatModelPicker from './ChatModelPicker'
+import AcpRoleModelPicker from './AcpRoleModelPicker'
 // voice 孤岛模块：流式语音输入（项目里唯一的语音输入入口）。
 // 撤除本功能：删掉本 import + 下方 <VoiceInputSlot> 渲染块，再删 frontend/src/voice/ 目录。
 import { VoiceInputSlot, type VoiceStreamButtonRef } from '../voice'
@@ -16,6 +17,8 @@ import {
 interface ChatInputBottomToolbarProps {
   /** 左侧快捷动作组（+ / 附件 / 传音），收拢进底栏彻底消除第三层 */
   leftActions?: ReactNode
+  /** 当前会话角色：若为 ACP 原生角色则展示专属 ACP 模型/思考深度选择器 */
+  currentAgent?: Agent | null
   selectedInputMode: ExecutionPermissionMode
   currentModelMeta: Model | null
   customModels: Model[]
@@ -35,6 +38,10 @@ interface ChatInputBottomToolbarProps {
   onOpenPermissionSettings?: () => void
   onStop: () => void
   onSubmit: () => void
+  /** ACP 角色运行中且输入框有内容时，允许中途实时插话引导（Live Steering） */
+  canSteer?: boolean
+  steering?: boolean
+  onSteer?: () => void
   /** 语音转写结果回调：调用方（Chat.tsx）拼接到 textarea。index = 会话内句子序号。 */
   onVoiceTranscription?: (text: string, index?: number) => void
   /** 错误回调：拒权限 / 转写失败等。建议接到 toast。 */
@@ -50,6 +57,7 @@ interface ChatInputBottomToolbarProps {
 
 export default function ChatInputBottomToolbar({
   leftActions,
+  currentAgent,
   selectedInputMode,
   currentModelMeta,
   customModels,
@@ -68,6 +76,9 @@ export default function ChatInputBottomToolbar({
   onOpenPermissionSettings,
   onStop,
   onSubmit,
+  canSteer = false,
+  steering = false,
+  onSteer,
   onVoiceTranscription,
   onVoiceError,
   onVoiceDraft,
@@ -105,19 +116,26 @@ export default function ChatInputBottomToolbar({
     <div className="input-bottom-toolbar">
       {leftActions}
 
-      <ChatModelPicker
-        currentModelMeta={currentModelMeta}
-        customModels={customModels}
-        selectedModel={selectedModel}
-        selectedProvider={selectedProvider}
-        showModelPicker={showModelPicker}
-        modelBtnRef={modelBtnRef}
-        pickerPanelRef={pickerPanelRef}
-        getModelProvider={getModelProvider}
-        onTogglePicker={onToggleModelPicker}
-        onSelectCustomModel={onSelectCustomModel}
-        onOpenModelSettings={onOpenModelSettings}
-      />
+      {currentAgent?.runtime?.type === 'acp' ? (
+        <AcpRoleModelPicker
+          agent={currentAgent}
+          onOpenAcpSettings={() => window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))}
+        />
+      ) : (
+        <ChatModelPicker
+          currentModelMeta={currentModelMeta}
+          customModels={customModels}
+          selectedModel={selectedModel}
+          selectedProvider={selectedProvider}
+          showModelPicker={showModelPicker}
+          modelBtnRef={modelBtnRef}
+          pickerPanelRef={pickerPanelRef}
+          getModelProvider={getModelProvider}
+          onTogglePicker={onToggleModelPicker}
+          onSelectCustomModel={onSelectCustomModel}
+          onOpenModelSettings={onOpenModelSettings}
+        />
+      )}
 
       <div className="input-right-actions">
         <div className="mode-selector-anchor" ref={modePanelRef}>
@@ -196,14 +214,28 @@ export default function ChatInputBottomToolbar({
           />
         ) : null}
         {isLoading ? (
-          <button
-            type="button"
-            className="send-button-modern stop-button"
-            onClick={onStop}
-            title={CHAT_UI_TEXT.stopTitle}
-          >
-            <Square size={14} fill="currentColor" />
-          </button>
+          <>
+            {canSteer && onSteer && (
+              <button
+                type="button"
+                className="acp-steer-btn"
+                onClick={onSteer}
+                disabled={steering}
+                title="不中断当前执行，立即向正在运行的 ACP 智能体追加引导（Enter）"
+              >
+                {steering ? <Loader2 size={12} className="spin" /> : <CornerDownLeft size={12} />}
+                <span>插话</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="send-button-modern stop-button"
+              onClick={onStop}
+              title={CHAT_UI_TEXT.stopTitle}
+            >
+              <Square size={14} fill="currentColor" />
+            </button>
+          </>
         ) : (
           <button
             type="button"

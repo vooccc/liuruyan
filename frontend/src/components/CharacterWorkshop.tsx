@@ -1,37 +1,66 @@
 /**
- * CharacterWorkshop — 角色工坊（统一人设编辑面板）
- * 
- * 支持两种模式：
- *   mode='create' — 新建角色：选模板 → 编辑 → 创建
- *   mode='edit'   — 编辑人设：加载全部数据 → 6个Tab编辑 → 保存
- * 
- * 6个Tab：
- *   基础 | 身份 | 灵魂 | 性格 | 基因(⚠️) | 属性(⚠️) — 图标统一为 lucide 线性 SVG
+ * CharacterWorkshop — 角色人设工坊（4 页签正交架构）
+ *
+ * 4 个正交页签（零重叠、渐进披露）：
+ *   1. 档案（profile）   — 头像/姓名/简介/核心字/原型标签 + 自我名片定位 + 默认模型 + 专属声线抽屉 + USER.md 跳转
+ *   2. 灵魂（soul）      — SOUL.md 单一真相源（老角色有 PERSONALITY.md 时提供一键合并）
+ *   3. 能力（capability）— 工具能力档位 + 工作纪律（去假 Lv/XP）+ 专长技能快览
+ *   4. 调校（tuning）    — Schema v2 7 维情绪光谱 + 4 层递进魅力 + 页底出厂基因锁（GENOME.md）
  */
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { X, Save, RotateCcw, AlertTriangle, Settings, ChevronRight, Sparkles, Loader2, BookmarkPlus, FileText, Contact, SlidersHorizontal, Volume2, BarChart3, Dna } from 'lucide-react'
+import {
+  X,
+  Save,
+  RotateCcw,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+  Loader2,
+  BookmarkPlus,
+  Contact,
+  Wrench,
+  SlidersHorizontal,
+  Lock,
+  Unlock,
+  BookOpen,
+  BookMarked,
+  ExternalLink,
+  Merge,
+  MessageSquareQuote,
+  Plus,
+  Trash2,
+  Zap,
+} from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 import MarkdownEditor from './workshop/MarkdownEditor'
-import SpectrumSlider, { SPECTRUM_DIMENSIONS } from './workshop/SpectrumSlider'
+import SpectrumSlider, { DEFAULT_SPECTRUM } from './workshop/SpectrumSlider'
 import SaveAsTemplateDialog from './workshop/SaveAsTemplateDialog'
+import VoiceSummaryCard from './workshop/VoiceSummaryCard'
+import CapabilityTab, { type WorkshopToolPresetChoice } from './workshop/CapabilityTab'
 import {
+  DialogueExample,
+  LoreEntry,
   PersonaData,
+  composeIdentityMd,
   getGeneEditorFeatureStatus,
   loadAgentPersona,
-  saveAgentPersona,
   loadTemplatePersona,
+  normalizeCharmLayers,
+  parseIdentityMd,
+  removeAgentAvatar,
+  saveAgentPersona,
   unlockGeneEditorFeature,
   uploadAgentAvatar,
-  removeAgentAvatar,
 } from '../api/workshop'
 import {
   Template,
-  fetchTemplates,
-  createAgentBackend,
-  clearAgentSessionModelOverrides,
-  listSessions,
   applyTemplateAvatarBackend,
+  clearAgentSessionModelOverrides,
+  createAgentBackend,
+  fetchTemplates,
+  listSessions,
   CLEAR_SESSION_MODEL_OVERRIDES_EVENT,
 } from '../api/chat'
 import {
@@ -41,9 +70,9 @@ import {
   listProviders,
   setActiveModel,
 } from '../api/providers'
+import { setAgentToolPreset } from '../api/toolsInventory'
 import { API_BASE } from '../api/base'
 import AgentAvatar from './AgentAvatar'
-import CharacterWorkshopVoiceTab from './CharacterWorkshopVoiceTab'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import { AGENT_ACTIVE_MODEL_CHANGED_EVENT } from './useChatModelManager'
 
@@ -52,6 +81,18 @@ function templateAvatarSrc(tpl: Template | null | undefined): string | null {
   if (!tpl || tpl.template_id === 'custom') return null
   if (tpl.avatar_url) return `${API_BASE}${tpl.avatar_url}`
   return `${API_BASE}/agents/templates/${tpl.template_id}/avatar`
+}
+
+function resolveToolPresetChoice(meta: {
+  tool_preset?: string | null
+  tools?: string[] | null
+}): { choice: WorkshopToolPresetChoice; customCount?: number } {
+  if (meta.tool_preset === 'companion') return { choice: 'companion' }
+  if (meta.tool_preset === 'minimal') return { choice: 'minimal' }
+  if (Array.isArray(meta.tools)) {
+    return { choice: 'custom', customCount: meta.tools.length }
+  }
+  return { choice: 'full' }
 }
 
 // ====== 类型 ======
@@ -67,34 +108,31 @@ interface CharacterWorkshopProps {
   agentId?: string
   /** 独立窗口模式：使用系统窗口 chrome，不再渲染 DOM overlay/拖动浮窗 */
   standalone?: boolean
-  /** 侧边栏的 agents 列表（用于创建后刷新） */
+  /** 侧边栏的 agents 列表（用于创建/更新后刷新） */
   onAgentCreated?: (agentId: string) => void
   onAgentUpdated?: () => void
+  /** 可选：从「档案」页跳转到记忆浏览器查看该角色的 USER.md */
+  onOpenMemoryBrowser?: (agentId: string) => void
 }
 
-// ====== Tab 定义 ======
+// ====== 4 个正交页签定义 ======
 
-type TabId = 'basic' | 'identity' | 'soul' | 'personality' | 'genome' | 'attributes' | 'voice'
+type TabId = 'profile' | 'soul' | 'capability' | 'tuning'
 
 type WorkshopTab = {
   id: TabId
   label: string
-  advanced?: boolean
-  /** 线性 SVG 图标组件（lucide），替换原 emoji 前缀 */
-  Icon?: LucideIcon
+  Icon: LucideIcon
 }
 
 const TABS: WorkshopTab[] = [
-  { id: 'basic',       label: '基础', Icon: FileText },
-  { id: 'identity',    label: '身份', Icon: Contact },
-  { id: 'soul',        label: '灵魂', Icon: Sparkles },
-  { id: 'personality', label: '性格', Icon: SlidersHorizontal },
-  { id: 'voice',       label: '语音', Icon: Volume2 },
-  { id: 'genome',      label: '基因', advanced: true, Icon: Dna },
-  { id: 'attributes',  label: '属性', Icon: BarChart3 },
+  { id: 'profile',    label: '档案', Icon: Contact },
+  { id: 'soul',       label: '灵魂', Icon: Sparkles },
+  { id: 'capability', label: '能力', Icon: Wrench },
+  { id: 'tuning',     label: '调校', Icon: SlidersHorizontal },
 ]
 
-// ====== 组件 ======
+// ====== 主组件 ======
 
 export default function CharacterWorkshop({
   open,
@@ -104,39 +142,53 @@ export default function CharacterWorkshop({
   standalone = false,
   onAgentCreated,
   onAgentUpdated,
+  onOpenMemoryBrowser,
 }: CharacterWorkshopProps) {
-  const [activeTab, setActiveTab] = useState<TabId>('basic')
-  const [advancedMode, setAdvancedMode] = useState(false) // 高级模式开关
+  const [activeTab, setActiveTab] = useState<TabId>('profile')
   const [geneEditorEnabled, setGeneEditorEnabled] = useState(false)
   const [geneEditorDevRuntime, setGeneEditorDevRuntime] = useState(false)
-  const geneEditorUnlockClicksRef = useRef(0)
-  const geneEditorUnlockTimerRef = useRef<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null) // 错误提示
-  
-  // 数据
+  const [error, setError] = useState<string | null>(null)
+
+  // 人设表单数据
   const [data, setData] = useState<PersonaData>({
-    name: '', description: '', avatar: '🤖',
-    prototype: '', tags: [],
-    spectrum: {}, charm_layers: {},
-    identity_md: '', soul_md: '', personality_md: '', genome_md: '',
+    name: '',
+    description: '',
+    avatar: '🤖',
+    prototype: '',
+    core: '',
+    tags: [],
+    spectrum: {},
+    charm_layers: ['', '', '', ''],
+    response_directive: '',
+    dialogue_examples: [],
+    discipline_stance: null,
+    lore_entries: [],
+    identity_md: '',
+    soul_md: '',
+    personality_md: '',
+    genome_md: '',
   })
 
-  // 脏数据追踪：编辑模式加载完成后冻结初始快照，用于判断是否有变更
+  // 脏数据追踪
   const [initialData, setInitialData] = useState<PersonaData | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
 
-  // per-agent 默认模型（对齐 Cherry AgentModal：与 name/instructions 统一表单 state，
-  // 由顶部“保存”按钮统一提交 setActiveModel）
+  // per-agent 默认模型（受控，随顶部「保存」统一提交）
   const [providersList, setProvidersList] = useState<ProviderView[]>([])
   const [initialActiveModel, setInitialActiveModel] = useState<ActiveModelView>({ provider_id: '', model: '' })
   const [pendingActiveModel, setPendingActiveModel] = useState<ActiveModelView>({ provider_id: '', model: '' })
 
+  // per-agent 工具能力档位（受控，随顶部「保存」统一提交）
+  const [initialToolPreset, setInitialToolPreset] = useState<WorkshopToolPresetChoice>('full')
+  const [pendingToolPreset, setPendingToolPreset] = useState<WorkshopToolPresetChoice>('full')
+  const [customToolCount, setCustomToolCount] = useState<number | undefined>(undefined)
+
   // 模板选择（仅 create 模式）
   const [templates, setTemplates] = useState<Template[]>([])
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
-  const [step, setStep] = useState<'select' | 'edit'>('select') // create 模式的两步
+  const [step, setStep] = useState<'select' | 'edit'>('select')
 
   const applyTemplatePreview = useCallback((tpl: Template) => {
     setSelectedTemplateId(tpl.template_id)
@@ -151,23 +203,12 @@ export default function CharacterWorkshop({
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
   const { alert, dialog: alertDialog } = useAlertDialog()
 
-  // 是否正在清重置会话模型（按钮 loading 用）
   const [resettingSessions, setResettingSessions] = useState(false)
-
-  // "另存为模板"弹窗开关（仅 edit 模式可用）
   const [saveAsTemplateOpen, setSaveAsTemplateOpen] = useState(false)
-
-  // 头像图片 cache buster：每次上传/应用/移除头像后 +1，让 <img> 真的重拉，
-  // 不被浏览器或 Service Worker 用旧缓存糊弄。
   const [avatarVer, setAvatarVer] = useState(0)
-  // 头像操作中（上传/应用/移除）：按钮置灰防双击。
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [panelPosition, setPanelPosition] = useState<{ x: number; y: number } | null>(null)
 
-  // 重置该角色下所有会话的 per-session model override。
-  // 只 edit 模式 + 有 agentId 时才提供。confirm 后调后端清 session.model，
-  // 发业内事件让 useChatModelManager 清 perSessionOverride，再走一趟
-  // listSessions 让前端 store 里的 session.model 字段同步变 null。
   const handleResetSessionModels = useCallback(async () => {
     if (mode !== 'edit' || !agentId) return
     const ok = await confirm(
@@ -180,11 +221,9 @@ export default function CharacterWorkshop({
     setResettingSessions(true)
     try {
       const res = await clearAgentSessionModelOverrides(agentId)
-      // 发业内信号：useChatModelManager 清内存 perSessionOverride
       window.dispatchEvent(
         new CustomEvent(CLEAR_SESSION_MODEL_OVERRIDES_EVENT, { detail: { agentId } }),
       )
-      // 同步拉 sessions，让 store 中 session.model 变 null（下次切会话不会重新种子）
       try { await listSessions() } catch { /* ignore */ }
       await alert(
         res.cleared > 0
@@ -203,54 +242,57 @@ export default function CharacterWorkshop({
 
   useEffect(() => {
     if (!open) return
-    setActiveTab('basic')
-    setAdvancedMode(false)
+    setActiveTab('profile')
     setGeneEditorEnabled(false)
     setGeneEditorDevRuntime(false)
-    setError(null) // 清除上次错误
-    const panelWidth = Math.min(720, Math.max(320, window.innerWidth - 96))
+    setError(null)
+    const panelWidth = Math.min(740, Math.max(320, window.innerWidth - 96))
     setPanelPosition({ x: Math.max(10, window.innerWidth - panelWidth - 18), y: 52 })
 
     void getGeneEditorFeatureStatus()
       .then(status => {
-        const enabled = !!status.enabled
-        setGeneEditorEnabled(enabled)
+        setGeneEditorEnabled(!!status.enabled)
         setGeneEditorDevRuntime(!!status.dev_runtime)
-        if (mode === 'edit' && agentId) {
-          void loadFullPersona(agentId, enabled)
-        } else if (mode === 'create') {
-          void loadTemplateList()
-        }
       })
       .catch(() => {
         setGeneEditorEnabled(false)
         setGeneEditorDevRuntime(false)
-        if (mode === 'edit' && agentId) {
-          void loadFullPersona(agentId, false)
-        } else if (mode === 'create') {
-          void loadTemplateList()
-        }
       })
+
+    if (mode === 'edit' && agentId) {
+      void loadFullPersona(agentId)
+    } else if (mode === 'create') {
+      void loadTemplateList()
+    }
   }, [open, mode, agentId])
 
-  async function loadFullPersona(id: string, includeGenome: boolean) {
+  async function loadFullPersona(id: string) {
     setLoading(true)
     try {
-      const [persona, listRes, active] = await Promise.all([
-        loadAgentPersona(id, { includeGenome }),
+      const [persona, listRes, active, metaRes] = await Promise.all([
+        loadAgentPersona(id),
         listProviders(),
         getActiveModel('agent', id),
+        fetch(`${API_BASE}/agents/${id}`)
+          .then(r => (r.ok ? r.json() : {}))
+          .catch(() => ({})) as Promise<Record<string, any>>,
       ])
+      const rawMeta = (metaRes && typeof metaRes.agent === 'object') ? metaRes.agent : metaRes
+      const toolState = resolveToolPresetChoice(rawMeta || {})
+
       setData(persona)
-      // 冻结初始快照（深拷贝，避免引用共享）
       setInitialData(JSON.parse(JSON.stringify(persona)))
       setProvidersList(listRes.providers.filter(p => p.enabled !== false))
       setInitialActiveModel(active)
       setPendingActiveModel(active)
-      setHasUnsavedChanges(false) // 刚加载完，没有变更
+      setInitialToolPreset(toolState.choice)
+      setPendingToolPreset(toolState.choice)
+      setCustomToolCount(toolState.customCount)
+      setHasUnsavedChanges(false)
       setStep('edit')
     } catch (err) {
       console.error('加载人设失败:', err)
+      setError('加载角色人设失败，请稍后重试')
     } finally {
       setLoading(false)
     }
@@ -262,12 +304,11 @@ export default function CharacterWorkshop({
       const [tpls, listRes] = await Promise.all([fetchTemplates(), listProviders()])
       setTemplates(tpls)
       setProvidersList(listRes.providers.filter(p => p.enabled !== false))
-      // create 模式默认跟随全局（空）
       setInitialActiveModel({ provider_id: '', model: '' })
       setPendingActiveModel({ provider_id: '', model: '' })
-      // 默认选中第一个模板，按钮一开始就显示，避免点选后高度跳变。
-      // 同步把模板的 name/description/avatar 灌进 data，否则用户看到第一张卡片
-      // 高亮但表单里 name 还是空（"开始创建" 后 BasicTab name 字段空白）。
+      setInitialToolPreset('full')
+      setPendingToolPreset('full')
+      setCustomToolCount(undefined)
       if (tpls.length > 0) {
         applyTemplatePreview(tpls[0])
       }
@@ -279,15 +320,11 @@ export default function CharacterWorkshop({
     }
   }
 
-  // ====== 数据更新（局部） ======
-
   const updateData = useCallback((patch: Partial<PersonaData>) => {
     setData(prev => ({ ...prev, ...patch }))
   }, [])
 
   // ====== 头像操作 ======
-  // 设计：仅 edit 模式可操作头像图片（create 模式没有 agentId，
-  // 只能编辑 emoji + 看选中模板的预览图）。三个动作通过同一个 busy 锁串行。
 
   const handleUploadAvatar = useCallback(async (file: File) => {
     if (mode !== 'edit' || !agentId) return
@@ -298,12 +335,6 @@ export default function CharacterWorkshop({
     setAvatarBusy(true)
     try {
       const { avatar_url } = await uploadAgentAvatar(agentId, file)
-      // 三件事同步：
-      //  1) data.avatar_url 让 BasicTab 立即看到图（含 cache buster）
-      //  2) initialData 同步——avatar 改动不该让保存按钮误判脏（avatar 上传走独立写盘通道，
-      //     不走表单保存事务）
-      //  3) +1 cache buster 让 <img> 真重拉
-      //  4) 通知外层刷一次 agents 列表，让 Sidebar / ChatHeader 等的头像立即跟新
       setData(prev => ({ ...prev, avatar_url }))
       setInitialData(prev => prev ? { ...prev, avatar_url } : prev)
       setAvatarVer(v => v + 1)
@@ -321,7 +352,8 @@ export default function CharacterWorkshop({
     const ok = await confirm(
       '移除自定义头像',
       '将删除已上传的头像图片，回到 emoji 显示。可以稍后重新上传。',
-      'warning', '移除',
+      'warning',
+      '移除',
     )
     if (!ok) return
     setAvatarBusy(true)
@@ -357,7 +389,6 @@ export default function CharacterWorkshop({
     }
   }, [mode, agentId, alert, onAgentUpdated])
 
-  // edit 模式下首次打开"用模板"时按需拉模板列表（避免无谓 API 调用）
   const ensureTemplatesLoaded = useCallback(async () => {
     if (templates.length > 0) return
     try {
@@ -368,23 +399,51 @@ export default function CharacterWorkshop({
     }
   }, [templates.length])
 
-  // 脏数据检测：每次 data / pendingActiveModel 变化时与初始快照对比
+  // ====== 解锁出厂基因编辑（Decision 3A：页内安静确认，移除 7 连击彩蛋）======
+
+  const handleUnlockGeneEditor = useCallback(async () => {
+    if (geneEditorEnabled) return
+    if (!geneEditorDevRuntime) {
+      await alert('当前环境已启用出厂基因保护，仅开发模式支持修改 GENOME.md。')
+      return
+    }
+    const ok = await confirm(
+      '解锁出厂基因编辑？',
+      'GENOME.md 定义角色最底层的不可变血统与绝对红线。解锁后本次会话可编辑，保存时仍会再次确认。',
+      'warning',
+      '解锁编辑',
+    )
+    if (!ok) return
+    const status = await unlockGeneEditorFeature()
+    setGeneEditorEnabled(!!status.enabled)
+    setGeneEditorDevRuntime(!!status.dev_runtime)
+  }, [geneEditorEnabled, geneEditorDevRuntime, confirm, alert])
+
+  // ====== 脏数据检测 ======
+
   useEffect(() => {
-    if (mode !== 'edit') return
-    if (!initialData) return
+    if (mode !== 'edit' || !initialData) return
     const dataChanged = JSON.stringify(data) !== JSON.stringify(initialData)
     const modelChanged = (
       pendingActiveModel.provider_id !== initialActiveModel.provider_id ||
       pendingActiveModel.model !== initialActiveModel.model
     )
-    setHasUnsavedChanges(dataChanged || modelChanged)
-  }, [data, initialData, pendingActiveModel, initialActiveModel, mode])
+    const toolPresetChanged = pendingToolPreset !== initialToolPreset
+    setHasUnsavedChanges(dataChanged || modelChanged || toolPresetChanged)
+  }, [
+    data,
+    initialData,
+    pendingActiveModel,
+    initialActiveModel,
+    pendingToolPreset,
+    initialToolPreset,
+    mode,
+  ])
 
   // ====== 保存 ======
 
   const handleSave = async () => {
     if (!data.name.trim()) return
-
     if (mode === 'create') {
       await handleCreate()
     } else {
@@ -401,26 +460,21 @@ export default function CharacterWorkshop({
         data.name.trim(),
         data.description.trim(),
         data.avatar,
-        templateId || undefined
+        templateId || undefined,
       )
-      
-      // 创建后，如果用户编辑了 md 文件，保存到新角色
-      const skipFiles: string[] = []
+
+      const skipFiles: string[] = ['PERSONALITY.md']
       if (!data.identity_md) skipFiles.push('IDENTITY.md')
       if (!data.soul_md) skipFiles.push('SOUL.md')
-      if (!data.personality_md) skipFiles.push('PERSONALITY.md')
       if (!geneEditorEnabled || !data.genome_md) skipFiles.push('GENOME.md')
+      if (!data.lore_entries || data.lore_entries.length === 0) skipFiles.push('LORE.json')
 
-      const hasMdChanges = data.identity_md || data.soul_md || data.personality_md || (geneEditorEnabled && data.genome_md)
-      if (hasMdChanges) {
-        try {
-          await saveAgentPersona(newAgent.id, data, { skipFiles })
-        } catch (e) {
-          console.error('保存人设文件失败（角色已创建）:', e)
-        }
+      try {
+        await saveAgentPersona(newAgent.id, data, { skipFiles })
+      } catch (e) {
+        console.error('保存人设文件失败（角色已创建）:', e)
       }
 
-      // 用户在 create 阶段选了模型 → 写到新 agent 的 active model。失败不阻塞（角色已创建）。
       if (pendingActiveModel.model && pendingActiveModel.provider_id) {
         try {
           await setActiveModel({
@@ -431,6 +485,14 @@ export default function CharacterWorkshop({
           })
         } catch (e) {
           console.error('设置默认模型失败（角色已创建）:', e)
+        }
+      }
+
+      if (pendingToolPreset === 'companion' || pendingToolPreset === 'minimal') {
+        try {
+          await setAgentToolPreset(newAgent.id, pendingToolPreset)
+        } catch (e) {
+          console.error('设置工具档位失败（角色已创建）:', e)
         }
       }
 
@@ -447,21 +509,39 @@ export default function CharacterWorkshop({
   async function handleEditSave() {
     if (!agentId) return
     setError(null)
-    
-    // 基因编辑确认
-    if (data.genome_md && activeTab === 'genome') {
+
+    const genomeChanged = Boolean(
+      geneEditorEnabled &&
+      initialData &&
+      (data.genome_md || '') !== (initialData.genome_md || ''),
+    )
+
+    if (genomeChanged) {
       const ok = await confirm(
-        '⚠️ 确认修改基因？',
-        'GENOME.md 是角色的底层行为逻辑，修改后可能影响角色行为一致性。确定保存吗？',
-        'warning', '确认修改'
+        '确认修改出厂基因？',
+        'GENOME.md 是角色的底层根基与不可变红线，修改后会影响长期行为一致性。确定保存吗？',
+        'warning',
+        '确认保存',
       )
       if (!ok) return
     }
 
+    const skipFiles: string[] = []
+    if (!genomeChanged) skipFiles.push('GENOME.md')
+    // 只有用户主动触发过“合并旧版 PERSONALITY.md”导致其变化时才写回，平时不碰
+    const personalityChanged = Boolean(
+      initialData && (data.personality_md || '') !== (initialData.personality_md || ''),
+    )
+    if (!personalityChanged) skipFiles.push('PERSONALITY.md')
+    const loreChanged = Boolean(
+      initialData && JSON.stringify(data.lore_entries || []) !== JSON.stringify(initialData.lore_entries || []),
+    )
+    if (!loreChanged) skipFiles.push('LORE.json')
+
     setSaving(true)
     try {
-      await saveAgentPersona(agentId, data, { skipFiles: geneEditorEnabled ? [] : ['GENOME.md'] })
-      // model 有变更 → 同步写 active_model（独立 meta.json，跟 md 文件两条路但在同一保存事务内）
+      await saveAgentPersona(agentId, data, { skipFiles })
+
       const modelChanged = (
         pendingActiveModel.provider_id !== initialActiveModel.provider_id ||
         pendingActiveModel.model !== initialActiveModel.model
@@ -473,12 +553,15 @@ export default function CharacterWorkshop({
           provider_id: pendingActiveModel.provider_id,
           model: pendingActiveModel.model,
         })
-        // 通知主页 useChatModelManager 立即重拉 effective —— 修 "改完角色模型
-        // 输入框下方显示不更新，必须切走再切回" 的 bug。
         window.dispatchEvent(new CustomEvent(AGENT_ACTIVE_MODEL_CHANGED_EVENT, {
           detail: { agentId },
         }))
       }
+
+      if (pendingToolPreset !== initialToolPreset && pendingToolPreset !== 'custom') {
+        await setAgentToolPreset(agentId, pendingToolPreset === 'full' ? null : pendingToolPreset)
+      }
+
       onAgentUpdated?.()
       onClose()
     } catch (err: any) {
@@ -489,7 +572,7 @@ export default function CharacterWorkshop({
     }
   }
 
-  // ====== 模板选择（create Step 1）=====
+  // ====== 模板选择（create Step 1）======
 
   function handleSelectTemplate(tpl: Template) {
     applyTemplatePreview(tpl)
@@ -501,6 +584,15 @@ export default function CharacterWorkshop({
     if (selectedTemplateId === 'custom') {
       setData(prev => ({
         ...prev,
+        prototype: '',
+        core: '',
+        tags: [],
+        spectrum: { ...DEFAULT_SPECTRUM },
+        charm_layers: ['', '', '', ''],
+        response_directive: '',
+        dialogue_examples: [],
+        discipline_stance: null,
+        lore_entries: [],
         identity_md: '',
         soul_md: '',
         personality_md: '',
@@ -509,7 +601,7 @@ export default function CharacterWorkshop({
       return
     }
     setLoading(true)
-    void loadTemplatePersona(selectedTemplateId, { includeGenome: geneEditorEnabled })
+    void loadTemplatePersona(selectedTemplateId)
       .then(tplData => {
         setData(prev => ({
           ...prev,
@@ -519,11 +611,15 @@ export default function CharacterWorkshop({
           prototype: tplData.prototype || prev.prototype,
           core: tplData.core || prev.core,
           tags: tplData.tags || prev.tags,
-          spectrum: Object.keys(prev.spectrum || {}).length > 0 ? prev.spectrum : tplData.spectrum,
-          charm_layers: Object.keys(prev.charm_layers || {}).length > 0 ? prev.charm_layers : tplData.charm_layers,
+          spectrum: Object.keys(tplData.spectrum || {}).length > 0 ? tplData.spectrum : { ...DEFAULT_SPECTRUM },
+          charm_layers: normalizeCharmLayers(tplData.charm_layers),
+          response_directive: tplData.response_directive || '',
+          dialogue_examples: tplData.dialogue_examples || [],
+          discipline_stance: null,
+          lore_entries: tplData.lore_entries || [],
           identity_md: tplData.identity_md,
           soul_md: tplData.soul_md,
-          personality_md: tplData.personality_md,
+          personality_md: '',
           genome_md: tplData.genome_md,
         }))
       })
@@ -535,46 +631,28 @@ export default function CharacterWorkshop({
       })
   }
 
-  // ====== 渲染 ======
-  if (!open) return null
+  // ====== 跨面板导航辅助 ======
 
-  const title = mode === 'create'
-    ? (step === 'select' ? '创建新角色' : `创建「${data.name || '新角色'}」`)
-    : `${data.name || '角色'}的人设工坊`
-
-  async function handleTitleUnlockClick() {
-    if (!geneEditorDevRuntime || geneEditorEnabled) return
-    geneEditorUnlockClicksRef.current += 1
-    if (geneEditorUnlockTimerRef.current !== null) {
-      window.clearTimeout(geneEditorUnlockTimerRef.current)
-    }
-    geneEditorUnlockTimerRef.current = window.setTimeout(() => {
-      geneEditorUnlockClicksRef.current = 0
-      geneEditorUnlockTimerRef.current = null
-    }, 1800)
-    if (geneEditorUnlockClicksRef.current < 7) return
-    geneEditorUnlockClicksRef.current = 0
-    if (geneEditorUnlockTimerRef.current !== null) {
-      window.clearTimeout(geneEditorUnlockTimerRef.current)
-      geneEditorUnlockTimerRef.current = null
-    }
-    const status = await unlockGeneEditorFeature()
-    if (status.enabled) {
-      setGeneEditorEnabled(true)
-      setGeneEditorDevRuntime(!!status.dev_runtime)
-      if (mode === 'edit' && agentId && !data.genome_md) {
-        try {
-          const persona = await loadAgentPersona(agentId, { includeGenome: true })
-          setData(prev => ({ ...prev, genome_md: persona.genome_md || '' }))
-          setInitialData(prev => prev ? { ...prev, genome_md: persona.genome_md || '' } : prev)
-        } catch (e) {
-          console.warn('[Workshop] 解锁后加载 GENOME.md 失败:', e)
-        }
-      }
-      setAdvancedMode(true)
-      await alert('已解锁开发调试：基因编辑本次后端会话可用。')
-    }
+  function jumpToSettings(tab: 'skills' | 'tools') {
+    if (!agentId) return
+    window.dispatchEvent(new CustomEvent('lry:open-settings', {
+      detail: { tab, agentId },
+    }))
+    if (!standalone) onClose()
   }
+
+  function handleJumpToMemoryBrowser() {
+    if (!agentId) return
+    if (onOpenMemoryBrowser) {
+      onOpenMemoryBrowser(agentId)
+      if (!standalone) onClose()
+      return
+    }
+    // 独立窗口兜底：打开记忆浏览器路由
+    window.open(`/#memory-browser?agentId=${encodeURIComponent(agentId)}`, '_blank')
+  }
+
+  // ====== 面板拖拽 ======
 
   function handlePanelDragStart(e: React.MouseEvent<HTMLElement>) {
     const target = e.target as HTMLElement
@@ -600,9 +678,9 @@ export default function CharacterWorkshop({
       return
     }
 
-    const startPos = panelPosition || { x: Math.max(10, window.innerWidth - 738), y: 52 }
+    const startPos = panelPosition || { x: Math.max(10, window.innerWidth - 758), y: 52 }
     const panel = target.closest('.workshop-panel') as HTMLElement | null
-    const panelWidth = panel?.offsetWidth || 720
+    const panelWidth = panel?.offsetWidth || 740
     const panelHeight = panel?.offsetHeight || Math.min(window.innerHeight - 70, 760)
 
     function onMove(moveEvent: MouseEvent) {
@@ -627,6 +705,12 @@ export default function CharacterWorkshop({
     window.addEventListener('mouseup', onUp)
   }
 
+  if (!open) return null
+
+  const title = mode === 'create'
+    ? (step === 'select' ? '创建新角色' : `创建「${data.name || '新角色'}」`)
+    : `${data.name || '角色'}的人设工坊`
+
   return (
     <div className={standalone ? 'workshop-window-root' : 'workshop-overlay'}>
       <div
@@ -634,27 +718,18 @@ export default function CharacterWorkshop({
         style={!standalone && panelPosition ? { left: panelPosition.x, top: panelPosition.y } : undefined}
       >
         {/* === Header === */}
-        <header
-          className="workshop-header"
-          onMouseDown={handlePanelDragStart}
-        >
+        <header className="workshop-header" onMouseDown={handlePanelDragStart}>
           <div className="workshop-header-left">
             {mode === 'create' && step === 'edit' && (
               <button className="workshop-back-btn" onClick={() => setStep('select')} type="button">
                 ← 返回选模板
               </button>
             )}
-            <h2
-              className="workshop-title"
-              onClick={() => { void handleTitleUnlockClick() }}
-            >
-              {title}
-            </h2>
+            <h2 className="workshop-title">{title}</h2>
             {mode === 'edit' && <span className="workshop-mode-badge">编辑模式</span>}
             {mode === 'create' && step === 'edit' && <span className="workshop-mode-badge create">新建模式</span>}
           </div>
           <div className="workshop-header-right" data-tauri-drag-region={false}>
-            {/* 另存为模板（仅 edit 模式 + 有 agentId 时显示；hasUnsavedChanges 时禁用，避免把未保存的脏数据冻进模板） */}
             {mode === 'edit' && agentId && (
               <button
                 className="btn-save-as-template"
@@ -673,16 +748,16 @@ export default function CharacterWorkshop({
               disabled={
                 saving ||
                 !data.name.trim() ||
-                (mode === 'create' && step === 'select') || /* 模板选择阶段不可保存 */
-                (mode === 'create' && !selectedTemplateId && step === 'edit') || /* 编辑阶段未选模板 */
-                (mode === 'edit' && !hasUnsavedChanges) /* 编辑模式：无变更时置灰 */
+                (mode === 'create' && step === 'select') ||
+                (mode === 'create' && !selectedTemplateId && step === 'edit') ||
+                (mode === 'edit' && !hasUnsavedChanges)
               }
               type="button"
             >
               {saving ? '保存中...' : (
                 <>
                   <Save size={15} />
-                  保存
+                  {mode === 'create' ? '创建' : '保存'}
                 </>
               )}
             </button>
@@ -694,7 +769,7 @@ export default function CharacterWorkshop({
 
         {/* === Body === */}
         <div className="workshop-body">
-          {/* Step 1: 模板选择 */}
+          {/* Step 1: 模板选择（create 模式） */}
           {mode === 'create' && step === 'select' && (
             <div className="workshop-step-select">
               {loading ? (
@@ -747,11 +822,10 @@ export default function CharacterWorkshop({
                       const sel = selectedTemplateId === 'custom'
                         ? { name: '自定义角色' }
                         : templates.find(t => t.template_id === selectedTemplateId)
-                      const label = sel?.name || ''
                       return (
                         <>
                           <span className="workshop-template-selected-label">
-                            已选择 <strong>{label}</strong>
+                            已选择 <strong>{sel?.name || ''}</strong>
                           </span>
                           <button className="btn-primary" onClick={handleConfirmTemplate} type="button">
                             开始创建
@@ -766,67 +840,27 @@ export default function CharacterWorkshop({
             </div>
           )}
 
-          {/* Step 2 / Edit Mode: Tab 编辑区 */}
+          {/* Step 2 / Edit Mode: 4 页签正交编辑区 */}
           {(mode === 'edit' || (mode === 'create' && step === 'edit')) && (
             <>
-              {/* Tab Bar */}
-              <nav className="workshop-tabs">
-                {TABS.map(tab => {
-                  if (tab.id === 'genome' && (!advancedMode || !geneEditorEnabled)) return null
-                  
-                  const isAttrTab = tab.id === 'attributes'
-                  return (
-                    <button
-                      key={tab.id}
-                      className={`workshop-tab ${activeTab === tab.id ? 'active' : ''} ${tab.advanced ? 'advanced' : ''}`}
-                      onClick={() => setActiveTab(tab.id)}
-                      type="button"
-                    >
-                      {tab.Icon && <tab.Icon size={14} className="workshop-tab-icon" />}
-                      {tab.label}
-                      {tab.advanced && !isAttrTab && <AlertTriangle size={11} className="tab-warning-icon" />}
-                      {isAttrTab && (
-                        <Settings
-                          size={12}
-                          className={`tab-attr-icon ${advancedMode ? 'active' : ''}`}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            if (geneEditorEnabled) setAdvancedMode(!advancedMode)
-                          }}
-                        />
-                      )}
-                    </button>
-                  )
-                })}
-                
-                {/* 高级模式切换（属性Tab旁边） */}
-                {geneEditorEnabled && !advancedMode && (
+              <nav className="workshop-tabs workshop-tabs--four">
+                {TABS.map(tab => (
                   <button
-                    className="workshop-tab advanced-toggle-btn"
-                    onClick={() => setAdvancedMode(true)}
-                    title="开启高级模式以编辑基因和光谱参数"
+                    key={tab.id}
+                    className={`workshop-tab ${activeTab === tab.id ? 'active' : ''}`}
+                    onClick={() => setActiveTab(tab.id)}
                     type="button"
                   >
-                    ⚙️ 高级
+                    <tab.Icon size={14} className="workshop-tab-icon" />
+                    <span>{tab.label}</span>
                   </button>
-                )}
-                {geneEditorEnabled && advancedMode && (
-                  <button
-                    className="workshop-tab advanced-toggle-btn active"
-                    onClick={() => setAdvancedMode(false)}
-                    title="关闭高级模式"
-                    type="button"
-                  >
-                    ⚙️ 高级 ✓
-                  </button>
-                )}
+                ))}
               </nav>
 
-              {/* Tab Content */}
               <div className="workshop-content">
                 {error && (
                   <div className="workshop-error-banner" onClick={() => setError(null)}>
-                    ⚠️ {error}（点击关闭）
+                    {error}（点击关闭）
                   </div>
                 )}
                 {loading ? (
@@ -837,6 +871,7 @@ export default function CharacterWorkshop({
           )}
         </div>
       </div>
+
       {confirmDialog}
       {alertDialog}
       {mode === 'edit' && agentId && (
@@ -846,7 +881,6 @@ export default function CharacterWorkshop({
           agentId={agentId}
           agentName={data.name}
           onSaved={async (tmpl) => {
-            // 通知外部（Sidebar 会刷模板列表），但本面板不关闭——用户可能想继续编辑
             try { await alert(`已保存为模板：${tmpl.name || tmpl.template_id}`) } catch {}
             onAgentUpdated?.()
           }}
@@ -859,21 +893,16 @@ export default function CharacterWorkshop({
 
   function renderTabContent() {
     switch (activeTab) {
-      case 'basic': {
-        // 头像图片解析：edit 模式优先用 data.avatar_url（实例上传/应用过的图）；
-        // 没有时 edit 模式什么都不显示（让 emoji 兜底）；create 模式用选中模板的预览。
+      case 'profile': {
         let resolvedAvatarUrl: string | null = null
         if (mode === 'edit' && data.avatar_url) {
-          // 拼 cache buster：后端已经在 avatar_url 里塞了 ?v=mtime（文件 mtime 一变就换），
-          // 这里再叠一层本地计数器 vv=avatarVer 防 1 秒内重复上传（mtime 秒级精度不够）。
-          // 用 & 而不是 ? 保证规范 URL。
           const sep = data.avatar_url.includes('?') ? '&' : '?'
           resolvedAvatarUrl = `${API_BASE}${data.avatar_url}${sep}vv=${avatarVer}`
         } else if (mode === 'create' && selectedTemplateId && selectedTemplateId !== 'custom') {
           resolvedAvatarUrl = templateAvatarSrc(templates.find(t => t.template_id === selectedTemplateId))
         }
         return (
-          <BasicTab
+          <ProfileTab
             data={data}
             onChange={updateData}
             avatarUrl={resolvedAvatarUrl}
@@ -882,95 +911,103 @@ export default function CharacterWorkshop({
             providers={providersList}
             activeModel={pendingActiveModel}
             onActiveModelChange={setPendingActiveModel}
-            onResetSessionModels={
-              mode === 'edit' && agentId ? handleResetSessionModels : undefined
-            }
+            onResetSessionModels={mode === 'edit' && agentId ? handleResetSessionModels : undefined}
             resettingSessionModels={resettingSessions}
             templates={templates}
             avatarBusy={avatarBusy}
             onUploadAvatar={mode === 'edit' && agentId ? handleUploadAvatar : undefined}
-            onRemoveAvatar={
-              mode === 'edit' && agentId && data.avatar_url ? handleRemoveAvatar : undefined
-            }
-            onApplyTemplateAvatar={
-              mode === 'edit' && agentId ? handleApplyTemplateAvatar : undefined
-            }
+            onRemoveAvatar={mode === 'edit' && agentId && data.avatar_url ? handleRemoveAvatar : undefined}
+            onApplyTemplateAvatar={mode === 'edit' && agentId ? handleApplyTemplateAvatar : undefined}
             onEnsureTemplatesLoaded={mode === 'edit' ? ensureTemplatesLoaded : undefined}
+            onOpenMemoryBrowser={mode === 'edit' && agentId ? handleJumpToMemoryBrowser : undefined}
           />
         )
       }
-      case 'identity':
-        return <IdentityTab value={data.identity_md || ''} onChange={v => updateData({ identity_md: v })} />
+
       case 'soul':
-        return <SoulTab value={data.soul_md || ''} onChange={v => updateData({ soul_md: v })} />
-      case 'personality':
-        return <PersonalityTab value={data.personality_md || ''} onChange={v => updateData({ personality_md: v })} />
-      case 'genome':
-        if (!geneEditorEnabled) return null
         return (
-          <GenomeTab
-            value={data.genome_md || ''}
-            onChange={v => updateData({ genome_md: v })}
-          />
-        )
-      case 'voice':
-        // create 模式还没真正落地角色目录前没有 agentId；提示先去基础 tab 保存
-        if (mode === 'create' || !agentId) {
-          return (
-            <div className="voice-settings" style={{ padding: 16 }}>
-              <p className="voice-settings-hint" style={{ marginTop: 0 }}>
-                请先在「基础」tab 保存角色，然后回来配置音色。
-              </p>
-            </div>
-          )
-        }
-        return (
-          <CharacterWorkshopVoiceTab
-            agentId={agentId}
+          <SoulTab
+            value={data.soul_md || ''}
+            legacyPersonality={data.personality_md || ''}
+            responseDirective={data.response_directive || ''}
+            dialogueExamples={data.dialogue_examples || []}
+            loreEntries={data.lore_entries || []}
             agentName={data.name}
+            onChange={v => updateData({ soul_md: v })}
+            onResponseDirectiveChange={v => updateData({ response_directive: v })}
+            onDialogueExamplesChange={v => updateData({ dialogue_examples: v })}
+            onLoreEntriesChange={v => updateData({ lore_entries: v })}
+            onMergeLegacyPersonality={() => {
+              const legacy = (data.personality_md || '').trim()
+              if (!legacy) return
+              const current = (data.soul_md || '').trim()
+              const merged = current
+                ? `${current}\n\n---\n\n${legacy}\n`
+                : `${legacy}\n`
+              updateData({ soul_md: merged, personality_md: '' })
+            }}
           />
         )
-      case 'attributes':
+
+      case 'capability':
         return (
-          <AttributesTab
+          <CapabilityTab
+            mode={mode}
+            agentId={agentId}
+            toolPresetChoice={pendingToolPreset}
+            customToolCount={customToolCount}
+            disciplineStance={data.discipline_stance ?? null}
+            onToolPresetChange={choice => setPendingToolPreset(choice)}
+            onDisciplineStanceChange={stance => {
+              setData(prev => ({ ...prev, discipline_stance: stance }))
+              setInitialData(prev => (prev ? { ...prev, discipline_stance: stance } : prev))
+            }}
+            onOpenSkillPanel={mode === 'edit' && agentId ? () => jumpToSettings('skills') : undefined}
+            onOpenToolsInventory={mode === 'edit' && agentId ? () => jumpToSettings('tools') : undefined}
+          />
+        )
+
+      case 'tuning':
+        return (
+          <TuningTab
             spectrum={data.spectrum || {}}
-            charmLayers={data.charm_layers || {}}
-            prototype={data.prototype || ''}
-            tags={data.tags || []}
-            advancedMode={advancedMode}
+            charmLayers={normalizeCharmLayers(data.charm_layers)}
+            genomeMd={data.genome_md || ''}
+            geneEditorEnabled={geneEditorEnabled}
+            geneEditorDevRuntime={geneEditorDevRuntime}
             onSpectrumChange={(key, val) => {
               updateData({ spectrum: { ...(data.spectrum || {}), [key]: val } })
             }}
-            onCharmLayerChange={(layer, tags) => {
-              updateData({ charm_layers: { ...(data.charm_layers || {}), [layer]: tags } })
+            onSpectrumBatchChange={next => updateData({ spectrum: next })}
+            onResetSpectrum={() => {
+              void confirm(
+                '恢复默认平衡光谱？',
+                '将 7 维情绪反应光谱重置为默认平衡值，不清空魅力层与基因。',
+                'warning',
+                '恢复默认',
+              ).then(ok => {
+                if (ok) updateData({ spectrum: { ...DEFAULT_SPECTRUM } })
+              })
             }}
-            onPrototypeChange={v => updateData({ prototype: v })}
-            onTagsChange={tags => updateData({ tags })}
-            onResetDefault={() => resetAttributes()}
+            onCharmLayerChange={(index, value) => {
+              const next = normalizeCharmLayers(data.charm_layers)
+              next[index] = value
+              updateData({ charm_layers: next })
+            }}
+            onGenomeChange={v => updateData({ genome_md: v })}
+            onRequestUnlockGenome={handleUnlockGeneEditor}
           />
         )
+
       default:
         return null
     }
   }
-
-  async function resetAttributes() {
-    const ok = await confirm(
-      '恢复默认值',
-      '将所有光谱值重置为 0，清空魅力层。确定？',
-      'warning', '恢复默认'
-    )
-    if (!ok) return
-    updateData({
-      spectrum: Object.fromEntries(SPECTRUM_DIMENSIONS.map(d => [d.key, 0])),
-      charm_layers: {},
-    })
-  }
 }
 
-// ====== 子组件：基础Tab ======
+// ====== 子组件：档案 Tab（外在名片 + 自我定位 + 大脑与声线 + USER.md 边界衔接）======
 
-function BasicTab({
+function ProfileTab({
   data,
   onChange,
   avatarUrl,
@@ -987,6 +1024,7 @@ function BasicTab({
   onRemoveAvatar,
   onApplyTemplateAvatar,
   onEnsureTemplatesLoaded,
+  onOpenMemoryBrowser,
 }: {
   data: PersonaData
   onChange: (p: Partial<PersonaData>) => void
@@ -996,31 +1034,39 @@ function BasicTab({
   providers: ProviderView[]
   activeModel: ActiveModelView
   onActiveModelChange: (v: ActiveModelView) => void
-  /** 仅 edit + 有 agentId 时有值；点了清该角色下所有 session 的 model 字段 */
   onResetSessionModels?: () => Promise<void> | void
   resettingSessionModels?: boolean
-  /** 头像三件套（仅 edit 模式有值） */
   templates: Template[]
   avatarBusy: boolean
   onUploadAvatar?: (file: File) => Promise<void> | void
   onRemoveAvatar?: () => Promise<void> | void
   onApplyTemplateAvatar?: (templateId: string) => Promise<void> | void
-  /** 用模板的弹层第一次打开时按需触发拉模板列表 */
   onEnsureTemplatesLoaded?: () => Promise<void> | void
+  onOpenMemoryBrowser?: () => void
 }) {
-  void agentId // 保留入参，以后可能需要按 agentId 差异化
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [tplPickerOpen, setTplPickerOpen] = useState(false)
   const [dragHover, setDragHover] = useState(false)
+  const [newTagInput, setNewTagInput] = useState('')
+  const [extraNoteOpen, setExtraNoteOpen] = useState(false)
 
   const canUpload = !!onUploadAvatar
   const canApplyTpl = !!onApplyTemplateAvatar
+  const showCreateAvatarLinks = mode === 'create' && canApplyTpl
+
+  const parsedIdentity = parseIdentityMd(data.identity_md || '')
+
+  function updateIdentityField(patch: Partial<typeof parsedIdentity>, nextName?: string) {
+    const merged = { ...parsedIdentity, ...patch }
+    onChange({
+      ...(nextName !== undefined ? { name: nextName } : {}),
+      identity_md: composeIdentityMd(nextName ?? data.name, merged),
+    })
+  }
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
-    if (file && onUploadAvatar) {
-      void onUploadAvatar(file)
-    }
+    if (file && onUploadAvatar) void onUploadAvatar(file)
     e.target.value = ''
   }
 
@@ -1029,18 +1075,15 @@ function BasicTab({
     setDragHover(false)
     if (!canUpload) return
     const file = e.dataTransfer.files?.[0]
-    if (file && onUploadAvatar) {
-      void onUploadAvatar(file)
-    }
+    if (file && onUploadAvatar) void onUploadAvatar(file)
   }
 
-  const showCreateAvatarLinks = mode === 'create' && canApplyTpl
+  const tags = data.tags || []
 
   return (
-    <div className="tab-basic">
-      {/* === 头像 + 姓名（Notion 风：横排，无边框）=== */}
+    <div className="tab-basic tab-profile">
+      {/* === 1. 头像 + 姓名（Notion 无边框横排）=== */}
       <div className="ws-identity-row">
-        {/* 外层 wrapper：定位锚点。移除按钮挂在裁剪层之外，才能完整悬在圆角上 */}
         <div className="ws-avatar-wrap">
           <div
             className={`ws-avatar-display ${dragHover ? 'drag-hover' : ''} ${canUpload ? 'can-upload' : ''}`}
@@ -1062,19 +1105,17 @@ function BasicTab({
               imageClassName="ws-avatar-display-img"
               plainClassName="ws-avatar-display-initial"
             />
-            {/* 上传中 / hover 时的轻提示遮罩 */}
             {canUpload && (
               <div className={`ws-avatar-overlay ${avatarBusy ? 'busy' : ''}`}>
                 {avatarBusy ? <Loader2 size={18} className="spin" /> : <span>更换</span>}
               </div>
             )}
           </div>
-          {/* 已上传自定义图时，hover 右上角浮出小 ×（移除）。挂在 wrapper 上，不被圆形裁剪 */}
           {canUpload && onRemoveAvatar && data.avatar_url && (
             <button
               type="button"
               className="ws-avatar-remove"
-              onClick={(e) => { e.stopPropagation(); void onRemoveAvatar() }}
+              onClick={e => { e.stopPropagation(); void onRemoveAvatar() }}
               disabled={avatarBusy}
               title="移除自定义头像，回到默认显示"
               aria-label="移除自定义头像"
@@ -1090,11 +1131,10 @@ function BasicTab({
             className="form-input"
             type="text"
             value={data.name}
-            onChange={e => onChange({ name: e.target.value })}
+            onChange={e => updateIdentityField({}, e.target.value)}
             placeholder="角色名称"
             autoFocus
           />
-          {/* 副线：仅创建模式提示一句"使用模板头像或自定义" */}
           {showCreateAvatarLinks && (
             <p className="ws-identity-hint">
               当前使用模板头像；
@@ -1110,7 +1150,6 @@ function BasicTab({
               </button>
             </p>
           )}
-          {/* edit 模式不打扰：只在没图也没拖时静静一行小提示 */}
           {canUpload && !data.avatar_url && (
             <p className="ws-identity-hint">点击头像或拖拽图片即可上传</p>
           )}
@@ -1125,7 +1164,6 @@ function BasicTab({
         />
       </div>
 
-      {/* create 模式：用户主动点了"换一个模板头像"才浮出网格；不占常驻空间 */}
       {showCreateAvatarLinks && tplPickerOpen && (
         <div className="ws-avatar-tpl-picker inline">
           {templates.length === 0 ? (
@@ -1162,28 +1200,152 @@ function BasicTab({
         </div>
       )}
 
-      {/* 角色核心字（只读展示，由模板/meta.json 写死。后续若开放编辑再换 input） */}
-      {data.core && (
-        <div className="ws-core-display" title="角色核心字（一个汉字 + 解读，概括本质）">
-          <span className="ws-core-label">核心</span>
-          <span className="ws-core-text">{data.core}</span>
+      {/* 核心字 + 原型（紧凑双列） */}
+      <div className="ws-profile-grid-2">
+        <div className="form-group">
+          <label className="form-label">核心底色</label>
+          <input
+            className="form-input"
+            type="text"
+            value={data.core || ''}
+            onChange={e => onChange({ core: e.target.value })}
+            placeholder="如：归——万界漂泊后的唯一锚点"
+          />
         </div>
-      )}
+        <div className="form-group">
+          <label className="form-label">角色原型</label>
+          <input
+            className="form-input"
+            type="text"
+            value={data.prototype || ''}
+            onChange={e => onChange({ prototype: e.target.value })}
+            placeholder="如：万界型、冷傲型、睿智型…"
+          />
+        </div>
+      </div>
 
       <div className="form-group">
-        <label className="form-label">描述</label>
+        <label className="form-label">一句话简介</label>
         <textarea
           className="form-input form-textarea-sm"
           value={data.description}
           onChange={e => onChange({ description: e.target.value })}
-          placeholder="一句话描述这个角色..."
+          placeholder="卡片与列表展示用的一句话简介…"
           rows={2}
         />
       </div>
 
-      {/* create 和 edit 都显示默认模型选择（对齐 Cherry AgentModal）。
-          providers 列表在外层统一拉取；onChange 只更新外层 state，不调 API，
-          由顶部“保存”按钮统一 setActiveModel。 */}
+      {/* === 2. 自我名片定位（Self-Facing，自动同步 IDENTITY.md，不与 USER.md 冲突）=== */}
+      <div className="ws-profile-card">
+        <div className="ws-profile-card-head">
+          <span className="ws-profile-card-title">名片定位 (IDENTITY.md)</span>
+          <span className="ws-profile-card-hint">角色对自我的简短认知</span>
+        </div>
+
+        <div className="form-group">
+          <label className="form-label">身份定位</label>
+          <input
+            className="form-input"
+            type="text"
+            value={parsedIdentity.role}
+            onChange={e => updateIdentityField({ role: e.target.value })}
+            placeholder="如：万界如烟——穿越无数故事的同一个人"
+          />
+        </div>
+
+        <div className="ws-profile-grid-2">
+          <div className="form-group">
+            <label className="form-label">外在风格</label>
+            <input
+              className="form-input"
+              type="text"
+              value={parsedIdentity.style}
+              onChange={e => updateIdentityField({ style: e.target.value })}
+              placeholder="如：温婉如水，千面归一"
+            />
+          </div>
+          <div className="form-group">
+            <label className="form-label">个性签名</label>
+            <input
+              className="form-input"
+              type="text"
+              value={parsedIdentity.signature}
+              onChange={e => updateIdentityField({ signature: e.target.value })}
+              placeholder="一句代表性签名…"
+            />
+          </div>
+        </div>
+
+        {/* 仅当存在历史名片附注或用户主动展开时显示自由附注 */}
+        {(parsedIdentity.extraBody || extraNoteOpen) ? (
+          <div className="form-group">
+            <div className="ws-inline-label-row">
+              <label className="form-label">名片附注（可选）</label>
+              <button
+                type="button"
+                className="ws-link-btn"
+                onClick={() => setExtraNoteOpen(s => !s)}
+              >
+                {extraNoteOpen ? '收起' : '编辑附注'}
+              </button>
+            </div>
+            {extraNoteOpen ? (
+              <textarea
+                className="form-input form-textarea-sm"
+                rows={3}
+                value={parsedIdentity.extraBody}
+                onChange={e => updateIdentityField({ extraBody: e.target.value })}
+                placeholder="极短的自我背景补白（长篇核心人设建议写在「灵魂」页签）"
+              />
+            ) : (
+              <p className="ws-identity-extra-preview" onClick={() => setExtraNoteOpen(true)}>
+                {parsedIdentity.extraBody}
+              </p>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="ws-link-btn ws-add-note-btn"
+            onClick={() => setExtraNoteOpen(true)}
+          >
+            + 添加名片附注
+          </button>
+        )}
+      </div>
+
+      {/* 标签 */}
+      <div className="form-group">
+        <label className="form-label">标签</label>
+        <div className="tag-list-editor">
+          {tags.map((tag, i) => (
+            <span key={i} className="tag-chip">
+              #{tag}
+              <button
+                className="tag-remove"
+                onClick={() => onChange({ tags: tags.filter((_, j) => j !== i) })}
+                type="button"
+              >×</button>
+            </span>
+          ))}
+          <input
+            className="tag-input"
+            type="text"
+            value={newTagInput}
+            onChange={e => setNewTagInput(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && newTagInput.trim()) {
+                e.preventDefault()
+                onChange({ tags: [...tags, newTagInput.trim()] })
+                setNewTagInput('')
+              }
+            }}
+            placeholder="+ 添加标签"
+          />
+        </div>
+      </div>
+
+      {/* === 3. 大脑与声线 === */}
       {providers.length > 0 && (
         <AgentModelSelector
           providers={providers}
@@ -1193,21 +1355,31 @@ function BasicTab({
           resetting={!!resettingSessionModels}
         />
       )}
+
+      <VoiceSummaryCard mode={mode} agentId={agentId} agentName={data.name} />
+
+      {/* === 4. 与记忆浏览器 USER.md 的边界衔接 === */}
+      {mode === 'edit' && onOpenMemoryBrowser && (
+        <div className="ws-user-memory-bridge">
+          <div className="ws-user-memory-bridge-left">
+            <BookOpen size={14} className="ws-voice-card-icon" />
+            <span>对你的称呼与深度印象（USER.md）由日常相处自动沉淀</span>
+          </div>
+          <button
+            type="button"
+            className="ws-link-btn"
+            onClick={onOpenMemoryBrowser}
+          >
+            <span>查看记忆浏览器</span>
+            <ExternalLink size={11} />
+          </button>
+        </div>
+      )}
     </div>
   )
 }
 
 // ====== 子组件：角色默认模型选择（受控，per-agent model routing）======
-//
-// 2026-05-10 重构：取消原本“self-managed state + onChange 立即调 API”设计。
-// 原设计跟顶部“保存”按钮不是同一事务，造成用户认知割裂（“保存按钮置灰但
-// 模型已写盘”），且 create 模式无 agentId 不能调 API，导致 create 没有模型选择 UI。
-//
-// 现设计（对齐 Cherry AgentModal.tsx::SelectAgentBaseModelButton）：
-// - 纯受控组件，外层传 providers / value / onChange
-// - 不调 API，onChange 只更新外层 pendingActiveModel state
-// - create + edit 都能用；create 模式下创建拿到 agentId 后由外层调 setActiveModel
-// - edit 模式下顶部“保存”点击 → 外层 handleEditSave 同步写 active_model + persona md
 
 export function AgentModelSelector({
   providers,
@@ -1219,7 +1391,6 @@ export function AgentModelSelector({
   providers: ProviderView[]
   value: ActiveModelView
   onChange: (v: ActiveModelView) => void
-  /** 仅在 edit 模式 + 有 agentId 传入；为 undefined 时不渲染重置按钮 */
   onResetSessionModels?: () => Promise<void> | void
   resetting?: boolean
 }) {
@@ -1270,8 +1441,6 @@ export function AgentModelSelector({
             </optgroup>
           ))}
         </select>
-        {/* 仅在 edit + 有 agentId 时出现：点了清该角色下所有会话的 model override。
-            独立于“保存”按钮不绑定事务—点了就马上生效（confirm 保证不误触）。 */}
         {onResetSessionModels && (
           <button
             type="button"
@@ -1289,219 +1458,497 @@ export function AgentModelSelector({
   )
 }
 
-// ====== 子组件：身份Tab ======
+// ====== 子组件：灵魂 Tab（SOUL.md 单一真相源 + 表达短指令 + 语感示范 + 境遇词条）======
 
-function IdentityTab({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  return (
-    <div className="tab-md-section">
-      <div className="tab-md-header">
-        <h3><Contact size={14} className="tab-md-icon" /> 身份卡 (IDENTITY.md)</h3>
-        <p className="tab-md-desc">名片信息、称呼风格、社交面具、身份定位</p>
-      </div>
-      <MarkdownEditor
-        value={value}
-        onChange={onChange}
-        placeholder={`# 身份\n\n## 名片\n- 称呼：\n- 标题：\n\n## 称呼风格\n- 对老板：\n- 对陌生人：\n\n## 社交面具\n...`}
-      />
-    </div>
-  )
-}
-
-// ====== 子组件：灵魂Tab ======
-
-function SoulTab({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  return (
-    <div className="tab-md-section">
-      <div className="tab-md-header">
-        <h3><Sparkles size={14} className="tab-md-icon" /> 灵魂 (SOUL.md)</h3>
-        <p className="tab-md-desc">核心底色、情感规则、行为边界、触发条件</p>
-      </div>
-      <MarkdownEditor
-        value={value}
-        onChange={onChange}
-        placeholder={`# 灵魂\n\n## 核心底色\n...\n\n## 行为边界\n- 绝对不做的事：\n- 会做的事：\n\n## 情感触发\n...`}
-      />
-    </div>
-  )
-}
-
-// ====== 子组件：性格Tab ======
-
-function PersonalityTab({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  return (
-    <div className="tab-md-section">
-      <div className="tab-md-header">
-        <h3><SlidersHorizontal size={14} className="tab-md-icon" /> 性格 (PERSONALITY.md)</h3>
-        <p className="tab-md-desc">性格特征、说话风格、价值观、口头禅、习惯动作</p>
-      </div>
-      <MarkdownEditor
-        value={value}
-        onChange={onChange}
-        placeholder={`# 性格\n\n## 核心特征\n...\n\n## 说话风格\n- 口头禅：\n- 用词偏好：\n\n## 价值观\n...`}
-      />
-    </div>
-  )
-}
-
-// ====== 子组件：基因Tab（高级）=====
-
-function GenomeTab({
-  value,
+function LoreEntryCard({
+  entry,
   onChange,
+  onRemove,
+}: {
+  entry: LoreEntry
+  onChange: (patch: Partial<LoreEntry>) => void
+  onRemove: () => void
+}) {
+  // 单独维护逗号/顿号分隔字符串，避免输入中文顿号时被实时 split 吞掉光标
+  const [triggersText, setTriggersText] = useState(() => (entry.triggers || []).join('、'))
+
+  useEffect(() => {
+    setTriggersText((entry.triggers || []).join('、'))
+  }, [entry.id])
+
+  function commitTriggers(raw: string) {
+    const parsed = raw
+      .split(/[,，、;\n]+/)
+      .map(s => s.trim())
+      .filter(Boolean)
+    onChange({ triggers: parsed })
+  }
+
+  return (
+    <div className={`ws-lore-card ${entry.enabled ? '' : 'disabled'}`}>
+      <div className="ws-lore-head">
+        <input
+          className="form-input ws-lore-name-input"
+          type="text"
+          value={entry.name}
+          onChange={e => onChange({ name: e.target.value })}
+          placeholder="词条名称（如：空蝉 / 宗门旧事）"
+        />
+        <div className="ws-lore-head-actions">
+          <button
+            type="button"
+            className={`ws-lore-enable-pill ${entry.enabled ? 'on' : ''}`}
+            onClick={() => onChange({ enabled: !entry.enabled })}
+            title={entry.enabled ? '点击暂停此词条触发' : '点击启用此词条'}
+          >
+            {entry.enabled ? '已启用' : '已停用'}
+          </button>
+          <button
+            type="button"
+            className="ws-example-remove"
+            onClick={onRemove}
+            title="删除此境遇词条"
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      </div>
+
+      <div className="ws-lore-field">
+        <span className="ws-lore-label">触发词</span>
+        <input
+          className="form-input ws-example-input"
+          type="text"
+          value={triggersText}
+          onChange={e => {
+            setTriggersText(e.target.value)
+            commitTriggers(e.target.value)
+          }}
+          onBlur={e => commitTriggers(e.target.value)}
+          placeholder="用顿号或逗号分隔，如：背叛、算计、凉薄、利益"
+        />
+      </div>
+
+      <div className="ws-lore-field">
+        <span className="ws-lore-label">浮现内容</span>
+        <textarea
+          className="form-input ws-example-textarea"
+          rows={2}
+          value={entry.content}
+          onChange={e => onChange({ content: e.target.value })}
+          placeholder="触及这些话题时自然流露的眼神、口吻或过往记忆（1~3 句精炼描述）"
+        />
+      </div>
+    </div>
+  )
+}
+
+function SoulTab({
+  value,
+  legacyPersonality,
+  responseDirective,
+  dialogueExamples,
+  loreEntries,
+  agentName,
+  onChange,
+  onResponseDirectiveChange,
+  onDialogueExamplesChange,
+  onLoreEntriesChange,
+  onMergeLegacyPersonality,
 }: {
   value: string
+  legacyPersonality: string
+  responseDirective: string
+  dialogueExamples: DialogueExample[]
+  loreEntries: LoreEntry[]
+  agentName?: string
   onChange: (v: string) => void
+  onResponseDirectiveChange: (v: string) => void
+  onDialogueExamplesChange: (v: DialogueExample[]) => void
+  onLoreEntriesChange: (v: LoreEntry[]) => void
+  onMergeLegacyPersonality: () => void
 }) {
+  const [directiveOpen, setDirectiveOpen] = useState(false)
+  const [examplesOpen, setExamplesOpen] = useState(false)
+  const [loreOpen, setLoreOpen] = useState(false)
+
+  const hasLegacy = legacyPersonality.trim().length > 0
+  const directiveLen = responseDirective.trim().length
+  const filledExampleCount = dialogueExamples.filter(e => e.assistant.trim()).length
+  const enabledLoreCount = loreEntries.filter(e => e.enabled && e.name.trim() && e.content.trim()).length
+
+  function handleUpdateExample(idx: number, patch: Partial<DialogueExample>) {
+    const next = dialogueExamples.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+    onDialogueExamplesChange(next)
+  }
+
+  function handleAddExample() {
+    if (dialogueExamples.length >= 6) return
+    onDialogueExamplesChange([...dialogueExamples, { user: '', assistant: '' }])
+    setExamplesOpen(true)
+  }
+
+  function handleRemoveExample(idx: number) {
+    onDialogueExamplesChange(dialogueExamples.filter((_, i) => i !== idx))
+  }
+
+  function handleAddLore() {
+    if (loreEntries.length >= 32) return
+    const nextId = `lore_${Date.now().toString(36)}`
+    onLoreEntriesChange([
+      ...loreEntries,
+      { id: nextId, name: '', triggers: [], content: '', enabled: true, priority: 10 },
+    ])
+    setLoreOpen(true)
+  }
+
+  function handleUpdateLore(idx: number, patch: Partial<LoreEntry>) {
+    onLoreEntriesChange(loreEntries.map((item, i) => (i === idx ? { ...item, ...patch } : item)))
+  }
+
+  function handleRemoveLore(idx: number) {
+    onLoreEntriesChange(loreEntries.filter((_, i) => i !== idx))
+  }
+
   return (
-    <div className="tab-genome-section">
-      <div className="genome-warning-banner">
-        <AlertTriangle size={16} />
-        <span>GENOME.md 是角色的底层行为逻辑，研发阶段可自由编辑</span>
-      </div>
+    <div className="tab-md-section tab-soul-enhanced">
       <div className="tab-md-header">
-        <h3><Dna size={14} className="tab-md-icon" /> 基因 (GENOME.md)</h3>
-        <p className="tab-md-desc">冻结 DNA：出厂设定，定义角色最根本的行为范式</p>
+        <h3><Sparkles size={14} className="tab-md-icon" /> 灵魂人设 (SOUL.md)</h3>
+        <p className="tab-md-desc">
+          核心底色、性格与反应机制、说话风格与个人边界（单一真相源；工程纪律请前往「能力」页签）
+        </p>
       </div>
 
-      <MarkdownEditor
-        value={value}
-        onChange={onChange}
-        placeholder={`# GENOME - 角色基因\n\n## 核心范式\n...\n\n## 行为约束\n...\n\n## 反应模式\n...`}
-      />
+      {hasLegacy && (
+        <div className="ws-legacy-merge-banner">
+          <div className="ws-legacy-merge-text">
+            检测到旧版性格文档（<code>PERSONALITY.md</code>，当前仍参与注入）。建议合入本卷以避免重复设定。
+          </div>
+          <button
+            type="button"
+            className="ws-subtle-btn active"
+            onClick={onMergeLegacyPersonality}
+          >
+            <Merge size={13} />
+            <span>一键合入灵魂</span>
+          </button>
+        </div>
+      )}
+
+      <div className="ws-soul-editor-wrap">
+        <MarkdownEditor
+          value={value}
+          onChange={onChange}
+          placeholder={`# SOUL.md\n\n## 核心底色\n...\n\n## 性格与说话风格\n- 说话节奏：\n- 口癖与表达习惯：\n\n## 情感规则与边界\n- 绝对不做的事：\n- 关键境遇反应：`}
+        />
+      </div>
+
+      {/* === 折叠抽屉 1：表达短指令（陪伴态近因尾注）=== */}
+      <div className={`ws-soul-drawer ${directiveOpen ? 'open' : ''}`}>
+        <button
+          type="button"
+          className="ws-soul-drawer-toggle"
+          onClick={() => setDirectiveOpen(s => !s)}
+        >
+          <span className="ws-soul-drawer-left">
+            <Zap size={13} className="ws-voice-card-icon" />
+            <span className="ws-soul-drawer-title">表达短指令</span>
+            <span className="ws-soul-drawer-badge">
+              {directiveLen > 0 ? `${directiveLen}/200 字` : '未设置'}
+            </span>
+          </span>
+          <span className="ws-soul-drawer-right">
+            <span className="ws-soul-drawer-hint">陪伴态近因注入 · 抗 AI 腔</span>
+            {directiveOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </span>
+        </button>
+
+        {directiveOpen && (
+          <div className="ws-soul-drawer-body">
+            <p className="ws-soul-drawer-desc">
+              仅在日常陪伴聊天时动态附加到本轮末尾（不击穿前缀缓存、不干扰工作模式），写 3~5 条控制语风与字数的硬规则效果最好。
+            </p>
+            <textarea
+              className="form-input form-textarea-sm ws-directive-textarea"
+              rows={3}
+              maxLength={240}
+              value={responseDirective}
+              onChange={e => onResponseDirectiveChange(e.target.value)}
+              placeholder="例如：日常闲聊用自然短句，像微信聊天；严禁分点列清单或客服套话；绝不主动说出“我喜欢你”，保留克制留白。"
+            />
+            <div className={`ws-char-counter ${directiveLen > 200 ? 'warn' : ''}`}>
+              建议控制在 200 字以内（当前 {directiveLen} 字）
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* === 折叠抽屉 2：语感示范（Few-Shot 对话示例）=== */}
+      <div className={`ws-soul-drawer ${examplesOpen ? 'open' : ''}`}>
+        <button
+          type="button"
+          className="ws-soul-drawer-toggle"
+          onClick={() => setExamplesOpen(s => !s)}
+        >
+          <span className="ws-soul-drawer-left">
+            <MessageSquareQuote size={13} className="ws-voice-card-icon" />
+            <span className="ws-soul-drawer-title">语感示范</span>
+            <span className="ws-soul-drawer-badge">
+              {filledExampleCount > 0 ? `${filledExampleCount} 组` : '未设置'}
+            </span>
+          </span>
+          <span className="ws-soul-drawer-right">
+            <span className="ws-soul-drawer-hint">Few-Shot 锚定口吻与节奏</span>
+            {examplesOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </span>
+        </button>
+
+        {examplesOpen && (
+          <div className="ws-soul-drawer-body">
+            <p className="ws-soul-drawer-desc">
+              编入静态缓存区。提供 2~4 组代表性对话（日常闲聊、关心/吃醋、干活切换），比多写几百字抽象形容词更能锁住活人感。
+            </p>
+
+            {dialogueExamples.length === 0 ? (
+              <div className="ws-cap-muted-box">还没有示范对话，点击下方添加第一组。</div>
+            ) : (
+              <div className="ws-examples-list">
+                {dialogueExamples.map((ex, idx) => (
+                  <div key={idx} className="ws-example-card">
+                    <div className="ws-example-card-head">
+                      <span className="ws-example-index">示例 {idx + 1}</span>
+                      <button
+                        type="button"
+                        className="ws-example-remove"
+                        onClick={() => handleRemoveExample(idx)}
+                        title="删除此组示例"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                    <div className="ws-example-field">
+                      <span className="ws-example-role">我说</span>
+                      <input
+                        className="form-input ws-example-input"
+                        type="text"
+                        value={ex.user}
+                        onChange={e => handleUpdateExample(idx, { user: e.target.value })}
+                        placeholder="用户说的一句话，如：今天好累啊，bug 调了一整晚"
+                      />
+                    </div>
+                    <div className="ws-example-field">
+                      <span className="ws-example-role ws-example-role--char">{agentName || 'TA'}回</span>
+                      <textarea
+                        className="form-input ws-example-textarea"
+                        rows={2}
+                        value={ex.assistant}
+                        onChange={e => handleUpdateExample(idx, { assistant: e.target.value })}
+                        placeholder="角色最自然的回应方式（第一人称，带出真实口吻与节奏）"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {dialogueExamples.length < 6 && (
+              <button
+                type="button"
+                className="ws-subtle-btn ws-add-example-btn"
+                onClick={handleAddExample}
+              >
+                <Plus size={13} />
+                <span>添加示范对话</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* === 折叠抽屉 3：境遇词条（按需翻页世界书 / Lorebook）=== */}
+      <div className={`ws-soul-drawer ${loreOpen ? 'open' : ''}`}>
+        <button
+          type="button"
+          className="ws-soul-drawer-toggle"
+          onClick={() => setLoreOpen(s => !s)}
+        >
+          <span className="ws-soul-drawer-left">
+            <BookMarked size={13} className="ws-voice-card-icon" />
+            <span className="ws-soul-drawer-title">境遇词条</span>
+            <span className="ws-soul-drawer-badge">
+              {enabledLoreCount > 0 ? `${enabledLoreCount} 条生效` : (loreEntries.length > 0 ? `${loreEntries.length} 条` : '未设置')}
+            </span>
+          </span>
+          <span className="ws-soul-drawer-right">
+            <span className="ws-soul-drawer-hint">命中话题按需浮现 · 平时零开销</span>
+            {loreOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </span>
+        </button>
+
+        {loreOpen && (
+          <div className="ws-soul-drawer-body">
+            <p className="ws-soul-drawer-desc">
+              存放“平时不常驻、只有聊到特定境遇/往事才自然浮现”的侧面与设定（如柳如烟的五重心魂或角色的隐藏背景）。不触发时零 Token 占用，绝不串戏。
+            </p>
+
+            {loreEntries.length === 0 ? (
+              <div className="ws-cap-muted-box">还没有境遇词条；纯日常角色可留空，或点击下方添加一条按需设定。</div>
+            ) : (
+              <div className="ws-examples-list">
+                {loreEntries.map((entry, idx) => (
+                  <LoreEntryCard
+                    key={entry.id || idx}
+                    entry={entry}
+                    onChange={patch => handleUpdateLore(idx, patch)}
+                    onRemove={() => handleRemoveLore(idx)}
+                  />
+                ))}
+              </div>
+            )}
+
+            {loreEntries.length < 32 && (
+              <button
+                type="button"
+                className="ws-subtle-btn ws-add-example-btn"
+                onClick={handleAddLore}
+              >
+                <Plus size={13} />
+                <span>添加境遇词条</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
 
-// ====== 子组件：属性Tab ======
+// ====== 子组件：调校 Tab（Schema v2 7 维光谱 + 4 层魅力 + 页底出厂基因保护）======
 
-function AttributesTab({
-  spectrum, charmLayers, prototype, tags, advancedMode,
-  onSpectrumChange, onCharmLayerChange, onPrototypeChange, onTagsChange, onResetDefault,
+const CHARM_LAYER_LABELS = [
+  { title: 'L1 表层印象', placeholder: '初见时的第一印象与气质…' },
+  { title: 'L2 熟稔隐藏', placeholder: '熟悉之后才露出的反差或温柔…' },
+  { title: 'L3 亲密深层', placeholder: '建立深度信任后展现的内核…' },
+  { title: 'L4 灵魂共振', placeholder: '最打动人心的终极底色…' },
+]
+
+function TuningTab({
+  spectrum,
+  charmLayers,
+  genomeMd,
+  geneEditorEnabled,
+  geneEditorDevRuntime,
+  onSpectrumChange,
+  onSpectrumBatchChange,
+  onResetSpectrum,
+  onCharmLayerChange,
+  onGenomeChange,
+  onRequestUnlockGenome,
 }: {
   spectrum: Record<string, number>
-  charmLayers: Record<string, string[]>
-  prototype: string
-  tags: string[]
-  advancedMode: boolean
+  charmLayers: string[]
+  genomeMd: string
+  geneEditorEnabled: boolean
+  geneEditorDevRuntime: boolean
   onSpectrumChange: (key: string, value: number) => void
-  onCharmLayerChange: (layer: string, tags: string[]) => void
-  onPrototypeChange: (v: string) => void
-  onTagsChange: (t: string[]) => void
-  onResetDefault: () => void
+  onSpectrumBatchChange: (next: Record<string, number>) => void
+  onResetSpectrum: () => void
+  onCharmLayerChange: (index: number, value: string) => void
+  onGenomeChange: (v: string) => void
+  onRequestUnlockGenome: () => Promise<void>
 }) {
-  const CHARM_LAYER_NAMES = ['L1_表层', 'L2_深层', 'L3_核心', 'L4_真实'] as const
-  
-  const [newTagInput, setNewTagInput] = useState('')
+  const [genomeOpen, setGenomeOpen] = useState(false)
 
   return (
-    <div className="tab-attributes">
-      {/* 原型 + 标签（始终可编辑） */}
-      <div className="attr-section attr-basic">
-        <div className="form-group">
-          <label className="form-label">原型</label>
-          <input
-            className="form-input"
-            type="text"
-            value={prototype}
-            onChange={e => onPrototypeChange(e.target.value)}
-            placeholder="如：守护者、谋士、恋人..."
-          />
-        </div>
-        
-        <div className="form-group">
-          <label className="form-label">标签</label>
-          <div className="tag-list-editor">
-            {(tags || []).map((tag, i) => (
-              <span key={i} className="tag-chip">
-                #{tag}
-                <button
-                  className="tag-remove"
-                  onClick={() => onTagsChange(tags.filter((_, j) => j !== i))}
-                  type="button"
-                >×</button>
-              </span>
-            ))}
-            <input
-              className="tag-input"
-              type="text"
-              value={newTagInput}
-              onChange={e => setNewTagInput(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && newTagInput.trim()) {
-                  e.preventDefault()
-                  onTagsChange([...tags, newTagInput.trim()])
-                  setNewTagInput('')
-                }
-              }}
-              placeholder="+ 添加标签"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* 高级区域分隔线 */}
-      <div className="attr-divider">
-        <span>{advancedMode ? '⚡ 高级参数（可编辑）' : '🔒 高级参数（只读）'}</span>
-      </div>
-
-      {/* 光谱 */}
+    <div className="tab-attributes tab-tuning">
+      {/* === 1. Schema v2 7 维情绪反应光谱 === */}
       <SpectrumSlider
         values={spectrum}
         onChange={onSpectrumChange}
-        disabled={!advancedMode}
+        onBatchChange={onSpectrumBatchChange}
+        onResetDefault={onResetSpectrum}
       />
 
-      {/* 魅力层 */}
+      {/* === 2. 4 层递进魅力（统一 4 元素字符串数组）=== */}
       <div className="charm-layers-section">
         <div className="charm-header">
-          <span className="charm-title">✨ 魅力层 (Charm Layers)</span>
-          {advancedMode && (
-            <button className="charm-reset-btn" onClick={onResetDefault} type="button">
-              <RotateCcw size={13} /> 恢复默认
-            </button>
-          )}
+          <span className="charm-title">递进魅力层</span>
+          <span className="spectrum-hint">表 → 里 4 阶段（同时作为 Schema v2 模板字段）</span>
         </div>
-        {CHARM_LAYER_NAMES.map(layerKey => {
-          const layerTags = charmLayers[layerKey] || []
-          return (
-            <div key={layerKey} className="charm-layer-item">
-              <label className="charm-layer-label">{layerKey.replace('_', ' ')}</label>
-              {advancedMode ? (
-                <div className="charm-tags-editable">
-                  {layerTags.map((tag, i) => (
-                    <span key={i} className="charm-tag">
-                      {tag}
-                      <button
-                        className="tag-remove"
-                        onClick={() => onCharmLayerChange(layerKey, layerTags.filter((_, j) => j !== i))}
-                        type="button"
-                      >×</button>
-                    </span>
-                  ))}
-                  <input
-                    className="charm-tag-input"
-                    type="text"
-                    placeholder="+ 添加"
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && e.currentTarget.value.trim()) {
-                        e.preventDefault()
-                        onCharmLayerChange(layerKey, [...layerTags, e.currentTarget.value.trim()])
-                        e.currentTarget.value = ''
-                      }
-                    }}
-                  />
-                </div>
-              ) : (
-                <div className="charm-tags-readonly">
-                  {layerTags.length > 0
-                    ? layerTags.map((t, i) => <span key={i} className="charm-tag readonly">{t}</span>)
-                    : <span className="charm-empty">(未设置)</span>
-                  }
-                </div>
-              )}
+        <div className="ws-charm-grid">
+          {CHARM_LAYER_LABELS.map((meta, idx) => (
+            <div key={meta.title} className="ws-charm-row">
+              <label className="ws-charm-row-label">{meta.title}</label>
+              <input
+                className="form-input ws-charm-row-input"
+                type="text"
+                value={charmLayers[idx] || ''}
+                onChange={e => onCharmLayerChange(idx, e.target.value)}
+                placeholder={meta.placeholder}
+              />
             </div>
-          )
-        })}
+          ))}
+        </div>
+      </div>
+
+      {/* === 3. 出厂基因与绝对红线（页底安静折叠锁栏 — Decision 3A）=== */}
+      <div className={`ws-genome-lock-card ${genomeOpen ? 'open' : ''}`}>
+        <div className="ws-genome-lock-row">
+          <div className="ws-genome-lock-left">
+            {geneEditorEnabled
+              ? <Unlock size={14} className="ws-genome-lock-icon unlocked" />
+              : <Lock size={14} className="ws-genome-lock-icon" />}
+            <div className="ws-genome-lock-meta">
+              <span className="ws-genome-lock-title">出厂基因与绝对红线 (GENOME.md)</span>
+              <span className="ws-genome-lock-sub">
+                {geneEditorEnabled
+                  ? '已解锁编辑 · 修改底层血统与红线前请谨慎核对'
+                  : '已锁定保护 · 防止角色在长期记忆与反思中漂移'}
+              </span>
+            </div>
+          </div>
+
+          <div className="ws-genome-lock-actions">
+            {!geneEditorEnabled && geneEditorDevRuntime && (
+              <button
+                type="button"
+                className="ws-subtle-btn"
+                onClick={() => {
+                  void onRequestUnlockGenome().then(() => setGenomeOpen(true))
+                }}
+              >
+                <Unlock size={12} />
+                <span>解锁编辑</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="ws-subtle-btn"
+              onClick={() => setGenomeOpen(s => !s)}
+            >
+              <span>{genomeOpen ? '收起' : (geneEditorEnabled ? '编辑' : '只读预览')}</span>
+              {genomeOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+          </div>
+        </div>
+
+        {genomeOpen && (
+          <div className="ws-genome-lock-body">
+            {geneEditorEnabled ? (
+              <div className="ws-genome-editor-wrap">
+                <MarkdownEditor
+                  value={genomeMd}
+                  onChange={onGenomeChange}
+                  placeholder={`# GENOME.md — 出厂基因\n\n## 血脉\n...\n\n## 绝对禁忌（不可违反）\n...`}
+                />
+              </div>
+            ) : (
+              <pre className="ws-genome-readonly-pre">
+                {genomeMd.trim() || '（该角色未定义 GENOME.md）'}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

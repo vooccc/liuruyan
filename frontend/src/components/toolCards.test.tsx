@@ -70,6 +70,39 @@ describe('getToolDisplaySummary refinements', () => {
       }),
     ).toBe('tsconfig.json')
   })
+
+  it('formats todo_write summaries for active, parallel, completed, and empty plans', () => {
+    expect(
+      getToolDisplaySummary('todo_write', {
+        todos: [
+          { title: '安装 pnpm@12.5.1', status: 'in_progress' },
+          { title: '安装依赖', status: 'pending' },
+          { title: '启动服务', status: 'pending' },
+        ],
+      }),
+    ).toBe('安装 pnpm@12.5.1 (0/3)')
+
+    expect(
+      getToolDisplaySummary('todo_write', {
+        todos: [
+          { title: '前端改动', status: 'in_progress' },
+          { title: '后端改动', status: 'in_progress' },
+          { title: '已完成项', status: 'completed' },
+        ],
+      }),
+    ).toBe('前端改动 等 2 项进行中 (1/3)')
+
+    expect(
+      getToolDisplaySummary('todo_write', {
+        todos: [
+          { title: '步骤 1', status: 'completed' },
+          { title: '步骤 2', status: 'completed' },
+        ],
+      }),
+    ).toBe('全部完成 (2/2)')
+
+    expect(getToolDisplaySummary('todo_write', { todos: [] })).toBe('清空计划')
+  })
 })
 
 describe('ReadFileCard', () => {

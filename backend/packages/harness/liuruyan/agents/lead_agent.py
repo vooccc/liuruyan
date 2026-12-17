@@ -22,6 +22,7 @@ import asyncio
 import contextvars
 import inspect
 import logging
+import re
 from dataclasses import replace as _dc_replace
 from typing import Any, AsyncIterator
 
@@ -61,6 +62,19 @@ from ..tracing import new_trace_id
 # 后续 Phase 可定义 AgentProtocol，当前 Any 即可。
 
 log = logging.getLogger(__name__)
+
+_TAIL_CONTEXT_BLOCK_RE = re.compile(
+    r"\s*<(?:runtime-context|turn-memory)>.*?</(?:runtime-context|turn-memory)>\s*",
+    re.DOTALL,
+)
+
+
+def _strip_tail_context(text: str) -> str:
+    """剥离 build_messages 挂载到最后一条 user 消息尾部的 <runtime-context>/<turn-memory> 块，
+    确保项目名自动识别（resolve_from_text）与专题匹配只针对用户原始发言。"""
+    if not text:
+        return ""
+    return _TAIL_CONTEXT_BLOCK_RE.sub("", text).strip()
 
 
 class LeadAgent:
@@ -125,29 +139,39 @@ class LeadAgent:
         except Exception:
             log.exception("LeadAgent._build_state: get_equipped_skills failed")
             equipped = []
-        # C3-a：mw 03 UserMemoryInject 消费 — 调 v1 memory_manager 拿
-        # USER+MEMORY+日记+反思+情感整段拼装好的字符串。失败 → "" → mw 跳过注入。
-        # 不直接 import backend.memory_manager（boundary 红线）；走 duck-typing
-        # 调 v1 Agent.get_memory_context()——v1 内部已 prefetch + 温度排序 + 截断。
-        # v5（2026-10-24）：带上 session_id + 最后一条 user 消息原文，让会话绑定、
-        # 工作区锚定与开篇项目自动识别（namespace autobind）在 v2 chain 主路径生效。
+        # C3-a：mw 03 UserMemoryInject 消费 — Phase 0 动静分离：
+        # 优先调 v1 Agent.get_memory_context_split()，把「会话稳定段」放 state["memory_text"]
+        # （注入 system 前缀并会话内冻结，保护 KV-Cache），把「本轮动态挂载段」放
+        # state["memory_tail_text"]（由 mw 03 append-only 挂在当轮 user 尾部）。
+        # 不直接 import backend.memory_manager（boundary 红线）；纯 duck-typing，
+        # 兼容仅实现 get_memory_context() 的测试桩。
+        memory_text = ""
+        memory_tail_text = ""
         try:
             last_user_text = ""
             for _m in reversed(messages):
                 if _m.get("role") == "user":
                     _c = _m.get("content")
                     if isinstance(_c, str):
-                        last_user_text = _c
+                        last_user_text = _strip_tail_context(_c)
                     elif isinstance(_c, list):
-                        last_user_text = "\n".join(
+                        _raw = "\n".join(
                             str(_b.get("text", "")) for _b in _c
                             if isinstance(_b, dict) and _b.get("type") == "text"
                         )
+                        last_user_text = _strip_tail_context(_raw)
                     break
+
+            get_mem_split = getattr(self.agent, "get_memory_context_split", None)
             get_mem = getattr(self.agent, "get_memory_context", None)
-            if callable(get_mem):
+            target_fn = (
+                get_mem_split
+                if callable(get_mem_split)
+                else (get_mem if callable(get_mem) else None)
+            )
+            if target_fn is not None:
                 try:
-                    sig = inspect.signature(get_mem)
+                    sig = inspect.signature(target_fn)
                     params = sig.parameters
                     has_varkw = any(
                         p.kind == inspect.Parameter.VAR_KEYWORD
@@ -158,14 +182,19 @@ class LeadAgent:
                         kwargs["session_id"] = session_id
                     if has_varkw or "user_message" in params:
                         kwargs["user_message"] = last_user_text
-                    memory_text = get_mem(**kwargs) or ""
+                    res = target_fn(**kwargs)
                 except (TypeError, ValueError):
-                    memory_text = get_mem(user_message=last_user_text) or ""
-            else:
-                memory_text = ""
+                    res = target_fn(user_message=last_user_text)
+
+                if target_fn is get_mem_split and isinstance(res, tuple) and len(res) == 2:
+                    memory_text = res[0] or ""
+                    memory_tail_text = res[1] or ""
+                else:
+                    memory_text = res or ""
         except Exception:
             log.exception("LeadAgent._build_state: get_memory_context failed")
             memory_text = ""
+            memory_tail_text = ""
         get_context_length = getattr(self.agent, "get_active_context_length", None)
         try:
             context_length = get_context_length() if callable(get_context_length) else None
@@ -186,7 +215,8 @@ class LeadAgent:
             # 真数据
             "enabled_skills": [] if already_has_skills else equipped,  # list[str]，防与 v1 重复注入
             "skills_injected": already_has_skills,
-            "memory_text": memory_text,            # str，mw 03 UserMemoryInject 注入用
+            "memory_text": memory_text,            # str，mw 03 UserMemoryInject 会话稳定段（system 前缀）
+            "memory_tail_text": memory_tail_text,  # str，mw 03 本轮动态段（append-only 挂尾部 user）
             "context_length": context_length,      # mw 09 动态摘要阈值
             # mw 02 ThreadData 会 before_agent 阶段整体替换 thread_data；
             # 这里给一个最小占位避免万一 mw 02 异常前下游读到 KeyError

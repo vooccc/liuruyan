@@ -38,10 +38,12 @@ interface Props<V extends string> {
   title?: string
   /** 触发器 aria-label，无 visible label 时必填 */
   ariaLabel?: string
+  /** 占满父容器宽度（表单字段样式，height 36px） */
+  fullWidth?: boolean
 }
 
 export default function TransportDropdown<V extends string>({
-  value, options, onChange, disabled, busy, label, title, ariaLabel,
+  value, options, onChange, disabled, busy, label, title, ariaLabel, fullWidth,
 }: Props<V>) {
   const [open, setOpen] = useState(false)
   const [highlight, setHighlight] = useState<number>(() =>
@@ -153,6 +155,7 @@ export default function TransportDropdown<V extends string>({
         top: pos.top,
         left: pos.left,
         minWidth: pos.width,
+        ...(fullWidth ? { width: pos.width, maxHeight: 260, overflowY: 'auto' } : {}),
       }}
     >
       {options.map((opt, i) => {
@@ -194,7 +197,7 @@ export default function TransportDropdown<V extends string>({
       <button
         ref={triggerRef}
         type="button"
-        className="lr-transport-dd__trigger"
+        className={'lr-transport-dd__trigger' + (fullWidth ? ' is-full' : '')}
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}

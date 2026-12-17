@@ -1,266 +1,417 @@
-import { RefreshCw, Download, ExternalLink, CheckCircle2, AlertCircle, Eye } from 'lucide-react'
+import { useId, useMemo } from 'react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Cpu,
+  Download,
+  ExternalLink,
+  Loader2,
+  Pause,
+  RefreshCw,
+  RotateCw,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react'
 import { useUpdaterContext } from '../../context/UpdaterContext'
 import { openExternal } from '../../lib/externalLinks'
+import {
+  formatBytes,
+  formatEta,
+  formatPlatformLabel,
+  formatRelativeCheckedAt,
+  formatReleaseDate,
+  formatRouteLabel,
+  formatSpeed,
+} from '../../lib/updateFormat'
+
+/**
+ * 紧凑静态版品牌几何智核（Vesica Piscis），呼应柳如烟品牌规范。
+ */
+function BrandVesicaEmblem({ active = false }: { active?: boolean }) {
+  const uid = useId().replace(/:/g, '')
+  const goldId = `updGold-${uid}`
+  const lensId = `updLens-${uid}`
+  const clipId = `updClip-${uid}`
+
+  return (
+    <div className={`upd-brand-emblem ${active ? 'is-active' : ''}`} aria-hidden="true">
+      <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id={goldId} x1="12%" y1="6%" x2="88%" y2="94%">
+            <stop offset="0%" stopColor="#d8bc8e" />
+            <stop offset="50%" stopColor="var(--primary-color)" />
+            <stop offset="100%" stopColor="#7a5b2e" />
+          </linearGradient>
+          <radialGradient id={lensId} cx="50%" cy="44%" r="60%">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+            <stop offset="45%" stopColor="#bae0ff" stopOpacity="0.65" />
+            <stop offset="100%" stopColor="#3b82c4" stopOpacity="0.18" />
+          </radialGradient>
+          <clipPath id={clipId}>
+            <circle cx="38.5" cy="50" r="23" />
+          </clipPath>
+        </defs>
+        <g clipPath={`url(#${clipId})`}>
+          <circle cx="61.5" cy="50" r="23" fill={`url(#${lensId})`} />
+        </g>
+        <circle cx="38.5" cy="50" r="23" stroke={`url(#${goldId})`} strokeWidth="3.1" />
+        <circle cx="61.5" cy="50" r="23" stroke={`url(#${goldId})`} strokeWidth="3.1" />
+        <circle cx="50" cy="50" r="3.4" fill="#5aa8e6" opacity="0.45" />
+        <circle cx="50" cy="50" r="1.7" fill="#ffffff" />
+      </svg>
+    </div>
+  )
+}
+
+function renderFormattedInline(text: string) {
+  const parts = text.split(/(\*\*.*?\*\*|`[^`]+`)/g)
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={i} className="upd-md-strong">
+          {part.slice(2, -2)}
+        </strong>
+      )
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code key={i} className="upd-md-code">
+          {part.slice(1, -1)}
+        </code>
+      )
+    }
+    return part
+  })
+}
+
+function ReleaseNotesBlock({ notes }: { notes: string }) {
+  const lines = useMemo(() => (notes || '').split('\n'), [notes])
+  if (!notes.trim()) {
+    return <p className="upd-notes-empty">本次更新包含常规稳定性改进与体验优化。</p>
+  }
+
+  return (
+    <div className="upd-notes-content">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim()
+        if (!trimmed) return <div key={idx} className="upd-notes-spacer" />
+        if (trimmed.startsWith('###') || trimmed.startsWith('##') || trimmed.startsWith('#')) {
+          return (
+            <h4 key={idx} className="upd-notes-heading">
+              {renderFormattedInline(trimmed.replace(/^#+\s*/, ''))}
+            </h4>
+          )
+        }
+        if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+          return (
+            <div key={idx} className="upd-notes-bullet">
+              <span className="upd-notes-dot" />
+              <span>{renderFormattedInline(trimmed.replace(/^[-*]\s*/, ''))}</span>
+            </div>
+          )
+        }
+        return (
+          <p key={idx} className="upd-notes-line">
+            {renderFormattedInline(trimmed)}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
 
 export default function UpdateSettings() {
   const {
+    phase,
     checking,
     updateAvailable,
     updateInfo,
     downloading,
     downloadProgress,
+    telemetry,
     error,
     currentInstalledVersion,
-    openModal,
+    lastCheckedAt,
+    runtimeInfo,
+    autoInstallCountdown,
     checkForUpdates,
     startUpdate,
+    cancelDownload,
+    installNow,
+    cancelPendingInstall,
     openManualDownload,
   } = useUpdaterContext()
 
+  const isDownloading = phase === 'downloading'
+  const isVerifying = phase === 'verifying'
+  const isReady = phase === 'ready'
+  const isInstalling = phase === 'installing'
+  const isUpToDate = phase === 'up-to-date' && !updateAvailable
+
+  const routeLabel = formatRouteLabel(telemetry.route)
+  const speedStr = formatSpeed(telemetry.speedBps)
+  const etaStr = formatEta(telemetry.etaSeconds)
+
+  // 卡片内固定高度的简洁单行状态提示，切换状态零抖动
+  const statusLine = useMemo(() => {
+    if (checking) {
+      return {
+        tone: 'muted' as const,
+        icon: <Loader2 size={13} className="animate-spin" />,
+        text: '正在检查新版本…',
+      }
+    }
+    if (isInstalling) {
+      return {
+        tone: 'gold' as const,
+        icon: <Loader2 size={13} className="animate-spin" />,
+        text: '正在启动自动安装，完成后将自动重启柳如烟…',
+      }
+    }
+    if (isDownloading) {
+      return {
+        tone: 'gold' as const,
+        icon: <Loader2 size={13} className="animate-spin" />,
+        text: `正在下载 v${updateInfo?.version || ''} · ${downloadProgress}%`,
+      }
+    }
+    if (isVerifying) {
+      return {
+        tone: 'gold' as const,
+        icon: <Loader2 size={13} className="animate-spin" />,
+        text: '正在核验官方 SHA-256 安全摘要…',
+      }
+    }
+    if (isReady) {
+      return {
+        tone: 'emerald' as const,
+        icon: <ShieldCheck size={14} />,
+        text: `v${updateInfo?.version || ''} 已通过安全校验并就绪，点击即可重启升级`,
+      }
+    }
+    if (error) {
+      return {
+        tone: 'danger' as const,
+        icon: <AlertCircle size={13} />,
+        text: error,
+      }
+    }
+    if (updateAvailable && updateInfo) {
+      return {
+        tone: 'gold' as const,
+        icon: <Sparkles size={13} />,
+        text: `发现新版本 v${updateInfo.version}，点击「立即更新」即可自动下载并安装`,
+      }
+    }
+    if (isUpToDate) {
+      return {
+        tone: 'emerald' as const,
+        icon: <CheckCircle2 size={13} />,
+        text: `当前已是最新版本${lastCheckedAt ? ` · ${formatRelativeCheckedAt(lastCheckedAt)}检查` : ''}`,
+      }
+    }
+    return {
+      tone: 'muted' as const,
+      icon: <ShieldCheck size={13} />,
+      text: '通过 GitHub Releases 官方安全分发，支持一键自动更新',
+    }
+  }, [
+    checking,
+    isInstalling,
+    isDownloading,
+    isVerifying,
+    isReady,
+    error,
+    updateAvailable,
+    updateInfo,
+    downloadProgress,
+    isUpToDate,
+    lastCheckedAt,
+  ])
+
   return (
-    <div className="update-settings-panel" style={{ padding: '24px', maxWidth: '720px' }}>
-      {/* 沉稳固定的按钮交互样式，彻底移除 hover 上浮与晃动位移 */}
-      <style>{`
-        .update-settings-panel .update-btn-primary {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 8px 16px;
-          border-radius: 8px;
-          font-size: 13px;
-          font-weight: 500;
-          background: var(--primary-color, #c4a77d);
-          color: #fff;
-          border: none;
-          cursor: pointer;
-          transform: none !important;
-          box-shadow: none !important;
-          transition: filter 0.15s ease, opacity 0.15s ease, background 0.15s ease;
-        }
-        .update-settings-panel .update-btn-primary:hover:not(:disabled) {
-          filter: brightness(1.06);
-          transform: none !important;
-          box-shadow: none !important;
-        }
-        .update-settings-panel .update-btn-primary:active:not(:disabled) {
-          filter: brightness(0.96);
-          transform: none !important;
-        }
-        .update-settings-panel .update-btn-primary:disabled {
-          opacity: 0.6;
-          cursor: not-allowed;
-          transform: none !important;
-          box-shadow: none !important;
-        }
-        .update-settings-panel .update-btn-secondary {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 8px 14px;
-          border-radius: 8px;
-          font-size: 13px;
-          font-weight: 400;
-          background: transparent;
-          border: 1px solid var(--border-color, rgba(125, 125, 125, 0.25));
-          color: inherit;
-          cursor: pointer;
-          transform: none !important;
-          box-shadow: none !important;
-          transition: background 0.15s ease, border-color 0.15s ease;
-        }
-        .update-settings-panel .update-btn-secondary:hover:not(:disabled) {
-          background: var(--bg-tertiary, rgba(125, 125, 125, 0.08));
-          border-color: var(--text-secondary, rgba(125, 125, 125, 0.35));
-          transform: none !important;
-          box-shadow: none !important;
-        }
-        .update-settings-panel .update-btn-secondary:active:not(:disabled) {
-          transform: none !important;
-        }
-      `}</style>
-
-      <div style={{ marginBottom: '24px' }}>
-        <h2 style={{ fontSize: '18px', fontWeight: 600, margin: 0, marginBottom: '8px' }}>软件版本与更新</h2>
-        <p style={{ color: 'var(--text-secondary, #888)', fontSize: '13px', margin: 0 }}>
-          柳如烟支持自动化版本检测与一键极速更新，所有正式安装包均通过官方 GitHub Releases 安全分发。
+    <div className="upd-page">
+      <header className="upd-page-header">
+        <h2 className="upd-page-title">软件版本与更新</h2>
+        <p className="upd-page-subtitle">
+          支持应用内自动检测、一键下载与无缝覆盖安装，完整保留全部本地对话与记忆数据。
         </p>
-      </div>
+      </header>
 
-      {/* 当前版本与检查卡片 */}
-      <div
-        style={{
-          background: 'var(--bg-card, rgba(255, 255, 255, 0.04))',
-          border: '1px solid var(--border-color, rgba(255, 255, 255, 0.08))',
-          borderRadius: '12px',
-          padding: '20px',
-          marginBottom: '20px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <div>
-          <div style={{ fontSize: '12px', color: 'var(--text-secondary, #888)', marginBottom: '4px' }}>当前安装版本</div>
-          <div style={{ fontSize: '20px', fontWeight: 700, fontFamily: 'monospace' }}>
-            v{currentInstalledVersion}
-          </div>
-        </div>
+      {/* ============ 主版本卡片 ============ */}
+      <section className="upd-hero-card">
+        <div className="upd-hero-glow" aria-hidden="true" />
 
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          <button
-            type="button"
-            className="update-btn-primary"
-            onClick={() => checkForUpdates(true)}
-            disabled={checking || downloading}
-          >
-            <RefreshCw size={15} className={checking ? 'animate-spin' : ''} />
-            <span>{checking ? '正在检查…' : '检查新版本'}</span>
-          </button>
+        <div className="upd-hero-main">
+          <div className="upd-hero-identity">
+            <BrandVesicaEmblem active={checking || downloading || isReady || isInstalling} />
 
-          <button
-            type="button"
-            className="update-btn-secondary"
-            onClick={openManualDownload}
-            title="前往 GitHub Releases 查看全部历史版本"
-          >
-            <ExternalLink size={14} />
-            <span>手动下载</span>
-          </button>
-        </div>
-      </div>
+            <div className="upd-hero-text">
+              <div className="upd-hero-title-row">
+                <span className="upd-app-name">柳如烟</span>
+                <span className="upd-version-current">v{currentInstalledVersion}</span>
+                <span className="upd-channel-tag">Stable</span>
+              </div>
 
-      {/* 状态消息 */}
-      {error && !updateAvailable && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: '8px',
-            background: error.includes('最新版本') ? 'rgba(34, 197, 94, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-            border: `1px solid ${error.includes('最新版本') ? 'rgba(34, 197, 94, 0.2)' : 'rgba(239, 68, 68, 0.2)'}`,
-            color: error.includes('最新版本') ? '#4ade80' : '#f87171',
-            fontSize: '13px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            marginBottom: '20px',
-          }}
-        >
-          {error.includes('最新版本') ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-          <span>{error}</span>
-        </div>
-      )}
-
-      {/* 发现新版本卡片 */}
-      {updateAvailable && updateInfo && (
-        <div
-          style={{
-            background: 'linear-gradient(180deg, rgba(59, 130, 246, 0.08) 0%, rgba(59, 130, 246, 0.02) 100%)',
-            border: '1px solid rgba(59, 130, 246, 0.3)',
-            borderRadius: '12px',
-            padding: '20px',
-            marginBottom: '20px',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '16px', fontWeight: 600 }}>发现新版本: v{updateInfo.version}</span>
-              <span
-                style={{
-                  fontSize: '11px',
-                  background: '#3b82f6',
-                  color: '#fff',
-                  padding: '2px 8px',
-                  borderRadius: '12px',
-                  fontWeight: 600,
-                }}
-              >
-                可更新
-              </span>
+              <div className={`upd-status-line tone-${statusLine.tone}`}>
+                {statusLine.icon}
+                <span>{statusLine.text}</span>
+              </div>
             </div>
-            {updateInfo.date && (
-              <span style={{ fontSize: '12px', color: 'var(--text-secondary, #888)' }}>
-                发布于 {new Date(updateInfo.date).toLocaleDateString()}
-              </span>
+          </div>
+
+          <div className="upd-hero-actions">
+            {isDownloading ? (
+              <button type="button" className="upd-btn-secondary" onClick={cancelDownload}>
+                <Pause size={14} />
+                <span>取消下载</span>
+              </button>
+            ) : isReady ? (
+              <button
+                type="button"
+                className="upd-btn-emerald"
+                onClick={installNow}
+                disabled={isInstalling}
+              >
+                <RotateCw size={14} />
+                <span>重启并安装</span>
+              </button>
+            ) : updateAvailable && updateInfo ? (
+              <button
+                type="button"
+                className="upd-btn-emerald"
+                onClick={startUpdate}
+                disabled={downloading || isInstalling}
+              >
+                {isVerifying ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>校验中…</span>
+                  </>
+                ) : (
+                  <>
+                    <Download size={14} />
+                    <span>立即更新</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="upd-btn-primary"
+                onClick={() => checkForUpdates(true)}
+                disabled={checking || downloading || isInstalling}
+              >
+                <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
+                <span>{checking ? '检查中…' : '检查更新'}</span>
+              </button>
             )}
+
+            <button
+              type="button"
+              className="upd-btn-secondary"
+              onClick={openManualDownload}
+              title="前往 GitHub Releases 页面查看或手动下载"
+            >
+              <ExternalLink size={13} />
+              <span>手动下载</span>
+            </button>
           </div>
+        </div>
 
-          {updateInfo.body && (
-            <div
-              style={{
-                fontSize: '13px',
-                color: 'var(--text-secondary, #aaa)',
-                whiteSpace: 'pre-wrap',
-                maxHeight: '160px',
-                overflowY: 'auto',
-                background: 'rgba(0, 0, 0, 0.2)',
-                padding: '12px',
-                borderRadius: '8px',
-                marginBottom: '16px',
-                fontFamily: 'monospace',
-              }}
-            >
-              {updateInfo.body}
-            </div>
-          )}
-
-          {downloading && (
-            <div style={{ marginBottom: '16px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '6px' }}>
-                <span>正在下载更新包并安装…</span>
-                <span>{downloadProgress}%</span>
-              </div>
+        {/* 下载 / 校验实时进度条（仅在下载或校验期间自然展开于卡片内） */}
+        {(isDownloading || isVerifying) && (
+          <div className="upd-card-progress-wrap">
+            <div className="upd-progress-track">
               <div
-                style={{
-                  width: '100%',
-                  height: '6px',
-                  background: 'rgba(255, 255, 255, 0.1)',
-                  borderRadius: '3px',
-                  overflow: 'hidden',
-                }}
-              >
-                <div
-                  style={{
-                    width: `${downloadProgress}%`,
-                    height: '100%',
-                    background: '#3b82f6',
-                    transition: 'width 0.2s ease',
-                  }}
-                />
+                className={`upd-progress-fill ${isVerifying ? 'is-verifying' : 'is-active'}`}
+                style={{ width: `${Math.max(2, downloadProgress)}%` }}
+              />
+            </div>
+            <div className="upd-progress-meta">
+              <span>
+                {formatBytes(telemetry.downloadedBytes)} /{' '}
+                {formatBytes(telemetry.totalBytes || updateInfo?.assetSize)}
+                {speedStr ? ` · ${speedStr}` : ''}
+                {etaStr ? ` · ${etaStr}` : ''}
+              </span>
+              <span className="upd-progress-right-meta">
+                {routeLabel && <span className="upd-route-chip">{routeLabel}</span>}
+                <strong className="upd-progress-pct">{downloadProgress}%</strong>
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* 下载完成后的自动安装 3 秒倒计时条 */}
+        {isReady && autoInstallCountdown !== null && (
+          <div className="upd-card-countdown-wrap">
+            <div className="upd-countdown-banner">
+              <div className="upd-countdown-text">
+                <RotateCw size={14} className="animate-spin" />
+                <span>
+                  将在 <strong>{autoInstallCountdown}</strong> 秒后自动关闭并完成升级，完成后自动重启柳如烟
+                </span>
+              </div>
+              <div className="upd-countdown-actions">
+                <button type="button" className="upd-chip-btn is-primary" onClick={installNow}>
+                  立即安装
+                </button>
+                <button type="button" className="upd-chip-btn" onClick={cancelPendingInstall}>
+                  暂不安装
+                </button>
               </div>
             </div>
-          )}
+          </div>
+        )}
 
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+        {/* 底部极简元信息条 */}
+        <div className="upd-hero-meta-strip">
+          <div className="upd-meta-item">
+            <Cpu size={12.5} />
+            <span>{formatPlatformLabel(runtimeInfo.platform)}</span>
+          </div>
+          <div className="upd-meta-item">
+            <ShieldCheck size={12.5} />
+            <span>SHA-256 自动校验</span>
+          </div>
+          <div className="upd-meta-item">
+            <Clock size={12.5} />
+            <span>上次检查：{formatRelativeCheckedAt(lastCheckedAt)}</span>
+          </div>
+        </div>
+      </section>
+
+      {/* ============ 新版本详情卡片（仅在发现新版本时展示） ============ */}
+      {updateAvailable && updateInfo && (
+        <section className="upd-release-card">
+          <div className="upd-release-card-head">
+            <div className="upd-release-card-title-row">
+              <span className="upd-release-badge">新版本</span>
+              <span className="upd-release-ver">v{updateInfo.version}</span>
+              {updateInfo.date && (
+                <span className="upd-release-date">{formatReleaseDate(updateInfo.date)}</span>
+              )}
+              {updateInfo.assetSize ? (
+                <span className="upd-release-size">{formatBytes(updateInfo.assetSize)}</span>
+              ) : null}
+            </div>
+
             <button
               type="button"
-              className="update-btn-primary"
-              onClick={startUpdate}
-              disabled={downloading}
-              style={{ background: '#16a34a' }}
-            >
-              <Download size={15} />
-              <span>{downloading ? '正在拉取下载…' : '一键下载最新安装包 (.exe)'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="update-btn-secondary"
-              onClick={openModal}
-              title="打开版本更新详情卡片"
-            >
-              <Eye size={14} />
-              <span>查看更新弹窗</span>
-            </button>
-
-            <button
-              type="button"
-              className="update-btn-secondary"
+              className="upd-inline-link"
               onClick={() => openExternal(updateInfo.htmlUrl || 'https://github.com/vooccc/liuruyan/releases')}
             >
-              查看 GitHub Release 说明
+              <span>Release 说明</span>
+              <ExternalLink size={12} />
             </button>
           </div>
-        </div>
+
+          <div className="upd-release-card-body">
+            <ReleaseNotesBlock notes={updateInfo.body || ''} />
+          </div>
+        </section>
       )}
     </div>
   )

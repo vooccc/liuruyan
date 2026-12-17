@@ -303,6 +303,8 @@ async def get_agent_skills(agent_id: str):
             "description": skill.description,
             "category": skill.category,
             "tags": skill.tags or [],
+            "discipline_role": skill.discipline_role or "",
+            "trigger_patterns": skill.trigger_patterns or [],
             "equipped": is_equipped,
             "level": mastery["level"],
             "level_label": mastery["level_label"],
@@ -347,6 +349,7 @@ async def get_agent_skills(agent_id: str):
         "all_skills": all_skills,
         "by_category": by_category,
         "total_available": len(all_skills),
+        "discipline_stance": agent.get("discipline_stance") or None,
     }
 
 

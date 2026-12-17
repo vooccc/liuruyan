@@ -49,9 +49,21 @@ class FastContextConfig(BaseModel):
         default="",
         description="自定义模型的 model_id（例如 'deepseek-chat', 'claude-3-7-sonnet'）",
     )
+    devin_auth_source: str = Field(
+        default="auto",
+        description="Devin 凭据来源：'compute_pool'（算力账号池）、'manual'（本机登录态/手动 Token）或 'auto'（兼容旧配置自动推导）",
+    )
+    devin_account_id: str = Field(
+        default="",
+        description="当 devin_auth_source='compute_pool' 时指定的算力账号 ID；留空表示自动跟随主力账号并支持故障轮换",
+    )
     devin_token: str = Field(
         default="",
-        description="Devin sessionToken 凭据（形如 devin-session-token$...）",
+        description="Devin sessionToken 手动凭据（仅 devin_auth_source='manual' 时使用，形如 devin-session-token$...）",
+    )
+    devin_local_account: str = Field(
+        default="",
+        description="本机 Devin 登录态对应的账号显示名（仅用于界面展示）",
     )
     max_turns: int = Field(
         default=3,
@@ -59,6 +71,31 @@ class FastContextConfig(BaseModel):
         le=5,
         description="最大多轮检索推演轮数（1-5 轮，默认 3）",
     )
+
+
+def get_fallback_devin_token() -> str:
+    """读取环境变量或搜索引擎配置中的兜底 Devin Token（仅在 manual 模式且未手动填写时按需使用，不覆盖配置文件）。"""
+    env_tok = (os.getenv(ENV_FAST_CONTEXT_DEVIN_TOKEN) or os.getenv("DEVIN_API_KEY") or "").strip()
+    if env_tok:
+        return env_tok
+    try:
+        from .search_config import load_search_config
+
+        s_cfg = load_search_config()
+        return (s_cfg.devin_api_key or "").strip()
+    except Exception:
+        return ""
+
+
+def resolve_effective_devin_auth_source(cfg: FastContextConfig, *, pool_available: bool) -> str:
+    """将配置中的 devin_auth_source 归一为 'compute_pool' 或 'manual'。"""
+    raw = (cfg.devin_auth_source or "").strip().lower()
+    if raw in ("compute_pool", "manual"):
+        return raw
+    # 旧配置 'auto' 兼容推导：若用户手动保存过 devin_token 则沿用 manual；否则若算力池可用则走 compute_pool
+    if (cfg.devin_token or "").strip():
+        return "manual"
+    return "compute_pool" if pool_available else "manual"
 
 
 def load_fast_context_config() -> FastContextConfig:
@@ -71,19 +108,6 @@ def load_fast_context_config() -> FastContextConfig:
             cfg = FastContextConfig.model_validate(raw)
         except Exception as e:
             logger.warning("[FastContextConfig] Load config failed, fallback to default: %s", e)
-
-    # 凭据自愈：若未单独配置 devin_token，自动复用 search_config 或环境变量中的凭据
-    if not cfg.devin_token:
-        fallback_key = os.getenv("DEVIN_API_KEY", "").strip()
-        if not fallback_key:
-            try:
-                from .search_config import load_search_config
-                s_cfg = load_search_config()
-                fallback_key = (s_cfg.devin_api_key or "").strip()
-            except Exception:
-                pass
-        if fallback_key:
-            cfg.devin_token = fallback_key
 
     return cfg
 

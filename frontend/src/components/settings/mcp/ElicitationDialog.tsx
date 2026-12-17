@@ -16,6 +16,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { X } from 'lucide-react'
 import { respondElicitation } from '../../../api/mcp'
+import './MCPSettings.css'
 
 interface ElicitationParams {
   mode?: string
@@ -173,7 +174,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
         <footer className="mcp-modal-foot">
           <button
             type="button"
-            className="mcp-btn-secondary"
+            className="mcp-btn mcp-btn-secondary"
             onClick={() => void send('decline')}
             disabled={submitting}
           >
@@ -181,7 +182,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
           </button>
           <button
             type="button"
-            className="mcp-btn-primary"
+            className="mcp-btn mcp-btn-primary"
             onClick={() => void send('accept')}
             disabled={submitting}
           >

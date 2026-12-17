@@ -332,6 +332,19 @@ async def translate(req: TranslateRequest) -> TranslateResponse:
     )
 
 
+class ReleaseSummary(BaseModel):
+    version: str
+    name: str
+    notes: str = ""
+    published_at: str = ""
+    html_url: str = ""
+    download_url: str = ""
+    asset_name: Optional[str] = None
+    asset_size: Optional[int] = None
+    sha256: Optional[str] = None
+    prerelease: bool = False
+
+
 class CheckUpdateResponse(BaseModel):
     success: bool
     latest_version: Optional[str] = None
@@ -340,96 +353,83 @@ class CheckUpdateResponse(BaseModel):
     published_at: Optional[str] = None
     download_url: Optional[str] = None
     html_url: Optional[str] = None
+    asset_name: Optional[str] = None
+    asset_size: Optional[int] = None
+    sha256: Optional[str] = None
+    via_proxy: bool = False
+    cached_ready: bool = False
+    cached_installer_path: Optional[str] = None
+    cached_sha256_verified: bool = False
+    recent_releases: list[ReleaseSummary] = Field(default_factory=list)
     is_private_or_404: bool = False
     message: Optional[str] = None
 
 
-@router.get("/check_update", response_model=CheckUpdateResponse)
-async def check_github_update():
-    """检测 GitHub 官方 Releases 最新版本"""
-    import json
-    import socket
-    import urllib.request
-    import urllib.error
+class StartUpdateDownloadRequest(BaseModel):
+    version: str = Field(..., description="目标版本号，例如 2.0.31")
+    download_url: str = Field(..., description="GitHub Releases 官方安装包直链")
+    asset_name: Optional[str] = Field(default=None, description="安装包文件名")
+    expected_size: Optional[int] = Field(default=None, description="预期字节数")
+    expected_sha256: Optional[str] = Field(default=None, description="预期 SHA-256 摘要")
 
-    repo = "vooccc/liuruyan"
-    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+
+class UpdateDownloadStatusResponse(BaseModel):
+    state: str
+    version: str = ""
+    asset_name: str = ""
+    downloaded_bytes: int = 0
+    total_bytes: int = 0
+    percent: float = 0.0
+    speed_bps: float = 0.0
+    eta_seconds: Optional[int] = None
+    route: Optional[str] = None
+    installer_path: Optional[str] = None
+    sha256_expected: Optional[str] = None
+    sha256_actual: Optional[str] = None
+    sha256_verified: bool = False
+    error: Optional[str] = None
+
+
+@router.get("/check_update", response_model=CheckUpdateResponse)
+async def check_github_update(current_version: Optional[str] = None):
+    """检测 GitHub 官方 Releases 最新版本、历史版本及本地更新包缓存状态。"""
+    from backend.utils.updater_service import check_github_releases
+
+    result = await check_github_releases(current_version=current_version)
+    return CheckUpdateResponse(**result)
+
+
+@router.post("/update/download", response_model=UpdateDownloadStatusResponse)
+async def start_update_download(req: StartUpdateDownloadRequest):
+    """启动或复用安装包后台异步流式下载（支持断点续传、代理自动探测与 SHA-256 校验）。"""
+    from backend.utils.updater_service import get_download_manager
 
     try:
-        loop = asyncio.get_running_loop()
-
-        def _fetch():
-            # 自动探测本地代理端口也放到工作线程，彻底杜绝主事件循环上同步 socket.connect 阻塞
-            proxy_url = None
-            for port in [7897, 7890, 10809, 1080]:
-                s = socket.socket()
-                s.settimeout(0.15)
-                try:
-                    s.connect(("127.0.0.1", port))
-                    proxy_url = f"http://127.0.0.1:{port}"
-                    break
-                except Exception:
-                    pass
-                finally:
-                    s.close()
-
-            handlers = []
-            if proxy_url:
-                handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
-
-            opener = urllib.request.build_opener(*handlers)
-            req = urllib.request.Request(
-                api_url,
-                headers={
-                    "User-Agent": "Liuruyan-Desktop-App",
-                    "Accept": "application/vnd.github.v3+json",
-                },
-            )
-            with opener.open(req, timeout=10) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-
-        data = await loop.run_in_executor(None, _fetch)
-
-        tag = data.get("tag_name", "").lstrip("v")
-        notes = data.get("body", "")
-        published_at = data.get("published_at", "")
-        html_url = data.get("html_url", f"https://github.com/{repo}/releases")
-
-        # 优先寻找 .exe 安装包直链
-        download_url = html_url
-        for asset in data.get("assets", []):
-            if asset.get("name", "").endswith(".exe"):
-                download_url = asset.get("browser_download_url", download_url)
-                break
-
-        return CheckUpdateResponse(
-            success=True,
-            latest_version=tag,
-            release_name=data.get("name") or f"v{tag}",
-            release_notes=notes,
-            published_at=published_at,
-            download_url=download_url,
-            html_url=html_url,
-            is_private_or_404=False,
-            message="检测成功",
+        status = await get_download_manager().start(
+            version=req.version,
+            download_url=req.download_url,
+            asset_name=req.asset_name,
+            expected_size=req.expected_size,
+            expected_sha256=req.expected_sha256,
         )
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return CheckUpdateResponse(
-                success=False,
-                is_private_or_404=True,
-                message="未在 GitHub 检索到公开发布的 Release。",
-            )
-        return CheckUpdateResponse(
-            success=False,
-            is_private_or_404=False,
-            message=f"GitHub API 请求失败 (HTTP {e.code})",
-        )
-    except Exception as e:
-        logger.warning("check_update failed: %s", e)
-        return CheckUpdateResponse(
-            success=False,
-            is_private_or_404=False,
-            message=f"网络连接受限: {str(e)}",
-        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return UpdateDownloadStatusResponse(**status)
+
+
+@router.get("/update/download/status", response_model=UpdateDownloadStatusResponse)
+async def get_update_download_status():
+    """查询当前安装包下载与校验进度。"""
+    from backend.utils.updater_service import get_download_manager
+
+    return UpdateDownloadStatusResponse(**get_download_manager().get_status())
+
+
+@router.post("/update/download/cancel", response_model=UpdateDownloadStatusResponse)
+async def cancel_update_download():
+    """取消正在进行的安装包下载（保留分片以便下次断点续传）。"""
+    from backend.utils.updater_service import get_download_manager
+
+    status = await get_download_manager().cancel()
+    return UpdateDownloadStatusResponse(**status)
 

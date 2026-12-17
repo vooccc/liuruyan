@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Dict, List, Optional
 
@@ -41,6 +42,25 @@ class SceneCreateRequest(BaseModel):
     linked_task_id: Optional[str] = None    # 关联任务
     ttl: int = 12                           # 最大轮数
     force: bool = False                     # 跳过冷却检查
+    title: Optional[str] = None             # 可选自定义议题标题（如单聊带入的评审议题）
+    workspace_path: Optional[str] = None    # 可选继承的工作区目录
+    source_session_id: Optional[str] = None # 可选来源单聊 session_id（支持议事厅拍板后回原单聊）
+    source_agent_id: Optional[str] = None   # 可选来源单聊主角色 agent_id
+    source_session_title: Optional[str] = None  # 可选来源单聊标题
+    playbook_id: Optional[str] = None       # 可选生产力议事剧本 ID（如 arch_review / red_blue / model_arena / brainstorm）
+    playbook_label: Optional[str] = None    # 可选生产力议事剧本显示名
+    playbook_instruction: Optional[str] = None  # 可选剧本全局规则指令
+    role_assignments: Optional[Dict[str, Dict[str, str]]] = None  # 可选每角色专属分工视角 {agent_id: {role, instruction}}
+
+
+class SceneRolesUpdateRequest(BaseModel):
+    role_assignments: Dict[str, Dict[str, str]] = {}
+
+
+class SceneWorktreeStatusUpdateRequest(BaseModel):
+    parallel_group_id: str
+    agent_id: str
+    status: str  # active | merged | removed
 
 
 class SceneAdvanceRequest(BaseModel):
@@ -58,12 +78,37 @@ async def create_scene(body: SceneCreateRequest):
     if body.scene_type not in VALID_SCENE_TYPES:
         raise HTTPException(status_code=400, detail=f"无效场景类型: {body.scene_type}，可选: {', '.join(VALID_SCENE_TYPES)}")
 
+    merged_shared_context = dict(body.shared_context or {})
+    if body.source_session_id:
+        merged_shared_context["source_session_id"] = body.source_session_id
+    if body.source_agent_id:
+        merged_shared_context["source_agent_id"] = body.source_agent_id
+    if body.source_session_title:
+        merged_shared_context["source_session_title"] = body.source_session_title
+    if body.playbook_id and body.playbook_id.strip():
+        merged_shared_context["playbook_id"] = body.playbook_id.strip()
+    if body.playbook_label and body.playbook_label.strip():
+        merged_shared_context["playbook_label"] = body.playbook_label.strip()
+    if body.playbook_instruction and body.playbook_instruction.strip():
+        merged_shared_context["playbook_instruction"] = body.playbook_instruction.strip()
+    if isinstance(body.role_assignments, dict) and body.role_assignments:
+        cleaned_roles: Dict[str, Dict[str, str]] = {}
+        for aid, spec in body.role_assignments.items():
+            if not isinstance(aid, str) or not aid.strip() or not isinstance(spec, dict):
+                continue
+            r_label = str(spec.get("role") or "").strip()
+            r_inst = str(spec.get("instruction") or "").strip()
+            if r_label or r_inst:
+                cleaned_roles[aid.strip()] = {"role": r_label, "instruction": r_inst}
+        if cleaned_roles:
+            merged_shared_context["role_assignments"] = cleaned_roles
+
     orch = get_orchestrator()
     scene, reason = orch.create_scene(
         scene_type=body.scene_type,
         participants=body.participants,
         trigger=body.trigger,
-        shared_context=body.shared_context,
+        shared_context=merged_shared_context,
         linked_task_id=body.linked_task_id,
         ttl=body.ttl,
         force=body.force,
@@ -80,11 +125,21 @@ async def create_scene(body: SceneCreateRequest):
         for pid in scene.participants:
             info = agent_mgr.get_agent(pid)
             participant_names.append(info.get("name", pid) if info else pid)
-        # 标题只放参与者列表；场景类型由前端 RoundtableList 卡片上的色条 + tag 表达，
-        # 头像群已经显示参与者。重复在 title 里写 "场景：自由（柳如烟、风浪）" 既冗长
-        # 又跟卡片下方信息重复。如有特殊命名需要，用户可手动改 title。
+        # 标题优先使用传入的议题名，否则回退参与者列表
         _ = SCENE_TYPE_LABELS  # 保留 import 以防其它路径仍依赖
-        title = '、'.join(participant_names) if participant_names else "协作"
+        custom_title = (body.title or "").strip()
+        title = custom_title or ('、'.join(participant_names) if participant_names else "协作")
+        extra_meta = {}
+        if body.source_session_id:
+            extra_meta["source_session_id"] = body.source_session_id
+        if body.source_agent_id:
+            extra_meta["source_agent_id"] = body.source_agent_id
+        if body.source_session_title:
+            extra_meta["source_session_title"] = body.source_session_title
+        if body.playbook_id and body.playbook_id.strip():
+            extra_meta["playbook_id"] = body.playbook_id.strip()
+        if body.playbook_label and body.playbook_label.strip():
+            extra_meta["playbook_label"] = body.playbook_label.strip()
         session = await session_mgr.create_session(
             agent_id=scene.participants[0] if scene.participants else "default",
             title=title,
@@ -93,13 +148,22 @@ async def create_scene(body: SceneCreateRequest):
             scene_id=scene.id,
             scene_type=scene.scene_type,
             participants=list(scene.participants or []),
+            metadata=extra_meta or None,
         )
+        if body.workspace_path and body.workspace_path.strip() and hasattr(session, "set_workspace_path"):
+            try:
+                session.set_workspace_path(body.workspace_path.strip())
+            except Exception as ws_exc:
+                logger.warning("[create_scene] bind workspace_path failed: %s", ws_exc)
         session_id = session.id
     except Exception as exc:
         # session 建失败不影响场景创建本身；collab-chat 懒创建仍可作为 fallback
         logger.warning("[create_scene] failed to create companion session: %s", exc)
 
-    return {"status": "created", "scene": scene.to_dict(), "session_id": session_id}
+    scene_payload = scene.to_dict()
+    if body.title and body.title.strip():
+        scene_payload["title"] = body.title.strip()
+    return {"status": "created", "scene": scene_payload, "session_id": session_id}
 
 
 @router.get("/social/scenes/active")
@@ -178,14 +242,28 @@ async def cancel_scene(scene_id: str):
 @router.post("/social/scenes/{scene_id}/summon")
 async def summon_to_scene(scene_id: str, body: dict):
     """召唤角色加入场景（同步更新关联协作会话 metadata.participants）"""
-    agent_id = body.get("agent_id")
+    agent_id = (body.get("agent_id") or "").strip() if isinstance(body, dict) else ""
     if not agent_id:
         raise HTTPException(status_code=400, detail="缺少 agent_id")
 
+    agent_mgr = get_agent_manager()
+    if not agent_mgr.get_agent(agent_id):
+        raise HTTPException(status_code=404, detail=f"角色 {agent_id} 不存在")
+
     orch = get_orchestrator()
+    existing_scene = orch.get_scene(scene_id)
+    already_in = bool(existing_scene and agent_id in (existing_scene.participants or []))
     scene, reason = orch.add_participant(scene_id, agent_id)
     if not scene:
         raise HTTPException(status_code=400, detail=reason)
+
+    session_mgr = get_session_manager()
+    load_all = getattr(session_mgr, "_load_all_sessions", None)
+    if callable(load_all):
+        maybe_coro = load_all()
+        if inspect.isawaitable(maybe_coro):
+            await maybe_coro
+
     companion = _find_companion_collab_session(scene_id)
     if companion is not None and isinstance(getattr(companion, "metadata", None), dict):
         companion.metadata["participants"] = list(scene.participants)
@@ -194,4 +272,29 @@ async def summon_to_scene(scene_id: str, body: dict):
                 companion.save_meta()
             except Exception as exc:
                 logger.warning("[summon_to_scene] sync companion session meta failed: %s", exc)
-    return {"status": "joined", "scene": scene.to_dict()}
+    return {"status": "joined", "already_in": already_in, "scene": scene.to_dict()}
+
+
+@router.put("/social/scenes/{scene_id}/roles")
+async def update_scene_roles(scene_id: str, body: SceneRolesUpdateRequest):
+    """会中更新或调整议事厅各角色的差异化视角分工。"""
+    orch = get_orchestrator()
+    scene, reason = orch.update_role_assignments(scene_id, body.role_assignments)
+    if not scene:
+        raise HTTPException(status_code=400, detail=reason)
+    return {"status": "updated", "scene": scene.to_dict()}
+
+
+@router.patch("/social/scenes/{scene_id}/worktrees")
+async def update_scene_worktree_status(scene_id: str, body: SceneWorktreeStatusUpdateRequest):
+    """同步更新场景中某泳道 Git Worktree 的合并/清理状态（持久化到 shared_context）。"""
+    orch = get_orchestrator()
+    scene, reason = orch.update_lane_worktree_status(
+        scene_id,
+        body.parallel_group_id,
+        body.agent_id,
+        body.status,
+    )
+    if not scene:
+        raise HTTPException(status_code=400, detail=reason)
+    return {"status": "updated", "scene": scene.to_dict()}

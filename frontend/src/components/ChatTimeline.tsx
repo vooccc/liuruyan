@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 import type { Agent, EditMessagePayload, Message as MessageType } from '../api/chat'
+import { deriveArchivedTaskBatches } from './ArchivedTasksBadge'
 import ChatMessageItem from './ChatMessageItem'
 import ChatOverlayScrollbar from './ChatOverlayScrollbar'
 import ChatTurnOutline from './ChatTurnOutline'
@@ -127,6 +128,33 @@ function ChatTimeline({
   const jumpFlashTimerRef = useRef<number | null>(null)
   const lastFlashedElRef = useRef<HTMLElement | null>(null)
 
+  // ChatMessageItem.arePropsEqual 为保证长会话流式性能刻意忽略回调身份变化，
+  // 仅按存在性（!!）比较回调；当用户切换底部模型、权限模式或历史消息偏移变化时，
+  // 父级 Chat 会生成新的 onSendEditMessage / onInplaceEditMessage / onRollbackToMessage /
+  // onDeleteMessage / onSubmitAskAnswer 闭包，但旧消息的 ChatMessageItem 不会重渲。
+  // 通过 latestCallbacksRef 间接派发，既保留 memo 跳过收益，又确保任何交互始终执行最新闭包
+  // （如切模型后编辑并重发上一条消息，立即使用新选中的模型而非旧闭包里的旧模型）。
+  const latestCallbacksRef = useRef({
+    copyContent,
+    setExpandedThinking,
+    setExpandedToolCalls,
+    onSubmitAskAnswer,
+    onInplaceEditMessage,
+    onSendEditMessage,
+    onRollbackToMessage,
+    onDeleteMessage,
+  })
+  latestCallbacksRef.current = {
+    copyContent,
+    setExpandedThinking,
+    setExpandedToolCalls,
+    onSubmitAskAnswer,
+    onInplaceEditMessage,
+    onSendEditMessage,
+    onRollbackToMessage,
+    onDeleteMessage,
+  }
+
   // 微信级首屏性能优化：长会话默认只挂载最新 25 条，上滑按需平滑展开。
   // 状态按 sessionId 绑定：切换会话时在渲染期同步落回 INITIAL_VISIBLE_COUNT，
   // 彻底杜绝旧会话的 visibleCount 或 0 -> N 水合差值把 100+ 历史消息一次性全挂载。
@@ -144,6 +172,12 @@ function ChatTimeline({
   const isSameSessionWindow = windowState.sessionId === sessionId
   const visibleCount = isSameSessionWindow ? windowState.visibleCount : INITIAL_VISIBLE_COUNT
   const showScrollBottom = isSameSessionWindow ? windowState.showScrollBottom : false
+
+  // 从整段会话消息流回放已收尾的任务批次，供对应 assistant 消息在完成后呈现只读归档胶囊
+  const archivedTaskBatchesByMsgId = useMemo(
+    () => deriveArchivedTaskBatches(timelineItems),
+    [timelineItems],
+  )
 
   const setShowScrollBottom = useCallback((show: boolean) => {
     setWindowState((curr) => {
@@ -505,27 +539,44 @@ function ChatTimeline({
               avatarSrc={getAvatarSrc(sourceAgent)}
               timeLabel={formatTime(message.timestamp)}
               copied={copiedId === message.id}
-              onCopy={() => copyContent(message.id, message.content || '')}
+              onCopy={() => latestCallbacksRef.current.copyContent(message.id, message.content || '')}
               expandedThinking={expandedThinking}
-              onToggleThinking={(thinkingKey) => setExpandedThinking((prev) => {
+              onToggleThinking={(thinkingKey) => latestCallbacksRef.current.setExpandedThinking((prev) => {
                 const next = new Set(prev)
                 next.has(thinkingKey) ? next.delete(thinkingKey) : next.add(thinkingKey)
                 return next
               })}
               expandedToolCalls={expandedToolCalls}
-              onToggleToolCall={(toolKey) => setExpandedToolCalls((prev) => {
+              onToggleToolCall={(toolKey) => latestCallbacksRef.current.setExpandedToolCalls((prev) => {
                 const next = new Set(prev)
                 next.has(toolKey) ? next.delete(toolKey) : next.add(toolKey)
                 return next
               })}
               renderMarkdown={renderChatMarkdown}
               askStatesByAskId={askStatesByAskId}
-              onSubmitAskAnswer={onSubmitAskAnswer}
+              onSubmitAskAnswer={onSubmitAskAnswer
+                ? (...args) => latestCallbacksRef.current.onSubmitAskAnswer?.(...args)
+                : undefined}
+              archivedTaskBatch={archivedTaskBatchesByMsgId.get(String(message.id)) ?? null}
               editMark={editMark}
-              onInplaceEdit={onInplaceEditMessage ? (payload) => onInplaceEditMessage(message, payload) : undefined}
-              onSendEdit={onSendEditMessage ? (text) => onSendEditMessage(message, text) : undefined}
-              onRollback={onRollbackToMessage ? () => onRollbackToMessage(message) : undefined}
-              onDelete={onDeleteMessage ? () => onDeleteMessage(message) : undefined}
+              onInplaceEdit={onInplaceEditMessage
+                ? (payload) => {
+                    const fn = latestCallbacksRef.current.onInplaceEditMessage
+                    return fn ? fn(message, payload) : Promise.resolve()
+                  }
+                : undefined}
+              onSendEdit={onSendEditMessage
+                ? (text) => {
+                    const fn = latestCallbacksRef.current.onSendEditMessage
+                    return fn ? fn(message, text) : Promise.resolve()
+                  }
+                : undefined}
+              onRollback={onRollbackToMessage
+                ? () => latestCallbacksRef.current.onRollbackToMessage?.(message)
+                : undefined}
+              onDelete={onDeleteMessage
+                ? () => latestCallbacksRef.current.onDeleteMessage?.(message)
+                : undefined}
               isBusy={!!isBusy}
               sessionId={sessionId}
             />

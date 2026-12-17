@@ -17,6 +17,9 @@ import json
 import logging
 import os
 import re
+import threading
+
+from .memory_secret_guard import redact_dict, scrub_text
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,21 @@ TEMPERATURE_ORDER = {"burning": 3, "warm": 2, "cold": 1}
 
 # 状态卡单次 LLM 合并的 prompt 上限（防长卡撑爆 flash 模型）
 CARD_MERGE_MAX_CHARS = 8000
+
+# 按 (namespaces_dir, ns_id) 隔离的读→LLM→写互斥锁（纵深防御，即便绕过串行队列直调
+# _merge_project_card / _merge_project_topic / rebuild_card_from_timeline 也不丢更新）。
+_NS_MERGE_LOCKS: Dict[Tuple[str, str], threading.RLock] = {}
+_NS_MERGE_LOCKS_GUARD = threading.Lock()
+
+
+def _get_ns_merge_lock(base_dir: str, ns_id: str) -> threading.RLock:
+    key = (base_dir, ns_id)
+    with _NS_MERGE_LOCKS_GUARD:
+        lock = _NS_MERGE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _NS_MERGE_LOCKS[key] = lock
+        return lock
 
 
 class MemoryRefinerV2:
@@ -49,6 +67,12 @@ class MemoryRefinerV2:
         except Exception:
             return False
 
+    def _governance_policy(self):
+        from .memory_governance import get_governance_policy
+
+        model_id = getattr(self.llm_client, "model", None) if self.llm_client is not None else None
+        return get_governance_policy(model_id)
+
     def _namespace_manager(self):
         return self.memory_manager.namespace_manager
 
@@ -60,11 +84,16 @@ class MemoryRefinerV2:
         message_span: Optional[List[int]] = None,
         session_ns: Optional[str] = None,
         tool_summary: Optional[str] = None,
+        recent_context: Optional[str] = None,
     ) -> Optional[Dict]:
-        """提炼单轮对话，判断是否值得沉淀。返回结构化记忆或 None。"""
+        """提炼单轮对话（附带前情滑窗消解指代），判断是否值得沉淀。返回结构化记忆或 None。"""
         from .refine_signals import unwrap_assistant_payload
 
         clean_assistant, _ = unwrap_assistant_payload(assistant_message)
+        user_message = scrub_text(user_message)
+        clean_assistant = scrub_text(clean_assistant)
+        tool_summary = scrub_text(tool_summary) if tool_summary else tool_summary
+        recent_context = scrub_text(recent_context).strip() if recent_context else ""
         today = datetime.now().strftime("%Y-%m-%d")
         source_hint = {
             "session_id": session_id,
@@ -97,13 +126,14 @@ class MemoryRefinerV2:
             if target_hint_ns is None and user_message:
                 target_hint_ns = ns_mgr.resolve_from_text(user_message)
             if target_hint_ns:
-                from .namespace_topics import MAX_TOPICS_SOFT_LIMIT
+                policy = self._governance_policy()
+                soft_limit = policy.topics_soft_limit
                 existing_topics = ns_mgr.list_topics(target_hint_ns)
                 if existing_topics:
                     t_names = "、".join(t["name"] for t in existing_topics)
-                    if len(existing_topics) >= MAX_TOPICS_SOFT_LIMIT - 2:
+                    if len(existing_topics) >= soft_limit - 2:
                         topic_hint = (
-                            f"\n该项目已有树叉（{len(existing_topics)} 个）：{t_names}。"
+                            f"\n该项目已有树叉（{len(existing_topics)}/{soft_limit} 个）：{t_names}。"
                             "树叉已接近上限，请优先归入以上最贴近的已有树叉，不要新建零散树叉。"
                         )
                     else:
@@ -129,9 +159,14 @@ class MemoryRefinerV2:
             scope_spec = ''
 
         tool_block = f"\n\n本轮关键工具动作与产物：\n{tool_summary}" if tool_summary else ""
+        recent_block = (
+            f"\n前情滑窗上下文（仅用于理解本轮指代如「方案B/刚才那个」，切勿重复提炼已沉淀旧事）：\n{recent_context}\n"
+            if recent_context
+            else ""
+        )
 
         prompt = f"""你是一个记忆提炼器。请分析以下对话，判断是否值得沉淀为长期记忆。
-
+{recent_block}
 用户说：
 {user_message}
 
@@ -190,14 +225,23 @@ class MemoryRefinerV2:
             logger.error("[MemoryRefinerV2] 提炼失败: %s", e)
         return None
 
-    def extract_reflection(self, user_message: str, assistant_message: str) -> Optional[str]:
+    def extract_reflection(
+        self,
+        user_message: str,
+        assistant_message: str,
+        recent_context: Optional[str] = None,
+    ) -> Optional[str]:
         """从对话中提取行为洞察（用于写入 REFLECTIONS.md）"""
+        user_message = scrub_text(user_message)
+        assistant_message = scrub_text(assistant_message)
+        recent_context = scrub_text(recent_context).strip() if recent_context else ""
         existing = self._read_existing_reflections()
         # P0-1: 由调用方拼好真实日期，避免 LLM 把占位符原样抄进文件
         now_str = datetime.now().strftime("%Y-%m-%d")
+        recent_block = f"\n前情滑窗（仅供理解上下文）：\n{recent_context}\n" if recent_context else ""
 
         prompt = f"""你是一个行为洞察分析器。请从以下对话中提取「行为洞察」——不是发生了什么，而是学到了什么。
-
+{recent_block}
 用户说：
 {user_message}
 
@@ -242,6 +286,7 @@ class MemoryRefinerV2:
     def save_reflection(self, reflection_text: str) -> bool:
         """将洞察追加到 REFLECTIONS.md"""
         try:
+            reflection_text = scrub_text(reflection_text)
             new_content = ""
             existing = self.memory_manager.read_reflections()
             if existing:
@@ -302,7 +347,7 @@ class MemoryRefinerV2:
         message_span: Optional[List[int]] = None,
         session_ns: Optional[str] = None,
     ) -> Dict:
-        refined = dict(refined or {})
+        refined, _ = redact_dict(dict(refined or {}))
         refined.setdefault("event", "对话片段")
         refined.setdefault("feeling", "")
         refined.setdefault("cognition", "")
@@ -496,18 +541,30 @@ class MemoryRefinerV2:
         from .namespace_manager import _truncate_card, extract_card_summary
 
         ns = self._namespace_manager()
-        card = ns.read_card(ns_id)
-        entry_text = self.generate_memory_entry(refined).strip()
-        # 保头保尾裁剪送入合并，避免超长卡片截尾丢掉标题和 ### 当前状态
-        prompt_card = _truncate_card(card, CARD_MERGE_MAX_CHARS)
+        refined, _ = redact_dict(dict(refined or {}))
+        lock_base = str(getattr(ns, "dir", getattr(ns, "base_dir", id(ns))))
+        with _get_ns_merge_lock(lock_base, ns_id):
+            card = ns.read_card(ns_id)
+            entry_text = self.generate_memory_entry(refined).strip()
+            # 保头保尾裁剪送入合并，避免超长卡片截尾丢掉标题和 ### 当前状态
+            prompt_card = _truncate_card(card, CARD_MERGE_MAX_CHARS)
 
-        try:
-            prompt = f"""你是项目状态卡维护器。把【新事实】合并进【现有状态卡】，输出更新后的完整卡片。
+            # 收集该项目已有专题列表，按模型治理策略决定是否鼓励建立 [[专题名]] 互链
+            policy = self._governance_policy()
+            sibling_topics = [t["name"] for t in ns.list_topics(ns_id)]
+            link_rule = (
+                f"\n- 若卡片内容与本项目已有专题强相关，可在合适位置用 `[[专题名]]` 建立轻量互链（仅限以下已有专题：{'、'.join(sibling_topics)}，禁止杜撰）"
+                if (sibling_topics and policy.allow_wiki_linking)
+                else ""
+            )
+
+            try:
+                prompt = f"""你是项目状态卡维护器。把【新事实】合并进【现有状态卡】，输出更新后的完整卡片。
 
 规则：
 - 这是"当前状态卡"不是流水账：新事实推翻旧状态时直接覆写，不要保留过时表述
 - 推荐沿用精炼结构（当前状态 / 关键事实 / 红线与禁忌；情感基调仅在存在明显相处基调时保留，纯工程或客观项目可省略）
-- 保留现有的标题与未被推翻的红线与禁忌；若新事实附带关键验证依据、边界条件或路径指针，请精炼保留
+- 保留现有的标题与未被推翻的红线与禁忌；若新事实附带关键验证依据、边界条件或路径指针，请精炼保留{link_rule}
 - 不确定的旧信息宁可不删；禁止编造未提及的内容
 
 【现有状态卡】
@@ -517,22 +574,23 @@ class MemoryRefinerV2:
 {entry_text}
 
 只输出更新后的完整 Markdown 卡片，不要解释。"""
-            response = self.llm_client.chat_completion([
-                {"role": "user", "content": prompt}
-            ])
-            merged = str(response.get("content", "") or "").strip()
-            if merged.startswith("```"):
-                merged = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", merged).strip()
-            if not merged or len(merged) < 20:
-                raise ValueError("merged card too short")
-            ns.write_card(ns_id, merged + "\n")
-        except Exception as e:
-            logger.warning("[MemoryRefinerV2] card merge failed (%s), fallback append", e)
-            ns.append_card_line(ns_id, entry_text)
+                response = self.llm_client.chat_completion([
+                    {"role": "user", "content": prompt}
+                ])
+                merged = str(response.get("content", "") or "").strip()
+                if merged.startswith("```"):
+                    merged = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", merged).strip()
+                merged = scrub_text(merged)
+                if not merged or len(merged) < 20:
+                    raise ValueError("merged card too short")
+                ns.write_card(ns_id, merged + "\n")
+            except Exception as e:
+                logger.warning("[MemoryRefinerV2] card merge failed (%s), fallback append", e)
+                ns.append_card_line(ns_id, scrub_text(entry_text))
 
-        summary = extract_card_summary(ns.read_card(ns_id), max_len=100)
-        ns.update_namespace(ns_id, summary=summary)
-        return True
+            summary = extract_card_summary(ns.read_card(ns_id), max_len=100)
+            ns.update_namespace(ns_id, summary=summary)
+            return True
 
     def _merge_project_topic(self, ns_id: str, topic_name: str, refined: Dict) -> bool:
         """局部树叉增量合并：只更新 topics/{topic_name}.md，不重写整张根卡也不碰其他树叉。"""
@@ -540,23 +598,36 @@ class MemoryRefinerV2:
         from .namespace_topics import TOPIC_MERGE_MAX_CHARS, extract_topic_summary, sanitize_topic_name
 
         ns = self._namespace_manager()
+        refined, _ = redact_dict(dict(refined or {}))
         safe_topic = sanitize_topic_name(topic_name)
         if not safe_topic:
             return self._merge_project_card(ns_id, refined)
 
-        existing = ns.read_topic(ns_id, safe_topic).strip()
-        if not existing:
-            existing = f"# {safe_topic}\n"
-        prompt_topic = existing[-TOPIC_MERGE_MAX_CHARS:] if len(existing) > TOPIC_MERGE_MAX_CHARS else existing
-        entry_text = self.generate_memory_entry(refined).strip()
+        lock_base = str(getattr(ns, "dir", getattr(ns, "base_dir", id(ns))))
+        with _get_ns_merge_lock(lock_base, f"{ns_id}::topic::{safe_topic}"):
+            existing = ns.read_topic(ns_id, safe_topic).strip()
+            if not existing:
+                existing = f"# {safe_topic}\n"
+            prompt_topic = existing[-TOPIC_MERGE_MAX_CHARS:] if len(existing) > TOPIC_MERGE_MAX_CHARS else existing
+            entry_text = self.generate_memory_entry(refined).strip()
 
-        try:
-            prompt = f"""你是项目专题树叉维护器。把【新事实】增量合并进专题「{safe_topic}」的【现有树叉内容】，输出更新后的完整专题 Markdown。
+            policy = self._governance_policy()
+            sibling_topics = [
+                t["name"] for t in ns.list_topics(ns_id) if t["name"] != safe_topic
+            ]
+            link_rule = (
+                f"\n- 若与同项目其他专题存在因果或依赖关系，可用 `[[专题名]]` 标注关联（仅限以下已有专题：{'、'.join(sibling_topics)}，禁止杜撰）"
+                if (sibling_topics and policy.allow_wiki_linking)
+                else ""
+            )
+
+            try:
+                prompt = f"""你是项目专题树叉维护器。把【新事实】增量合并进专题「{safe_topic}」的【现有树叉内容】，输出更新后的完整专题 Markdown。
 
 规则：
 - 只维护「{safe_topic}」这一专题，保留清晰结构（可用小标题或要点列表），不要写成聊天流水账
 - 专题树叉用于承载可验证的细节：若【新事实】包含验证依据、边界陷阱、触发前提、关键原话或路径指针，务必具体保留，避免过度摘要成空泛口号
-- 新事实推翻旧结论时直接更新/替换过时表述，保持内容紧致准确
+- 新事实推翻旧结论时直接更新/替换过时表述，保持内容紧致准确{link_rule}
 - 不确定的旧事实宁可保留；禁止编造未提及的内容
 
 【现有树叉内容】
@@ -566,39 +637,41 @@ class MemoryRefinerV2:
 {entry_text}
 
 只输出更新后的完整 Markdown 内容，不要解释。"""
-            response = self.llm_client.chat_completion([
-                {"role": "user", "content": prompt}
-            ])
-            merged = str(response.get("content", "") or "").strip()
-            if merged.startswith("```"):
-                merged = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", merged).strip()
-            if not merged or len(merged) < 10:
-                raise ValueError("merged topic too short")
-            ns.write_topic(ns_id, safe_topic, merged + "\n")
-        except Exception as e:
-            logger.warning("[MemoryRefinerV2] topic merge failed (%s), fallback append", e)
-            fallback = existing.rstrip() + f"\n\n- {entry_text}\n"
-            ns.write_topic(ns_id, safe_topic, fallback)
+                response = self.llm_client.chat_completion([
+                    {"role": "user", "content": prompt}
+                ])
+                merged = str(response.get("content", "") or "").strip()
+                if merged.startswith("```"):
+                    merged = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", merged).strip()
+                merged = scrub_text(merged)
+                if not merged or len(merged) < 10:
+                    raise ValueError("merged topic too short")
+                ns.write_topic(ns_id, safe_topic, merged + "\n")
+            except Exception as e:
+                logger.warning("[MemoryRefinerV2] topic merge failed (%s), fallback append", e)
+                fallback = existing.rstrip() + f"\n\n- {scrub_text(entry_text)}\n"
+                ns.write_topic(ns_id, safe_topic, fallback)
 
-        # 若项目根卡尚无实质内容，初始化精炼根卡骨架并同步注册表摘要
-        card = ns.read_card(ns_id)
-        entry_meta = ns.get_namespace(ns_id) or {}
-        if not _has_substantive_content(card):
-            proj_name = entry_meta.get("name") or ns_id
-            ev = str(refined.get("event") or "").strip()
-            dec = str(refined.get("decision") or "").strip()
-            status_line = ev + (f"（决定：{dec}）" if dec and dec != "无" else "")
-            root_card = (
-                f"# {proj_name} · 项目状态卡\n\n"
-                f"### 当前状态\n{status_line or '专题知识持续沉淀中。'}\n\n"
-                "### 红线与禁忌\n- （暂无）\n"
-            )
-            ns.write_card(ns_id, root_card)
-        if not (entry_meta.get("summary") or "").strip():
-            topic_sum = extract_topic_summary(ns.read_topic(ns_id, safe_topic), max_len=100)
-            card_sum = extract_card_summary(ns.read_card(ns_id), max_len=100)
-            ns.update_namespace(ns_id, summary=card_sum or topic_sum)
-        return True
+            # 若项目根卡尚无实质内容，初始化精炼根卡骨架并同步注册表摘要
+            with _get_ns_merge_lock(lock_base, ns_id):
+                card = ns.read_card(ns_id)
+                entry_meta = ns.get_namespace(ns_id) or {}
+                if not _has_substantive_content(card):
+                    proj_name = entry_meta.get("name") or ns_id
+                    ev = str(refined.get("event") or "").strip()
+                    dec = str(refined.get("decision") or "").strip()
+                    status_line = ev + (f"（决定：{dec}）" if dec and dec != "无" else "")
+                    root_card = (
+                        f"# {proj_name} · 项目状态卡\n\n"
+                        f"### 当前状态\n{status_line or '专题知识持续沉淀中。'}\n\n"
+                        "### 红线与禁忌\n- （暂无）\n"
+                    )
+                    ns.write_card(ns_id, root_card)
+                if not (entry_meta.get("summary") or "").strip():
+                    topic_sum = extract_topic_summary(ns.read_topic(ns_id, safe_topic), max_len=100)
+                    card_sum = extract_card_summary(ns.read_card(ns_id), max_len=100)
+                    ns.update_namespace(ns_id, summary=card_sum or topic_sum)
+            return True
 
     def rebuild_card_from_timeline(self, ns_id: str, use_llm: bool = True) -> str:
         """从 timeline.jsonl（事实之源）重算项目状态卡（物化视图）。
@@ -667,18 +740,21 @@ class MemoryRefinerV2:
 只输出完整 Markdown 状态卡，不要解释。"""
 
         try:
-            response = self.llm_client.chat_completion([
-                {"role": "user", "content": prompt}
-            ])
-            rebuilt = str(response.get("content", "") or "").strip()
-            if rebuilt.startswith("```"):
-                rebuilt = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", rebuilt).strip()
-            if not rebuilt or len(rebuilt) < 20:
-                raise ValueError("rebuilt card too short")
-            ns.write_card(ns_id, rebuilt + "\n")
-            summary = extract_card_summary(rebuilt, max_len=100)
-            ns.update_namespace(ns_id, summary=summary)
-            return rebuilt + "\n"
+            lock_base = str(getattr(ns, "dir", getattr(ns, "base_dir", id(ns))))
+            with _get_ns_merge_lock(lock_base, ns_id):
+                response = self.llm_client.chat_completion([
+                    {"role": "user", "content": prompt}
+                ])
+                rebuilt = str(response.get("content", "") or "").strip()
+                if rebuilt.startswith("```"):
+                    rebuilt = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", rebuilt).strip()
+                rebuilt = scrub_text(rebuilt)
+                if not rebuilt or len(rebuilt) < 20:
+                    raise ValueError("rebuilt card too short")
+                ns.write_card(ns_id, rebuilt + "\n")
+                summary = extract_card_summary(rebuilt, max_len=100)
+                ns.update_namespace(ns_id, summary=summary)
+                return rebuilt + "\n"
         except Exception as e:
             logger.warning("[MemoryRefinerV2] LLM rebuild card failed (%s), fallback skeleton", e)
             return ns.rebuild_card_skeleton_from_timeline(ns_id)
@@ -718,14 +794,15 @@ class MemoryRefinerV2:
                     on_namespace_created(ns_id)
                 except Exception:
                     logger.debug("[MemoryRefinerV2] on_namespace_created callback failed", exc_info=True)
-            # 解析目标树叉（若已达软上限且新树叉不在已有列表中，优先归并到最相关已有树叉）
+            # 解析目标树叉（若已达模型档位软上限且新树叉不在已有列表中，优先归并到最相关已有树叉）
             topic_name = str(refined.get("topic_name") or "").strip()
             if topic_name:
-                from .namespace_topics import MAX_TOPICS_SOFT_LIMIT, select_relevant_topics
+                from .namespace_topics import select_relevant_topics
 
+                soft_limit = self._governance_policy().topics_soft_limit
                 existing_topics = ns.list_topics(ns_id)
                 existing_names = {t["name"] for t in existing_topics}
-                if topic_name not in existing_names and len(existing_topics) >= MAX_TOPICS_SOFT_LIMIT:
+                if topic_name not in existing_names and len(existing_topics) >= soft_limit:
                     query = f"{topic_name} {refined.get('event', '')} {' '.join(refined.get('tags', []))}"
                     matched_topics = select_relevant_topics(ns._ns_dir(ns_id), query, max_count=1)
                     if matched_topics:
@@ -788,12 +865,18 @@ class MemoryRefinerV2:
         session_ns: Optional[str] = None,
         on_namespace_created: Optional[Callable[[str], None]] = None,
         tool_summary: Optional[str] = None,
+        recent_context: Optional[str] = None,
+        already_archived_project: bool = False,
     ) -> Dict[str, bool]:
         """完整流程：提炼 → 判断 → 分流保存
 
         v2（命名空间未启用）: MEMORY.md + REFLECTIONS.md，行为不变
         v3（命名空间已启用）: GLOBAL.md / 项目卡+timeline / REFLECTIONS.md + USER.md 画像演进，
         **不再写 MEMORY.md**（存量文件冻结为归档）
+        Phase 1 增强：
+        - 附带 `recent_context` 多轮滑窗消除代词盲区；
+        - `already_archived_project=True`（本轮主代理已亲自调 `project_archive` 落盘）时，
+          跳过重复的项目卡/树叉/时间线二次提炼，仅保留关系层、用户画像演进与行为洞察。
 
         Returns:
             {"memory_saved": bool, "reflection_saved": bool, "profile_updated": bool}
@@ -815,14 +898,20 @@ class MemoryRefinerV2:
             message_span=message_span,
             session_ns=session_ns,
             tool_summary=tool_summary,
+            recent_context=recent_context,
         )
         if refined and refined.get("is_important", False):
             if self._namespaces_active:
-                result["memory_saved"] = self._save_namespaced(
-                    refined,
-                    session_ns=session_ns,
-                    on_namespace_created=on_namespace_created,
-                )
+                if already_archived_project and refined.get("target_scope") == "project":
+                    logger.info(
+                        "[MemoryRefinerV2] skipped duplicate project archive (main agent already persisted this turn)"
+                    )
+                else:
+                    result["memory_saved"] = self._save_namespaced(
+                        refined,
+                        session_ns=session_ns,
+                        on_namespace_created=on_namespace_created,
+                    )
             else:
                 result["memory_saved"] = self.save_to_memory(refined)
 
@@ -875,7 +964,11 @@ class MemoryRefinerV2:
             or (refined is not None and refined.get("target_scope") == "user")
         )
         if should_reflect:
-            reflection = self.extract_reflection(user_message, clean_assistant)
+            reflection = self.extract_reflection(
+                user_message,
+                clean_assistant,
+                recent_context=recent_context,
+            )
             if reflection:
                 result["reflection_saved"] = self.save_reflection(reflection)
 

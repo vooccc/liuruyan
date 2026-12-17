@@ -457,6 +457,14 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
   }
 
   function renderSkillMastery(skill: AgentSkillInfo, compact = false, candidate?: SkillPromotionCandidate) {
+    if (skill.category === 'discipline') {
+      return (
+        <div className="skill-discipline-note">
+          工作模式触发时全文挂载 · 行为护栏装备即生效，不参与 XP 等级成长
+        </div>
+      )
+    }
+
     const progressText =
       skill.level >= 4 ? '已达到当前最高等级' : `距离下一等级还差 ${skill.xp_to_next} XP`
     const width = skill.level >= 4 ? 100 : Math.max(4, skill.progress_percent)
@@ -489,7 +497,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
   }
 
   function renderPromotionButton(skill: AgentSkillInfo) {
-    if (!skill.promotable || !selectedAgentId) return null
+    if (skill.category === 'discipline' || !skill.promotable || !selectedAgentId) return null
 
     const candidate = latestPromotionBySkill.get(skill.name)
     const submitKey = `submit:${skill.name}`
@@ -1156,7 +1164,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                     <strong>{selectedSkillDetail.path}</strong>
                   </div>
                 )}
-                {'level_label' in selectedSkillDetail && (
+                {'level_label' in selectedSkillDetail && selectedSkillDetail.category !== 'discipline' && (
                   <>
                     <div className="skill-detail-meta-item">
                       <span>等级</span>

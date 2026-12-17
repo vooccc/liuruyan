@@ -156,12 +156,27 @@ def user_profile_path() -> Path:
     return data_dir() / "user_profile.json"
 
 
-def acp_external_agents_config_path() -> Path:
-    """ACP 外部 agent 的用户偏好（每个 agent 选哪个 provider 借 key）。
+def acp_custom_engines_config_path() -> Path:
+    """用户自定义 ACP 引擎配置（扩展内置 Antigravity / Gemini / Claude / Codex）。
 
-    schema: {"providers": {"claude-code": "custom-llmapi-pro", ...}}
+    schema: {"engines": [{id, name, command, args, description, ...}]}
     """
-    return data_dir() / "acp_external_agents.json"
+    return data_dir() / "acp_custom_engines.json"
+
+
+def acp_accounts_config_path() -> Path:
+    """ACP 多账号隔离档案索引（仅记录账号标签与目录 ID，绝不存任何凭据或 Token）。
+
+    schema: {"accounts": [{id, engine_id, label, created_at}]}
+    """
+    return data_dir() / "acp_accounts.json"
+
+
+def acp_profiles_dir() -> Path:
+    """ACP 多账号独立运行目录根（每个非默认账号拥有独立的 `--gemini-dir` 子目录）。"""
+    path = data_dir() / "acp_profiles"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def models_json_path() -> Path:

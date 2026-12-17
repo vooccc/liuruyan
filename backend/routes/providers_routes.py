@@ -208,6 +208,21 @@ async def get_active_model(scope: str = "effective", agent_id: Optional[str] = N
             raise HTTPException(
                 status_code=400, detail="scope=agent 需要传 agent_id"
             )
+        try:
+            from backend.acp.runtime import get_acp_role_meta
+            acp_meta = get_acp_role_meta(agent_id)
+            if acp_meta is not None:
+                rt = acp_meta.get("runtime") or {}
+                engine_id = str(rt.get("engine") or "")
+                return {
+                    "provider_id": f"acp:{engine_id}",
+                    "model": str(rt.get("model") or "default"),
+                    "thought_level": rt.get("thought_level") or None,
+                    "is_acp": True,
+                    "engine": engine_id,
+                }
+        except Exception:
+            pass
         from backend.agent_config import get_agent_active_model
 
         am = get_agent_active_model(agent_id)
@@ -216,6 +231,22 @@ async def get_active_model(scope: str = "effective", agent_id: Optional[str] = N
         return {"provider_id": am.get("provider_id", ""), "model": am.get("model", "")}
 
     # scope=effective
+    if agent_id:
+        try:
+            from backend.acp.runtime import get_acp_role_meta
+            acp_meta = get_acp_role_meta(agent_id)
+            if acp_meta is not None:
+                rt = acp_meta.get("runtime") or {}
+                engine_id = str(rt.get("engine") or "")
+                return {
+                    "provider_id": f"acp:{engine_id}",
+                    "model": str(rt.get("model") or "default"),
+                    "thought_level": rt.get("thought_level") or None,
+                    "is_acp": True,
+                    "engine": engine_id,
+                }
+        except Exception:
+            pass
     from backend.llm_call_config import (
         ModelResolutionError,
         resolve_call_model_config,
@@ -296,6 +327,26 @@ async def set_active_model(body: ActiveModelPutRequest):
             raise HTTPException(
                 status_code=400, detail="scope=agent 需要传 agent_id"
             )
+
+        # ACP 角色走独立原生模型存储，不经过 API / 算力账号模型校验
+        try:
+            from backend.acp.runtime import get_acp_role_meta, set_acp_role_active_model
+            acp_meta = get_acp_role_meta(body.agent_id)
+            if acp_meta is not None:
+                next_model = body.model if body.model and body.model != "default" else None
+                updated = set_acp_role_active_model(body.agent_id, next_model)
+                rt = (updated or acp_meta).get("runtime") or {}
+                engine_id = str(rt.get("engine") or "")
+                return {
+                    "provider_id": f"acp:{engine_id}",
+                    "model": str(rt.get("model") or "default"),
+                    "is_acp": True,
+                    "engine": engine_id,
+                }
+        except HTTPException:
+            raise
+        except Exception:
+            pass
 
         from backend.agent_config import set_agent_active_model
 

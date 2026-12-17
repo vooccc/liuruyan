@@ -17,6 +17,8 @@ export interface ComputeAccountItem {
   auth_validation_url?: string | null
   created_at?: number
   has_refresh_token?: boolean
+  auth_type?: string
+  domain?: string
   quota?: AccountQuotaResult | null
   quota_fetched_at?: number | null
 }
@@ -60,6 +62,7 @@ export interface ModelCatalogItem {
   original_multiplier?: number
   billing_status?: string
   billing_status_note?: string
+  cost_tier?: string
 }
 
 export interface QuotaBucketInfo {

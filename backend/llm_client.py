@@ -1576,6 +1576,8 @@ class LLMClient:
             # 「未知工具」过滤那一步被静默丢掉。
             'edit_file': 'edit',
             'multi_edit': 'multi_edit',
+            'todowrite': 'todo_write',
+            'todo_write': 'todo_write',
             'list': 'list_directory',
             'list_directory': 'list_directory',
             'ls': 'list_directory',
@@ -2517,8 +2519,15 @@ class LLMClient:
             import traceback
             traceback.print_exc()
             err_low, err_cls, status = str(exc).lower(), type(exc).__name__, getattr(exc, "status_code", None)
+            llm_code = getattr(exc, "code", None)
             if (
                 status in (400, 401, 403, 404, 413, 422, 429)
+                or llm_code in (
+                    LLMErrorCode.RATE_LIMIT,
+                    LLMErrorCode.AUTHENTICATION,
+                    LLMErrorCode.CONTEXT_TOO_LONG,
+                    LLMErrorCode.OVERLOADED,
+                )
                 or isinstance(exc, (asyncio.TimeoutError, TimeoutError))
                 or any(k in err_cls.lower() for k in ("ratelimit", "timeout", "authentication", "permission"))
                 or any(k in err_low for k in ("429", "rate limit", "freeusagelimit", "quota", "insufficient_quota", "context_length_exceeded", "maximum context length", "prompt is too long", "invalid_api_key"))

@@ -44,7 +44,7 @@ ARCHIVE_KIND_MEMORY = "memory"
 AGENT_PROTECTED_FILES = {
     "GENOME.md", "IDENTITY.md", "PERSONALITY.md",
     "REFLECTIONS.md", "SOUL.md", "MEMORY.md",
-    "meta.json", "avatar.png", "custom_avatar.png",
+    "LORE.json", "meta.json", "avatar.png", "custom_avatar.png",
 }
 
 

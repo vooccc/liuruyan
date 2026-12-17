@@ -377,9 +377,11 @@ def _bm25_search_sync(
             grouped: Dict[str, Dict[str, Any]] = {}
             for r in rows:
                 text = r["content"]
-                score = _score_message(text, keywords, r["ts_epoch"], now_ts, recency_days)
-                if score <= 0:
+                base_score = _score_message(text, keywords, r["ts_epoch"], now_ts, recency_days)
+                if base_score <= 0:
                     continue
+                bm25_val = max(0.0, float(r.get("bm25_score") or 0.0))
+                score = float(base_score) + min(bm25_val, 20.0) * 0.25
                 snippet = {
                     "role": r["role"],
                     "content": _smart_truncate(text, keywords),
@@ -552,6 +554,115 @@ async def session_search_tool(
     )
 
 
+def _prepare_hybrid_lexical_and_sessions_sync(
+    *,
+    keywords: List[str],
+    scope: str,
+    agent_id: Optional[str],
+    recency_days: int,
+    cutoff_ts: Optional[float],
+    role: Optional[str],
+    now_ts: float,
+) -> Tuple[
+    List[Tuple[Path, str, Dict[str, Any]]],
+    Dict[Tuple[str, int], Dict[str, Any]],
+    List[Tuple[Tuple[str, int], float]],
+    bool,
+]:
+    """在工作线程完成会话目录枚举、FTS5 真 BM25 词法召回与有效会话清单收集。"""
+    session_dirs = _enumerate_session_dirs(scope, agent_id)
+    cand: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    bm25_ranked: List[Tuple[Tuple[str, int], float]] = []
+    used_fts5 = False
+
+    try:
+        from backend.search_index import get_search_index, is_fts5_enabled
+
+        if is_fts5_enabled() and session_dirs:
+            idx = get_search_index()
+            rows = idx.sync_and_search_sessions(
+                session_dirs,
+                keywords,
+                read_meta_fn=_read_session_meta,
+                read_messages_fn=_read_session_messages,
+                extract_text_fn=_safe_extract_text,
+                ts_to_epoch_fn=_ts_to_epoch,
+                valid_roles=_VALID_ROLES,
+                role=role,
+                cutoff_ts=cutoff_ts,
+            )
+            for r in rows:
+                text = r["content"]
+                base_score = _score_message(text, keywords, r["ts_epoch"], now_ts, recency_days)
+                if base_score <= 0:
+                    continue
+                bm25_val = max(0.0, float(r.get("bm25_score") or 0.0))
+                final_score = float(base_score) + min(bm25_val, 20.0) * 0.25
+                skey = str(r["session_dir"])
+                ordinal = int(r.get("ordinal", 0))
+                key = (skey, ordinal)
+                sinfo = {
+                    "session_id": r["session_id"],
+                    "title": r["title"],
+                    "source": r["source"],
+                    "last_active_at": r["last_active_at"],
+                }
+                msg_stub = {
+                    "role": r["role"],
+                    "content": text,
+                    "timestamp": r["ts_raw"],
+                }
+                cand.setdefault(key, {"msg": msg_stub, "sinfo": sinfo})
+                bm25_ranked.append((key, final_score))
+            used_fts5 = True
+    except Exception as exc:
+        logger.warning("session_search hybrid FTS5 fallback: %s", exc)
+        cand.clear()
+        bm25_ranked.clear()
+        used_fts5 = False
+
+    eligible: List[Tuple[Path, str, Dict[str, Any]]] = []
+    for session_dir, kind in session_dirs:
+        meta = _read_session_meta(session_dir)
+        if meta is None or meta.get("session_type") == "worker":
+            continue
+        if cutoff_ts is not None:
+            last_active = _ts_to_epoch(meta.get("last_active_at") or meta.get("updated_at"))
+            if last_active is not None and last_active < cutoff_ts:
+                continue
+        skey = os.path.normcase(os.path.abspath(str(session_dir)))
+        if kind == "room":
+            source = f"room:{session_dir.parent.parent.name}"
+        else:
+            source = f"agent:{meta.get('agent_id') or session_dir.parent.parent.name}"
+        sinfo = {
+            "session_id": meta.get("id") or session_dir.name,
+            "title": meta.get("title") or "未命名会话",
+            "source": source,
+            "last_active_at": meta.get("last_active_at"),
+        }
+        eligible.append((session_dir, skey, sinfo))
+
+    return eligible, cand, bm25_ranked, used_fts5
+
+
+def _load_human_messages_sync(session_dir: Path) -> List[Tuple[int, Dict[str, Any], str]]:
+    msgs = _read_session_messages(session_dir / "transcript.jsonl")
+    if not msgs:
+        return []
+    human: List[Tuple[int, Dict[str, Any], str]] = []
+    ord_i = 0
+    for m in msgs:
+        if m.get("role") not in _VALID_ROLES:
+            continue
+        text = _safe_extract_text(m.get("content"))
+        if not text.strip():
+            continue
+        human.append((ord_i, m, text))
+        ord_i += 1
+    return human
+
+
 async def _hybrid_search(
     query: str,
     keywords: List[str],
@@ -563,10 +674,9 @@ async def _hybrid_search(
     days_back: Optional[int],
     role: Optional[str],
 ) -> Optional[str]:
-    """BM25 × 向量 的 RRF 混合检索。embedding 不可用/query 无法 embed → 返 None（让入口降级）。
+    """FTS5 真 BM25 × 批量向量 的全异步 RRF 混合检索。
 
-    懒索引：每个 session 第一次被搜到时把它的人话消息 embed 入库（单次调用有
-    MAX_EMBED_PER_CALL 预算上限，跨会话首搜不卡死，剩余后续渐进补齐）。
+    embedding 不可用/query 无法 embed → 返 None（让入口降级纯 BM25）。
     """
     from backend.transcript_embedding import (
         MAX_EMBED_PER_CALL,
@@ -590,73 +700,46 @@ async def _hybrid_search(
 
     now_ts = time.time()
     cutoff_ts: Optional[float] = (now_ts - days_back * 86400) if days_back else None
-    session_dirs = _enumerate_session_dirs(scope, agent_id)
 
-    # 消息级候选注册表，key = (session_uid, ordinal)
-    cand: Dict[Tuple[str, int], Dict[str, Any]] = {}
-    bm25_ranked: List[Tuple[Tuple[str, int], int]] = []
+    eligible, cand, bm25_ranked, used_fts5 = await asyncio.to_thread(
+        _prepare_hybrid_lexical_and_sessions_sync,
+        keywords=keywords,
+        scope=scope,
+        agent_id=agent_id,
+        recency_days=recency_days,
+        cutoff_ts=cutoff_ts,
+        role=role,
+        now_ts=now_ts,
+    )
+
     vec_ranked: List[Tuple[Tuple[str, int], float]] = []
     embed_budget = MAX_EMBED_PER_CALL
     vec_top_k = max(max_per_session * 3, 6)
 
-    for session_dir, kind in session_dirs:
-        meta = _read_session_meta(session_dir)
-        if meta is None:
-            continue
-        if meta.get("session_type") == "worker":
-            continue
-        if cutoff_ts is not None:
-            last_active = _ts_to_epoch(meta.get("last_active_at") or meta.get("updated_at"))
-            if last_active is not None and last_active < cutoff_ts:
-                continue
-
-        msgs = _read_session_messages(session_dir / "transcript.jsonl")
-        if not msgs:
-            continue
-
-        # 可索引人话消息（ordinal 稳定：transcript 追加写、老序号不变）
-        human: List[Tuple[int, Dict[str, Any], str]] = []
-        ord_i = 0
-        for m in msgs:
-            if m.get("role") not in _VALID_ROLES:
-                continue
-            text = _safe_extract_text(m.get("content"))
-            if not text.strip():
-                continue
-            human.append((ord_i, m, text))
-            ord_i += 1
+    for session_dir, session_uid, sinfo in eligible:
+        human = await asyncio.to_thread(_load_human_messages_sync, session_dir)
         if not human:
             continue
 
-        session_uid = str(session_dir)
-        if kind == "room":
-            source = f"room:{session_dir.parent.parent.name}"
-        else:
-            source = f"agent:{meta.get('agent_id') or session_dir.parent.parent.name}"
-        sinfo = {
-            "session_id": meta.get("id") or session_dir.name,
-            "title": meta.get("title") or "未命名会话",
-            "source": source,
-            "last_active_at": meta.get("last_active_at"),
-        }
+        # 仅当 FTS5 被禁用/降级时才用 Python 逐条补齐词法分支
+        if not used_fts5:
+            for ordinal, m, text in human:
+                if role and m.get("role") != role:
+                    continue
+                score = _score_message(text, keywords, _ts_to_epoch(m.get("timestamp")), now_ts, recency_days)
+                if score > 0:
+                    key = (session_uid, ordinal)
+                    cand.setdefault(key, {"msg": m, "sinfo": sinfo})
+                    bm25_ranked.append((key, float(score)))
 
-        # ── BM25 分支 ──
-        for ordinal, m, text in human:
-            if role and m.get("role") != role:
-                continue
-            score = _score_message(text, keywords, _ts_to_epoch(m.get("timestamp")), now_ts, recency_days)
-            if score > 0:
-                key = (session_uid, ordinal)
-                cand.setdefault(key, {"msg": m, "sinfo": sinfo})
-                bm25_ranked.append((key, score))
-
-        # ── 向量分支（懒索引 + 检索）──
+        # ── 向量分支（批量懒索引 + 检索，磁盘 I/O 全在 worker 线程）──
         index = get_transcript_index(session_dir, sinfo["session_id"])
         if index is not None:
             items = [(str(o), t) for (o, _m, t) in human[:MAX_INDEX_MESSAGES_PER_SESSION]]
             used = await ensure_indexed(index, items, client, max(embed_budget, 0))
             embed_budget -= used
-            for ordinal, sim in search_index(index, query_vec, vec_top_k):
+            hits = await asyncio.to_thread(search_index, index, query_vec, vec_top_k)
+            for ordinal, sim in hits:
                 if ordinal < 0 or ordinal >= len(human):
                     continue
                 _o, m, _t = human[ordinal]

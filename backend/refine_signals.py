@@ -371,3 +371,122 @@ def detect_high_signal_turn(
             reasons.append("assistant_milestone:" + ",".join(asst_hits[:2]))
 
     return bool(reasons), reasons
+
+
+_PROJECT_SELF_ARCHIVE_ACTIONS = frozenset({
+    "append_timeline",
+    "update_card",
+    "update_topic",
+})
+
+
+def detect_already_archived_by_agent(
+    turn_events: Optional[Iterable[Dict[str, Any]]],
+) -> bool:
+    """判断本轮主代理是否已亲自调用 project_archive 成功写入项目档案/时间线/树叉。
+
+    命中时后台 MemoryRefinerV2 跳过重复的项目卡/树叉再提炼，避免双写冲突与额外 LLM 开销；
+    仍保留 relationship / user 画像与行为洞察提取。
+    """
+    for item in _pair_tool_events(turn_events):
+        if item["is_error"]:
+            continue
+        if item["name"] == "project_archive":
+            action = str(item["input"].get("action") or "").strip().lower()
+            if action in _PROJECT_SELF_ARCHIVE_ACTIONS:
+                return True
+        elif item["name"] == "memory_hub":
+            action = str(item["input"].get("action") or "").strip().lower()
+            target = str(item["input"].get("target") or "").strip().lower()
+            if action == "write" and (target == "project" or item["input"].get("project") or item["input"].get("topic")):
+                return True
+    return False
+
+
+def _extract_plain_message_text(content: Any) -> str:
+    """从 history entry 的 content 提取简洁可读文本（跳过 thinking / 巨型 tool_result）。"""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        clean, _ = unwrap_assistant_payload(content)
+        return clean
+    if isinstance(content, list):
+        parts: List[str] = []
+        for blk in content:
+            if isinstance(blk, str) and blk.strip():
+                parts.append(blk.strip())
+            elif isinstance(blk, dict) and blk.get("type") == "text":
+                txt = str(blk.get("text") or "").strip()
+                if txt:
+                    parts.append(txt)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def build_recent_context_window(
+    history: Optional[Iterable[Dict[str, Any]]],
+    *,
+    max_messages: int = 6,
+    max_chars: int = 1200,
+    exclude_tail_user: Optional[str] = None,
+    exclude_tail_assistant: Optional[str] = None,
+) -> str:
+    """从最近几轮对话历史构造精简滑窗上下文，供 MemoryRefinerV2 消解代词与前情。
+
+    自动剔除 system/tool 消息、thinking 块、`<runtime-context>` 尾部块以及当前正在提炼的最后一轮。
+    """
+    if not history:
+        return ""
+
+    human_msgs: List[Tuple[str, str]] = []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        txt = _extract_plain_message_text(item.get("content"))
+        if not txt:
+            continue
+        # 去掉尾部挂载块，只留用户/助手纯对话
+        txt = re.sub(
+            r"\s*<(?:runtime-context|turn-memory)>.*?</(?:runtime-context|turn-memory)>\s*",
+            "",
+            txt,
+            flags=re.DOTALL,
+        ).strip()
+        if not txt:
+            continue
+        human_msgs.append((role, txt))
+
+    if not human_msgs:
+        return ""
+
+    # 剥离末尾已作为本轮入参传入的 assistant / user（避免把当前轮重复写进前情）
+    ex_asst = (exclude_tail_assistant or "").strip()
+    ex_user = (exclude_tail_user or "").strip()
+    if ex_asst and human_msgs and human_msgs[-1][0] == "assistant":
+        if human_msgs[-1][1] == ex_asst or human_msgs[-1][1].startswith(ex_asst[:80]):
+            human_msgs.pop()
+    if ex_user and human_msgs and human_msgs[-1][0] == "user":
+        if human_msgs[-1][1] == ex_user or human_msgs[-1][1].startswith(ex_user[:80]):
+            human_msgs.pop()
+
+    if not human_msgs:
+        return ""
+
+    selected = human_msgs[-max(1, int(max_messages)) :]
+    per_msg_cap = max(120, max_chars // max(1, len(selected)))
+    lines: List[str] = []
+    total = 0
+    for role, txt in selected:
+        label = "用户" if role == "user" else "助手"
+        snippet = re.sub(r"\s+", " ", txt).strip()
+        if len(snippet) > per_msg_cap:
+            snippet = snippet[: per_msg_cap - 1].rstrip() + "…"
+        line = f"- {label}：{snippet}"
+        if total + len(line) + 1 > max_chars and lines:
+            break
+        lines.append(line)
+        total += len(line) + 1
+    return "\n".join(lines)

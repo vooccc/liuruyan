@@ -179,6 +179,8 @@ export interface DiaryEntry {
 // 前端 localStorage + 后端 agents/ 目录双重存储
 // 后端是 source of truth，前端 localStorage 作为缓存
 
+import type { AcpRuntimeConfig } from './acp'
+
 export interface Agent {
   id: string
   name: string
@@ -190,6 +192,7 @@ export interface Agent {
   emotion?: string      // 当前情感状态
   emotionIntensity?: number // 情感强度
   template?: string     // 创建模板
+  runtime?: AcpRuntimeConfig // ACP 原生工作角色运行时配置（非空即表示为 ACP 角色）
   createdAt: string
   order: number
 }
@@ -220,6 +223,9 @@ export interface EmotionInfo {
 const AGENTS_STORAGE_KEY = 'liuryan_agents'
 
 function parseBackendAgent(a: any): Agent {
+  const rt = a?.runtime && typeof a.runtime === 'object' && a.runtime.type === 'acp'
+    ? (a.runtime as AcpRuntimeConfig)
+    : undefined
   return {
     id: a.id,
     name: a.name,
@@ -230,6 +236,7 @@ function parseBackendAgent(a: any): Agent {
     emotion: a.emotion || '平静',
     emotionIntensity: a.emotion_intensity || 0.5,
     template: a.template || 'default',
+    runtime: rt,
     createdAt: a.created_at || new Date().toISOString(),
     order: a.order ?? 0,
   }
@@ -1364,6 +1371,31 @@ export interface NamespaceTopic {
   summary: string
   chars: number
   updated_at: string
+  links?: string[]
+}
+
+export interface AnchorDriftItem {
+  path: string
+  symbol?: string
+  raw?: string
+  reason?: string
+  file_mtime?: number
+  source?: string
+}
+
+export interface AnchorDriftReport {
+  total: number
+  fresh: AnchorDriftItem[]
+  drifted: AnchorDriftItem[]
+  missing: AnchorDriftItem[]
+  status: 'none' | 'clean' | 'drifted' | 'missing'
+}
+
+export interface TopicLinkGraph {
+  outgoing: Record<string, string[]>
+  incoming: Record<string, string[]>
+  cross_project: Array<{ source: string; ns: string; topic: string }>
+  broken: Array<{ source: string; target: string }>
 }
 
 export interface ArchivedNamespaceBackup {
@@ -1394,7 +1426,9 @@ export interface NamespaceListResult {
 export interface NamespaceDetail {
   namespace: ProjectNamespace
   card: string
+  card_drift?: AnchorDriftReport | null
   topics?: NamespaceTopic[]
+  topic_links?: TopicLinkGraph
   timeline: TimelineEntry[]
   timeline_total?: number
 }
@@ -1542,7 +1576,7 @@ export async function getNamespaceTopic(
   nsId: string,
   topicName: string,
   agentId?: string,
-): Promise<{ topic: string; content: string }> {
+): Promise<{ topic: string; content: string; drift?: AnchorDriftReport | null }> {
   const url = agentId
     ? `${API_BASE}/memory/namespaces/${encodeURIComponent(nsId)}/topics/${encodeURIComponent(topicName)}?agent_id=${agentId}`
     : `${API_BASE}/memory/namespaces/${encodeURIComponent(nsId)}/topics/${encodeURIComponent(topicName)}`
@@ -1643,6 +1677,206 @@ export async function setSessionProject(
 }
 
 
+// ====== AutoDream 睡眠记忆整合 & 记忆中枢健康遥测 ======
+
+export interface DreamConfig {
+  auto_enabled: boolean
+  provider_id: string
+  model: string
+  min_interval_hours: number
+  min_new_sessions: number
+}
+
+export interface DreamStatus {
+  agent_id: string
+  governance_tier: 'frontier' | 'standard' | 'light' | string
+  auto_enabled: boolean
+  dream_model: string | null
+  dream_provider: string | null
+  last_dream_at: number | null
+  last_dream_id: string | null
+  last_status: string
+  runs_count: number
+  hours_since_last: number | null
+  uncovered_sessions: number
+  gate: {
+    min_interval_hours: number
+    min_new_sessions: number
+    ready: boolean
+  }
+}
+
+export interface DreamAuditProject {
+  ns_id: string
+  name: string
+  card_chars: number
+  bloated_card: boolean
+  topic_count: number
+  excess_topics: boolean
+  overlap_pairs: Array<{ a: string; b: string; similarity: number }>
+  broken_links: Array<{ source: string; target: string }>
+  drifted_anchors: AnchorDriftItem[]
+  missing_anchors: AnchorDriftItem[]
+}
+
+export interface DreamAudit {
+  ns_active: boolean
+  uncovered_session_count: number
+  reflections_lines: number
+  reflections_chars: number
+  bloated_reflections: boolean
+  bloated_global: boolean
+  projects: DreamAuditProject[]
+}
+
+export interface DreamRunReport {
+  ok: boolean
+  dry_run?: boolean
+  skipped?: boolean
+  reason?: string
+  would_change?: boolean
+  audit?: DreamAudit
+  dream_id?: string
+  kind?: string
+  agent_id?: string
+  ts?: string
+  sessions_scanned?: number
+  harvested?: number
+  topics_merged?: number
+  broken_links_fixed?: number
+  kv_decayed?: number
+  actions?: string[]
+  can_rollback?: boolean
+  summary?: string
+}
+
+export interface DreamHistoryItem {
+  dream_id: string
+  kind?: 'dream' | 'rollback' | string
+  target_dream_id?: string
+  ts?: string
+  sessions_scanned?: number
+  harvested?: number
+  topics_merged?: number
+  broken_links_fixed?: number
+  kv_decayed?: number
+  actions?: string[]
+  restored_files?: number
+  removed_files?: number
+  can_rollback?: boolean
+  summary?: string
+}
+
+export interface MemoryTelemetryResponse {
+  agent_id: string
+  telemetry: {
+    searches: number
+    total_returned: number
+    total_citations: number
+    citation_rate: number
+    drift_alerts: number
+    tracked_items: number
+    top_cited: Array<{ id: string; cited: number; returned: number }>
+    unread_candidates: Array<{ id: string; returned: number }>
+  }
+  dream: DreamStatus
+  dream_config: DreamConfig
+  refine_queue: {
+    pending?: number
+    running?: number
+    done?: number
+    failed?: number
+  }
+  governance: {
+    model: string | null
+    tier: 'frontier' | 'standard' | 'light' | string
+    topics_soft_limit: number
+    allow_wiki_linking: boolean
+    prompt_style: string
+  }
+}
+
+export async function getDreamConfig(): Promise<DreamConfig> {
+  const res = await noStoreFetch(`${API_BASE}/memory/dream/config`)
+  if (!res.ok) throw new Error('Failed to load dream config')
+  return res.json()
+}
+
+export async function updateDreamConfig(patch: Partial<DreamConfig>): Promise<DreamConfig> {
+  const res = await fetch(`${API_BASE}/memory/dream/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  if (!res.ok) throw new Error('Failed to update dream config')
+  return res.json()
+}
+
+export async function getDreamStatus(agentId?: string): Promise<DreamStatus> {
+  const url = agentId
+    ? `${API_BASE}/memory/dream/status?agent_id=${encodeURIComponent(agentId)}`
+    : `${API_BASE}/memory/dream/status`
+  const res = await noStoreFetch(url)
+  if (!res.ok) throw new Error('Failed to get dream status')
+  return res.json()
+}
+
+export async function runMemoryDream(options?: {
+  agentId?: string
+  useLlm?: boolean
+  dryRun?: boolean
+  force?: boolean
+}): Promise<DreamRunReport> {
+  const res = await fetch(`${API_BASE}/memory/dream/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      agent_id: options?.agentId ?? null,
+      use_llm: options?.useLlm ?? true,
+      dry_run: options?.dryRun ?? false,
+      force: options?.force ?? true,
+    }),
+  })
+  if (!res.ok) throw new Error('Failed to run AutoDream')
+  return res.json()
+}
+
+export async function listDreamHistory(
+  agentId?: string,
+  limit = 20,
+): Promise<{ history: DreamHistoryItem[] }> {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (agentId) params.set('agent_id', agentId)
+  const res = await noStoreFetch(`${API_BASE}/memory/dream/history?${params.toString()}`)
+  if (!res.ok) throw new Error('Failed to list dream history')
+  return res.json()
+}
+
+export async function rollbackMemoryDream(
+  dreamId: string,
+  agentId?: string,
+): Promise<{ ok: boolean; dream_id: string; restored_files: number; removed_files: number }> {
+  const url = agentId
+    ? `${API_BASE}/memory/dream/rollback/${encodeURIComponent(dreamId)}?agent_id=${encodeURIComponent(agentId)}`
+    : `${API_BASE}/memory/dream/rollback/${encodeURIComponent(dreamId)}`
+  const res = await fetch(url, { method: 'POST' })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || '回滚失败')
+  }
+  return res.json()
+}
+
+export async function getMemoryTelemetry(agentId?: string): Promise<MemoryTelemetryResponse> {
+  const url = agentId
+    ? `${API_BASE}/memory/telemetry?agent_id=${encodeURIComponent(agentId)}`
+    : `${API_BASE}/memory/telemetry`
+  const res = await noStoreFetch(url)
+  if (!res.ok) throw new Error('Failed to get memory telemetry')
+  return res.json()
+}
+
+
 // ====== 模型管理 ======
 export interface Model {
   id: string
@@ -1695,8 +1929,8 @@ export interface ModelsResponse {
 }
 
 export async function listModels(): Promise<ModelsResponse> {
-  const res = await fetch(`${API_BASE}/models`)
-  if (!res.ok) throw new Error('Failed to list models')
+  const res = await noStoreFetch(`${API_BASE}/models`)
+  if (!res.ok) throw new Error(`Failed to list models (${res.status})`)
   return res.json()
 }
 
@@ -1923,6 +2157,8 @@ export interface AgentSkillInfo {
   description: string
   category: string
   tags: string[]
+  discipline_role?: 'base' | 'stance' | 'domain' | ''
+  trigger_patterns?: string[]
   equipped: boolean
   level: number
   level_label: string
@@ -2027,6 +2263,7 @@ export interface AgentSkillsResponse {
   all_skills: AgentSkillInfo[]
   by_category: Record<string, AgentSkillInfo[]>
   total_available: number
+  discipline_stance?: string | null
 }
 
 export async function getAgentSkills(agentId: string): Promise<AgentSkillsResponse> {
@@ -2245,10 +2482,29 @@ export async function getActiveScenes(agentId?: string): Promise<{ scenes: Scene
   return res.json()
 }
 
+export interface CollabRoleAssignment {
+  role: string
+  instruction: string
+}
+
 /** 创建场景 */
 export async function createScene(params: {
-  scene_type: string; participants: string[]; context?: string;
-  trigger?: string; force?: boolean; ttl?: number;
+  scene_type: string
+  participants: string[]
+  context?: string
+  trigger?: string
+  force?: boolean
+  ttl?: number
+  title?: string
+  workspace_path?: string | null
+  shared_context?: Record<string, unknown>
+  source_session_id?: string | null
+  source_agent_id?: string | null
+  source_session_title?: string | null
+  playbook_id?: string | null
+  playbook_label?: string | null
+  playbook_instruction?: string | null
+  role_assignments?: Record<string, CollabRoleAssignment> | null
 }): Promise<{ scene: SceneInfo; session_id?: string }> {
   const res = await fetch(`${API_BASE}/social/scenes`, {
     method: 'POST',
@@ -2256,6 +2512,58 @@ export async function createScene(params: {
     body: JSON.stringify(params),
   })
   if (!res.ok) throw new Error('创建场景失败')
+  return res.json()
+}
+
+/** 会中更新场景各角色的差异化视角分工 */
+export interface LaneWorktreeInfo {
+  worktree_path: string
+  branch: string
+  base_commit?: string
+  base_branch?: string
+  repo_root?: string
+  status?: 'active' | 'merged' | 'removed' | string
+  created_at?: string
+  merged_at?: string
+  removed_at?: string
+}
+
+export interface WaveWorktreesManifest {
+  repo_root: string
+  base_branch?: string
+  base_commit?: string
+  lanes: Record<string, LaneWorktreeInfo>
+}
+
+export async function updateSceneRoles(
+  sceneId: string,
+  roleAssignments: Record<string, CollabRoleAssignment>,
+): Promise<{ status?: string; scene: SceneInfo }> {
+  const res = await fetch(`${API_BASE}/social/scenes/${encodeURIComponent(sceneId)}/roles`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role_assignments: roleAssignments }),
+  })
+  if (!res.ok) throw new Error('更新角色分工失败')
+  return res.json()
+}
+
+export async function updateSceneWorktreeStatus(
+  sceneId: string,
+  parallelGroupId: string,
+  agentId: string,
+  status: 'active' | 'merged' | 'removed',
+): Promise<{ status?: string; scene: SceneInfo }> {
+  const res = await fetch(`${API_BASE}/social/scenes/${encodeURIComponent(sceneId)}/worktrees`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      parallel_group_id: parallelGroupId,
+      agent_id: agentId,
+      status,
+    }),
+  })
+  if (!res.ok) throw new Error('同步沙箱状态失败')
   return res.json()
 }
 
@@ -2280,7 +2588,10 @@ export async function cancelScene(sceneId: string): Promise<{ scene: SceneInfo }
 }
 
 /** 召唤角色加入场景 */
-export async function summonToScene(sceneId: string, agentId: string): Promise<{ scene: SceneInfo }> {
+export async function summonToScene(
+  sceneId: string,
+  agentId: string,
+): Promise<{ status?: string; already_in?: boolean; scene: SceneInfo }> {
   const res = await fetch(`${API_BASE}/social/scenes/${encodeURIComponent(sceneId)}/summon`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -2330,6 +2641,11 @@ export interface CollabChatEvent {
   model?: string
   duration_ms?: number
   credits_used?: number
+  /** worktree_ready：本波次每泳道独立 Git Worktree 沙箱清单 */
+  repo_root?: string
+  base_branch?: string
+  base_commit?: string
+  lanes?: Record<string, LaneWorktreeInfo>
   /** 本轮未产出有效正文（空回兜底标识） */
   empty_reply?: boolean
   participants?: string[]
@@ -2338,6 +2654,12 @@ export interface CollabChatEvent {
   current_turn?: number
   phase?: string
   is_active?: boolean
+  /** tool_permission_request（变更前确认模式下挂起审批） */
+  approval_id?: string
+  tool_name?: string
+  trace_id?: string
+  title?: string
+  detail?: string
 }
 
 /**
@@ -2362,6 +2684,9 @@ export async function* collabChat(
   cleanBlind?: boolean,
   attachments?: string[],
   retryLane?: boolean,
+  permissionMode?: 'readonly' | 'confirm' | 'auto',
+  readOnlyBlind?: boolean,
+  worktreeSandbox?: boolean,
 ): AsyncGenerator<CollabChatEvent> {
   const body: Record<string, unknown> = { scene_id: sceneId, message, from_agent: fromAgent, model }
   if (sessionId) body.session_id = sessionId
@@ -2371,6 +2696,9 @@ export async function* collabChat(
   if (cleanBlind) body.clean_blind = true
   if (attachments && attachments.length > 0) body.attachments = attachments
   if (retryLane) body.retry_lane = true
+  if (permissionMode) body.permission_mode = permissionMode
+  if (readOnlyBlind) body.read_only_blind = true
+  if (worktreeSandbox) body.worktree_sandbox = true
   const res = await fetch(`${API_BASE}/social/collab-chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

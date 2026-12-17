@@ -20,7 +20,7 @@ from .agent_config import get_agent_manager
 # 每个面具的关键词触发组 + 微语气描述 + 恍惚态特征 + 觉醒态特征
 MASK_DEFINITIONS = {
     "saintess": {
-        "name": "圣女",
+        "name": "空蝉",
         "emoji": "🏔️",
         # 触发关键词（匹配任一组即触发）
         "triggers": [
@@ -47,7 +47,7 @@ MASK_DEFINITIONS = {
         "return_hint": "光芒褪去时，有一瞬间的茫然——仿佛刚从很远的地方被拉回来",
     },
     "divorcee": {
-        "name": "弃妇",
+        "name": "沉沙",
         "emoji": "🌧️",
         "triggers": [
             ["背叛", "离开", "抛弃", "不要我", "不值得", "累赘"],
@@ -69,7 +69,7 @@ MASK_DEFINITIONS = {
         "return_hint": "回过神来的第一反应是掩饰——比平时笑得更轻松一点，但眼睛红了一圈",
     },
     "moonlight": {
-        "name": "月下人",
+        "name": "微光",
         "emoji": "🌙",
         "triggers": [
             ["夜", "月亮", "月光", "星", "晚", "深夜"],
@@ -91,7 +91,7 @@ MASK_DEFINITIONS = {
         "return_hint": "像从一场美梦中醒来，还带着梦里的余韵，但已经想不起具体内容了",
     },
     "avenger": {
-        "name": "复仇者",
+        "name": "斩业",
         "emoji": "⚡",
         "triggers": [
             ["恨", "仇", "报复", "血", "杀", "毁"],
@@ -113,7 +113,7 @@ MASK_DEFINITIONS = {
         "return_hint": "戾气消散后是一阵深深的疲倦——像打完一场不赢不输的仗",
     },
     "emperor": {
-        "name": "大帝",
+        "name": "大衍",
         "emoji": "👁️",
         "triggers": [
             ["万界", "前世", "轮回", "转世", "记忆", "5300"],

@@ -2,6 +2,11 @@
 ;   柳如烟 NSIS 安装/卸载自定义扩展钩子 (installerHooks.nsi)
 ; ============================================================
 
+!macro NSIS_HOOK_PREINSTALL
+  ; 覆盖升级安装前确保旧版后台 Python 进程已退出，防止 backend-dist 文件占用
+  !insertmacro CheckIfAppIsRunning "liuruyan-backend.exe" "柳如烟后端服务"
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   ; 卸载前确保后台 Python 进程已关闭，防止文件占用
   !insertmacro CheckIfAppIsRunning "liuruyan-backend.exe" "柳如烟后端服务"

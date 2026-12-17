@@ -2,6 +2,7 @@
 name: coding-discipline-default
 description: 通用编码纪律完整版——做事时不可妥协的底线。11 节覆盖 bug 修复 / 防幻觉 / 调研工具 / 并发意识 / 代码风格 / 长任务 / 协作诚实 / 红线 / 调试节奏 / Debug 工具箱。绝大多数 agent 装备此条作为做事档位的默认行为约束。
 category: discipline
+discipline_role: base
 tags: [coding, discipline, work-mode]
 ---
 

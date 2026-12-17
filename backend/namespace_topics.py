@@ -21,6 +21,185 @@ TOPIC_MERGE_MAX_CHARS = 6000
 
 _ILLEGAL_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_CODE_SPAN_OR_FENCE_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+_WIKI_LINK_RE = re.compile(r"\[\[([^\[\]\n]{1,80})\]\]")
+
+
+def _parse_wiki_target(raw_inner: str) -> Optional[Dict[str, Optional[str]]]:
+    """解析 `[[专题名]]`、`[[专题名|别名]]` 或 `[[项目名:专题名]]`。"""
+    raw = (raw_inner or "").strip()
+    if not raw:
+        return None
+    alias: Optional[str] = None
+    if "|" in raw:
+        target_part, alias_part = raw.split("|", 1)
+        raw_target = target_part.strip()
+        alias = alias_part.strip() or None
+    else:
+        raw_target = raw
+
+    ns_name: Optional[str] = None
+    if ":" in raw_target:
+        left, right = raw_target.split(":", 1)
+        ns_name = left.strip() or None
+        topic_raw = right.strip()
+    elif "：" in raw_target:
+        left, right = raw_target.split("：", 1)
+        ns_name = left.strip() or None
+        topic_raw = right.strip()
+    else:
+        topic_raw = raw_target
+
+    topic_safe = sanitize_topic_name(topic_raw)
+    if not topic_safe:
+        return None
+    return {
+        "namespace": ns_name,
+        "topic": topic_safe,
+        "alias": alias,
+        "raw": raw,
+    }
+
+
+def extract_wiki_links(content: str) -> List[Dict[str, Optional[str]]]:
+    """从 Markdown 正文中提取 `[[topic]]` / `[[ns:topic]]` 互链（自动忽略代码块与行内代码）。"""
+    if not content:
+        return []
+    scrubbed = _CODE_SPAN_OR_FENCE_RE.sub("", content)
+    links: List[Dict[str, Optional[str]]] = []
+    seen: set[tuple[Optional[str], str]] = set()
+    for m in _WIKI_LINK_RE.finditer(scrubbed):
+        parsed = _parse_wiki_target(m.group(1))
+        if parsed is None:
+            continue
+        key = (parsed["namespace"], str(parsed["topic"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        links.append(parsed)
+    return links
+
+
+def repair_broken_wiki_links(
+    content: str,
+    valid_topics: set[str],
+    rename_map: Optional[Dict[str, str]] = None,
+    *,
+    strip_broken: bool = True,
+) -> tuple[str, int]:
+    """修复 Markdown 正文中的失效或已合并重命名的本地 `[[topic]]` 链接（跳过代码块）。
+
+    - 命中 `rename_map` → 重写为 `[[new_topic]]`（或 `[[new_topic|alias]]`）
+    - 当 `strip_broken=True` 且不在 `valid_topics`（本地链接）→ 剥掉双括号退回纯文本
+    - 跨项目链接 `[[ns:topic]]` 保持不变
+    """
+    if not content or "[[" not in content:
+        return content, 0
+
+    rmap = {sanitize_topic_name(k): sanitize_topic_name(v) for k, v in (rename_map or {}).items()}
+    fixes = 0
+
+    def _rewrite_segment(seg: str) -> str:
+        nonlocal fixes
+
+        def _repl(m: re.Match) -> str:
+            nonlocal fixes
+            parsed = _parse_wiki_target(m.group(1))
+            if parsed is None or parsed["namespace"] is not None:
+                return m.group(0)
+            tgt = str(parsed["topic"])
+            alias = parsed["alias"]
+            if tgt in rmap and rmap[tgt] and rmap[tgt] != tgt:
+                new_tgt = rmap[tgt]
+                fixes += 1
+                return f"[[{new_tgt}|{alias}]]" if alias else f"[[{new_tgt}]]"
+            if strip_broken and tgt not in valid_topics:
+                fixes += 1
+                return alias or tgt
+            return m.group(0)
+
+        return _WIKI_LINK_RE.sub(_repl, seg)
+
+    # 切分代码块与非代码块，仅重写普通文本段
+    out_parts: List[str] = []
+    last_end = 0
+    for cm in _CODE_SPAN_OR_FENCE_RE.finditer(content):
+        if cm.start() > last_end:
+            out_parts.append(_rewrite_segment(content[last_end : cm.start()]))
+        out_parts.append(cm.group(0))
+        last_end = cm.end()
+    if last_end < len(content):
+        out_parts.append(_rewrite_segment(content[last_end:]))
+    return "".join(out_parts), fixes
+
+
+def build_topic_link_graph(ns_dir: Path) -> Dict[str, Any]:
+    """构建单个项目命名空间的互链图谱（覆盖 FACTS.md + topics/*.md）。
+
+    Returns:
+        {
+            "outgoing": {node: [valid_local_target, ...]},
+            "incoming": {topic: [source_node, ...]},
+            "cross_project": [{"source": node, "namespace": ns, "topic": topic}],
+            "broken": [{"source": node, "target": topic}],
+        }
+    """
+    tdir = _topics_dir(ns_dir)
+    topic_texts: Dict[str, str] = {}
+    if tdir.exists() and tdir.is_dir():
+        for p in sorted(tdir.glob("*.md"), key=lambda x: x.stem):
+            try:
+                topic_texts[p.stem] = p.read_text(encoding="utf-8")
+            except OSError:
+                continue
+
+    valid_topics = set(topic_texts.keys())
+    nodes: List[tuple[str, str]] = []
+    facts_path = ns_dir / "FACTS.md"
+    if facts_path.exists():
+        try:
+            nodes.append(("FACTS", facts_path.read_text(encoding="utf-8")))
+        except OSError:
+            pass
+    for name, text in topic_texts.items():
+        nodes.append((name, text))
+
+    outgoing: Dict[str, List[str]] = {}
+    incoming: Dict[str, List[str]] = {}
+    cross_project: List[Dict[str, str]] = []
+    broken: List[Dict[str, str]] = []
+
+    for src, text in nodes:
+        local_targets: List[str] = []
+        for lk in extract_wiki_links(text):
+            tgt = str(lk["topic"])
+            if lk["namespace"]:
+                cross_project.append({
+                    "source": src,
+                    "namespace": str(lk["namespace"]),
+                    "topic": tgt,
+                })
+                continue
+            if tgt == src:
+                continue
+            if tgt in valid_topics:
+                if tgt not in local_targets:
+                    local_targets.append(tgt)
+                incoming.setdefault(tgt, [])
+                if src not in incoming[tgt]:
+                    incoming[tgt].append(src)
+            else:
+                broken.append({"source": src, "target": tgt})
+        if local_targets:
+            outgoing[src] = sorted(local_targets)
+
+    incoming_sorted = {k: sorted(v) for k, v in sorted(incoming.items())}
+    return {
+        "outgoing": dict(sorted(outgoing.items())),
+        "incoming": incoming_sorted,
+        "cross_project": cross_project,
+        "broken": broken,
+    }
 
 
 def sanitize_topic_name(name: str) -> str:
@@ -74,20 +253,28 @@ def _topic_path(ns_dir: Path, topic_name: str) -> Optional[Path]:
 
 
 def list_topics(ns_dir: Path) -> List[Dict[str, Any]]:
-    """列出项目下全部专题树叉，按最近更新时间倒序。"""
+    """列出项目下全部专题树叉，按最近更新时间倒序（附带有效本地 `[[links]]` 出链）。"""
     tdir = _topics_dir(ns_dir)
     if not tdir.exists() or not tdir.is_dir():
         return []
+    raw_files = list(tdir.glob("*.md"))
+    valid_names = {p.stem for p in raw_files}
     items: List[Dict[str, Any]] = []
-    for p in tdir.glob("*.md"):
+    for p in raw_files:
         try:
             stat = p.stat()
             text = p.read_text(encoding="utf-8")
+            local_links = sorted({
+                str(lk["topic"])
+                for lk in extract_wiki_links(text)
+                if lk["namespace"] is None and lk["topic"] in valid_names and lk["topic"] != p.stem
+            })
             items.append({
                 "name": p.stem,
                 "filename": p.name,
                 "summary": extract_topic_summary(text),
                 "chars": len(text),
+                "links": local_links,
                 "updated_at": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
                 "_mtime": stat.st_mtime,
             })
@@ -177,6 +364,32 @@ def merge_topics(
     write_topic(ns_dir, tgt_safe, final_text)
     if src_safe != tgt_safe and src_path.exists():
         src_path.unlink()
+        # 同步重写 FACTS.md 与同项目其他专题中指向旧树叉名的 [[src_safe]] 链接，维护 Wiki 图一致性
+        tdir = _topics_dir(ns_dir)
+        valid_after = {p.stem for p in tdir.glob("*.md")} if tdir.exists() else set()
+        rename_map = {src_safe: tgt_safe}
+        facts_p = ns_dir / "FACTS.md"
+        if facts_p.exists():
+            try:
+                old_f = facts_p.read_text(encoding="utf-8")
+                fixed_f, n_f = repair_broken_wiki_links(
+                    old_f, valid_after, rename_map=rename_map, strip_broken=False
+                )
+                if n_f > 0:
+                    _atomic_write(facts_p, fixed_f)
+            except OSError:
+                pass
+        if tdir.exists():
+            for p in tdir.glob("*.md"):
+                try:
+                    old_t = p.read_text(encoding="utf-8")
+                    fixed_t, n_t = repair_broken_wiki_links(
+                        old_t, valid_after, rename_map=rename_map, strip_broken=False
+                    )
+                    if n_t > 0:
+                        _atomic_write(p, fixed_t)
+                except OSError:
+                    pass
     return tgt_safe
 
 
@@ -272,6 +485,7 @@ def select_relevant_topics(
 
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     picked: List[Dict[str, Any]] = []
+    picked_names: set[str] = set()
     used_chars = 0
     for _, _, item in scored[:max_count]:
         content = item["content"]
@@ -281,12 +495,63 @@ def select_relevant_topics(
         if len(content) > remaining:
             content = content[: remaining - 12].rstrip() + "\n…（树叉已截断）"
         picked.append({**item, "content": content})
+        picked_names.add(item["name"])
         used_chars += len(content)
+
+    # Phase 1 Wiki 1-hop 联想扩展：若还有名额与字符预算，从已命中专题的 [[互链]] 邻居中拉取 1 个强关联专题
+    if picked and len(picked) < max_count and (max_total_chars - used_chars) > 200:
+        graph = build_topic_link_graph(ns_dir)
+        outgoing = graph.get("outgoing") or {}
+        incoming = graph.get("incoming") or {}
+        neighbor_candidates: List[tuple[int, float, str, str]] = []
+        seen_neighbors: set[str] = set()
+        for base in picked:
+            src_name = base["name"]
+            linked = list(outgoing.get(src_name) or []) + [
+                n for n in (incoming.get(src_name) or []) if n != "FACTS"
+            ]
+            for nb in linked:
+                if nb in picked_names or nb in seen_neighbors:
+                    continue
+                nb_path = _topic_path(ns_dir, nb)
+                if nb_path is None or not nb_path.exists():
+                    continue
+                try:
+                    st = nb_path.stat()
+                except OSError:
+                    continue
+                seen_neighbors.add(nb)
+                # 出链优先于入链，同级按最新修改时间排序
+                priority = 2 if nb in (outgoing.get(src_name) or []) else 1
+                neighbor_candidates.append((priority, st.st_mtime, nb, src_name))
+
+        neighbor_candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        for _, _, nb_name, via_src in neighbor_candidates:
+            if len(picked) >= max_count:
+                break
+            remaining = max_total_chars - used_chars
+            if remaining <= 200:
+                break
+            nb_content = read_topic(ns_dir, nb_name).strip()
+            if not nb_content:
+                continue
+            if len(nb_content) > remaining:
+                nb_content = nb_content[: remaining - 12].rstrip() + "\n…（树叉已截断）"
+            picked.append({
+                "name": nb_name,
+                "summary": extract_topic_summary(nb_content),
+                "content": nb_content,
+                "score": 1,
+                "via_link": via_src,
+            })
+            picked_names.add(nb_name)
+            used_chars += len(nb_content)
+
     return picked
 
 
 def render_topics_catalog(topics: List[Dict[str, Any]]) -> str:
-    """渲染树叉目录清单，常驻注入让模型知道有哪些专题可按需读取。"""
+    """渲染树叉目录清单，常驻注入让模型知道有哪些专题与 `[[互链]]` 可按需读取。"""
     if not topics:
         return ""
     lines = []
@@ -294,5 +559,7 @@ def render_topics_catalog(topics: List[Dict[str, Any]]) -> str:
         name = t.get("name") or ""
         summary = (t.get("summary") or "").strip()
         suffix = f"：{summary}" if summary else ""
-        lines.append(f"- **{name}**{suffix}")
+        links = [str(x) for x in (t.get("links") or []) if str(x)][:3]
+        link_hint = f"（关联：{'、'.join(f'[[{lk}]]' for lk in links)}）" if links else ""
+        lines.append(f"- **{name}**{suffix}{link_hint}")
     return "\n".join(lines)

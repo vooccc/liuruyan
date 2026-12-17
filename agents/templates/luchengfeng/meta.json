@@ -48,10 +48,7 @@
     "get_diagnostics",
     "check_typescript",
     "code_intelligence",
-    "task_create",
-    "task_update",
-    "task_list",
-    "task_get",
+    "todo_write",
     "create_memory",
     "recall_memory",
     "fast_context_search"

@@ -22,7 +22,22 @@
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
 import type { CollabComposerMode } from '../api/chat'
+import type { ExecutionPermissionMode } from '../components/chatInputModes'
+import { getStoredPermissionMode } from '../components/chatInputModes'
 import type { CollabBubble } from '../components/CollabMessageItem'
+
+export interface CollabSourceHandoff {
+  sessionId?: string
+  agentId?: string
+  sessionTitle?: string
+}
+
+export interface CollabPendingAutoLaunch {
+  prompt: string
+  mode: CollabComposerMode
+  cleanBlind?: boolean
+  autoSend?: boolean
+}
 
 export interface CollabBucket {
   bubbles: CollabBubble[]
@@ -37,6 +52,16 @@ export interface CollabBucket {
   collabMode: CollabComposerMode
   /** 纯净盲审开关：开启后跳过角色历史记忆（MEMORY.md）与跨会话感知注入 */
   cleanBlind: boolean
+  /** 本场执行权限档位（与单聊一致：readonly | confirm | auto） */
+  permissionMode: ExecutionPermissionMode
+  /** 并行盲答与泳道追问默认只读调研保护（防止并发改写同一工作区文件冲突） */
+  blindReadOnlyGuard: boolean
+  /** 沙箱并跑开关：为并行盲答每泳道建出独立 Git Worktree，互不干扰改码与跑测 */
+  worktreeSandbox: boolean
+  /** 从单聊一键拉上会评审时携带的待消费首轮启动指令 */
+  pendingAutoLaunch: CollabPendingAutoLaunch | null
+  /** 来源单聊信息（用于拍板后一键回到原单聊执行） */
+  sourceHandoff: CollabSourceHandoff | null
 }
 
 const emptyBucket = (): CollabBucket => ({
@@ -48,6 +73,11 @@ const emptyBucket = (): CollabBucket => ({
   loadingHistory: false,
   collabMode: 'sequential',
   cleanBlind: false,
+  permissionMode: getStoredPermissionMode(),
+  blindReadOnlyGuard: true,
+  worktreeSandbox: false,
+  pendingAutoLaunch: null,
+  sourceHandoff: null,
 })
 
 interface CollabStreamState {
@@ -67,6 +97,11 @@ interface CollabStreamActions {
   setLoadingHistory: (key: string, value: boolean) => void
   setCollabMode: (key: string, mode: CollabComposerMode) => void
   setCleanBlind: (key: string, value: boolean) => void
+  setPermissionMode: (key: string, mode: ExecutionPermissionMode) => void
+  setBlindReadOnlyGuard: (key: string, value: boolean) => void
+  setWorktreeSandbox: (key: string, value: boolean) => void
+  setPendingAutoLaunch: (key: string, value: CollabPendingAutoLaunch | null) => void
+  setSourceHandoff: (key: string, value: CollabSourceHandoff | null) => void
   /** 把 fromKey 的 bucket 内容迁到 toKey（新建场景拿到 session_id 后用） */
   rekeyBucket: (fromKey: string, toKey: string) => void
   removeBucket: (key: string) => void
@@ -143,6 +178,36 @@ export const useCollabStreamStore = create<CollabStreamStore>()(
       set((state) => {
         if (!state.buckets[key]) state.buckets[key] = emptyBucket()
         state.buckets[key].cleanBlind = value
+      }),
+
+    setPermissionMode: (key, mode) =>
+      set((state) => {
+        if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        state.buckets[key].permissionMode = mode
+      }),
+
+    setBlindReadOnlyGuard: (key, value) =>
+      set((state) => {
+        if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        state.buckets[key].blindReadOnlyGuard = value
+      }),
+
+    setWorktreeSandbox: (key, value) =>
+      set((state) => {
+        if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        state.buckets[key].worktreeSandbox = value
+      }),
+
+    setPendingAutoLaunch: (key, value) =>
+      set((state) => {
+        if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        state.buckets[key].pendingAutoLaunch = value
+      }),
+
+    setSourceHandoff: (key, value) =>
+      set((state) => {
+        if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        state.buckets[key].sourceHandoff = value
       }),
 
     rekeyBucket: (fromKey, toKey) =>

@@ -3,6 +3,8 @@ import type { ToolPermissionDecision, ToolPermissionRequestEvent } from '../api/
 
 interface ToolPermissionCardProps {
   request: ToolPermissionRequestEvent
+  /** 议事厅多人场可选透传发起请求的角色名，避免并发时不知是谁请求变更 */
+  agentName?: string
   pendingCount?: number
   submitting?: boolean
   onDecision: (decision: ToolPermissionDecision) => void
@@ -24,6 +26,7 @@ function getKindIcon(kind: ToolPermissionRequestEvent['kind']) {
 /** 变更前确认（confirm）模式的内联审批条，紧贴输入框上方，不打断对话阅读。 */
 export default function ToolPermissionCard({
   request,
+  agentName,
   pendingCount = 1,
   submitting = false,
   onDecision,
@@ -41,6 +44,9 @@ export default function ToolPermissionCard({
         <span className="tool-perm-icon">
           <Icon size={14} strokeWidth={2} />
         </span>
+        {agentName && (
+          <span className="tool-perm-agent">{agentName}</span>
+        )}
         <span className="tool-perm-title">{request.title || '请求执行变更操作'}</span>
         <code className="tool-perm-tool">{request.tool_name}</code>
         {extraCount > 0 && (

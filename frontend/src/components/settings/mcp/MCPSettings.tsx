@@ -9,7 +9,17 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download, Loader2, Plus, Puzzle, RefreshCw, Store } from 'lucide-react'
+import {
+  AlertTriangle,
+  Compass,
+  Download,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Wrench,
+} from 'lucide-react'
+import './MCPSettings.css'
+import McpIcon from '../../icons/McpIcon'
 import {
   addServer,
   deleteServer,
@@ -26,6 +36,7 @@ import {
 import ServerRegistrySpotlight from './ServerRegistrySpotlight'
 import AddMcpServerModal from './AddMcpServerModal'
 import McpServersList from './McpServersList'
+import { buildCatalogIconMap } from './McpServerIcon'
 import { useMcpEvents } from './useMcpEvents'
 import ElicitationDialog, { type ElicitationRequest } from './ElicitationDialog'
 import MarketplaceSettings from './MarketplaceSettings'
@@ -93,6 +104,8 @@ export default function MCPSettings() {
     [servers],
   )
 
+  const catalogIconMap = useMemo(() => buildCatalogIconMap(catalog), [catalog])
+
   const handleCatalogPick = (entry: MCPCatalogEntry) => {
     setSpotlightEntry(entry)
   }
@@ -140,81 +153,155 @@ export default function MCPSettings() {
     }
   }
 
+  const telemetry = useMemo(() => {
+    let running = 0
+    let tools = 0
+    let issues = 0
+    for (const item of servers) {
+      if (item.status.state === 'running') running += 1
+      if (
+        item.status.state === 'degraded' ||
+        item.status.state === 'needs_oauth' ||
+        item.status.state === 'needs_reauth'
+      ) {
+        issues += 1
+      }
+      tools += item.tools.length
+    }
+    return { running, total: servers.length, tools, issues }
+  }, [servers])
+
   return (
     <div className="mcp-settings">
-      <header className="mcp-settings-header">
-        <div className="mcp-settings-title-row">
-          <Puzzle size={22} />
-          <h2>MCP</h2>
-          <span className="mcp-badge-beta">beta</span>
+      <header className="mcp-hero">
+        <div className="mcp-hero-top">
+          <div className="mcp-hero-identity">
+            <div className="mcp-hero-emblem" aria-hidden="true">
+              <McpIcon size={19} />
+            </div>
+            <h2 className="mcp-hero-title">MCP</h2>
+          </div>
+
+          <div className="mcp-hero-actions">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".mcpb,.dxt,application/zip"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) void handleInstallMcpb(f)
+              }}
+            />
+            <button
+              type="button"
+              className="mcp-btn mcp-btn-secondary"
+              onClick={() => fileInputRef.current?.click()}
+              title="安装 .mcpb / .dxt 扩展包"
+              disabled={installing}
+            >
+              {installing ? <Loader2 size={14} className="mcp-spin" /> : <Download size={14} />}
+              <span>{installing ? '安装中…' : '安装包'}</span>
+            </button>
+            <button
+              type="button"
+              className="mcp-btn mcp-btn-primary"
+              onClick={() => setCustomOpen(true)}
+              title="手动添加自定义 MCP 服务"
+            >
+              <Plus size={14} strokeWidth={2.2} />
+              <span>添加服务</span>
+            </button>
+            <button
+              type="button"
+              className="mcp-btn mcp-btn-icon"
+              onClick={() => void refresh()}
+              title="刷新状态"
+              aria-label="刷新状态"
+            >
+              {loading ? <Loader2 size={14} className="mcp-spin" /> : <RefreshCw size={14} />}
+            </button>
+          </div>
         </div>
-        <p className="mcp-settings-subtitle">
-          通过 Model Context Protocol 接入第三方工具（GitHub / Notion / 浏览器自动化…），
-          柳如烟里的角色可以直接调用。配置兼容 Claude Desktop / Cursor 同名文件。
+
+        <p className="mcp-hero-subtitle">
+          通过 Model Context Protocol 接入外部工具生态（浏览器自动化、代码图谱、GitHub、Notion…），柳如烟中的角色可直接调用。配置完全兼容 Claude Desktop / Cursor 同名文件。
         </p>
-        <nav className="mcp-tab-bar">
-          <button
-            type="button"
-            className={`mcp-tab-btn ${tab === 'installed' ? 'active' : ''}`}
-            onClick={() => setTab('installed')}
-          >
-            已安装
-            <span className="mcp-tab-count">{servers.length}</span>
-          </button>
-          <button
-            type="button"
-            className={`mcp-tab-btn ${tab === 'catalog' ? 'active' : ''}`}
-            onClick={() => setTab('catalog')}
-          >
-            <Store size={15} />
-            发现
-          </button>
-          <div className="mcp-tab-spacer" />
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".mcpb,.dxt,application/zip"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const f = e.target.files?.[0]
-              if (f) void handleInstallMcpb(f)
-            }}
-          />
-          <button
-            type="button"
-            className="mcp-tab-action"
-            onClick={() => fileInputRef.current?.click()}
-            title="安装 .mcpb / .dxt 包"
-            disabled={installing}
-          >
-            {installing ? <Loader2 size={15} className="lr-spin" /> : <Download size={15} />}
-            {installing ? '安装中…' : '安装包'}
-          </button>
-          <button
-            type="button"
-            className="mcp-tab-action"
-            onClick={() => setCustomOpen(true)}
-            title="手动添加 MCP server"
-          >
-            <Plus size={15} /> 自定义
-          </button>
-          <button
-            type="button"
-            className="mcp-tab-action"
-            onClick={() => void refresh()}
-            title="刷新"
-          >
-            {loading ? <Loader2 size={15} className="lr-spin" /> : <RefreshCw size={15} />}
-          </button>
-        </nav>
+
+        <div className="mcp-toolbar">
+          <nav className="mcp-segmented" role="tablist" aria-label="MCP 视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'installed'}
+              className={`mcp-seg-btn ${tab === 'installed' ? 'active' : ''}`}
+              onClick={() => setTab('installed')}
+            >
+              <span>已安装</span>
+              <span className="mcp-seg-count">{servers.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'catalog'}
+              className={`mcp-seg-btn ${tab === 'catalog' ? 'active' : ''}`}
+              onClick={() => setTab('catalog')}
+            >
+              <Compass size={13.5} />
+              <span>发现市场</span>
+            </button>
+          </nav>
+
+          {telemetry.total > 0 ? (
+            <div className="mcp-telemetry" aria-label="MCP 运行概览">
+              <span className="mcp-telemetry-item">
+                <span
+                  className={`mcp-dot ${
+                    telemetry.running > 0 ? 'mcp-dot-running' : 'mcp-dot-idle'
+                  }`}
+                />
+                <span>
+                  <strong className="mcp-telemetry-num">
+                    {telemetry.running}/{telemetry.total}
+                  </strong>{' '}
+                  运行中
+                </span>
+              </span>
+              <span className="mcp-telemetry-sep" aria-hidden="true" />
+              <span className="mcp-telemetry-item">
+                <Wrench size={12} />
+                <span>
+                  <strong className="mcp-telemetry-num">{telemetry.tools}</strong> 个工具
+                </span>
+              </span>
+              {telemetry.issues > 0 ? (
+                <>
+                  <span className="mcp-telemetry-sep" aria-hidden="true" />
+                  <span className="mcp-telemetry-item is-warn">
+                    <AlertTriangle size={12} />
+                    <span>
+                      <strong className="mcp-telemetry-num">{telemetry.issues}</strong> 需关注
+                    </span>
+                  </span>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </header>
 
-      {error ? <div className="mcp-error-banner">{error}</div> : null}
+      {error ? (
+        <div className="mcp-error-banner" role="alert">
+          <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{error}</span>
+        </div>
+      ) : null}
 
-      <div className="mcp-settings-body">
+      <div className="mcp-body">
         {tab === 'installed' ? (
           <McpServersList
             servers={servers}
+            catalogIconMap={catalogIconMap}
             loading={loading}
             onToggle={handleToggle}
             onRestart={handleRestart}
@@ -223,14 +310,14 @@ export default function MCPSettings() {
             onPickFromCatalog={() => setTab('catalog')}
           />
         ) : (
-          <>
+          <div className="mcp-catalog-view">
             <ServerRegistrySpotlight
               entries={catalog}
               installed={installedNames}
               onPick={handleCatalogPick}
             />
             <MarketplaceSettings onCatalogChanged={() => void refresh()} />
-          </>
+          </div>
         )}
       </div>
 

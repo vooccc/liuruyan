@@ -348,9 +348,8 @@ describe('CollabChat isolated multi-turn parallel lanes and merge workflow', () 
 
     const [ruyanCol, fenglangCol] = Array.from(container.querySelectorAll('.collab-parallel-col'))
     const fenglangChainToggle = fenglangCol.querySelector('.collab-chain-toggle') as HTMLButtonElement
-    act(() => {
-      fenglangChainToggle.click()
-    })
+    // 正式正文开始输出后过程轨已自动收拢，无需再等待 1.8s 或手动点击收起即可看到聚合工具标签
+    expect(fenglangChainToggle.getAttribute('aria-expanded')).toBe('false')
 
     expect(fenglangCol.textContent).toContain('已调 5 次工具')
     expect(fenglangCol.textContent).toContain('代码检索 ×1')
@@ -1087,11 +1086,17 @@ describe('CollabChat isolated multi-turn parallel lanes and merge workflow', () 
       speakers: ['ruyan', 'fenglang'],
     })
 
-    // 4a. 点左列「如烟大帝」顶栏模型标签原地切到 GPT-5.4
+    // 4a. 点左列「如烟大帝」泳道输入栏底部工具条（附件按钮右侧）的模型选择器原地切到 GPT-5.4
     mockSetActiveModel.mockClear()
     const ruyanCol = container.querySelector('[data-lane-agent="ruyan"]')!
-    const laneModelBtn = ruyanCol.querySelector('.collab-lane-model-chip.is-interactive') as HTMLButtonElement
+    const laneToolbar = ruyanCol.querySelector('.collab-lane-composer-toolbar')!
+    expect(laneToolbar).not.toBeNull()
+    const laneAttachBtn = laneToolbar.querySelector('.collab-lane-attach-btn')
+    const laneModelBtn = laneToolbar.querySelector('.collab-lane-composer-model-btn.is-interactive') as HTMLButtonElement
+    expect(laneAttachBtn).not.toBeNull()
     expect(laneModelBtn).not.toBeNull()
+    // 泳道顶栏第二行仅展示只读元信息，不再重复挂交互下拉按钮
+    expect(ruyanCol.querySelector('.collab-lane-header .collab-lane-model-chip.is-interactive')).toBeNull()
     act(() => {
       laneModelBtn.click()
     })
@@ -1138,5 +1143,339 @@ describe('CollabChat isolated multi-turn parallel lanes and merge workflow', () 
       attachments: ['D:/uploads/lane-shot.png'],
     })
     expect(container.querySelector('[data-lane-agent="ruyan"] .user-msg-attachment-thumb')).not.toBeNull()
+  })
+
+  it('automatically re-fetches model catalog on popover open when initial mount fetch failed', async () => {
+    mockListModels.mockRejectedValueOnce(new Error('Backend booting'))
+
+    const scene = makeScene('scene-retry-models')
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    dispose = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    await act(async () => {
+      root.render(
+        <CollabChat
+          scene={scene}
+          agents={AGENTS}
+          embedded
+          existingSessionId="sess-retry-models"
+        />,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 首次挂载拉取失败后，点开「角色模型」并选中角色时应自动重新拉取目录，不再卡死在空态
+    const teamModelsBtn = container.querySelector('.collab-tray-models-btn') as HTMLButtonElement
+    expect(teamModelsBtn).not.toBeNull()
+    await act(async () => {
+      teamModelsBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const ruyanRow = Array.from(document.body.querySelectorAll('.collab-team-model-row'))
+      .find((row) => row.textContent?.includes('如烟大帝')) as HTMLButtonElement
+    expect(ruyanRow).toBeDefined()
+    await act(async () => {
+      ruyanRow.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockListModels.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(document.body.textContent).toContain('Claude Opus 4.6')
+    expect(document.body.textContent).not.toContain('暂无可用模型')
+  })
+
+  it('locks active parallel deck into fixed split-pane stage, auto-scrolls each lane independently, and relaxes after merge', async () => {
+    const scene = makeScene('scene-stage-lock')
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    dispose = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    // 1. 活跃流式中的并行双列：进入定高分屏舞台，两列各自独立贴底
+    useCollabStreamStore.getState().setBubbles('sess-stage-lock', [
+      {
+        id: 'b-user-stage',
+        agentId: '__user__',
+        agentName: '我',
+        avatar: '我',
+        content: '并行核查两处模块',
+        isStreaming: false,
+        segments: [{ type: 'text', content: '并行核查两处模块' }],
+        chainExpanded: false,
+      },
+      {
+        id: 'b-ruyan-stage',
+        agentId: 'ruyan',
+        agentName: '如烟大帝',
+        avatar: '',
+        content: '如烟第一批输出',
+        isStreaming: true,
+        segments: [{ type: 'text', content: '如烟第一批输出' }],
+        chainExpanded: false,
+        parallelGroupId: 'pg_stage',
+      },
+      {
+        id: 'b-fenglang-stage',
+        agentId: 'fenglang',
+        agentName: '风浪',
+        avatar: '',
+        content: '风浪第一批输出',
+        isStreaming: true,
+        segments: [{ type: 'text', content: '风浪第一批输出' }],
+        chainExpanded: false,
+        parallelGroupId: 'pg_stage',
+      },
+    ])
+
+    await act(async () => {
+      root.render(
+        <CollabChat
+          scene={scene}
+          agents={AGENTS}
+          embedded
+          existingSessionId="sess-stage-lock"
+        />,
+      )
+      await Promise.resolve()
+    })
+
+    const deck = container.querySelector('.collab-parallel-deck') as HTMLElement
+    expect(deck).not.toBeNull()
+    expect(deck.getAttribute('data-stage-locked')).toBe('true')
+    expect(deck.classList.contains('is-stage-locked')).toBe(true)
+
+    const ruyanTurns = container.querySelector('[data-lane-agent="ruyan"] .collab-lane-turns') as HTMLDivElement
+    const fenglangTurns = container.querySelector('[data-lane-agent="fenglang"] .collab-lane-turns') as HTMLDivElement
+    expect(ruyanTurns.classList.contains('is-stage-scroll')).toBe(true)
+    expect(fenglangTurns.classList.contains('is-stage-scroll')).toBe(true)
+
+    // 模拟两列都有溢出高度，仅在左列（如烟大帝）滚轮上滑 → 左列暂停跟底，右列（风浪）继续独立自动滚底
+    Object.defineProperty(ruyanTurns, 'clientHeight', { configurable: true, value: 300 })
+    Object.defineProperty(ruyanTurns, 'scrollHeight', { configurable: true, value: 900 })
+    ruyanTurns.scrollTop = 120
+    Object.defineProperty(fenglangTurns, 'clientHeight', { configurable: true, value: 300 })
+    Object.defineProperty(fenglangTurns, 'scrollHeight', { configurable: true, value: 900 })
+    fenglangTurns.scrollTop = 100
+
+    act(() => {
+      ruyanTurns.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }))
+    })
+
+    // 触发两列同时收到新流式内容（rAF flush）
+    const origRaf = window.requestAnimationFrame
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    }
+    try {
+      act(() => {
+        useCollabStreamStore.getState().updateBubbles('sess-stage-lock', (prev) => prev.map((b) => (
+          b.id === 'b-ruyan-stage'
+            ? { ...b, content: `${b.content}\n新增一行` }
+            : b.id === 'b-fenglang-stage'
+              ? { ...b, content: `${b.content}\n新增一行` }
+              : b
+        )))
+      })
+    } finally {
+      window.requestAnimationFrame = origRaf
+    }
+
+    expect(ruyanTurns.scrollTop).toBe(120) // 左列用户上滑阅读，稳稳停在原位
+    expect(fenglangTurns.scrollTop).toBe(900) // 右列未上滑，继续独立跟底
+
+    // 2. 合流新增公共发言后，原并行波次封口成为历史归档 → 自动释放定高锁为紧凑模式
+    act(() => {
+      useCollabStreamStore.getState().updateBubbles('sess-stage-lock', (prev) => [
+        ...prev.map((b) => ({ ...b, isStreaming: false })),
+        {
+          id: 'b-merge-user',
+          agentId: '__user__',
+          agentName: '我',
+          avatar: '我',
+          content: '综合一下结论',
+          isStreaming: false,
+          segments: [{ type: 'text', content: '综合一下结论' }],
+          chainExpanded: false,
+        },
+      ])
+    })
+
+    const sealedDeck = container.querySelector('.collab-parallel-deck') as HTMLElement
+    expect(sealedDeck.getAttribute('data-stage-locked')).toBe('false')
+    expect(sealedDeck.classList.contains('is-stage-locked')).toBe(false)
+    const sealedTurns = container.querySelector('[data-lane-agent="ruyan"] .collab-lane-turns') as HTMLDivElement
+    expect(sealedTurns.classList.contains('is-stage-scroll')).toBe(false)
+    expect(sealedTurns.classList.contains('is-capped')).toBe(true)
+  })
+
+  it('keeps finishing lane pinned even when sibling streams next frame, and ignores collapse-shrink scrollTop clamp', async () => {
+    const scene = makeScene('scene-scroll-guard')
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    dispose = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    useCollabStreamStore.getState().setBubbles('sess-scroll-guard', [
+      {
+        id: 'b-u-guard',
+        agentId: '__user__',
+        agentName: '我',
+        avatar: '我',
+        content: '排查贴底边界',
+        isStreaming: false,
+        segments: [{ type: 'text', content: '排查贴底边界' }],
+        chainExpanded: false,
+      },
+      {
+        id: 'b-ruyan-guard',
+        agentId: 'ruyan',
+        agentName: '如烟大帝',
+        avatar: '',
+        content: '如烟持续流式中',
+        isStreaming: true,
+        segments: [{ type: 'text', content: '如烟持续流式中' }],
+        chainExpanded: false,
+        parallelGroupId: 'pg_guard',
+      },
+      {
+        id: 'b-fenglang-guard',
+        agentId: 'fenglang',
+        agentName: '风浪',
+        avatar: '',
+        content: '风浪准备收尾',
+        isStreaming: true,
+        segments: [{ type: 'text', content: '风浪准备收尾' }],
+        chainExpanded: false,
+        parallelGroupId: 'pg_guard',
+      },
+    ])
+
+    // 队列化 rAF 以便精确复现「风浪收尾帧还没来得及执行，隔壁如烟又来新 chunk」的竞态
+    const rafQueue = new Map<number, FrameRequestCallback>()
+    let nextRafId = 1
+    const origRaf = window.requestAnimationFrame
+    const origCancelRaf = window.cancelAnimationFrame
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = nextRafId++
+      rafQueue.set(id, cb)
+      return id
+    }
+    window.cancelAnimationFrame = (id: number) => {
+      rafQueue.delete(id)
+    }
+    const flushAllRafs = () => {
+      const entries = Array.from(rafQueue.entries())
+      rafQueue.clear()
+      for (const [, cb] of entries) cb(0)
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <CollabChat
+            scene={scene}
+            agents={AGENTS}
+            embedded
+            existingSessionId="sess-scroll-guard"
+          />,
+        )
+        await Promise.resolve()
+      })
+
+      const fenglangTurns = container.querySelector('[data-lane-agent="fenglang"] .collab-lane-turns') as HTMLDivElement
+      let flScrollHeight = 1200
+      let flScrollTop = 900
+      Object.defineProperty(fenglangTurns, 'clientHeight', { configurable: true, value: 300 })
+      Object.defineProperty(fenglangTurns, 'scrollHeight', {
+        configurable: true,
+        get: () => flScrollHeight,
+      })
+      // 模拟真实 Chromium 行为：scrollTop 始终被限制在 [0, scrollHeight - clientHeight]
+      Object.defineProperty(fenglangTurns, 'scrollTop', {
+        configurable: true,
+        get: () => flScrollTop,
+        set: (v: number) => {
+          flScrollTop = Math.max(0, Math.min(v, Math.max(0, flScrollHeight - 300)))
+        },
+      })
+      flushAllRafs()
+
+      // 场景 1：工具组折叠收缩（1200→940，scrollTop 被浏览器截断到 640）紧接着新内容撑到 1250，
+      // 然后异步 scroll 才派发（此时 scrollTop=640 < lastTop=900 且 distance=310>80，无滚轮/无拖拽）→ 绝不误锁！
+      flScrollHeight = 1250
+      fenglangTurns.scrollTop = 640
+      act(() => {
+        fenglangTurns.dispatchEvent(new Event('scroll'))
+      })
+      act(() => {
+        useCollabStreamStore.getState().updateBubbles('sess-scroll-guard', (prev) => prev.map((b) => (
+          b.id === 'b-fenglang-guard' ? { ...b, content: `${b.content}\n工具折叠后继续输出` } : b
+        )))
+      })
+      flushAllRafs()
+      expect(fenglangTurns.scrollTop).toBe(950) // 1250 - 300 严丝合缝贴底
+
+      // 场景 2：风浪先结束并增长终段内容到 1350；在 rAF 触发前，隔壁如烟立刻来新 chunk →
+      // 旧实现共用一个 rAF 会把风浪的收尾帧 cancel 掉，修复后每列独立 rAF 必须完整贴底到 1050。
+      flScrollHeight = 1350
+      act(() => {
+        useCollabStreamStore.getState().updateBubbles('sess-scroll-guard', (prev) => prev.map((b) => (
+          b.id === 'b-fenglang-guard'
+            ? { ...b, content: `${b.content}\n最终完整结论`, isStreaming: false }
+            : b
+        )))
+      })
+      // 还没 flush rAF，隔壁如烟紧跟着推了一条新 chunk
+      act(() => {
+        useCollabStreamStore.getState().updateBubbles('sess-scroll-guard', (prev) => prev.map((b) => (
+          b.id === 'b-ruyan-guard'
+            ? { ...b, content: `${b.content}\n如烟并发新一行` }
+            : b
+        )))
+      })
+      flushAllRafs()
+      expect(fenglangTurns.scrollTop).toBe(1050) // 1350 - 300 终段完整贴底
+
+      // 场景 3：用户真的按住滚动条向上拖（mousedown + scroll 向上）→ 必须正常锁定，不强制拉回
+      act(() => {
+        fenglangTurns.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      })
+      fenglangTurns.scrollTop = 500
+      act(() => {
+        fenglangTurns.dispatchEvent(new Event('scroll'))
+      })
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mouseup'))
+      })
+      flScrollHeight = 1500
+      act(() => {
+        useCollabStreamStore.getState().updateBubbles('sess-scroll-guard', (prev) => prev.map((b) => (
+          b.id === 'b-fenglang-guard'
+            ? { ...b, content: `${b.content}\n后续补字` }
+            : b
+        )))
+      })
+      flushAllRafs()
+      expect(fenglangTurns.scrollTop).toBe(500)
+    } finally {
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCancelRaf
+    }
   })
 })

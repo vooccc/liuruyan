@@ -2,7 +2,6 @@ import { ArrowRight, Loader2 } from 'lucide-react'
 
 interface CollabEmptyStateProps {
   loading?: boolean
-  emoji?: string
   title: string
   description?: string
   tip?: string
@@ -10,7 +9,6 @@ interface CollabEmptyStateProps {
 
 export default function CollabEmptyState({
   loading = false,
-  emoji,
   title,
   description,
   tip,
@@ -26,7 +24,14 @@ export default function CollabEmptyState({
 
   return (
     <div className="collab-empty-state">
-      {emoji && <div className="collab-empty-icon">{emoji}</div>}
+      <div className="collab-empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="38" height="38">
+          <g fill="none" stroke="currentColor" strokeWidth="1.35">
+            <circle cx="19.5" cy="24" r="10.5" opacity="0.72" />
+            <circle cx="28.5" cy="24" r="10.5" opacity="0.46" />
+          </g>
+        </svg>
+      </div>
       <p className="collab-empty-title">{title}</p>
       {description && <p className="collab-empty-desc">{description}</p>}
       {tip && (

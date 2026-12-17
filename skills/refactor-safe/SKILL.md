@@ -2,6 +2,13 @@
 name: refactor-safe
 description: 重构安全网纪律——大规模代码改造时的护栏（小步前进、行为不变、测试覆盖、可分阶段提交）。装备给做架构演进、模块拆分、技术债清理的角色。
 category: discipline
+discipline_role: stance
+trigger_patterns:
+  - "重构"
+  - "\\brefactor\\b"
+  - "拆模块"
+  - "架构演进"
+  - "技术债"
 tags: [refactor, architecture, work-mode]
 ---
 

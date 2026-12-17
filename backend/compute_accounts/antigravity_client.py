@@ -42,19 +42,34 @@ class AntigravityApiClient:
         target_model = req.model or self.model
         had_tool_call = False
         extra_kwargs: Dict[str, Any] = {}
-        if self.provider_id in ("raccoon", "workbuddy", "workbuddy-ai"):
+        if self.provider_id in ("raccoon", "workbuddy", "workbuddy-ai", "devin", "trae-cn", "trae-global", "qoder", "qoder-cn", "qoder-team"):
             sid = getattr(ctx, "session_id", None)
             if sid:
                 extra_kwargs["session_id"] = sid
             extras = getattr(req, "extras", None)
             if isinstance(extras, dict) and extras.get("reasoning_effort") is not None:
                 extra_kwargs["reasoning_effort"] = extras["reasoning_effort"]
+        if self.provider_id in ("devin", "trae-cn", "trae-global", "qoder", "qoder-cn", "qoder-team"):
+            extras = getattr(req, "extras", None)
+            extras_dict = extras if isinstance(extras, dict) else {}
+            for attr in ("temperature", "top_p", "max_tokens", "tool_choice", "stop"):
+                val = getattr(req, attr, None)
+                if val is None:
+                    val = extras_dict.get(attr)
+                if val is not None:
+                    extra_kwargs[attr] = val
+
+        effective_messages = req.messages
+        if self.provider_id in ("devin", "trae-cn", "trae-global", "qoder", "qoder-cn", "qoder-team") and getattr(req, "system", None):
+            sys_val = req.system
+            if isinstance(sys_val, str) and sys_val.strip():
+                effective_messages = [{"role": "system", "content": sys_val}, *list(req.messages)]
 
         try:
             async for chunk in stream_pro_chat(
                 self.provider_id,
                 target_model,
-                req.messages,
+                effective_messages,
                 tools=req.tools,
                 **extra_kwargs,
             ):
@@ -85,11 +100,23 @@ class AntigravityApiClient:
                     yield Usage(payload=u)
                 elif ctype == "error":
                     err_msg = chunk.get("error", "Google Antigravity error")
+                    err_code = str(chunk.get("error_code") or "")
+                    status_code = chunk.get("status_code")
                     logger.error("[AntigravityApiClient] 上游错误: %s", err_msg)
                     lower_err = str(err_msg).lower()
-                    if "429" in str(err_msg) or "配额" in str(err_msg) or "quota" in lower_err:
+                    if (
+                        status_code == 429
+                        or err_code in ("TRAE_RATE_LIMIT_4011", "TRAE_REFUSED_4011", "TRAE_QUEUE_TIMEOUT", "QODER_QUOTA", "QODER_PAID_CONFIRM", "QODER_QUEUED")
+                        or "429" in str(err_msg)
+                        or "4011" in str(err_msg)
+                        or "配额" in str(err_msg)
+                        or "排队" in str(err_msg)
+                        or "quota" in lower_err
+                    ):
                         raise LLMError(err_msg, LLMErrorCode.RATE_LIMIT, retryable=False)
-                    is_retryable_upstream = any(
+                    if status_code in (401, 403) or err_code in ("AT_EXPIRED", "TRAE_PLAN_RESTRICTED", "QODER_MODEL_DISABLED"):
+                        raise LLMError(err_msg, LLMErrorCode.AUTHENTICATION, retryable=False)
+                    is_retryable_upstream = (not chunk.get("no_retry")) and any(
                         k in lower_err for k in ("空响应", "capacity", "503", "502", "504", "500")
                     )
                     raise LLMError(err_msg, LLMErrorCode.UPSTREAM_ERROR, retryable=is_retryable_upstream)

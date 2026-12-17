@@ -2,6 +2,14 @@
 name: surgical-fix
 description: 外科手术式 bug 修复纪律——线上紧急修复、生产环境 hotfix、不能引入新风险的场景。极端最小化原则：能改 1 行不改 2 行。装备给负责生产维护或线上排障的角色。
 category: discipline
+discipline_role: stance
+trigger_patterns:
+  - "hotfix"
+  - "紧急修复"
+  - "线上.*(炸|崩|报错|故障|止血)"
+  - "生产环境.*(修|止血|兜底)"
+  - "外科手术"
+  - "先止血"
 tags: [bugfix, hotfix, production, work-mode]
 ---
 

@@ -31,9 +31,17 @@ _MAX_OUTPUT_BYTES = 200_000
 def _run_git(args: List[str], cwd: Optional[str] = None, timeout: int = _DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """统一 git 命令封装。返回 {"stdout": str, "stderr": str, "returncode": int} 或 {"error": str}
 
-    cwd 默认 None → 继承调用方的 os.getcwd()。后端正常启动时 cwd 是项目根，
-    测试场景 os.chdir(临时 repo) 后也能直接生效。
+    cwd 默认 None → 优先读取 ContextVar `_current_working_dir()`（适配会话工作区与议事厅
+    每泳道独立 Git Worktree 沙箱），未设置时继承调用方的 os.getcwd()。
     """
+    if cwd is None:
+        try:
+            from .file_tools import _current_working_dir
+            wd = _current_working_dir()
+            if wd is not None:
+                cwd = str(wd)
+        except Exception:
+            pass
     cmd = ["git", "--no-pager"] + args
     try:
         run_kwargs = {

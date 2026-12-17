@@ -6,7 +6,9 @@ import {
   type ContentSegment,
   type CollabChatEvent,
 } from '../api/chat'
+import type { ExecutionPermissionMode } from './chatInputModes'
 import type { CollabBubble } from './CollabMessageItem'
+import { createCollabSmoothDispatcher } from './collabSmoothStream'
 import { COLLAB_UI_TEXT, formatCollabRequestErrorMessage } from './collabUiText'
 import { buildUserMessageWithAttachments } from './userAttachmentFooter'
 import { setAbortController, abortStream } from '../stores/collabStreamStore'
@@ -38,6 +40,12 @@ interface UseCollabSubmitFlowParams {
   collabMode: CollabMode
   /** 纯净盲审开关：跳过角色历史记忆注入 */
   cleanBlind?: boolean
+  /** 执行权限档位：readonly | confirm | auto */
+  permissionMode?: ExecutionPermissionMode
+  /** 并行盲答与泳道追问默认只读调研护栏 */
+  blindReadOnlyGuard?: boolean
+  /** 每泳道独立 Git Worktree 沙箱并跑开关 */
+  worktreeSandbox?: boolean
   /** 当前 bucket key（CollabChat 计算）——所有 store 写入按这个 key 走 */
   sessionKey: string
   /** 读取流内 rekey 后的最新权威 key（可选，未传时退回 sessionKey） */
@@ -65,6 +73,9 @@ export function useCollabSubmitFlow({
   speakers,
   collabMode,
   cleanBlind = false,
+  permissionMode = 'auto',
+  blindReadOnlyGuard = true,
+  worktreeSandbox = false,
   sessionKey,
   getActiveSessionKey,
   existingSessionId,
@@ -129,7 +140,14 @@ export function useCollabSubmitFlow({
     }
 
     let eventCount = 0
+    const smoothDispatcher = createCollabSmoothDispatcher(handleCollabEvent)
     try {
+      const effectiveReadOnlyBlind = Boolean(
+        blindReadOnlyGuard && (effectiveMode === 'parallel' || effectiveMode === 'lane'),
+      )
+      const effectiveWorktreeSandbox = Boolean(
+        worktreeSandbox && (effectiveMode === 'parallel' || effectiveMode === 'lane'),
+      )
       const stream = collabChat(
         scene?.id || '',
         message,
@@ -143,12 +161,16 @@ export function useCollabSubmitFlow({
         cleanBlind,
         effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
         isRetryLane || undefined,
+        permissionMode,
+        effectiveReadOnlyBlind || undefined,
+        effectiveWorktreeSandbox || undefined,
       )
 
       for await (const event of stream) {
         eventCount += 1
-        handleCollabEvent(event)
+        smoothDispatcher.push(event)
       }
+      smoothDispatcher.flushAll()
 
       if (eventCount === 0) {
         appendBubble(resolveKey(), {
@@ -190,6 +212,8 @@ export function useCollabSubmitFlow({
         })
       }
     } finally {
+      smoothDispatcher.flushAll()
+      smoothDispatcher.dispose()
       const finalKey = resolveKey()
       setIsChatting(finalKey, false)
       setAbortController(finalKey, null)
@@ -199,6 +223,7 @@ export function useCollabSubmitFlow({
     }
   }, [
     appendBubble,
+    blindReadOnlyGuard,
     buildTextSegment,
     cleanBlind,
     collabMode,
@@ -206,12 +231,14 @@ export function useCollabSubmitFlow({
     existingSessionId,
     handleCollabEvent,
     isChatting,
+    permissionMode,
     resolveKey,
     speakers,
     scene,
     setIsChatting,
     updateBubbles,
     userScrolledUpRef,
+    worktreeSandbox,
   ])
 
   const handleSend = useCallback(async () => {

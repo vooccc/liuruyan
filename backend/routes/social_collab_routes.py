@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
+import re
 import time
 import uuid
 from datetime import datetime
@@ -87,6 +88,22 @@ _collab_isolated_group_var: ContextVar[Optional[str]] = ContextVar(
 _collab_retry_lane_var: ContextVar[bool] = ContextVar(
     "_collab_retry_lane_var",
     default=False,
+)
+
+# 泳道独立 Git Worktree 沙箱目录覆盖（ContextVar 保证并发任务间物理目录隔离，绝不污染全局单例）。
+_collab_lane_worktree_var: ContextVar[Optional[str]] = ContextVar(
+    "_collab_lane_worktree_var",
+    default=None,
+)
+
+# ACP 协作模式与附件路径透传（ContextVar 保持 _stream_collab_agent_turn 签名完全向后兼容）。
+_collab_turn_mode_var: ContextVar[str] = ContextVar(
+    "_collab_turn_mode_var",
+    default="sequential",
+)
+_collab_turn_attachments_var: ContextVar[Tuple[str, ...]] = ContextVar(
+    "_collab_turn_attachments_var",
+    default=(),
 )
 
 _IMAGE_ATTACHMENT_EXTS = frozenset({
@@ -159,11 +176,41 @@ def _format_agent_message_with_attachments(
     return base_message + _build_collab_attachment_footer(attachments, has_vision=has_vision)
 
 
+def _resolve_collab_agent(agent_id: str) -> Any:
+    """议事厅角色解析：ACP 角色返回 AcpRoleAgent，其余仍走 get_agent（保留单测 monkeypatch 兼容）。"""
+    try:
+        from backend.acp.runtime import AcpRoleAgent, get_acp_role_meta
+        acp_meta = get_acp_role_meta(agent_id)
+        if acp_meta is not None:
+            return AcpRoleAgent(agent_id=agent_id, meta=acp_meta)
+    except Exception:
+        pass
+    return get_agent(agent_id)
+
+
+def _resolve_collab_model_hint(agent_id: str, cfg: Any, fallback_model: Optional[str]) -> Optional[str]:
+    """解析议事厅卡片头部展示用的模型标识（ACP 角色返回 `引擎 · 模型` 标签）。"""
+    try:
+        from backend.acp.runtime import AcpRoleAgent, get_acp_role_meta
+        acp_meta = get_acp_role_meta(agent_id)
+        if acp_meta is not None:
+            return AcpRoleAgent(agent_id=agent_id, meta=acp_meta).display_model_label
+    except Exception:
+        pass
+    return getattr(cfg, "model", None) or (fallback_model or None)
+
+
 def _resolve_collab_call_config_safe(
     agent_id: str,
     requested_model: Optional[str],
     collab_session: Any,
 ) -> Any:
+    try:
+        from backend.acp.runtime import is_acp_agent
+        if is_acp_agent(agent_id):
+            return None
+    except Exception:
+        pass
     try:
         return resolve_call_model_config(
             agent_id=agent_id,
@@ -202,6 +249,162 @@ class CollabChatRequest(BaseModel):
     attachments: Optional[List[str]] = None # 上传后的附件绝对路径列表（由 POST /chat/upload 返回）
     workspace_path: Optional[str] = None    # 可选工作区路径（懒建会话或首轮携带绑定）
     retry_lane: bool = False                # lane 模式下为 True 表示单列原地重试（不重复落盘首轮 user 消息）
+    permission_mode: Optional[str] = None   # 执行权限档位：readonly | confirm | auto（默认兼容 auto）
+    read_only_blind: bool = False           # 并行盲答/独立泳道是否强制只读调研护栏（防并发改脏同一工作区）
+    worktree_sandbox: bool = False          # 并行盲答/泳道追问是否开启每泳道独立 Git Worktree 沙箱隔离
+
+
+def _sanitize_worktree_slug(raw: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(raw or "")).strip("-.")
+    return (cleaned[:24] or fallback)
+
+
+def _resolve_collab_git_base_dir(
+    collab_session_obj: Any,
+    body_workspace_path: Optional[str],
+) -> Optional[str]:
+    """解析议事厅用于创建泳道 Worktree 的基准本地目录。
+
+    优先级：
+    1. 会话显式绑定的本地工作区目录（session.get_workspace_directory()）；
+    2. 若会话未显式绑定且请求带本地 workspace_path，直接校验该目录；
+    3. 均未显式绑定时，回落到默认项目工作区根（resolve_workspace_root()）。
+    注意：若会话显式绑定了某个本地路径但路径无效/非本地，不偷偷回落主项目根，防止误操作其它仓库。
+    """
+    raw_session_ws = getattr(collab_session_obj, "workspace_path", None) if collab_session_obj is not None else None
+    if isinstance(raw_session_ws, str) and raw_session_ws.strip():
+        if hasattr(collab_session_obj, "get_workspace_directory"):
+            try:
+                return collab_session_obj.get_workspace_directory()
+            except Exception:
+                return None
+        p = Path(raw_session_ws.strip()).expanduser()
+        return str(p.resolve()) if p.exists() and p.is_dir() else None
+
+    if isinstance(body_workspace_path, str) and body_workspace_path.strip():
+        cand = body_workspace_path.strip()
+        if "://" in cand or cand.startswith("\\\\"):
+            return None
+        p = Path(cand).expanduser()
+        return str(p.resolve()) if p.exists() and p.is_dir() else None
+
+    try:
+        from backend.lry_workspace import resolve_workspace_root
+        root = resolve_workspace_root()
+        return str(root.resolve()) if root.exists() and root.is_dir() else None
+    except Exception:
+        return None
+
+
+def _persist_scene_lane_worktrees(
+    orch: Any,
+    scene: Any,
+    parallel_group_id: str,
+    *,
+    repo_root: str,
+    base_branch: str,
+    base_commit: str,
+    lanes: Dict[str, Dict[str, Any]],
+) -> None:
+    """持久化波次泳道 Worktree 清单到 scene.shared_context（兼容单测 FakeOrch）。"""
+    if hasattr(orch, "upsert_lane_worktrees"):
+        try:
+            orch.upsert_lane_worktrees(
+                scene.id,
+                parallel_group_id,
+                repo_root=repo_root,
+                base_branch=base_branch,
+                base_commit=base_commit,
+                lanes=lanes,
+            )
+            return
+        except Exception as exc:
+            logger.warning("[COLLAB-WORKTREE] orchestrator upsert failed: %s", exc)
+    ctx = getattr(scene, "shared_context", None)
+    if not isinstance(ctx, dict):
+        ctx = {}
+        try:
+            scene.shared_context = ctx
+        except Exception:
+            return
+    all_waves = ctx.setdefault("lane_worktrees", {})
+    wave = all_waves.setdefault(
+        parallel_group_id,
+        {
+            "repo_root": repo_root,
+            "base_branch": base_branch,
+            "base_commit": base_commit,
+            "lanes": {},
+        },
+    )
+    wave_lanes = wave.setdefault("lanes", {})
+    for aid, info in lanes.items():
+        wave_lanes[aid] = dict(info)
+
+
+async def _provision_lane_worktrees(
+    base_dir: Optional[str],
+    parallel_group_id: str,
+    agent_ids: Sequence[str],
+    *,
+    base_ref_override: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """为一批并行泳道在受管 `.lry/worktrees/` 下串行建出独立 Git Worktree（避免 .git 锁竞争）。"""
+    if not base_dir:
+        return None, "当前会话未绑定有效的本地目录，无法启用 Git Worktree 沙箱（已回落只读护栏）"
+
+    from backend.git_workspace import GitWorkspaceError, create_worktree, get_git_status
+
+    git_status = await asyncio.to_thread(get_git_status, base_dir)
+    if not git_status.get("is_git_repo"):
+        return None, "当前工作区不是有效的 Git 仓库，无法启用泳道沙箱（已回落只读护栏）"
+
+    main_repo_root = str(git_status.get("main_repo_root") or git_status.get("repo_root") or base_dir)
+    base_branch = str(git_status.get("current_branch") or "")
+    head_commit = str(git_status.get("head_commit") or "")
+    effective_base_ref = (base_ref_override or "").strip() or head_commit or "HEAD"
+    pg_short = _sanitize_worktree_slug(parallel_group_id.replace("pg_", ""), "wave")[:10]
+
+    lanes_out: Dict[str, Dict[str, Any]] = {}
+    errors: List[str] = []
+    now_iso = datetime.now().isoformat()
+
+    for idx, aid in enumerate(agent_ids):
+        agent_slug = _sanitize_worktree_slug(aid, f"lane-{idx + 1}")
+        branch_name = f"council/{pg_short}/{agent_slug}"
+        try:
+            created = await asyncio.to_thread(
+                create_worktree,
+                main_repo_root,
+                branch_name,
+                effective_base_ref,
+            )
+            lanes_out[aid] = {
+                "worktree_path": created["worktree_path"],
+                "branch": created["branch"],
+                "base_commit": effective_base_ref,
+                "base_branch": base_branch,
+                "repo_root": main_repo_root,
+                "status": "active",
+                "created_at": now_iso,
+            }
+        except GitWorkspaceError as exc:
+            errors.append(f"{aid}: {exc}")
+        except Exception as exc:
+            errors.append(f"{aid}: {exc}")
+
+    if not lanes_out:
+        return None, f"创建泳道沙箱失败：{'; '.join(errors) or '未知错误'}（已回落只读护栏）"
+
+    manifest = {
+        "parallel_group_id": parallel_group_id,
+        "repo_root": main_repo_root,
+        "base_branch": base_branch,
+        "base_commit": effective_base_ref,
+        "lanes": lanes_out,
+    }
+    warn_msg = f"部分泳道创建沙箱失败：{'; '.join(errors)}" if errors else None
+    return manifest, warn_msg
 
 def _resolve_agent_display_name(agent_id: Optional[str]) -> str:
     if not agent_id:
@@ -423,26 +626,22 @@ async def _stream_collab_agent_turn(
     requested_model: Optional[str],
     turn_state: Dict[str, Any],
 ):
-    # per-agent model routing 阶段 3 Commit 3.3：collab 协作回合 LLM 调用用新 resolve 路径
-    # 2026-05-14 修：补传 session，对齐单聊路径（main.py:1976-1981）。
-    # 之前漏传 → session.model 优先级被跳过，并且 resolve 抛异常时
-    # call_config=None → use_call_config(None) 是 no-op → 走 LLMClient 单例的
-    # 上一个 stale 状态（典型：用户刚在单聊切到无 Key provider，群聊就继承空 Key 报 401
-    # "missing Authorization: Bearer <key>"）。
+    is_acp_role = bool(getattr(agent, "is_acp", False))
     collab_session = None
     try:
         collab_session = await get_session_manager().get_session(session_id)
     except Exception:
         collab_session = None
     collab_call_config = None
-    try:
-        collab_call_config = resolve_call_model_config(
-            agent_id=agent_id,
-            override=requested_model or None,
-            session=collab_session,
-        )
-    except ModelResolutionError as exc:
-        logger.warning("[COLLAB-RESOLVE-FAIL] agent=%s override=%r err=%s", agent_id, requested_model, exc)
+    if not is_acp_role:
+        try:
+            collab_call_config = resolve_call_model_config(
+                agent_id=agent_id,
+                override=requested_model or None,
+                session=collab_session,
+            )
+        except ModelResolutionError as exc:
+            logger.warning("[COLLAB-RESOLVE-FAIL] agent=%s override=%r err=%s", agent_id, requested_model, exc)
 
     # 2026-05-22 修：协作回合补传 conversation_history，对齐单聊路径（main.py:2117-2210）。
     # 2026-12-08 修：做多角色第一人称视角投影（_project_collab_history_for_agent），
@@ -470,8 +669,8 @@ async def _stream_collab_agent_turn(
             logger.warning("[COLLAB-HISTORY-FAIL] session=%s err=%s", session_id, exc)
             collab_history = None
 
-    ws_dir: Optional[str] = None
-    if collab_session is not None and hasattr(collab_session, "get_workspace_directory"):
+    ws_dir: Optional[str] = _collab_lane_worktree_var.get() or None
+    if not ws_dir and collab_session is not None and hasattr(collab_session, "get_workspace_directory"):
         try:
             ws_dir = collab_session.get_workspace_directory()
         except Exception:
@@ -501,6 +700,7 @@ async def _stream_collab_agent_turn(
         async def pump_agent():
             agent_id_token = _current_agent_id_var.set(agent_id)
             wd_token = None
+            ask_interactive_token = None
             if ws_dir:
                 try:
                     from backend.tools.builtin.file_tools import _current_working_directory_var
@@ -508,6 +708,19 @@ async def _stream_collab_agent_turn(
                 except Exception:
                     wd_token = None
             try:
+                try:
+                    from backend.tools.builtin.ask_user_question_tool import _INTERACTIVE_TURN as _ASK_INTERACTIVE
+                    ask_interactive_token = _ASK_INTERACTIVE.set(True)
+                except Exception:
+                    ask_interactive_token = None
+                _acp_chat_kw = (
+                    {
+                        "collab_mode": _collab_turn_mode_var.get() or "sequential",
+                        "attachments": list(_collab_turn_attachments_var.get() or ()),
+                    }
+                    if is_acp_role
+                    else {}
+                )
                 with use_call_config(collab_call_config):
                     async for event in agent.chat(
                         user_message=user_message,
@@ -515,6 +728,7 @@ async def _stream_collab_agent_turn(
                         session_id=session_id,
                         conversation_history=collab_history,
                         system_extra=system_extra,
+                        **_acp_chat_kw,
                     ):
                         await merged_queue.put(("agent", event))
             except asyncio.CancelledError as e:
@@ -523,6 +737,12 @@ async def _stream_collab_agent_turn(
             except Exception as e:
                 merged_queue.put_nowait((AGENT_ERROR, e))
             finally:
+                if ask_interactive_token is not None:
+                    try:
+                        from backend.tools.builtin.ask_user_question_tool import _INTERACTIVE_TURN as _ASK_INTERACTIVE
+                        _ASK_INTERACTIVE.reset(ask_interactive_token)
+                    except Exception:
+                        pass
                 if wd_token is not None:
                     try:
                         from backend.tools.builtin.file_tools import _current_working_directory_var
@@ -653,19 +873,28 @@ async def _stream_collab_agent_turn(
             yield chunk
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except Exception as exc:
+        if is_acp_role:
+            # ACP 角色遵循“已投递输入绝不静默重放”红线，直接回报真实错误
+            turn_state["error"] = str(exc)
+            turn_state["duration_ms"] = max(0, int(round((time.monotonic() - started_monotonic) * 1000)))
+            return
         try:
             async for chunk in _consume_no_stream():
                 yield chunk
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            turn_state["error"] = str(exc)
+        except Exception as exc2:
+            turn_state["error"] = str(exc2)
             turn_state["duration_ms"] = max(0, int(round((time.monotonic() - started_monotonic) * 1000)))
             return
 
     duration_ms = max(0, int(round((time.monotonic() - started_monotonic) * 1000)))
-    resolved_model = getattr(collab_call_config, "model", None) or (requested_model or None)
+    resolved_model = (
+        getattr(agent, "display_model_label", None)
+        if is_acp_role
+        else (getattr(collab_call_config, "model", None) or (requested_model or None))
+    )
     turn_state["duration_ms"] = duration_ms
     if resolved_model:
         turn_state["model"] = str(resolved_model)
@@ -829,7 +1058,7 @@ async def consult_agent(body: ConsultRequest):
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
             normalized_history.append({"role": role, "content": content})
 
-    consulted_agent = get_agent(body.to_agent)
+    consulted_agent = _resolve_collab_agent(body.to_agent)
     if not consulted_agent:
         raise HTTPException(status_code=404, detail=f"角色 {body.to_agent} 不可用")
 
@@ -1088,6 +1317,19 @@ async def collab_chat(body: CollabChatRequest):
             participant_names.append(info.get("name", pid) if info else pid)
         # 同上方 create_collab_scene：标题只放参与者，场景类型走前端 tag。
         title = '、'.join(participant_names) if participant_names else "协作"
+        lazy_meta: Dict[str, Any] = {}
+        raw_ctx = getattr(scene, "shared_context", None)
+        if isinstance(raw_ctx, dict):
+            for meta_key in (
+                "source_session_id",
+                "source_agent_id",
+                "source_session_title",
+                "playbook_id",
+                "playbook_label",
+            ):
+                val = raw_ctx.get(meta_key)
+                if isinstance(val, str) and val.strip():
+                    lazy_meta[meta_key] = val.strip()
         collab_session_obj = await session_mgr.create_session(
             agent_id=scene.participants[0] if scene.participants else "default",
             title=title,
@@ -1096,6 +1338,7 @@ async def collab_chat(body: CollabChatRequest):
             scene_id=scene_id,
             scene_type=scene.scene_type,
             participants=list(scene.participants or []),
+            metadata=lazy_meta or None,
         )
         session_id = collab_session_obj.id
     else:
@@ -1149,7 +1392,14 @@ async def collab_chat(body: CollabChatRequest):
                 turn_order.remove(body.from_agent)
                 turn_order.insert(0, body.from_agent)
 
-        def _build_scene_prompt_for(agent_id: str, agent_name: str, *, blind_parallel: bool = False) -> str:
+        def _build_scene_prompt_for(
+            agent_id: str,
+            agent_name: str,
+            *,
+            blind_parallel: bool = False,
+            read_only_guard: bool = False,
+            worktree_info: Optional[Dict[str, Any]] = None,
+        ) -> str:
             other_info = {}
             graph = _ensure_social_graph()
             for other_id in scene.participants:
@@ -1164,19 +1414,36 @@ async def collab_chat(body: CollabChatRequest):
                         "what_you_know": "、".join(rel.get_knowledge(agent_id)) if rel else "",
                     }
             if blind_parallel:
-                return orch.build_scene_system_prompt(
+                prompt_text = orch.build_scene_system_prompt(
                     scene=scene,
                     agent_id=agent_id,
                     agent_name=agent_name,
                     other_agents_info=other_info,
                     blind_parallel=True,
                 )
-            return orch.build_scene_system_prompt(
-                scene=scene,
-                agent_id=agent_id,
-                agent_name=agent_name,
-                other_agents_info=other_info,
-            )
+            else:
+                prompt_text = orch.build_scene_system_prompt(
+                    scene=scene,
+                    agent_id=agent_id,
+                    agent_name=agent_name,
+                    other_agents_info=other_info,
+                )
+            if blind_parallel and worktree_info and worktree_info.get("worktree_path"):
+                wt_path = worktree_info["worktree_path"]
+                wt_branch = worktree_info.get("branch") or ""
+                wt_base = worktree_info.get("base_branch") or worktree_info.get("base_commit") or "HEAD"
+                prompt_text += (
+                    f"\n- 【独立 Git Worktree 沙箱】你当前工作在专属隔离沙箱目录 `{wt_path}`"
+                    f"（独立分支 `{wt_branch}`，基线 `{wt_base}`）。"
+                    "你在此目录中的文件修改、新建与命令验证完全隔离于主工作区及其他并行角色，不会互相覆盖。"
+                    "如需落地方案或实证验证，请直接修改代码并运行单测，并在最终回复中简述改动的路径与验证结果。"
+                )
+            elif blind_parallel and read_only_guard:
+                prompt_text += (
+                    "\n- 【并行盲审只读护栏】当前处于多角色并发只读调研模式，仅允许读取文件、检索代码、只读分析与回答；"
+                    "写文件、改代码、执行有副作用命令会被系统安全拦截以防多角色互相覆盖工作区。请专注给出基于实证的判断与方案，拍板后再由指定角色落地执行。"
+                )
+            return prompt_text
 
         def _attach_turn_meta(
             event_payload: Dict[str, Any],
@@ -1229,6 +1496,28 @@ async def collab_chat(body: CollabChatRequest):
             and len(turn_order) >= 1
         )
 
+        # 解析本轮生效的执行权限档位：
+        # - 并行盲答 / 独立泳道开启 read_only_blind 时强制只读调研（防止多角色并发写坏同一工作区）
+        # - 其余按请求显式传入的 permission_mode（默认向下兼容 auto）
+        try:
+            from backend.tools.defense.permission_gate import (
+                normalize_permission_mode as _norm_perm,
+                set_session_auto_approved as _set_session_auto_approved,
+            )
+            requested_perm_mode = _norm_perm(body.permission_mode)
+            effective_perm_mode = (
+                "readonly"
+                if (body.read_only_blind and (use_parallel or use_lane))
+                else requested_perm_mode
+            )
+            if effective_perm_mode in ("readonly", "confirm") and session_id:
+                _set_session_auto_approved(session_id, False)
+        except Exception:
+            requested_perm_mode = "auto"
+            effective_perm_mode = "auto"
+
+        blind_read_only_active = bool(body.read_only_blind and (use_parallel or use_lane) and effective_perm_mode == "readonly")
+
         if use_parallel:
             # ===== 并行盲答模式：全部目标角色并发独立思考与流式输出，互不见本轮他人回复 =====
             parallel_entries: List[Tuple[int, str, str, Any]] = []
@@ -1250,6 +1539,41 @@ async def collab_chat(body: CollabChatRequest):
                     "total_turns": total_parallel,
                 })
 
+                # 沙箱并跑（每泳道独立 Git Worktree）：开启时为每个角色在 .lry/worktrees/ 建出隔离目录与分支
+                wave_worktrees: Dict[str, Dict[str, Any]] = {}
+                if body.worktree_sandbox:
+                    base_git_dir = _resolve_collab_git_base_dir(collab_session_obj, body.workspace_path)
+                    manifest, wt_warn = await _provision_lane_worktrees(
+                        base_git_dir,
+                        parallel_group_id,
+                        [aid for _, aid, _, _ in parallel_entries],
+                    )
+                    if manifest and manifest.get("lanes"):
+                        wave_worktrees = manifest["lanes"]
+                        _persist_scene_lane_worktrees(
+                            orch,
+                            scene,
+                            parallel_group_id,
+                            repo_root=manifest["repo_root"],
+                            base_branch=manifest["base_branch"],
+                            base_commit=manifest["base_commit"],
+                            lanes=wave_worktrees,
+                        )
+                        yield _encode_sse({
+                            "type": "worktree_ready",
+                            "parallel_group_id": parallel_group_id,
+                            "repo_root": manifest["repo_root"],
+                            "base_branch": manifest["base_branch"],
+                            "base_commit": manifest["base_commit"],
+                            "lanes": wave_worktrees,
+                        })
+                    if wt_warn:
+                        yield _encode_sse({
+                            "type": "worktree_error",
+                            "parallel_group_id": parallel_group_id,
+                            "error": wt_warn,
+                        })
+
                 # 按确定顺序预先推送全部 agent_start（含各自模型标识），前端立即固定出左到右并列对比卡片
                 for slot_idx, aid, aname, cfg in parallel_entries:
                     start_ev: Dict[str, Any] = {
@@ -1261,7 +1585,7 @@ async def collab_chat(body: CollabChatRequest):
                         "mode": "parallel",
                         "parallel_group_id": parallel_group_id,
                     }
-                    start_model = getattr(cfg, "model", None) or (body.model or None)
+                    start_model = _resolve_collab_model_hint(aid, cfg, body.model)
                     if start_model:
                         start_ev["model"] = str(start_model)
                     yield _encode_sse(start_ev)
@@ -1273,12 +1597,32 @@ async def collab_chat(body: CollabChatRequest):
                 async def _run_parallel_worker(slot_idx: int, aid: str, aname: str, cfg: Any) -> None:
                     strict_token = _collab_strict_sidecar_var.set(True)
                     clean_token = _skip_memory_context_var.set(bool(body.clean_blind))
-                    resolved_model_hint = getattr(cfg, "model", None) or (body.model or None)
+                    lane_wt = wave_worktrees.get(aid)
+                    wt_token = _collab_lane_worktree_var.set(
+                        lane_wt["worktree_path"] if lane_wt and lane_wt.get("worktree_path") else None
+                    )
+                    # 已物理隔离到独立 Worktree 的泳道解除只读盲审拦截，按用户所选权限档位执行；
+                    # 未隔离的泳道（普通盲审或沙箱创建失败）仍受只读护栏保护。
+                    worker_perm_mode = requested_perm_mode if lane_wt else effective_perm_mode
+                    worker_ro_guard = bool(blind_read_only_active and not lane_wt)
+                    perm_token = None
+                    try:
+                        from backend.tools.defense.permission_gate import EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR
+                        perm_token = _PERM_MODE_VAR.set(worker_perm_mode)
+                    except Exception:
+                        perm_token = None
+                    resolved_model_hint = _resolve_collab_model_hint(aid, cfg, body.model)
                     try:
                         async with parallel_sem:
                             worker_started = time.monotonic()
-                            scene_prompt = _build_scene_prompt_for(aid, aname, blind_parallel=True)
-                            agent = get_agent(aid)
+                            scene_prompt = _build_scene_prompt_for(
+                                aid,
+                                aname,
+                                blind_parallel=True,
+                                read_only_guard=worker_ro_guard,
+                                worktree_info=lane_wt,
+                            )
+                            agent = _resolve_collab_agent(aid)
                             if not agent:
                                 await out_queue.put(("chunk", _encode_sse({
                                     "type": "agent_error",
@@ -1290,16 +1634,22 @@ async def collab_chat(body: CollabChatRequest):
 
                             blind_user_message = f"用户说：{_format_agent_message_with_attachments(effective_base_message, clean_attachments, cfg)}"
                             turn_state: Dict[str, Any] = {}
-                            async for chunk in _stream_collab_agent_turn(
-                                agent=agent,
-                                agent_id=aid,
-                                user_message=blind_user_message,
-                                session_id=session_id,
-                                system_extra=scene_prompt,
-                                requested_model=body.model,
-                                turn_state=turn_state,
-                            ):
-                                await out_queue.put(("chunk", chunk))
+                            _mode_tok = _collab_turn_mode_var.set("blind_parallel")
+                            _att_tok = _collab_turn_attachments_var.set(tuple(clean_attachments))
+                            try:
+                                async for chunk in _stream_collab_agent_turn(
+                                    agent=agent,
+                                    agent_id=aid,
+                                    user_message=blind_user_message,
+                                    session_id=session_id,
+                                    system_extra=scene_prompt,
+                                    requested_model=body.model,
+                                    turn_state=turn_state,
+                                ):
+                                    await out_queue.put(("chunk", chunk))
+                            finally:
+                                _collab_turn_mode_var.reset(_mode_tok)
+                                _collab_turn_attachments_var.reset(_att_tok)
 
                             elapsed_ms = max(0, int(round((time.monotonic() - worker_started) * 1000)))
                             if turn_state.get("error"):
@@ -1354,6 +1704,13 @@ async def collab_chat(body: CollabChatRequest):
                             "parallel_group_id": parallel_group_id,
                         })))
                     finally:
+                        if perm_token is not None:
+                            try:
+                                from backend.tools.defense.permission_gate import EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR
+                                _PERM_MODE_VAR.reset(perm_token)
+                            except Exception:
+                                pass
+                        _collab_lane_worktree_var.reset(wt_token)
                         _skip_memory_context_var.reset(clean_token)
                         _collab_strict_sidecar_var.reset(strict_token)
                         await out_queue.put(("done", slot_idx))
@@ -1423,14 +1780,94 @@ async def collab_chat(body: CollabChatRequest):
             if agent_info:
                 agent_name = agent_info.get("name", target_lane_agent)
                 cfg = _resolve_collab_call_config_safe(target_lane_agent, body.model, collab_session_obj)
-                resolved_model_hint = getattr(cfg, "model", None) or (body.model or None)
+                resolved_model_hint = _resolve_collab_model_hint(target_lane_agent, cfg, body.model)
+
+                # 独立泳道追问 / 补跑：自动复用该波次下该角色已有的 Git Worktree；
+                # 若本波次已启用沙箱（如会中拉新专家补跑）或显式开启 worktree_sandbox 且尚无此列沙箱，则懒建一个同基线沙箱。
+                lane_wt_entry: Optional[Dict[str, Any]] = None
+                raw_ctx = getattr(scene, "shared_context", None)
+                existing_wave_wt = (
+                    raw_ctx.get("lane_worktrees", {}).get(parallel_group_id)
+                    if isinstance(raw_ctx, dict) and isinstance(raw_ctx.get("lane_worktrees"), dict)
+                    else None
+                )
+                if isinstance(existing_wave_wt, dict) and isinstance(existing_wave_wt.get("lanes"), dict):
+                    cand_wt = existing_wave_wt["lanes"].get(target_lane_agent)
+                    if (
+                        isinstance(cand_wt, dict)
+                        and cand_wt.get("status") != "removed"
+                        and isinstance(cand_wt.get("worktree_path"), str)
+                        and Path(cand_wt["worktree_path"]).is_dir()
+                    ):
+                        lane_wt_entry = cand_wt
+
+                if lane_wt_entry is None and (body.worktree_sandbox or isinstance(existing_wave_wt, dict)):
+                    base_git_dir = (
+                        existing_wave_wt.get("repo_root")
+                        if isinstance(existing_wave_wt, dict) and existing_wave_wt.get("repo_root")
+                        else _resolve_collab_git_base_dir(collab_session_obj, body.workspace_path)
+                    )
+                    base_ref_hint = (
+                        existing_wave_wt.get("base_commit")
+                        if isinstance(existing_wave_wt, dict)
+                        else None
+                    )
+                    manifest, wt_warn = await _provision_lane_worktrees(
+                        base_git_dir,
+                        parallel_group_id,
+                        [target_lane_agent],
+                        base_ref_override=base_ref_hint,
+                    )
+                    if manifest and target_lane_agent in manifest.get("lanes", {}):
+                        lane_wt_entry = manifest["lanes"][target_lane_agent]
+                        _persist_scene_lane_worktrees(
+                            orch,
+                            scene,
+                            parallel_group_id,
+                            repo_root=manifest["repo_root"],
+                            base_branch=manifest["base_branch"],
+                            base_commit=manifest["base_commit"],
+                            lanes={target_lane_agent: lane_wt_entry},
+                        )
+                        yield _encode_sse({
+                            "type": "worktree_ready",
+                            "parallel_group_id": parallel_group_id,
+                            "repo_root": manifest["repo_root"],
+                            "base_branch": manifest["base_branch"],
+                            "base_commit": manifest["base_commit"],
+                            "lanes": {target_lane_agent: lane_wt_entry},
+                        })
+                    elif wt_warn:
+                        yield _encode_sse({
+                            "type": "worktree_error",
+                            "parallel_group_id": parallel_group_id,
+                            "error": wt_warn,
+                        })
+
+                lane_perm_mode = requested_perm_mode if lane_wt_entry else effective_perm_mode
+                lane_ro_guard = bool(blind_read_only_active and not lane_wt_entry)
                 strict_token = _collab_strict_sidecar_var.set(True)
                 isolated_token = _collab_isolated_group_var.set(parallel_group_id)
                 clean_token = _skip_memory_context_var.set(bool(body.clean_blind))
                 retry_token = _collab_retry_lane_var.set(is_retry_lane)
+                wt_token = _collab_lane_worktree_var.set(
+                    lane_wt_entry["worktree_path"] if lane_wt_entry and lane_wt_entry.get("worktree_path") else None
+                )
+                perm_token = None
+                try:
+                    from backend.tools.defense.permission_gate import EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR
+                    perm_token = _PERM_MODE_VAR.set(lane_perm_mode)
+                except Exception:
+                    perm_token = None
                 try:
                     lane_started = time.monotonic()
-                    scene_prompt = _build_scene_prompt_for(target_lane_agent, agent_name, blind_parallel=True)
+                    scene_prompt = _build_scene_prompt_for(
+                        target_lane_agent,
+                        agent_name,
+                        blind_parallel=True,
+                        read_only_guard=lane_ro_guard,
+                        worktree_info=lane_wt_entry,
+                    )
                     start_ev = {
                         "type": "agent_start",
                         "agent_id": target_lane_agent,
@@ -1448,7 +1885,7 @@ async def collab_chat(body: CollabChatRequest):
                         start_ev["model"] = str(resolved_model_hint)
                     yield _encode_sse(start_ev)
 
-                    agent = get_agent(target_lane_agent)
+                    agent = _resolve_collab_agent(target_lane_agent)
                     if not agent:
                         err_ev = {
                             "type": "agent_error",
@@ -1464,16 +1901,22 @@ async def collab_chat(body: CollabChatRequest):
                     else:
                         lane_user_msg = f"用户说：{_format_agent_message_with_attachments(effective_base_message, clean_attachments, cfg)}"
                         turn_state: Dict[str, Any] = {}
-                        async for chunk in _stream_collab_agent_turn(
-                            agent=agent,
-                            agent_id=target_lane_agent,
-                            user_message=lane_user_msg,
-                            session_id=session_id,
-                            system_extra=scene_prompt,
-                            requested_model=body.model,
-                            turn_state=turn_state,
-                        ):
-                            yield chunk
+                        _mode_tok = _collab_turn_mode_var.set("lane")
+                        _att_tok = _collab_turn_attachments_var.set(tuple(clean_attachments))
+                        try:
+                            async for chunk in _stream_collab_agent_turn(
+                                agent=agent,
+                                agent_id=target_lane_agent,
+                                user_message=lane_user_msg,
+                                session_id=session_id,
+                                system_extra=scene_prompt,
+                                requested_model=body.model,
+                                turn_state=turn_state,
+                            ):
+                                yield chunk
+                        finally:
+                            _collab_turn_mode_var.reset(_mode_tok)
+                            _collab_turn_attachments_var.reset(_att_tok)
 
                         elapsed_ms = max(0, int(round((time.monotonic() - lane_started) * 1000)))
                         if turn_state.get("error"):
@@ -1542,6 +1985,13 @@ async def collab_chat(body: CollabChatRequest):
                         err_ev["retry_lane"] = True
                     yield _encode_sse(err_ev)
                 finally:
+                    if perm_token is not None:
+                        try:
+                            from backend.tools.defense.permission_gate import EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR
+                            _PERM_MODE_VAR.reset(perm_token)
+                        except Exception:
+                            pass
+                    _collab_lane_worktree_var.reset(wt_token)
                     _collab_retry_lane_var.reset(retry_token)
                     _skip_memory_context_var.reset(clean_token)
                     _collab_isolated_group_var.reset(isolated_token)
@@ -1549,6 +1999,12 @@ async def collab_chat(body: CollabChatRequest):
 
         if not use_parallel and not use_lane:
             clean_token = _skip_memory_context_var.set(bool(body.clean_blind))
+            perm_token = None
+            try:
+                from backend.tools.defense.permission_gate import EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR
+                perm_token = _PERM_MODE_VAR.set(effective_perm_mode)
+            except Exception:
+                perm_token = None
             try:
                 for idx, agent_id in enumerate(turn_order):
                     try:
@@ -1559,7 +2015,7 @@ async def collab_chat(body: CollabChatRequest):
 
                         agent_name = agent_info.get("name", agent_id)
                         cfg = _resolve_collab_call_config_safe(agent_id, body.model, collab_session_obj)
-                        resolved_model_hint = getattr(cfg, "model", None) or (body.model or None)
+                        resolved_model_hint = _resolve_collab_model_hint(agent_id, cfg, body.model)
                         scene_prompt = _build_scene_prompt_for(agent_id, agent_name, blind_parallel=False)
 
                         # 构建用户消息（按时间序包含本轮之前所有发言；同轮自己再次发言时标明“你刚才”）
@@ -1590,7 +2046,7 @@ async def collab_chat(body: CollabChatRequest):
                         yield _encode_sse(start_ev)
 
                         # 调用角色 LLM
-                        agent = get_agent(agent_id)
+                        agent = _resolve_collab_agent(agent_id)
                         if not agent:
                             yield _encode_sse({
                                 "type": "agent_error",
@@ -1601,16 +2057,22 @@ async def collab_chat(body: CollabChatRequest):
 
                         seq_started = time.monotonic()
                         turn_state: Dict[str, Any] = {}
-                        async for chunk in _stream_collab_agent_turn(
-                            agent=agent,
-                            agent_id=agent_id,
-                            user_message=full_message,
-                            session_id=session_id,
-                            system_extra=scene_prompt,
-                            requested_model=body.model,
-                            turn_state=turn_state,
-                        ):
-                            yield chunk
+                        _mode_tok = _collab_turn_mode_var.set("sequential")
+                        _att_tok = _collab_turn_attachments_var.set(tuple(clean_attachments))
+                        try:
+                            async for chunk in _stream_collab_agent_turn(
+                                agent=agent,
+                                agent_id=agent_id,
+                                user_message=full_message,
+                                session_id=session_id,
+                                system_extra=scene_prompt,
+                                requested_model=body.model,
+                                turn_state=turn_state,
+                            ):
+                                yield chunk
+                        finally:
+                            _collab_turn_mode_var.reset(_mode_tok)
+                            _collab_turn_attachments_var.reset(_att_tok)
 
                         elapsed_ms = max(0, int(round((time.monotonic() - seq_started) * 1000)))
                         if turn_state.get("error"):
@@ -1663,6 +2125,12 @@ async def collab_chat(body: CollabChatRequest):
                         })
                         continue
             finally:
+                if perm_token is not None:
+                    try:
+                        from backend.tools.defense.permission_gate import EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR
+                        _PERM_MODE_VAR.reset(perm_token)
+                    except Exception:
+                        pass
                 _skip_memory_context_var.reset(clean_token)
 
         # ===== 收尾：持久化 + 关系更新 + 推进场景 =====
@@ -1735,6 +2203,13 @@ async def collab_chat(body: CollabChatRequest):
             except Exception as e:
                 logger.error("[collab_chat] 推进场景失败: %s", e, exc_info=True)
         finally:
+            try:
+                from backend.tools.defense.permission_gate import (
+                    cancel_pending_approvals_for_session as _cancel_perm,
+                )
+                _cancel_perm(session_id)
+            except Exception:
+                pass
             # 无论如何都送出终止哨兵，前端才能干净关流
             yield "data: [DONE]\n\n"
 

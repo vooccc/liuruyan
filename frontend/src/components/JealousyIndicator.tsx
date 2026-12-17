@@ -158,9 +158,6 @@ export function JealousyIndicator({ currentAgentId, agents }: JealousyIndicatorP
           margin-top: 5px; line-height: 1.4;
           font-style: italic;
         }
-
-        .jea-panel::-webkit-scrollbar { width: 4px; }
-        .jea-panel::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.2); border-radius: 2px; }
       `}</style>
 
       {/* 吃醋指示按钮 */}

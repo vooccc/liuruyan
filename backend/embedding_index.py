@@ -24,13 +24,14 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
 _HEADER_NAME = "embeddings.meta.json"
 _VECTORS_NAME = "embeddings.vectors.npy"
 _IDS_NAME = "embeddings.ids.json"
+_HASHES_NAME = "embeddings.hashes.json"
 
 
 class EmbeddingIndex:
@@ -48,6 +49,8 @@ class EmbeddingIndex:
         self._lock = threading.Lock()
         self._vectors = None  # numpy.ndarray (N, dim) float32
         self._ids: List[str] = []
+        self._id_to_idx: Dict[str, int] = {}
+        self._hashes: Dict[str, str] = {}
         self._loaded = False
 
     # ------------------------------------------------------------------
@@ -115,6 +118,21 @@ class EmbeddingIndex:
 
         self._vectors = vectors
         self._ids = list(ids)
+        self._id_to_idx = {mid: i for i, mid in enumerate(self._ids)}
+        self._hashes = {}
+        hashes_path = self.base / _HASHES_NAME
+        if hashes_path.exists():
+            try:
+                raw_hashes = json.loads(hashes_path.read_text(encoding="utf-8"))
+                if isinstance(raw_hashes, dict):
+                    valid_set = set(self._ids)
+                    self._hashes = {
+                        str(k): str(v)
+                        for k, v in raw_hashes.items()
+                        if str(k) in valid_set
+                    }
+            except Exception as exc:
+                logger.warning("load embedding hashes failed (%s): %s", hashes_path, exc)
 
     def _persist(self) -> None:
         """写盘：.tmp + replace 原子化，避免读到半截。
@@ -138,6 +156,19 @@ class EmbeddingIndex:
         ids_tmp.write_text(json.dumps(self._ids, ensure_ascii=False), encoding="utf-8")
         ids_tmp.replace(self.base / _IDS_NAME)
 
+        # hashes（可选内容指纹表，供可变文档做增量重算判定）
+        if self._hashes:
+            hashes_tmp = self.base / (_HASHES_NAME + ".tmp")
+            hashes_tmp.write_text(json.dumps(self._hashes, ensure_ascii=False), encoding="utf-8")
+            hashes_tmp.replace(self.base / _HASHES_NAME)
+        else:
+            hashes_path = self.base / _HASHES_NAME
+            if hashes_path.exists():
+                try:
+                    hashes_path.unlink()
+                except OSError:
+                    pass
+
         # meta
         meta = {
             "dim": self.dim,
@@ -151,51 +182,155 @@ class EmbeddingIndex:
         meta_tmp.replace(self.base / _HEADER_NAME)
 
     # ------------------------------------------------------------------
-    # 写操作：add / update / remove
+    # 写操作：add / add_batch / remove / remove_batch / prune_missing
     # ------------------------------------------------------------------
 
-    def add(self, memory_id: str, vec) -> None:
+    def _normalize_vec(self, memory_id: str, vec: Any):
+        import numpy as np
+
+        if vec is None:
+            return None
+        if vec.shape != (self.dim,):
+            raise ValueError(f"vec shape {vec.shape} != ({self.dim},)")
+        norm = float(np.linalg.norm(vec))
+        if norm < 1e-12:
+            logger.warning("zero-norm vector for memory_id=%s, skipped", memory_id)
+            return None
+        return (vec / norm).astype(np.float32, copy=False)
+
+    def add(self, memory_id: str, vec, *, content_hash: Optional[str] = None) -> None:
         """新增或替换一条向量。vec 是 numpy 1D array shape=(dim,)。
 
         内部会做 L2 归一化，所以检索阶段直接点积 = 余弦相似度（省一个除法）。
         """
         import numpy as np
 
-        if vec is None:
+        nvec = self._normalize_vec(memory_id, vec)
+        if nvec is None:
             return
-        if vec.shape != (self.dim,):
-            raise ValueError(f"vec shape {vec.shape} != ({self.dim},)")
-
-        # 归一化（零向量保护）
-        norm = float(np.linalg.norm(vec))
-        if norm < 1e-12:
-            logger.warning("zero-norm vector for memory_id=%s, skipped", memory_id)
-            return
-        nvec = (vec / norm).astype(np.float32, copy=False)
 
         self._load_lazy()
         with self._lock:
-            if memory_id in self._ids:
-                i = self._ids.index(memory_id)
-                self._vectors[i] = nvec
+            idx = self._id_to_idx.get(memory_id)
+            if idx is not None:
+                self._vectors[idx] = nvec
             else:
                 self._vectors = np.vstack([self._vectors, nvec[None, :]])
+                self._id_to_idx[memory_id] = len(self._ids)
                 self._ids.append(memory_id)
+            if content_hash is not None:
+                self._hashes[memory_id] = str(content_hash)
             self._persist()
+
+    def add_batch(self, items: Sequence[Tuple[Any, ...]]) -> int:
+        """批量新增或更新向量，整批仅落盘一次（消除 O(N^2) .npy 重写）。
+
+        items 元素支持 `(memory_id, vec)` 或 `(memory_id, vec, content_hash)`。
+        返回实际写入条数。
+        """
+        import numpy as np
+
+        if not items:
+            return 0
+
+        prepared: List[Tuple[str, Any, Optional[str]]] = []
+        for entry in items:
+            if not isinstance(entry, (tuple, list)) or len(entry) < 2:
+                continue
+            mid = str(entry[0])
+            vec = entry[1]
+            chash = str(entry[2]) if len(entry) >= 3 and entry[2] is not None else None
+            try:
+                nvec = self._normalize_vec(mid, vec)
+            except ValueError as exc:
+                logger.warning("add_batch skipped invalid vec for %s: %s", mid, exc)
+                continue
+            if nvec is not None:
+                prepared.append((mid, nvec, chash))
+
+        if not prepared:
+            return 0
+
+        self._load_lazy()
+        with self._lock:
+            to_append_vecs: List[Any] = []
+            to_append_ids: List[str] = []
+            pending_idx: Dict[str, int] = {}
+
+            for mid, nvec, chash in prepared:
+                existing = self._id_to_idx.get(mid)
+                if existing is not None:
+                    self._vectors[existing] = nvec
+                elif mid in pending_idx:
+                    to_append_vecs[pending_idx[mid]] = nvec
+                else:
+                    pending_idx[mid] = len(to_append_vecs)
+                    to_append_vecs.append(nvec)
+                    to_append_ids.append(mid)
+                if chash is not None:
+                    self._hashes[mid] = chash
+
+            if to_append_vecs:
+                block = np.stack(to_append_vecs, axis=0).astype(np.float32, copy=False)
+                if self._vectors.shape[0] == 0:
+                    self._vectors = block
+                else:
+                    self._vectors = np.vstack([self._vectors, block])
+                base_idx = len(self._ids)
+                for offset, mid in enumerate(to_append_ids):
+                    self._id_to_idx[mid] = base_idx + offset
+                self._ids.extend(to_append_ids)
+
+            self._persist()
+        return len(prepared)
 
     def remove(self, memory_id: str) -> bool:
         """删除一条向量。不存在时返 False，存在并删掉返 True。"""
+        return self.remove_batch([memory_id]) > 0
+
+    def remove_batch(self, memory_ids: Iterable[str]) -> int:
+        """批量删除指定 memory_id，仅落盘一次。返回实际删除条数。"""
         import numpy as np
+
+        drop_set = {str(mid) for mid in memory_ids if mid}
+        if not drop_set:
+            return 0
 
         self._load_lazy()
         with self._lock:
-            if memory_id not in self._ids:
-                return False
-            i = self._ids.index(memory_id)
-            self._vectors = np.delete(self._vectors, i, axis=0)
-            self._ids.pop(i)
+            if not self._ids or not any(mid in self._id_to_idx for mid in drop_set):
+                return 0
+            keep_indices = [i for i, mid in enumerate(self._ids) if mid not in drop_set]
+            removed = len(self._ids) - len(keep_indices)
+            if removed <= 0:
+                return 0
+            if keep_indices:
+                self._vectors = self._vectors[keep_indices]
+                self._ids = [self._ids[i] for i in keep_indices]
+            else:
+                self._vectors = np.zeros((0, self.dim), dtype=np.float32)
+                self._ids = []
+            self._id_to_idx = {mid: i for i, mid in enumerate(self._ids)}
+            for mid in drop_set:
+                self._hashes.pop(mid, None)
             self._persist()
-            return True
+            return removed
+
+    def prune_missing(self, valid_ids: Set[str]) -> int:
+        """清理所有不在 valid_ids 中的孤儿向量，仅落盘一次。"""
+        self._load_lazy()
+        stale = [mid for mid in self._ids if mid not in valid_ids]
+        if not stale:
+            return 0
+        return self.remove_batch(stale)
+
+    def needs_update(self, memory_id: str, content_hash: str) -> bool:
+        """判断可变文档是否缺失或内容指纹已变化（需要重新 embed）。"""
+        self._load_lazy()
+        with self._lock:
+            if memory_id not in self._id_to_idx:
+                return True
+            return self._hashes.get(memory_id) != str(content_hash)
 
     def clear(self) -> None:
         """清空整个 bucket（reindex 全量重算前调）。"""
@@ -204,6 +339,8 @@ class EmbeddingIndex:
         with self._lock:
             self._vectors = np.zeros((0, self.dim), dtype=np.float32)
             self._ids = []
+            self._id_to_idx = {}
+            self._hashes = {}
             self._loaded = True
             self._persist()
 
@@ -247,7 +384,7 @@ class EmbeddingIndex:
 
     def has(self, memory_id: str) -> bool:
         self._load_lazy()
-        return memory_id in self._ids
+        return memory_id in self._id_to_idx
 
     def size(self) -> int:
         self._load_lazy()
