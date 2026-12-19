@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import {
   CheckCircle2,
   ChevronDown,
@@ -1294,6 +1294,7 @@ export function RuntimeChainSegments({
   renderMarkdown,
   askStatesByAskId,
   onSubmitAskAnswer,
+  archivedTaskBatches,
   archivedTaskBatch,
 }: {
   segments: ContentSegment[]
@@ -1309,6 +1310,7 @@ export function RuntimeChainSegments({
   renderMarkdown?: (text: string) => string
   askStatesByAskId?: AskStatesByAskId
   onSubmitAskAnswer?: (askId: string, toolUseId: string | undefined, answers: AskUserAnswer[]) => void
+  archivedTaskBatches?: ArchivedTaskBatch[] | null
   archivedTaskBatch?: ArchivedTaskBatch | null
 }) {
   // calling 最小展示时长锁的"到点重渲染"驱动：锁过期后 forceTick，
@@ -1397,23 +1399,49 @@ export function RuntimeChainSegments({
     return map
   }, [segments])
 
-  // 本条消息内最后一个 todo_write / task_update / task_create 工具下标：
-  // 归档胶囊精确落在该工具（或其所属并发工具组）正下方、收尾总结正文之前，
-  // 贴合真实完成时间点，而非提前挂在消息开头。
-  const lastTaskSegmentIndex = useMemo(() => {
-    if (variant !== 'chat' || streaming || !archivedTaskBatch) return -1
+  // 按收尾 segment 下标索引已完成任务批次：
+  // 只要对应 todo_write / task_update 已拿到终态结果即刻落锁在其正下方（不再等待整条消息流式结束），
+  // 同一条消息内若有多个先后完成的批次，各自精确挂在对应收尾工具条（或所属工具组）后，互不覆盖跳动。
+  const archivedBatchesBySegmentIndex = useMemo(() => {
+    const map = new Map<number, ArchivedTaskBatch[]>()
+    if (variant !== 'chat') return map
+    const list =
+      archivedTaskBatches && archivedTaskBatches.length > 0
+        ? archivedTaskBatches
+        : archivedTaskBatch
+        ? [archivedTaskBatch]
+        : []
+    if (list.length === 0) return map
+
+    let fallbackIdx = -1
     for (let i = segments.length - 1; i >= 0; i -= 1) {
       const seg = segments[i]
       if (!seg || seg.type !== 'tool_call') continue
       const tName = seg.tool_name || seg.name
-      if (tName === 'todo_write' || tName === 'task_update' || tName === 'task_create') return i
+      if (tName === 'todo_write' || tName === 'task_update' || tName === 'task_create') {
+        fallbackIdx = i
+        break
+      }
     }
-    return -1
-  }, [variant, streaming, archivedTaskBatch, segments])
+
+    for (const batch of list) {
+      const idx =
+        typeof batch.closingSegmentIndex === 'number' &&
+        batch.closingSegmentIndex >= 0 &&
+        batch.closingSegmentIndex < segments.length
+          ? batch.closingSegmentIndex
+          : fallbackIdx
+      if (idx < 0) continue
+      const bucket = map.get(idx)
+      if (bucket) bucket.push(batch)
+      else map.set(idx, [batch])
+    }
+    return map
+  }, [variant, archivedTaskBatches, archivedTaskBatch, segments])
 
   return (
     <>
-      {segments.map((segment, segmentIndex) => {
+      {segments.flatMap((segment, segmentIndex) => {
         if (segment.type === 'thinking') {
           // 2026-04-29：每个 thinking 段独立渲染、独立 toggle。
           // 之前的合并 + isLastThinkingSegment 逻辑会让多个思考段渲染成多个块、内容互相重复，
@@ -1740,10 +1768,11 @@ export function RuntimeChainSegments({
 
               const handleGroupToggle = onToggleToolCall ? () => onToggleToolCall(groupKey) : undefined
 
-              const showArchivedAfterGroup =
-                Boolean(archivedTaskBatch) &&
-                lastTaskSegmentIndex >= 0 &&
-                groupInfo.members.includes(lastTaskSegmentIndex)
+              const groupArchivedBatches: ArchivedTaskBatch[] = []
+              for (const memberIdx of groupInfo.members) {
+                const matched = archivedBatchesBySegmentIndex.get(memberIdx)
+                if (matched) groupArchivedBatches.push(...matched)
+              }
 
               const groupCard = (
                 <RuntimeToolGroupCard
@@ -1789,26 +1818,37 @@ export function RuntimeChainSegments({
                 />
               )
 
-              if (showArchivedAfterGroup && archivedTaskBatch) {
-                return (
-                  <Fragment key={`${groupKey}-with-archive`}>
-                    {groupCard}
-                    <ArchivedTasksBadge batch={archivedTaskBatch} />
-                  </Fragment>
-                )
+              if (groupArchivedBatches.length > 0) {
+                return [
+                  groupCard,
+                  ...groupArchivedBatches.map((batch) => (
+                    <ArchivedTasksBadge
+                      key={`${messageId}-arch-${batch.closingSegmentIndex}`}
+                      batch={batch}
+                      sessionId={sessionId}
+                      liveArrival={Boolean(streaming)}
+                    />
+                  )),
+                ]
               }
               return groupCard
             }
 
-            // 非组：单条 tool_call 直接走工厂
+            // 非组：单条 tool_call 直接走工厂（用数组扁平返回，避免附加胶囊时卸载重建 toolNode）
             const toolNode = renderUniversalToolBlock(segment, segmentIndex, resultSegment)
-            if (archivedTaskBatch && segmentIndex === lastTaskSegmentIndex) {
-              return (
-                <Fragment key={`${messageId}-tc-${segmentIndex}-with-archive`}>
-                  {toolNode}
-                  <ArchivedTasksBadge batch={archivedTaskBatch} />
-                </Fragment>
-              )
+            const segArchivedBatches = archivedBatchesBySegmentIndex.get(segmentIndex)
+            if (segArchivedBatches && segArchivedBatches.length > 0) {
+              return [
+                toolNode,
+                ...segArchivedBatches.map((batch) => (
+                  <ArchivedTasksBadge
+                    key={`${messageId}-arch-${batch.closingSegmentIndex}`}
+                    batch={batch}
+                    sessionId={sessionId}
+                    liveArrival={Boolean(streaming)}
+                  />
+                )),
+              ]
             }
             return toolNode
           }

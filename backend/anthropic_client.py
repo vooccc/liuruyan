@@ -204,6 +204,35 @@ ANTHROPIC_MODELS = [
 ]
 
 
+# Anthropic budgeted thinking budgets keyed by standardized reasoning effort.
+_ANTHROPIC_EFFORT_BUDGETS = {
+    "minimal": 1024,
+    "low": 2048,
+    "medium": 6000,
+    "high": 12000,
+    "xhigh": 24576,
+    "max": 32000,
+}
+
+
+def _inject_anthropic_effort(req_extras: Dict[str, Any], model: str, effort: Optional[str]) -> None:
+    """Translate user-selected reasoning effort into safe Anthropic thinking kwargs."""
+    if not effort or "thinking" in req_extras or "temperature" in req_extras:
+        return
+    if effort == "none":
+        req_extras["temperature"] = 0.0
+        return
+    model_id = (model or "").lower()
+    if "claude" not in model_id:
+        return
+    # Opus 4.6 / 4.7 use adaptive thinking in AnthropicThinkingPlugin; avoid legacy budget_tokens errors.
+    if "opus" in model_id and any(v in model_id for v in ("4-6", "4.6", "4-7", "4.7")):
+        return
+    budget = _ANTHROPIC_EFFORT_BUDGETS.get(effort)
+    if budget:
+        req_extras["thinking"] = {"type": "enabled", "budget_tokens": budget}
+
+
 class AnthropicClient:
     """Anthropic native API client."""
 
@@ -414,6 +443,11 @@ class AnthropicClient:
         req_extras: Dict[str, Any] = {}
         if prompt_cache_info:
             req_extras["prompt_cache_info"] = prompt_cache_info
+        from backend.llm_client import _disable_thinking_var, _active_reasoning_effort_var
+        if _disable_thinking_var.get():
+            req_extras["temperature"] = 0.0
+        else:
+            _inject_anthropic_effort(req_extras, self.model, _active_reasoning_effort_var.get())
 
         # 2026-05-25：辅助任务（思考块翻译等）关 reasoning。
         # 显式塞 temperature=0 → 触发 AnthropicThinkingPlugin 的 "caller 已塞
@@ -421,9 +455,11 @@ class AnthropicClient:
         # 自动注入 thinking={enabled, ...}。temperature=0 + non-thinking 是
         # Anthropic SDK 唯一支持的"不开 thinking"的合法组合（thinking 字段
         # 不接受 {"type": "disabled"}）。
-        from backend.llm_client import _disable_thinking_var
+        from backend.llm_client import _disable_thinking_var, _active_reasoning_effort_var
         if _disable_thinking_var.get():
             req_extras["temperature"] = 0.0
+        else:
+            _inject_anthropic_effort(req_extras, self.model, _active_reasoning_effort_var.get())
 
         core_req = CoreRequest(
             messages=chat_messages,
@@ -636,6 +672,11 @@ class AnthropicClient:
         req_extras: Dict[str, Any] = {}
         if prompt_cache_info:
             req_extras["prompt_cache_info"] = prompt_cache_info
+        from backend.llm_client import _disable_thinking_var, _active_reasoning_effort_var
+        if _disable_thinking_var.get():
+            req_extras["temperature"] = 0.0
+        else:
+            _inject_anthropic_effort(req_extras, self.model, _active_reasoning_effort_var.get())
 
         from .llm_stream_utils import (
             get_effective_max_output_tokens,

@@ -246,6 +246,42 @@ class AcpConfigCatalog:
             "modes": [m.to_dict() for m in self.modes],
         }
 
+    @classmethod
+    def from_dict(cls, raw: Any) -> "AcpConfigCatalog":
+        if not isinstance(raw, dict):
+            return cls()
+
+        def _parse_items(rows: Any) -> List[ConfigOptionItem]:
+            out: List[ConfigOptionItem] = []
+            if not isinstance(rows, list):
+                return out
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                val = str(item.get("value") or "").strip()
+                if not val:
+                    continue
+                out.append(
+                    ConfigOptionItem(
+                        value=val,
+                        name=str(item.get("name") or val),
+                        description=str(item.get("description") or ""),
+                    )
+                )
+            return out
+
+        return cls(
+            model_config_id=raw.get("model_config_id") or None,
+            current_model=raw.get("current_model") or None,
+            models=_parse_items(raw.get("models")),
+            thought_config_id=raw.get("thought_config_id") or None,
+            current_thought_level=raw.get("current_thought_level") or None,
+            thought_levels=_parse_items(raw.get("thought_levels")),
+            mode_config_id=raw.get("mode_config_id") or None,
+            current_mode=raw.get("current_mode") or None,
+            modes=_parse_items(raw.get("modes")),
+        )
+
 
 def _extract_select_options(raw_options: Any) -> List[ConfigOptionItem]:
     """解析 ACP SessionConfigSelectOption（平铺列表或分组列表）。"""

@@ -27,7 +27,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .accounts import (
     DEFAULT_ACCOUNT_ID,
@@ -220,6 +220,7 @@ BUILTIN_ENGINES: Tuple[AcpEngineSpec, ...] = (
         install_hint="npm i -g @openai/codex @agentclientprotocol/codex-acp",
         docs_url="https://agentclientprotocol.com/get-started/introduction",
         resume_strategy="resume_then_load",
+        supports_multi_account=True,
         mode_map={
             "readonly": ("read-only",),
             "confirm": ("workspace-write", "read-only"),
@@ -405,6 +406,63 @@ def get_engine_spec(engine_id: str) -> Optional[AcpEngineSpec]:
 # 命令解析、环境构造与进程树清理
 # ────────────────────────────────────────────────────────────────────
 
+def _managed_agy_binary_path() -> Optional[Path]:
+    """返回 Antigravity 官方自更新/统一安装目录中的 CLI 路径（~/.gemini/bin/agy[.exe]）。"""
+    name = "agy.exe" if os.name == "nt" else "agy"
+    cand = Path.home() / ".gemini" / "bin" / name
+    return cand if cand.is_file() else None
+
+
+def _binary_freshness_score(bin_path: Path) -> float:
+    """无子进程估算同一 CLI 多个副本的新旧时间（秒），供同步快检安全比较。"""
+    best = 0.0
+    try:
+        best = max(best, bin_path.stat().st_mtime)
+    except OSError:
+        pass
+    ver_meta = bin_path.parent / "agy.version.json"
+    if ver_meta.is_file():
+        try:
+            data = json.loads(ver_meta.read_text(encoding="utf-8"))
+            for key in ("installedAt", "mtimeMs"):
+                val = data.get(key)
+                if isinstance(val, (int, float)) and val > 0:
+                    best = max(best, float(val) / 1000.0)
+            best = max(best, ver_meta.stat().st_mtime)
+        except Exception:
+            pass
+    return best
+
+
+def resolve_cli_executable(cmd: str) -> Optional[str]:
+    """解析 ACP CLI 可执行路径。
+
+    对 `agy` 额外检查官方统一安装目录 `~/.gemini/bin/agy[.exe]`：
+    - 若 `PATH` 缺失（或旧进程尚未继承最新 `PATH`），自动回落到 `~/.gemini/bin/agy[.exe]`；
+    - 若本机同时存在旧版（如 `%LOCALAPPDATA%\\agy\\bin\\agy.exe`）与新版 `~/.gemini/bin/agy.exe`，
+      优先选用更新的官方二进制，避免旧版读不到新版统一凭据导致反复要求重新登录。
+    """
+    path_resolved = shutil.which(cmd)
+    if str(cmd or "").strip().lower() not in ("agy", "agy.exe"):
+        return path_resolved
+
+    managed = _managed_agy_binary_path()
+    if managed is None:
+        return path_resolved
+    if not path_resolved:
+        return str(managed)
+
+    try:
+        if os.path.normcase(os.path.realpath(path_resolved)) == os.path.normcase(os.path.realpath(managed)):
+            return path_resolved
+    except OSError:
+        pass
+
+    if _binary_freshness_score(managed) >= _binary_freshness_score(Path(path_resolved)):
+        return str(managed)
+    return path_resolved
+
+
 def resolve_engine_argv(
     spec: AcpEngineSpec,
     *,
@@ -419,7 +477,7 @@ def resolve_engine_argv(
     """
     extra_args, _ = build_account_launch_overrides(spec.id, account_id)
     for idx, (cmd, base_args) in enumerate(spec.launch_candidates):
-        resolved = shutil.which(cmd)
+        resolved = resolve_cli_executable(cmd)
         if not resolved:
             continue
         argv = unwrap_windows_cmd_shim(resolved) + list(base_args) + list(extra_args)
@@ -599,14 +657,62 @@ class EngineProbeSnapshot:
             "account_tier": self.account_tier,
             "quota_buckets": self.quota_buckets,
             "quota_updated_at": self.quota_updated_at,
+            "quota_refreshing": is_quota_refreshing(self.engine_id, self.account_id),
             "capabilities": self.capabilities,
             "catalog": self.catalog.to_dict(),
             "error": self.error,
         }
 
+    @classmethod
+    def from_dict(cls, raw: Any) -> Optional["EngineProbeSnapshot"]:
+        if not isinstance(raw, dict):
+            return None
+        engine_id = str(raw.get("engine_id") or "").strip()
+        if not engine_id:
+            return None
+        account_id = normalize_account_id(raw.get("account_id"))
+        raw_auth = raw.get("auth_methods")
+        auth_methods = [
+            {
+                "id": str(m.get("id") or ""),
+                "name": str(m.get("name") or ""),
+                "description": str(m.get("description") or ""),
+            }
+            for m in (raw_auth if isinstance(raw_auth, list) else [])
+            if isinstance(m, dict)
+        ]
+        raw_buckets = raw.get("quota_buckets")
+        quota_buckets = [b for b in (raw_buckets if isinstance(raw_buckets, list) else []) if isinstance(b, dict)]
+        raw_caps = raw.get("capabilities")
+        capabilities = dict(raw_caps) if isinstance(raw_caps, dict) else {}
+        return cls(
+            engine_id=engine_id,
+            account_id=account_id,
+            installed=bool(raw.get("installed", False)),
+            using_fallback_npx=bool(raw.get("using_fallback_npx", False)),
+            resolved_command=raw.get("resolved_command") or None,
+            cli_version=raw.get("cli_version") or None,
+            probed=bool(raw.get("probed", False)),
+            probed_at=float(raw.get("probed_at") or 0.0),
+            connected=bool(raw.get("connected", False)),
+            auth_required=bool(raw.get("auth_required", False)),
+            auth_message=raw.get("auth_message") or None,
+            auth_methods=auth_methods,
+            agent_name=raw.get("agent_name") or None,
+            agent_version=raw.get("agent_version") or None,
+            account_label=raw.get("account_label") or None,
+            account_tier=raw.get("account_tier") or None,
+            quota_buckets=quota_buckets,
+            quota_updated_at=float(raw.get("quota_updated_at") or 0.0),
+            capabilities=capabilities,
+            catalog=AcpConfigCatalog.from_dict(raw.get("catalog")),
+            error=raw.get("error") or None,
+        )
 
-# 按 (engine_id, account_id) 缓存各引擎与隔离账号的探测结果
+
+# 按 (engine_id, account_id) 缓存各引擎与隔离账号的探测结果（内存 + 非敏感磁盘快照）
 _PROBE_CACHE: Dict[Tuple[str, str], EngineProbeSnapshot] = {}
+_PROBE_CACHE_LOADED_PATH: Optional[str] = None
 _QUOTA_BG_TASKS: Dict[Tuple[str, str], asyncio.Task] = {}
 _QUOTA_LAST_FETCHED_AT: Dict[Tuple[str, str], float] = {}
 
@@ -618,27 +724,153 @@ def _probe_key(engine_id: str, account_id: Optional[str] = None) -> Tuple[str, s
     return (engine_id, normalize_account_id(account_id))
 
 
+def is_quota_refreshing(engine_id: str, account_id: Optional[str] = None) -> bool:
+    task = _QUOTA_BG_TASKS.get(_probe_key(engine_id, account_id))
+    return task is not None and not task.done()
+
+
+def _ensure_probe_cache_loaded() -> None:
+    """从磁盘惰性加载上次探测的非敏感状态快照，避免重启应用后所有引擎重新冷探测抖动。"""
+    global _PROBE_CACHE_LOADED_PATH
+    try:
+        from backend.paths import acp_probe_cache_path
+
+        path = acp_probe_cache_path()
+        path_key = str(path)
+        if _PROBE_CACHE_LOADED_PATH == path_key:
+            return
+        _PROBE_CACHE_LOADED_PATH = path_key
+        if not path.exists():
+            return
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        entries = raw.get("snapshots") if isinstance(raw, dict) else None
+        if not isinstance(entries, list):
+            return
+        for row in entries:
+            snap = EngineProbeSnapshot.from_dict(row)
+            if snap is None or not snap.probed:
+                continue
+            key = (snap.engine_id, snap.account_id)
+            if key not in _PROBE_CACHE:
+                _PROBE_CACHE[key] = snap
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[ACP-PROBE] load disk cache skipped: %s", exc)
+
+
+def _persist_probe_cache() -> None:
+    """原子落盘非敏感探测快照（仅保存版本/模型列表/套餐/额度展示，绝不存凭据）。"""
+    try:
+        from backend.paths import acp_probe_cache_path
+
+        path = acp_probe_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for snap in _PROBE_CACHE.values():
+            if not snap.probed:
+                continue
+            d = snap.to_dict()
+            d.pop("quota_refreshing", None)
+            rows.append(d)
+        payload = json.dumps({"version": 1, "snapshots": rows}, ensure_ascii=False, indent=2)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[ACP-PROBE] persist disk cache skipped: %s", exc)
+
+
 def _clear_engine_probe_caches(engine_id: str) -> None:
+    _ensure_probe_cache_loaded()
     for key in [k for k in _PROBE_CACHE if k[0] == engine_id]:
         _PROBE_CACHE.pop(key, None)
     for key in [k for k in _QUOTA_LAST_FETCHED_AT if k[0] == engine_id]:
         _QUOTA_LAST_FETCHED_AT.pop(key, None)
+    _persist_probe_cache()
 
 
 def clear_account_probe_cache(engine_id: str, account_id: Optional[str] = None) -> None:
+    _ensure_probe_cache_loaded()
     key = _probe_key(engine_id, account_id)
     _PROBE_CACHE.pop(key, None)
     _QUOTA_LAST_FETCHED_AT.pop(key, None)
     task = _QUOTA_BG_TASKS.pop(key, None)
     if task is not None and not task.done():
         task.cancel()
+    _persist_probe_cache()
 
 
 def get_cached_probe(
     engine_id: str,
     account_id: Optional[str] = None,
 ) -> Optional[EngineProbeSnapshot]:
+    _ensure_probe_cache_loaded()
     return _PROBE_CACHE.get(_probe_key(engine_id, account_id))
+
+
+def ensure_agy_quota_fresh(engine_id: str, account_id: Optional[str] = None) -> bool:
+    """若 Antigravity 已登录账号缺少额度或距上次刷新超过 5 分钟，后台静默补拉额度（不触发重探）。"""
+    if engine_id != "antigravity":
+        return False
+    return ensure_engine_quota_fresh(engine_id, account_id)
+
+
+def ensure_engine_quota_fresh(
+    engine_id: str,
+    account_id: Optional[str] = None,
+    *,
+    force: bool = False,
+) -> bool:
+    """若支持官方配额接口的已登录引擎（Antigravity / Codex）缺少额度或超过 5 分钟，后台静默刷新。"""
+    if engine_id not in ("antigravity", "codex"):
+        return False
+    _ensure_probe_cache_loaded()
+    key = _probe_key(engine_id, account_id)
+    snap = _PROBE_CACHE.get(key)
+    if snap is None or not snap.connected:
+        return False
+    stale = not snap.quota_buckets or (time.time() - snap.quota_updated_at) >= QUOTA_REFRESH_THROTTLE_SEC
+    if not force and not stale:
+        return False
+    if engine_id == "antigravity":
+        return _schedule_agy_quota_refresh(engine_id, key[1], force=force)
+    return _schedule_codex_quota_refresh(engine_id, key[1], force=force)
+
+
+def update_probe_status_from_push(
+    engine_id: str,
+    *,
+    account_id: Optional[str] = None,
+    auth_payload: Any = None,
+    quota_payload: Any = None,
+) -> bool:
+    """接收常驻 ACP 进程实时推送的 `auth/status_update` / `quota/status_update`，同步到探测缓存并落盘。"""
+    _ensure_probe_cache_loaded()
+    key = _probe_key(engine_id, account_id)
+    snap = _PROBE_CACHE.get(key)
+    if snap is None:
+        return False
+
+    changed = False
+    if auth_payload is not None:
+        label, tier = parse_acp_auth_status(auth_payload)
+        if label and label != snap.account_label:
+            snap.account_label = label
+            changed = True
+        if tier and tier != snap.account_tier:
+            snap.account_tier = tier
+            changed = True
+
+    if quota_payload is not None:
+        buckets = parse_acp_quota_status(quota_payload)
+        if buckets:
+            snap.quota_buckets = buckets
+            snap.quota_updated_at = time.time()
+            _QUOTA_LAST_FETCHED_AT[key] = time.monotonic()
+            changed = True
+
+    if changed:
+        _persist_probe_cache()
+    return changed
 
 
 def update_probe_catalog_from_live_session(
@@ -651,6 +883,7 @@ def update_probe_catalog_from_live_session(
     catalog: AcpConfigCatalog,
 ) -> None:
     """真实会话成功建连后顺带刷新探测缓存，减少冗余探针开销。"""
+    _ensure_probe_cache_loaded()
     key = _probe_key(engine_id, account_id)
     spec = get_engine_spec(engine_id)
     prev = _PROBE_CACHE.get(key)
@@ -680,6 +913,7 @@ def update_probe_catalog_from_live_session(
         catalog=catalog,
         error=None,
     )
+    _persist_probe_cache()
 
 
 async def _run_readonly_cli(
@@ -691,7 +925,7 @@ async def _run_readonly_cli(
     """仅调用官方只读状态子命令（如 `agy usage --json` / `claude auth status` / `codex login status`）。
     绝不触碰任何 OAuth 凭据文件。
     """
-    resolved = shutil.which(cmd)
+    resolved = resolve_cli_executable(cmd)
     if not resolved:
         return None
     argv = unwrap_windows_cmd_shim(resolved) + list(args)
@@ -714,6 +948,21 @@ async def _run_readonly_cli(
         return None
 
 
+def _short_agy_group_label(group_name: str) -> str:
+    """将 `agy usage --json` 分组名精简为前端胶囊可读短标（如 Gemini / Claude/GPT）。"""
+    raw = str(group_name or "").strip()
+    low = raw.lower()
+    if "gemini" in low:
+        return "Gemini"
+    if "claude" in low and "gpt" in low:
+        return "Claude/GPT"
+    if "claude" in low:
+        return "Claude"
+    if "gpt" in low or "openai" in low:
+        return "GPT"
+    return raw[:14]
+
+
 def _parse_agy_usage_buckets(raw_json: str) -> List[Dict[str, Any]]:
     """解析 `agy usage --json` 官方输出，提取 5 小时与每周剩余额度百分比。"""
     try:
@@ -722,24 +971,357 @@ def _parse_agy_usage_buckets(raw_json: str) -> List[Dict[str, Any]]:
             return []
         data = json.loads(raw_json[start:])
         groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
+        valid_groups = [g for g in groups if isinstance(g, dict) and (g.get("buckets") or [])]
+        multi_group = len(valid_groups) > 1
         buckets_out: List[Dict[str, Any]] = []
-        for grp in groups:
-            for b in grp.get("buckets") or []:
+        for grp in valid_groups:
+            group_short = _short_agy_group_label(str(grp.get("name") or ""))
+            raw_buckets = [b for b in (grp.get("buckets") or []) if isinstance(b, dict)]
+            # 同一分组内让 5h 排在周额度之前，阅读更直觉
+            raw_buckets.sort(
+                key=lambda b: 0 if "5h" in str(b.get("window") or "").lower() else 1
+            )
+            for b in raw_buckets:
                 frac = b.get("remaining_fraction")
                 if not isinstance(frac, (int, float)):
                     continue
                 window = str(b.get("window") or "").lower()
-                label = "5h 额度" if "5h" in window else ("周额度" if "week" in window else str(b.get("name") or window))
+                if multi_group and group_short:
+                    win_short = "5h" if "5h" in window else ("周" if "week" in window else str(b.get("name") or window))
+                    label = f"{group_short} {win_short}"
+                else:
+                    label = "5h 额度" if "5h" in window else ("周额度" if "week" in window else str(b.get("name") or window))
                 buckets_out.append({
                     "id": str(b.get("id") or window),
+                    "group": group_short,
                     "window": window,
                     "label": label,
                     "remaining_percent": max(0, min(100, round(float(frac) * 100))),
                     "reset_time": str(b.get("reset_time") or ""),
                 })
-        return buckets_out[:4]
+        return buckets_out[:6]
     except Exception:
         return []
+
+
+_ISO_HOURS_RE = re.compile(r"^PT(\d+)H$", re.IGNORECASE)
+_ISO_DAYS_RE = re.compile(r"^P(\d+)D$", re.IGNORECASE)
+_ISO_MINS_RE = re.compile(r"^PT(\d+)M$", re.IGNORECASE)
+
+
+def parse_acp_quota_status(payload: Any) -> List[Dict[str, Any]]:
+    """解析标准 ACP `quota/status` 响应或 `quota/status_update` 推送，统一转为前端环形进度条桶结构。
+
+    典型结构（如 `@agentclientprotocol/codex-acp` >= 2.x）：
+    `{"pools": [{"poolId": "codex", "meters": [{"meterId": "primary", "label": "5h limit", "usedPercent": 1, "window": "PT5H", "resetsAt": "..."}]}]}`
+    """
+    if not isinstance(payload, dict):
+        return []
+
+    raw_pools = payload.get("pools")
+    if not isinstance(raw_pools, list):
+        return []
+
+    # 先筛出包含百分比限额（usedPercent）的有效池，跳过纯 credits=0 余额池以免干扰主圆环展示
+    valid_pools: List[Tuple[str, str, List[Dict[str, Any]]]] = []
+    for pool in raw_pools:
+        if not isinstance(pool, dict):
+            continue
+        meters = [
+            m for m in (pool.get("meters") or [])
+            if isinstance(m, dict) and isinstance(m.get("usedPercent"), (int, float))
+        ]
+        if not meters:
+            continue
+        pool_id = str(pool.get("poolId") or pool.get("id") or "codex").strip()
+        raw_pool_label = str(pool.get("label") or "").strip()
+        if raw_pool_label:
+            group_label = raw_pool_label
+        elif pool_id.lower() == "codex":
+            group_label = "Codex"
+        else:
+            group_label = pool_id[:16]
+        valid_pools.append((pool_id, group_label, meters))
+
+    multi_pool = len(valid_pools) > 1
+    buckets_out: List[Dict[str, Any]] = []
+
+    def _window_sort_key(meter: Dict[str, Any]) -> int:
+        win = str(meter.get("window") or "").upper()
+        lbl = str(meter.get("label") or "").lower()
+        mid = str(meter.get("meterId") or "").lower()
+        if win == "PT5H" or "5h" in lbl or mid == "primary":
+            return 0
+        if win == "P7D" or "week" in lbl or mid == "secondary":
+            return 1
+        return 2
+
+    for pool_id, group_label, meters in valid_pools:
+        meters.sort(key=_window_sort_key)
+        for meter in meters:
+            used_pct = float(meter["usedPercent"])
+            remaining_pct = max(0, min(100, round(100.0 - used_pct)))
+            raw_win = str(meter.get("window") or "").strip()
+            raw_lbl = str(meter.get("label") or "").strip()
+            meter_id = str(meter.get("meterId") or meter.get("id") or raw_win or "quota").strip()
+
+            win_norm = raw_win.lower()
+            if raw_win.upper() == "PT5H" or "5h" in raw_lbl.lower():
+                win_norm = "5h"
+                short_name = "5h 限额"
+            elif raw_win.upper() == "P7D" or "week" in raw_lbl.lower():
+                win_norm = "weekly"
+                short_name = "周限额"
+            else:
+                mh = _ISO_HOURS_RE.match(raw_win)
+                md = _ISO_DAYS_RE.match(raw_win)
+                mm = _ISO_MINS_RE.match(raw_win)
+                if mh:
+                    win_norm = f"{mh.group(1)}h"
+                    short_name = f"{mh.group(1)}h 限额"
+                elif md:
+                    win_norm = f"{md.group(1)}d"
+                    short_name = f"{md.group(1)}天限额"
+                elif mm:
+                    win_norm = f"{mm.group(1)}m"
+                    short_name = f"{mm.group(1)}m 限额"
+                else:
+                    short_name = raw_lbl or meter_id
+
+            label = f"{group_label} {short_name}" if multi_pool else short_name
+            buckets_out.append({
+                "id": f"{pool_id}:{meter_id}",
+                "group": group_label,
+                "window": win_norm,
+                "label": label,
+                "remaining_percent": remaining_pct,
+                "reset_time": str(meter.get("resetsAt") or meter.get("reset_time") or ""),
+            })
+
+    return buckets_out[:6]
+
+
+def parse_acp_auth_status(payload: Any) -> Tuple[Optional[str], Optional[str]]:
+    """解析标准 ACP `auth/status` 响应或 `auth/status_update` 推送，提取 `(account_label, account_tier)`。"""
+    if not isinstance(payload, dict):
+        return None, None
+
+    state = str(payload.get("state") or "").lower()
+    if state in ("unauthenticated", "none", "unknown") and not payload.get("accounts"):
+        return None, None
+
+    accounts = payload.get("accounts")
+    chosen: Optional[Dict[str, Any]] = None
+    if isinstance(accounts, list):
+        for item in accounts:
+            if isinstance(item, dict) and item.get("active"):
+                chosen = item
+                break
+        if chosen is None:
+            for item in accounts:
+                if isinstance(item, dict):
+                    chosen = item
+                    break
+
+    if chosen is not None:
+        raw_label = str(chosen.get("label") or "").strip()
+        email = str(chosen.get("email") or "").strip()
+        if raw_label.lower().startswith("chatgpt "):
+            return (email or "ChatGPT 官方账号"), raw_label[:40]
+        if raw_label.lower() == "chatgpt":
+            return (email or "ChatGPT 官方账号"), None
+        if email:
+            tier = raw_label[:40] if (raw_label and raw_label.lower() != email.lower()) else None
+            return email[:64], tier
+        if raw_label and raw_label.lower() not in ("not logged in", "unknown"):
+            return raw_label[:48], None
+        return None, None
+
+    # 兼容 `_auth/status_update` 扩展形态 `{"kind": "account", "label": "ChatGPT Plus", "account": {"email": ...}}`
+    raw_label = str(payload.get("label") or "").strip()
+    acc_obj = payload.get("account") if isinstance(payload.get("account"), dict) else {}
+    email = str(acc_obj.get("email") or "").strip()
+    if raw_label.lower().startswith("chatgpt "):
+        return (email or "ChatGPT 官方账号"), raw_label[:40]
+    if email:
+        return email[:64], (raw_label[:40] if raw_label else None)
+    if raw_label and raw_label.lower() not in ("not logged in", "unknown"):
+        return raw_label[:48], None
+    return None, None
+
+
+def attach_acp_status_routes(
+    conn: Any,
+    *,
+    on_auth: Optional[Callable[[Any], Any]] = None,
+    on_quota: Optional[Callable[[Any], Any]] = None,
+) -> None:
+    """在 ACP Python SDK 路由表挂载 `auth/status_update` / `quota/status_update` 通知处理，
+    避免未注册方法日志报错并实时同步订阅等级与配额。
+    """
+    try:
+        from acp.router import Route
+
+        raw_conn = getattr(conn, "_conn", None)
+        router = getattr(raw_conn, "_handler", None)
+        if router is None or not hasattr(router, "add_route"):
+            return
+
+        async def _handle_auth(params: Any) -> None:
+            if on_auth is None:
+                return
+            res = on_auth(params)
+            if asyncio.iscoroutine(res):
+                await res
+
+        async def _handle_quota(params: Any) -> None:
+            if on_quota is None:
+                return
+            res = on_quota(params)
+            if asyncio.iscoroutine(res):
+                await res
+
+        router.add_route(Route(method="auth/status_update", func=_handle_auth, kind="notification"))
+        router.add_route(Route(method="quota/status_update", func=_handle_quota, kind="notification"))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[ACP] attach status routes skipped: %s", exc)
+
+
+async def query_acp_codex_account_and_quota(
+    conn: Any,
+    *,
+    timeout_sec: float = 8.0,
+) -> Tuple[Optional[str], Optional[str], List[Dict[str, Any]]]:
+    """向已建连的 `codex-acp` 发送官方标准只读 RPC `auth/status` 与 `quota/status`。"""
+    raw_conn = getattr(conn, "_conn", None)
+    if raw_conn is None or not hasattr(raw_conn, "send_request"):
+        return None, None, []
+
+    async def _call(method: str) -> Any:
+        try:
+            return await asyncio.wait_for(raw_conn.send_request(method, {}), timeout=timeout_sec)
+        except Exception:
+            return None
+
+    auth_res, quota_res = await asyncio.gather(_call("auth/status"), _call("quota/status"))
+    acc_label, acc_tier = parse_acp_auth_status(auth_res)
+    buckets = parse_acp_quota_status(quota_res)
+    return acc_label, acc_tier, buckets
+
+
+def _schedule_codex_quota_refresh(
+    engine_id: str,
+    account_id: Optional[str] = None,
+    *,
+    force: bool = False,
+) -> bool:
+    """后台静默刷新 Codex 官方 5h/周配额与订阅等级（优先复用常驻池进程，零重复探测，5 分钟节流）。"""
+    key = _probe_key(engine_id, account_id)
+    existing = _QUOTA_BG_TASKS.get(key)
+    if existing is not None and not existing.done():
+        return False
+
+    now_mono = time.monotonic()
+    last_at = _QUOTA_LAST_FETCHED_AT.get(key, 0.0)
+    if not force and last_at > 0 and (now_mono - last_at) < QUOTA_REFRESH_THROTTLE_SEC:
+        return False
+
+    _QUOTA_LAST_FETCHED_AT[key] = now_mono
+
+    async def _worker() -> None:
+        acc_label: Optional[str] = None
+        acc_tier: Optional[str] = None
+        buckets: List[Dict[str, Any]] = []
+
+        # 1. 优先复用常驻池里已经活着的 Codex ACP 进程（毫秒级，不启新进程）
+        try:
+            from .pool import get_acp_host_pool
+
+            live_conn = get_acp_host_pool().get_live_host_conn(engine_id, account_id=key[1])
+            if live_conn is not None:
+                acc_label, acc_tier, buckets = await query_acp_codex_account_and_quota(
+                    live_conn,
+                    timeout_sec=10.0,
+                )
+        except Exception:
+            pass
+
+        # 2. 若池内暂无常驻进程，轻量起一次 codex-acp 只做 initialize + auth/status + quota/status（不建 session）
+        if not buckets and not acc_tier:
+            spec = get_engine_spec(engine_id)
+            if spec is not None:
+                argv, _resolved, _fallback = resolve_engine_argv(spec, account_id=key[1])
+                if argv:
+                    probe_client = _ProbeOnlyClient()
+                    _, extra_env = build_account_launch_overrides(spec.id, key[1])
+                    env = build_clean_spawn_env(extra_env)
+                    try:
+                        async with spawn_quiet_acp_process(
+                            probe_client,
+                            argv,
+                            env=env,
+                            cwd=tempfile.gettempdir(),
+                        ) as (conn, _proc):
+                            await asyncio.wait_for(
+                                conn.initialize(
+                                    protocol_version=1,
+                                    client_capabilities={
+                                        "fs": {"read_text_file": False, "write_text_file": False},
+                                        "terminal": False,
+                                    },
+                                    client_info={"name": "liuruyan", "title": "柳如烟", "version": "2.0.30"},
+                                ),
+                                timeout=min(15.0, spec.probe_timeout_sec),
+                            )
+                            acc_label, acc_tier, buckets = await query_acp_codex_account_and_quota(
+                                conn,
+                                timeout_sec=12.0,
+                            )
+                            if (not acc_tier or not acc_label) and probe_client.pushed_auth_payload is not None:
+                                p_label, p_tier = parse_acp_auth_status(probe_client.pushed_auth_payload)
+                                acc_label = acc_label or p_label
+                                acc_tier = acc_tier or p_tier
+                            if not buckets and probe_client.pushed_quota_payload is not None:
+                                buckets = parse_acp_quota_status(probe_client.pushed_quota_payload)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("[ACP-QUOTA] codex background refresh skipped: %s", exc)
+
+        snap = _PROBE_CACHE.get(key)
+        if snap is None:
+            return
+        changed = False
+        if acc_label and acc_label != snap.account_label:
+            snap.account_label = acc_label
+            changed = True
+        if acc_tier and acc_tier != snap.account_tier:
+            snap.account_tier = acc_tier
+            changed = True
+        if buckets:
+            snap.quota_buckets = buckets
+            snap.quota_updated_at = time.time()
+            changed = True
+        if changed:
+            _persist_probe_cache()
+
+    try:
+        _QUOTA_BG_TASKS[key] = asyncio.create_task(_worker())
+        return True
+    except RuntimeError:
+        return False
+
+
+_AGY_LOGIN_STATUS_RE = re.compile(r"Signed\s+in\s+as\s+([^\s()]+)", re.IGNORECASE)
+
+
+def parse_agy_login_status(raw_output: Optional[str]) -> Optional[str]:
+    """解析官方只读命令 `agy login --status` 输出（如 `Signed in as user@gmail.com (Google OAuth).`）。"""
+    if not raw_output:
+        return None
+    m = _AGY_LOGIN_STATUS_RE.search(str(raw_output))
+    if not m:
+        return None
+    ident = m.group(1).strip().rstrip(".,;")
+    return ident[:64] if ident else None
 
 
 def _schedule_agy_quota_refresh(
@@ -777,9 +1359,25 @@ def _schedule_agy_quota_refresh(
             return
         buckets = _parse_agy_usage_buckets(raw_usage)
         snap = _PROBE_CACHE.get(key)
-        if snap is not None and buckets:
-            snap.quota_buckets = buckets
-            snap.quota_updated_at = time.time()
+        if snap is not None:
+            changed = False
+            if buckets:
+                snap.quota_buckets = buckets
+                snap.quota_updated_at = time.time()
+                changed = True
+            if not snap.account_label or "@" not in snap.account_label:
+                raw_login = await _run_readonly_cli(
+                    "agy",
+                    ("login", "--status"),
+                    timeout_sec=6.0,
+                    extra_env=usage_env,
+                )
+                email = parse_agy_login_status(raw_login)
+                if email and email != snap.account_label:
+                    snap.account_label = email
+                    changed = True
+            if changed:
+                _persist_probe_cache()
 
     try:
         _QUOTA_BG_TASKS[key] = asyncio.create_task(_worker())
@@ -819,7 +1417,18 @@ async def _detect_official_account_info(
     # 2. 按引擎调用官方只读状态命令（绝不读本机 token / 凭据文件）
     if spec.id == "antigravity":
         prof = get_account_profile(spec.id, key[1])
-        account_label = prof.label if (prof and not prof.is_default) else "Google 官方账号"
+        usage_env = build_account_usage_env(spec.id, key[1])
+        raw_login = await _run_readonly_cli(
+            "agy",
+            ("login", "--status"),
+            timeout_sec=6.0,
+            extra_env=usage_env,
+        )
+        agy_email = parse_agy_login_status(raw_login)
+        if agy_email:
+            account_label = agy_email
+        else:
+            account_label = prof.label if (prof and not prof.is_default) else "Google 官方账号"
         _schedule_agy_quota_refresh(spec.id, key[1], force=force_quota)
     elif spec.id == "claude":
         raw_auth = await _run_readonly_cli("claude", ("auth", "status"), timeout_sec=5.0)
@@ -842,7 +1451,13 @@ async def _detect_official_account_info(
             except Exception:
                 pass
     elif spec.id == "codex":
-        raw_status = await _run_readonly_cli("codex", ("login", "status"), timeout_sec=5.0)
+        _, codex_env = build_account_launch_overrides(spec.id, key[1])
+        raw_status = await _run_readonly_cli(
+            "codex",
+            ("login", "status"),
+            timeout_sec=5.0,
+            extra_env=codex_env,
+        )
         if raw_status:
             first_line = raw_status.splitlines()[0].strip()
             if "chatgpt" in first_line.lower():
@@ -862,7 +1477,7 @@ async def _detect_official_account_info(
 async def detect_cli_version(spec: AcpEngineSpec, timeout_sec: float = 4.0) -> Optional[str]:
     """轻量读取 CLI 版本号（不阻塞事件循环，超时即忽略）。"""
     cmd, args = spec.version_command
-    resolved = shutil.which(cmd)
+    resolved = resolve_cli_executable(cmd)
     if not resolved:
         return None
     argv = unwrap_windows_cmd_shim(resolved) + list(args)
@@ -891,7 +1506,8 @@ def inspect_engine_quick(
     *,
     account_id: Optional[str] = None,
 ) -> EngineProbeSnapshot:
-    """同步轻量检查：只查 PATH 安装状态 + 返回已缓存的探测结果，绝不起子进程。"""
+    """同步轻量检查：只查 PATH 安装状态 + 返回已缓存（含磁盘恢复）的探测结果，绝不起子进程。"""
+    _ensure_probe_cache_loaded()
     key = _probe_key(spec.id, account_id)
     cached = _PROBE_CACHE.get(key)
     argv, resolved, fallback = resolve_engine_argv(spec, account_id=key[1])
@@ -914,8 +1530,24 @@ def inspect_engine_quick(
 class _ProbeOnlyClient:
     """仅用于无副作用握手探测的极简 ACP Client。"""
 
-    def on_connect(self, conn: Any) -> None:  # noqa: ARG002
-        pass
+    def __init__(self) -> None:
+        self.pushed_auth_payload: Any = None
+        self.pushed_quota_payload: Any = None
+
+    def _on_auth_push(self, params: Any) -> None:
+        if isinstance(params, dict):
+            self.pushed_auth_payload = params
+
+    def _on_quota_push(self, params: Any) -> None:
+        if isinstance(params, dict):
+            self.pushed_quota_payload = params
+
+    def on_connect(self, conn: Any) -> None:
+        attach_acp_status_routes(
+            conn,
+            on_auth=self._on_auth_push,
+            on_quota=self._on_quota_push,
+        )
 
     async def session_update(self, session_id: str, update: Any, **_: Any) -> None:  # noqa: ARG002
         pass
@@ -955,8 +1587,11 @@ class _ProbeOnlyClient:
     async def ext_method(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:  # noqa: ARG002
         return {}
 
-    async def ext_notification(self, *args: Any, **kwargs: Any) -> None:  # noqa: ARG002
-        pass
+    async def ext_notification(self, method: str = "", params: Any = None, *args: Any, **kwargs: Any) -> None:  # noqa: ARG002
+        if method in ("auth/status_update", "_auth/status_update"):
+            self._on_auth_push(params)
+        elif method in ("quota/status_update", "_quota/status_update"):
+            self._on_quota_push(params)
 
 
 def _parse_semver_tuple(version: Optional[str]) -> Optional[Tuple[int, int, int]]:
@@ -1012,6 +1647,7 @@ async def probe_engine(
     force_quota: bool = False,
 ) -> EngineProbeSnapshot:
     """对指定引擎（及指定隔离账号）做一次无提示词 ACP 握手探测，获取真实登录态与可用模型/思考选项。"""
+    _ensure_probe_cache_loaded()
     key = _probe_key(engine_id, account_id)
     spec = get_engine_spec(engine_id)
     if spec is None:
@@ -1105,12 +1741,36 @@ async def probe_engine(
                         await asyncio.wait_for(conn.close_session(session_id=sid), timeout=3.0)
                     except Exception:
                         pass
+
+                codex_rpc_label: Optional[str] = None
+                codex_rpc_tier: Optional[str] = None
+                codex_rpc_buckets: List[Dict[str, Any]] = []
+                if spec.id == "codex":
+                    codex_rpc_label, codex_rpc_tier, codex_rpc_buckets = (
+                        await query_acp_codex_account_and_quota(conn, timeout_sec=10.0)
+                    )
+                    if (not codex_rpc_label or not codex_rpc_tier) and client.pushed_auth_payload is not None:
+                        p_label, p_tier = parse_acp_auth_status(client.pushed_auth_payload)
+                        codex_rpc_label = codex_rpc_label or p_label
+                        codex_rpc_tier = codex_rpc_tier or p_tier
+                    if not codex_rpc_buckets and client.pushed_quota_payload is not None:
+                        codex_rpc_buckets = parse_acp_quota_status(client.pushed_quota_payload)
+
                 acc_label, acc_tier, q_buckets, q_updated = await _detect_official_account_info(
                     spec,
                     sess_resp,
                     account_id=key[1],
                     force_quota=force_quota,
                 )
+                if codex_rpc_label:
+                    acc_label = codex_rpc_label
+                if codex_rpc_tier:
+                    acc_tier = codex_rpc_tier
+                if codex_rpc_buckets:
+                    q_buckets = codex_rpc_buckets
+                    q_updated = time.time()
+                    _QUOTA_LAST_FETCHED_AT[key] = time.monotonic()
+
                 snap.account_label = acc_label
                 snap.account_tier = acc_tier
                 snap.quota_buckets = q_buckets
@@ -1129,6 +1789,7 @@ async def probe_engine(
         snap.error = f"{type(exc).__name__}: {exc}"
 
     _PROBE_CACHE[key] = snap
+    _persist_probe_cache()
     return snap
 
 
@@ -1155,7 +1816,7 @@ def launch_engine_login(
         raise ValueError(f"账号 `{norm_acc}` 不存在")
 
     cmd, base_args = spec.login_command
-    resolved = shutil.which(cmd)
+    resolved = resolve_cli_executable(cmd)
     if not resolved:
         raise FileNotFoundError(f"未在 PATH 中找到 `{cmd}`，请先安装：{spec.install_hint}")
 
@@ -1197,8 +1858,13 @@ def launch_engine_login(
     hint = spec.login_hint
     if spec.id == "antigravity" and norm_acc != DEFAULT_ACCOUNT_ID:
         hint = (
-            "隔离账号终端会输出一条 Google 登录链接：建议在浏览器无痕窗口或对应 Chrome 配置文件中打开并授权，"
-            "再将页面给出的授权码粘贴回终端按回车即可完成独立登录（不影响本机默认账号）。"
+            "隔离账号为保护本机默认账号，不会自动拉起浏览器：请复制黑窗口中打印的 Google 登录链接，"
+            "在浏览器无痕窗口或目标账号配置文件中打开并授权，再将授权码（或跳转后的完整 URL）粘贴回黑窗口按回车即可。"
+        )
+    elif spec.id == "codex" and norm_acc != DEFAULT_ACCOUNT_ID:
+        hint = (
+            "该隔离账号使用独立 CODEX_HOME 目录，不会覆盖本机默认账号；"
+            "若浏览器已记住其他 ChatGPT 登录态，可在弹出页先退出或复制终端中的登录链接到无痕窗口完成授权。"
         )
 
     return {

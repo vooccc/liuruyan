@@ -910,6 +910,11 @@ class Agent:
 
     def get_active_context_length(self) -> Optional[int]:
         """返回本次调用实际模型的上下文窗口，供 v1/v2 压缩链共同使用。"""
+        from .llm_client import _active_context_window_var
+
+        cw_override = _active_context_window_var.get()
+        if isinstance(cw_override, int) and cw_override > 0:
+            return cw_override
         call_config = _active_call_config_var.get()
         if call_config is not None:
             ctx_len = getattr(call_config, "context_length", None)

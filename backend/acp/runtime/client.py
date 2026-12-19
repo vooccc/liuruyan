@@ -100,13 +100,42 @@ def _extract_tool_call_summary(tool_call: Any) -> tuple[str, str, Dict[str, Any]
 class LiuruyanAcpHostClient:
     """实现 `acp.Client` 协议，供常驻 `AcpHostPool` 进程复用。"""
 
-    def __init__(self, engine_id: str) -> None:
+    def __init__(self, engine_id: str, account_id: str = "default") -> None:
         self.engine_id = engine_id
+        self.account_id = account_id
         self._turns: Dict[str, TurnChannel] = {}
         self._replaying: Set[str] = set()
 
-    def on_connect(self, conn: Any) -> None:  # noqa: ARG002
-        logger.info("[ACP-HOST] connected engine=%s", self.engine_id)
+    def _handle_auth_status_update(self, params: Any) -> None:
+        try:
+            from .engines import update_probe_status_from_push
+            update_probe_status_from_push(
+                self.engine_id,
+                account_id=self.account_id,
+                auth_payload=params,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[ACP-HOST] auth status push ignored engine=%s: %s", self.engine_id, exc)
+
+    def _handle_quota_status_update(self, params: Any) -> None:
+        try:
+            from .engines import update_probe_status_from_push
+            update_probe_status_from_push(
+                self.engine_id,
+                account_id=self.account_id,
+                quota_payload=params,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[ACP-HOST] quota status push ignored engine=%s: %s", self.engine_id, exc)
+
+    def on_connect(self, conn: Any) -> None:
+        logger.info("[ACP-HOST] connected engine=%s account=%s", self.engine_id, self.account_id)
+        from .engines import attach_acp_status_routes
+        attach_acp_status_routes(
+            conn,
+            on_auth=self._handle_auth_status_update,
+            on_quota=self._handle_quota_status_update,
+        )
 
     def register_turn(self, channel: TurnChannel) -> None:
         self._turns[channel.acp_session_id] = channel
@@ -274,5 +303,11 @@ class LiuruyanAcpHostClient:
         from acp.exceptions import RequestError
         raise RequestError(code=-32601, message=f"Unsupported extension method: {method}")
 
-    async def ext_notification(self, method: str, params: Dict[str, Any]) -> None:  # noqa: ARG002
+    async def ext_notification(self, method: str, params: Dict[str, Any]) -> None:
+        if method in ("auth/status_update", "_auth/status_update"):
+            self._handle_auth_status_update(params)
+            return
+        if method in ("quota/status_update", "_quota/status_update"):
+            self._handle_quota_status_update(params)
+            return
         logger.debug("[ACP-HOST] ignored ext notification engine=%s method=%s", self.engine_id, method)

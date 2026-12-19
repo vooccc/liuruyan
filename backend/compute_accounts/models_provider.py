@@ -1,13 +1,77 @@
 """虚拟 Provider 注册器：在不篡改 models.json 的前提下，
 将已配置的算力账号模型动态注入至柳如烟模型选择器与调度链路。
 """
+import asyncio
 import logging
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Set
 
 from .manager import ComputeAccountsManager
 from .services.google_antigravity import ANTIGRAVITY_43_MODELS
 
 logger = logging.getLogger(__name__)
+
+_SCHEMA_REFRESH_ATTEMPTED: Set[str] = set()
+
+
+def _is_catalog_schema_stale(provider_id: str, synced: Optional[List[Dict[str, Any]]]) -> bool:
+    """判断本地已同步目录是否缺失新版元数据字段（context_windows / default_reasoning_effort）。"""
+    if not synced:
+        return False
+    if provider_id in ("workbuddy", "workbuddy-ai"):
+        has_windows = any(isinstance(m.get("context_windows"), list) and len(m["context_windows"]) >= 2 for m in synced)
+        has_def_eff = any(bool(m.get("default_reasoning_effort")) for m in synced)
+        return not (has_windows or has_def_eff)
+    if provider_id == "codex":
+        return not any(bool(m.get("default_reasoning_effort")) for m in synced)
+    return False
+
+
+async def refresh_stale_pro_catalogs_once(timeout_s: float = 4.0) -> List[str]:
+    """进程内最多自动静默升级一次旧版算力模型目录缓存，免去用户手动重新同步。"""
+    mgr = ComputeAccountsManager.get_instance()
+    candidates: List[str] = []
+    for pid in ("workbuddy", "workbuddy-ai", "codex"):
+        if pid in _SCHEMA_REFRESH_ATTEMPTED:
+            continue
+        if not mgr.list_accounts(pid):
+            continue
+        if _is_catalog_schema_stale(pid, mgr.get_synced_models(pid)):
+            _SCHEMA_REFRESH_ATTEMPTED.add(pid)
+            candidates.append(pid)
+
+    if not candidates:
+        return []
+
+    async def _refresh_one(pid: str) -> Optional[str]:
+        try:
+            adapter = mgr.get_adapter(pid)
+            if not adapter:
+                return None
+            token = await mgr.get_valid_access_token(pid)
+            if not token:
+                return None
+            if hasattr(adapter, "fetch_recommended_models"):
+                models = await adapter.fetch_recommended_models(token)
+            elif hasattr(adapter, "list_models"):
+                models = await adapter.list_models(token)
+            else:
+                return None
+            if models:
+                mgr.set_synced_models(pid, models)
+                logger.info("[ComputeAccounts] 自动升级 %s 模型目录元数据 (%d 款)", pid, len(models))
+                return pid
+        except Exception as exc:
+            logger.debug("[ComputeAccounts] 自动升级 %s 目录跳过: %s", pid, exc)
+        return None
+
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(_refresh_one(pid) for pid in candidates)),
+            timeout=timeout_s,
+        )
+        return [pid for pid in results if pid]
+    except Exception:
+        return []
 
 
 def get_pro_providers() -> List[Dict[str, Any]]:
@@ -109,6 +173,13 @@ def get_pro_providers() -> List[Dict[str, Any]]:
     except ImportError:
         pass
 
+    # [Optional Plugin: Codex]
+    try:
+        from .services.codex_plugin import get_codex_pro_providers
+        providers.extend(get_codex_pro_providers(mgr))
+    except ImportError:
+        pass
+
     return providers
 
 
@@ -117,8 +188,15 @@ def is_pro_provider(provider_id: Optional[str]) -> bool:
     if not provider_id:
         return False
     pid_l = provider_id.lower()
-    if pid_l in ("google", "google-antigravity", "grok", "codex"):
+    if pid_l in ("google", "google-antigravity", "grok"):
         return True
+    # [Optional Plugin: Codex]
+    try:
+        from .services.codex_plugin import CODEX_PROVIDER_IDS, is_codex_enabled
+        if is_codex_enabled() and pid_l in CODEX_PROVIDER_IDS:
+            return True
+    except ImportError:
+        pass
     # [Optional Plugin: WorkBuddy]
     try:
         from .services.workbuddy_plugin import WORKBUDDY_PROVIDER_IDS, is_workbuddy_enabled
@@ -214,7 +292,7 @@ async def stream_pro_chat(
                             last_error_chunk = chunk
                             failover_triggered = True
                             break
-                        if err_code in ("TRAE_PLAN_RESTRICTED", "TRAE_QUEUE_TIMEOUT", "QODER_MODEL_DISABLED", "QODER_QUEUED"):
+                        if err_code in ("TRAE_PLAN_RESTRICTED", "TRAE_QUEUE_TIMEOUT", "QODER_MODEL_DISABLED", "QODER_QUEUED", "CODEX_PLAN_RESTRICTED"):
                             # 仅该模型不在此账号套餐内或该通道排队拥堵，不冷却整号；若池内有其它账号则尝试切号，否则直接透出清晰提示
                             next_token = await mgr.get_valid_access_token(target_provider, exclude_tokens=tried_tokens)
                             if not next_token:

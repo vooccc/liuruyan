@@ -13,7 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent, type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, LocateFixed, Search, Settings2, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, LocateFixed, Search, Settings2, X } from 'lucide-react'
 import type { Model } from '../api/chat'
 import { CHAT_UI_TEXT } from './chatUiText'
 import { getBrandName } from './BrandIcon'
@@ -21,6 +21,17 @@ import { ProviderAvatar, type ProviderLike } from './ProviderAvatar'
 import {
   resolveCapabilities, CAPABILITY_COLORS, CAPABILITY_LABELS, type Capability,
 } from '../utils/inferModelCapabilities'
+import {
+  getDefaultReasoningEffort,
+  getModelContextWindowOptions,
+  getModelReasoningEffortOptions,
+  getReasoningEffortOption,
+  loadModelContextWindow,
+  loadModelReasoningEffort,
+  saveModelContextWindow,
+  saveModelReasoningEffort,
+  type ReasoningEffortSelection,
+} from './reasoningEffort'
 
 /** 从 Model 构造 ProviderAvatar 需的 ProviderLike，让头像决策链走同一套逻辑。
  *  Model 没 base_url，只是 provider id + provider_name + transport；足够走智能识别 + 生成头像。 */
@@ -183,6 +194,11 @@ function groupByProvider(
  *  Props
  * ------------------------------------------------------------------------- */
 
+export interface ModelTuningPatch {
+  reasoningEffort?: ReasoningEffortSelection
+  contextWindow?: number | null
+}
+
 interface ChatModelPickerProps {
   currentModelMeta: Model | null
   customModels: Model[]
@@ -196,6 +212,12 @@ interface ChatModelPickerProps {
   onSelectCustomModel: (model: Model) => void
   /** 跳转到 ProviderSettings 进行添加/编辑 */
   onOpenModelSettings: () => void
+  /** 当前激活模型的思考强度（未传入时自动读取本地模型级记忆） */
+  reasoningEffort?: ReasoningEffortSelection
+  /** 当前激活模型手选的上下文窗口（tokens；null 表示随模型默认） */
+  contextWindow?: number | null
+  /** 在级联浮窗内调整思考强度或上下文窗口 */
+  onSelectModelTuning?: (model: Model, patch: ModelTuningPatch) => void
 }
 
 /* ----------------------------------------------------------------------------
@@ -207,78 +229,123 @@ interface ItemProps {
   idx: number
   isActive: boolean
   isHighlighted: boolean
+  isSubmenuOpen: boolean
   highlightQuery: string
+  savedEffort: ReasoningEffortSelection
+  savedWindow: number | null
   onSelect: (model: Model) => void
-  onMouseEnter?: (idx: number) => void
+  onHoverRow?: (idx: number, model: Model, rowTop: number) => void
+  onOpenSubmenu?: (model: Model, rowTop: number) => void
 }
 
 const ModelRow = memo(function ModelRow({
-  model, idx, isActive, isHighlighted, highlightQuery, onSelect, onMouseEnter,
+  model,
+  idx,
+  isActive,
+  isHighlighted,
+  isSubmenuOpen,
+  highlightQuery,
+  savedEffort,
+  savedWindow,
+  onSelect,
+  onHoverRow,
+  onOpenSubmenu,
 }: ItemProps) {
-  const providerId = model.provider || ''
-  const providerLabel = model.provider_name || getBrandName(providerId)
   const caps = useMemo<Capability[]>(() => resolveCapabilities(model), [model.id, model.tags])
   const free = useMemo(() => isFreeModel(model), [model])
   const billing = useMemo(() => getBillingBadge(model), [model])
-  const contextLabel = formatContextLength(model.context_length)
+  const reasoningOpts = useMemo(() => getModelReasoningEffortOptions(model), [model])
+  const contextOpts = useMemo(() => getModelContextWindowOptions(model), [model])
+  const hasConfigurable = reasoningOpts.length >= 2 || contextOpts.length >= 2
+
+  const customEffortLabel = useMemo(() => {
+    if (savedEffort === 'default') return ''
+    const opt = getReasoningEffortOption(savedEffort, reasoningOpts)
+    return opt.value !== 'default' ? opt.shortLabel : ''
+  }, [savedEffort, reasoningOpts])
+
+  const effectiveCtxTokens = savedWindow ?? model.default_context_window ?? model.context_length
+  const contextLabel = formatContextLength(effectiveCtxTokens)
   const hasTagsRow = free || caps.length > 0
 
   const handleSelect = useCallback(() => {
     onSelect(model)
   }, [model, onSelect])
 
-  const handleMouseEnter = useCallback(() => {
-    onMouseEnter?.(idx)
-  }, [idx, onMouseEnter])
-
-  const rowTitle = [
-    model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id,
-    providerLabel,
-    contextLabel ? `${model.context_length?.toLocaleString()} tokens` : null,
-  ].filter(Boolean).join(' · ')
+  const handleMouseEnter = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const top = e.currentTarget.getBoundingClientRect().top
+    onHoverRow?.(idx, model, top)
+  }, [idx, model, onHoverRow])
 
   return (
-    <button
-      type="button"
+    <div
       role="option"
+      tabIndex={-1}
       aria-selected={isActive}
       className={
         'lr-model-row' +
         (isActive ? ' active' : '') +
-        (isHighlighted ? ' highlighted' : '')
+        (isHighlighted ? ' highlighted' : '') +
+        (isSubmenuOpen ? ' submenu-open' : '')
       }
-      title={rowTitle}
       onMouseEnter={handleMouseEnter}
       onClick={handleSelect}
     >
       <div className="lr-model-row__main">
         <div className="lr-model-row__top">
-          <HighlightedText
-            text={model.name || model.id}
-            query={highlightQuery}
-            className="lr-model-row__name"
-          />
+          <div className="lr-model-row__title-group">
+            <HighlightedText
+              text={model.name || model.id}
+              query={highlightQuery}
+              className="lr-model-row__name"
+            />
+            {customEffortLabel && (
+              <span className="lr-model-row__effort-tag">{customEffortLabel}</span>
+            )}
+          </div>
           <span className="lr-model-row__meta">
             {billing?.promoTag && (
-              <span className="lr-model-row__billing tone-discount" title={billing.title}>
+              <span className="lr-model-row__billing tone-discount">
                 {billing.promoTag}
               </span>
             )}
             {billing && (
-              <span className={`lr-model-row__billing tone-${billing.tone}`} title={billing.title}>
+              <span className={`lr-model-row__billing tone-${billing.tone}`}>
                 {billing.label}
               </span>
             )}
             {contextLabel && (
-              <span
-                className="lr-model-row__ctx"
-                title={`上下文窗口：${model.context_length?.toLocaleString()} tokens${model.context_length_source === 'inferred' ? '（自动识别）' : ''}`}
-              >
+              <span className={`lr-model-row__ctx ${savedWindow ? 'is-custom' : ''}`}>
                 {contextLabel}
               </span>
             )}
-            <span className="lr-model-row__check-slot">
-              {isActive && <Check size={14} className="lr-model-row__check" />}
+            <span className="lr-model-row__trail-slot">
+              {hasConfigurable ? (
+                <button
+                  type="button"
+                  className={`lr-model-row__tuning-btn ${isActive ? 'is-active-row' : ''}`}
+                  aria-label={`配置 ${model.name || model.id} 思考强度与窗口`}
+                  aria-haspopup="menu"
+                  aria-expanded={isSubmenuOpen}
+                  onMouseEnter={(e) => {
+                    e.stopPropagation()
+                    const rowEl = e.currentTarget.closest('.lr-model-row') as HTMLElement | null
+                    onOpenSubmenu?.(model, rowEl?.getBoundingClientRect().top ?? 0)
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    const rowEl = e.currentTarget.closest('.lr-model-row') as HTMLElement | null
+                    onOpenSubmenu?.(model, rowEl?.getBoundingClientRect().top ?? 0)
+                  }}
+                >
+                  {isActive && (
+                    <Check size={14} className="lr-model-row__check lr-model-row__trail-check" />
+                  )}
+                  <ChevronRight size={13.5} className="lr-model-row__tuning-arrow lr-model-row__trail-arrow" />
+                </button>
+              ) : isActive ? (
+                <Check size={14} className="lr-model-row__check" />
+              ) : null}
             </span>
           </span>
         </div>
@@ -294,7 +361,7 @@ const ModelRow = memo(function ModelRow({
           </div>
         )}
       </div>
-    </button>
+    </div>
   )
 })
 
@@ -307,7 +374,39 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
     currentModelMeta, customModels, selectedModel, selectedProvider,
     showModelPicker, modelBtnRef, pickerPanelRef,
     getModelProvider, onTogglePicker, onSelectCustomModel, onOpenModelSettings,
+    reasoningEffort, contextWindow, onSelectModelTuning,
   } = props
+
+  const [tuningRevision, setTuningRevision] = useState(0)
+  const panelBoxRef = useRef<HTMLDivElement>(null)
+  const openFlyoutTimerRef = useRef<number | null>(null)
+  const closeFlyoutTimerRef = useRef<number | null>(null)
+  const [submenuTarget, setSubmenuTarget] = useState<{ model: Model; rowTop: number } | null>(null)
+
+  const clearFlyoutTimer = useCallback(() => {
+    if (openFlyoutTimerRef.current !== null) {
+      window.clearTimeout(openFlyoutTimerRef.current)
+      openFlyoutTimerRef.current = null
+    }
+    if (closeFlyoutTimerRef.current !== null) {
+      window.clearTimeout(closeFlyoutTimerRef.current)
+      closeFlyoutTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleCloseFlyout = useCallback((delayMs = 150) => {
+    if (openFlyoutTimerRef.current !== null) {
+      window.clearTimeout(openFlyoutTimerRef.current)
+      openFlyoutTimerRef.current = null
+    }
+    if (closeFlyoutTimerRef.current !== null) {
+      window.clearTimeout(closeFlyoutTimerRef.current)
+    }
+    closeFlyoutTimerRef.current = window.setTimeout(() => {
+      closeFlyoutTimerRef.current = null
+      setSubmenuTarget(null)
+    }, delayMs)
+  }, [])
 
   const currentProviderLike = useMemo(
     () => currentModelMeta
@@ -320,7 +419,35 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
   )
   const currentBrandName =
     currentModelMeta?.provider_name || getBrandName(currentModelMeta?.provider)
-  const currentContextLabel = formatContextLength(currentModelMeta?.context_length)
+
+  const currentReasoningOpts = useMemo(
+    () => getModelReasoningEffortOptions(currentModelMeta, selectedModel),
+    [currentModelMeta, selectedModel],
+  )
+  const currentContextOpts = useMemo(
+    () => getModelContextWindowOptions(currentModelMeta),
+    [currentModelMeta],
+  )
+  const activeKeyModel = currentModelMeta?.id || selectedModel
+  const activeKeyProvider = currentModelMeta?.provider ?? selectedProvider
+  const resolvedTriggerEffort = useMemo(() => {
+    if (reasoningEffort !== undefined) return reasoningEffort
+    return loadModelReasoningEffort(activeKeyProvider, activeKeyModel, currentReasoningOpts)
+  }, [reasoningEffort, activeKeyProvider, activeKeyModel, currentReasoningOpts, tuningRevision])
+  const resolvedTriggerWindow = useMemo(() => {
+    if (contextWindow !== undefined) return contextWindow
+    return loadModelContextWindow(activeKeyProvider, activeKeyModel, currentContextOpts)
+  }, [contextWindow, activeKeyProvider, activeKeyModel, currentContextOpts, tuningRevision])
+
+  const triggerEffortLabel = useMemo(() => {
+    if (resolvedTriggerEffort === 'default' || currentReasoningOpts.length === 0) return ''
+    const opt = getReasoningEffortOption(resolvedTriggerEffort, currentReasoningOpts)
+    return opt.value !== 'default' ? opt.shortLabel : ''
+  }, [resolvedTriggerEffort, currentReasoningOpts])
+
+  const effectiveTriggerContextTokens =
+    resolvedTriggerWindow ?? currentModelMeta?.default_context_window ?? currentModelMeta?.context_length
+  const currentContextLabel = formatContextLength(effectiveTriggerContextTokens)
 
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null)
 
@@ -432,14 +559,17 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
     row.scrollIntoView?.({ block: align })
   }, [])
 
-  // 关闭时重置检索词与定位标记，保证下次打开首帧即为完整列表
+  // 关闭时重置检索词、级联浮窗与定位标记，保证下次打开首帧即为完整列表
   useEffect(() => {
     if (!showModelPicker) {
+      clearFlyoutTimer()
+      setSubmenuTarget(null)
       setQuery('')
       hasAutoLocatedRef.current = false
       pendingLocateRef.current = false
     }
-  }, [showModelPicker])
+    return () => clearFlyoutTimer()
+  }, [showModelPicker, clearFlyoutTimer])
 
   // Portal 挂载后立即定位到当前选中模型并居中滚入视口（无跳动闪烁）
   useLayoutEffect(() => {
@@ -497,12 +627,36 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
         scrollRowIntoView(next, 'nearest')
         return next
       })
+    } else if (e.key === 'ArrowRight') {
+      const m = orderedFiltered[highlight]
+      if (m) {
+        const hasTuning =
+          getModelReasoningEffortOptions(m).length >= 2 ||
+          getModelContextWindowOptions(m).length >= 2
+        if (hasTuning) {
+          e.preventDefault()
+          clearFlyoutTimer()
+          const rowEl = listRef.current?.querySelector<HTMLElement>(`[data-row-idx="${highlight}"]`)
+          setSubmenuTarget({ model: m, rowTop: rowEl?.getBoundingClientRect().top ?? 0 })
+        }
+      }
+    } else if (e.key === 'ArrowLeft') {
+      if (submenuTarget) {
+        e.preventDefault()
+        clearFlyoutTimer()
+        setSubmenuTarget(null)
+      }
     } else if (e.key === 'Enter') {
       const m = orderedFiltered[highlight]
       if (m) { e.preventDefault(); onSelectCustomModel(m) }
     } else if (e.key === 'Escape') {
       e.preventDefault()
-      onTogglePicker()
+      if (submenuTarget) {
+        clearFlyoutTimer()
+        setSubmenuTarget(null)
+      } else {
+        onTogglePicker()
+      }
     }
   }
 
@@ -510,9 +664,67 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
     onSelectCustomModel(m)
   }, [onSelectCustomModel])
 
-  const handleMouseEnterRow = useCallback((idx: number) => {
+  const handleHoverRow = useCallback((idx: number, m: Model, rowTop: number) => {
     setHighlight(idx)
-  }, [])
+    if (openFlyoutTimerRef.current !== null) {
+      window.clearTimeout(openFlyoutTimerRef.current)
+      openFlyoutTimerRef.current = null
+    }
+    const hasTuning =
+      getModelReasoningEffortOptions(m).length >= 2 ||
+      getModelContextWindowOptions(m).length >= 2
+    if (!hasTuning) {
+      scheduleCloseFlyout(120)
+      return
+    }
+    const mProvider = getModelProvider(m)
+    const isSameSubmenu = Boolean(
+      submenuTarget &&
+      submenuTarget.model.id === m.id &&
+      getModelProvider(submenuTarget.model) === mProvider,
+    )
+    if (isSameSubmenu) {
+      if (closeFlyoutTimerRef.current !== null) {
+        window.clearTimeout(closeFlyoutTimerRef.current)
+        closeFlyoutTimerRef.current = null
+      }
+      return
+    }
+    // 做法 B：在行主体上停留 ~250ms 再弹出二级浮窗，避免快速上下扫过列表时不断闪现遮挡视线
+    openFlyoutTimerRef.current = window.setTimeout(() => {
+      openFlyoutTimerRef.current = null
+      if (closeFlyoutTimerRef.current !== null) {
+        window.clearTimeout(closeFlyoutTimerRef.current)
+        closeFlyoutTimerRef.current = null
+      }
+      setSubmenuTarget({ model: m, rowTop })
+    }, 250)
+  }, [getModelProvider, scheduleCloseFlyout, submenuTarget])
+
+  const handleOpenSubmenu = useCallback((m: Model, rowTop: number) => {
+    clearFlyoutTimer()
+    setSubmenuTarget({ model: m, rowTop })
+  }, [clearFlyoutTimer])
+
+  const applyTuning = useCallback((targetModel: Model, patch: ModelTuningPatch) => {
+    const provider = getModelProvider(targetModel)
+    if (patch.reasoningEffort !== undefined) {
+      saveModelReasoningEffort(provider, targetModel.id, patch.reasoningEffort)
+    }
+    if (patch.contextWindow !== undefined) {
+      saveModelContextWindow(provider, targetModel.id, patch.contextWindow)
+    }
+    setTuningRevision((r) => r + 1)
+    if (onSelectModelTuning) {
+      onSelectModelTuning(targetModel, patch)
+      return
+    }
+    if (!isActiveModel(targetModel)) {
+      onSelectCustomModel(targetModel)
+    } else {
+      onTogglePicker()
+    }
+  }, [getModelProvider, onSelectModelTuning, isActiveModel, onSelectCustomModel, onTogglePicker])
 
   const trigger = (
     <div className="model-selector-anchor">
@@ -528,10 +740,18 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
         <span className="model-current-name">
           {currentModelMeta?.name || selectedModel || CHAT_UI_TEXT.defaultModelName}
         </span>
+        {triggerEffortLabel && (
+          <span
+            className="model-current-effort"
+            title={`当前思考强度：${triggerEffortLabel}`}
+          >
+            · {triggerEffortLabel}
+          </span>
+        )}
         {currentContextLabel && (
           <span
             className="model-current-context"
-            title={`上下文窗口：${currentModelMeta?.context_length?.toLocaleString()} tokens`}
+            title={`上下文窗口：${effectiveTriggerContextTokens?.toLocaleString()} tokens`}
           >
             {currentContextLabel}
           </span>
@@ -562,16 +782,162 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
         : { top: anchorRect.bottom + 8 }),
     }
 
+    const flyout = submenuTarget ? (() => {
+      const flyoutModel = submenuTarget.model
+      const fReasoningOpts = getModelReasoningEffortOptions(flyoutModel)
+      const fContextOpts = getModelContextWindowOptions(flyoutModel)
+      const showEffortSection = fReasoningOpts.length >= 2
+      const showWindowSection = fContextOpts.length >= 2
+      if (!showEffortSection && !showWindowSection) return null
+
+      const fProvider = getModelProvider(flyoutModel)
+      const fDefaultEffort = getDefaultReasoningEffort(flyoutModel, fReasoningOpts)
+      const fActiveModelMatch = isActiveModel(flyoutModel)
+      const fSavedEffort =
+        fActiveModelMatch && reasoningEffort !== undefined
+          ? reasoningEffort
+          : loadModelReasoningEffort(fProvider, flyoutModel.id, fReasoningOpts)
+      const fSavedWindow =
+        fActiveModelMatch && contextWindow !== undefined
+          ? contextWindow
+          : loadModelContextWindow(fProvider, flyoutModel.id, fContextOpts)
+
+      const flyoutWidth = 224
+      const panelLeft = left
+      const panelRight = left + panelWidth
+      const canPlaceRight = window.innerWidth - panelRight - 12 >= flyoutWidth
+      const flyoutLeft = canPlaceRight
+        ? panelRight - 1
+        : Math.max(12, panelLeft - flyoutWidth + 1)
+
+      const effortRowCount = showEffortSection ? fReasoningOpts.length : 0
+      const estimatedHeight =
+        44 +
+        (effortRowCount > 0 ? 28 + effortRowCount * 32 : 0) +
+        (showWindowSection ? 36 + fContextOpts.length * 32 : 0)
+
+      const fallbackTop = placeAbove
+        ? Math.max(12, anchorRect.top - estimatedHeight - 8)
+        : anchorRect.bottom + 8
+      const rawTop = submenuTarget.rowTop > 0 ? submenuTarget.rowTop - 8 : fallbackTop
+      const flyoutTop = Math.max(12, Math.min(window.innerHeight - estimatedHeight - 12, rawTop))
+
+      return (
+        <div
+          className="lr-model-flyout"
+          style={{
+            position: 'fixed',
+            left: flyoutLeft,
+            top: flyoutTop,
+            width: flyoutWidth,
+            zIndex: 10001,
+          }}
+          role="menu"
+          aria-label={`${flyoutModel.name || flyoutModel.id} 参数配置`}
+          data-testid="model-tuning-flyout"
+          onMouseEnter={clearFlyoutTimer}
+          onMouseLeave={() => scheduleCloseFlyout(150)}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="lr-model-flyout__header">
+            {flyoutModel.name || flyoutModel.id}
+          </div>
+
+          {showEffortSection && (
+            <div className="lr-model-flyout__section">
+              <div className="lr-model-flyout__section-label">思考强度</div>
+              <div className="lr-model-flyout__list">
+                {fReasoningOpts.map((opt) => {
+                  const isDefaultLevel = fDefaultEffort === opt.value
+                  const isChecked = fSavedEffort === 'default'
+                    ? isDefaultLevel
+                    : fSavedEffort === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isChecked}
+                      className={`lr-model-flyout__item ${isChecked ? 'is-active' : ''}`}
+                      onClick={() => applyTuning(flyoutModel, {
+                        reasoningEffort: isDefaultLevel ? 'default' : opt.value,
+                      })}
+                    >
+                      <span className="lr-model-flyout__item-main">
+                        <span className="lr-model-flyout__item-label">{opt.label}</span>
+                        <span className="lr-model-flyout__item-code">{opt.value}</span>
+                        {isDefaultLevel && (
+                          <span className="lr-model-flyout__default-badge">默认</span>
+                        )}
+                      </span>
+                      {isChecked && (
+                        <Check size={13.5} className="lr-model-flyout__check" />
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {showEffortSection && showWindowSection && (
+            <div className="lr-model-flyout__divider" />
+          )}
+
+          {showWindowSection && (
+            <div className="lr-model-flyout__section">
+              <div className="lr-model-flyout__section-label">上下文窗口</div>
+              <div className="lr-model-flyout__list">
+                {fContextOpts.map((wopt) => {
+                  const isChecked = fSavedWindow === null
+                    ? wopt.isDefault
+                    : fSavedWindow === wopt.value
+                  return (
+                    <button
+                      key={wopt.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isChecked}
+                      className={`lr-model-flyout__item ${isChecked ? 'is-active' : ''}`}
+                      onClick={() => applyTuning(flyoutModel, {
+                        contextWindow: wopt.isDefault ? null : wopt.value,
+                      })}
+                    >
+                      <span className="lr-model-flyout__item-main">
+                        <span className="lr-model-flyout__item-label">{wopt.label}</span>
+                        {wopt.isDefault && (
+                          <span className="lr-model-flyout__default-badge">默认</span>
+                        )}
+                      </span>
+                      {isChecked && (
+                        <Check size={13.5} className="lr-model-flyout__check" />
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )
+    })() : null
+
     return createPortal(
       <div
         ref={pickerPanelRef}
-        className={`lr-model-panel ${placeAbove ? 'place-above' : 'place-below'}`}
-        style={style}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={onKeyDown}
-        role="listbox"
-        tabIndex={-1}
+        className="lr-model-picker-portal"
+        onMouseLeave={() => scheduleCloseFlyout(150)}
       >
+        <div
+          ref={panelBoxRef}
+          className={`lr-model-panel ${placeAbove ? 'place-above' : 'place-below'}`}
+          style={style}
+          onMouseEnter={clearFlyoutTimer}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={onKeyDown}
+          role="listbox"
+          tabIndex={-1}
+        >
         <div className="lr-model-panel__search">
           <Search size={14} />
           <input
@@ -619,7 +985,16 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           )}
         </div>
 
-        <div className="lr-model-panel__list" ref={listRef}>
+        <div
+          className="lr-model-panel__list"
+          ref={listRef}
+          onMouseLeave={() => {
+            if (openFlyoutTimerRef.current !== null) {
+              window.clearTimeout(openFlyoutTimerRef.current)
+              openFlyoutTimerRef.current = null
+            }
+          }}
+        >
           {orderedFiltered.length === 0 && (
             <div className="lr-model-panel__empty">
               {customModels.length === 0
@@ -641,16 +1016,36 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
               {group.items.map((m) => {
                 const idx = rowIndexByModel.get(m) ?? 0
                 const isActive = isActiveModel(m)
+                const mProvider = getModelProvider(m)
+                const mReasoningOpts = getModelReasoningEffortOptions(m)
+                const mContextOpts = getModelContextWindowOptions(m)
+                const rowEffort =
+                  isActive && reasoningEffort !== undefined
+                    ? reasoningEffort
+                    : loadModelReasoningEffort(mProvider, m.id, mReasoningOpts)
+                const rowWindow =
+                  isActive && contextWindow !== undefined
+                    ? contextWindow
+                    : loadModelContextWindow(mProvider, m.id, mContextOpts)
+                const isSubmenuOpen = Boolean(
+                  submenuTarget &&
+                  submenuTarget.model.id === m.id &&
+                  getModelProvider(submenuTarget.model) === mProvider,
+                )
                 return (
-                  <div key={`c-${m.id}-${getModelProvider(m)}`} data-row-idx={idx}>
+                  <div key={`c-${m.id}-${mProvider}`} data-row-idx={idx}>
                     <ModelRow
                       model={m}
                       idx={idx}
                       isActive={isActive}
                       isHighlighted={idx === highlight}
+                      isSubmenuOpen={isSubmenuOpen}
                       highlightQuery={query}
+                      savedEffort={rowEffort}
+                      savedWindow={rowWindow}
                       onSelect={handleSelectModel}
-                      onMouseEnter={handleMouseEnterRow}
+                      onHoverRow={handleHoverRow}
+                      onOpenSubmenu={handleOpenSubmenu}
                     />
                   </div>
                 )
@@ -670,6 +1065,8 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
             <span>管理模型…</span>
           </button>
         </div>
+        </div>
+        {flyout}
       </div>,
       document.body,
     )

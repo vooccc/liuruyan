@@ -35,6 +35,8 @@ from .adapter import (
     GatewayUpstreamError,
     forward_anthropic_messages_nonstream,
     forward_anthropic_messages_stream,
+    forward_anthropic_messages_via_compute_account_nonstream,
+    forward_anthropic_messages_via_compute_account_stream,
     forward_anthropic_messages_via_openai_nonstream,
     forward_anthropic_messages_via_openai_stream,
     forward_compute_account_nonstream,
@@ -474,6 +476,8 @@ def _pick_anthropic_endpoint_nonstream_forwarder(candidate: ResolveResult):
         return forward_anthropic_messages_nonstream
     if t == "openai_chat":
         return forward_anthropic_messages_via_openai_nonstream
+    if t in _PRO_TRANSPORTS:
+        return forward_anthropic_messages_via_compute_account_nonstream
     raise GatewayUpstreamError(
         f"unsupported transport '{t}'", status=501, code="transport_unsupported"
     )
@@ -485,6 +489,8 @@ def _pick_anthropic_endpoint_stream_forwarder(candidate: ResolveResult):
         return forward_anthropic_messages_stream
     if t == "openai_chat":
         return forward_anthropic_messages_via_openai_stream
+    if t in _PRO_TRANSPORTS:
+        return forward_anthropic_messages_via_compute_account_stream
     raise GatewayUpstreamError(
         f"unsupported transport '{t}'", status=501, code="transport_unsupported"
     )
@@ -592,12 +598,8 @@ async def _handle_request(
         )
 
     # 2. 校验所有 candidate 的 transport 都受支持（任一不受支持直接 501）
+    allowed_transports = ("openai_chat", "anthropic_messages", *_PRO_TRANSPORTS)
     for c in candidates:
-        allowed_transports = (
-            ("openai_chat", "anthropic_messages", *_PRO_TRANSPORTS)
-            if endpoint == "/gateway/v1/chat/completions"
-            else ("openai_chat", "anthropic_messages")
-        )
         if c.provider.transport not in allowed_transports:
             audit.write_event(
                 endpoint=endpoint,
@@ -806,9 +808,13 @@ async def _handle_responses_request(
             content=err_env(exc.code, str(exc)),
         )
 
-    # 4. 校验 transport（openai_chat / anthropic_messages 都能 forward 成 chat shape）
+    # 4. 校验 transport（openai_chat / anthropic_messages / 算力账号池 都能 forward 成 chat shape）
+    if isinstance(payload, dict):
+        p_cache = str(payload.get("prompt_cache_key") or "").strip()
+        if p_cache and not any(str(k).lower() == "session-id" for k in incoming_headers):
+            incoming_headers["session-id"] = p_cache
     for c in candidates:
-        if c.provider.transport not in ("openai_chat", "anthropic_messages"):
+        if c.provider.transport not in ("openai_chat", "anthropic_messages", *_PRO_TRANSPORTS):
             audit.write_event(
                 endpoint=endpoint,
                 token_id=token_id.id,

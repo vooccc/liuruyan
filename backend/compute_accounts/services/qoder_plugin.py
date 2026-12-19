@@ -1703,11 +1703,26 @@ def _output_cap(model_meta: Dict[str, Any]) -> int:
     return 0
 
 
-def _window_for(messages: Sequence[Dict[str, Any]], tools: Sequence[Dict[str, Any]], model_meta: Dict[str, Any], reply_tokens: int) -> int:
+def _window_for(
+    messages: Sequence[Dict[str, Any]],
+    tools: Sequence[Dict[str, Any]],
+    model_meta: Dict[str, Any],
+    reply_tokens: int,
+    forced_window: Optional[int] = None,
+) -> int:
     raw = model_meta.get("raw_config") if isinstance(model_meta.get("raw_config"), dict) else {}
     raw_max = raw.get("max_input_tokens") if isinstance(raw.get("max_input_tokens"), int) and raw.get("max_input_tokens") > 0 else 0
     ctx = int(model_meta.get("context_window") or raw_max or 0)
-    windows = list(model_meta.get("windows") or [])
+    windows = sorted({int(w) for w in (model_meta.get("windows") or []) if isinstance(w, int) and w > 0})
+    if isinstance(forced_window, int) and not isinstance(forced_window, bool) and forced_window > 0:
+        if not windows:
+            return min(ctx, forced_window) if ctx > 0 else forced_window
+        if forced_window in windows:
+            return forced_window
+        for w in windows:
+            if w >= forced_window:
+                return w
+        return windows[-1]
     if not windows:
         return ctx
     base = int(model_meta.get("default_window") or raw_max or ctx)
@@ -1860,6 +1875,7 @@ def build_qoder_body(
     site: QoderSiteConfig,
     tools: Optional[Sequence[Dict[str, Any]]] = None,
     reasoning_effort: Optional[str] = None,
+    context_window: Optional[int] = None,
     max_tokens: Optional[int] = None,
     tool_choice: Any = None,
     session_id: str = "",
@@ -1908,7 +1924,7 @@ def build_qoder_body(
     params: Dict[str, Any] = {"enable_thinking": thinking, "max_tokens": eff_max_tokens}
     if effort:
         params["reasoning_effort"] = effort
-    win = _window_for(messages, valid_tools, model_meta, eff_max_tokens)
+    win = _window_for(messages, valid_tools, model_meta, eff_max_tokens, forced_window=context_window)
     if win > 0:
         params["context_length"] = win
 
@@ -3824,6 +3840,7 @@ class QoderAdapter(BaseAccountAdapter):
                 site=site,
                 tools=tools if isinstance(tools, list) else None,
                 reasoning_effort=kwargs.get("reasoning_effort"),
+                context_window=kwargs.get("context_window"),
                 max_tokens=kwargs.get("max_tokens"),
                 tool_choice=kwargs.get("tool_choice"),
                 session_id=str(kwargs.get("session_id") or ""),
@@ -4895,6 +4912,16 @@ def get_qoder_pro_providers(manager: Any) -> List[Dict[str, Any]]:
             for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
                 if m.get(bkey) is not None:
                     m_entry[bkey] = m[bkey]
+            efforts = m.get("efforts") or m.get("reasoning_efforts")
+            if isinstance(efforts, list) and efforts:
+                m_entry["reasoning_efforts"] = [str(e) for e in efforts if e]
+            if m.get("default_effort"):
+                m_entry["default_reasoning_effort"] = str(m["default_effort"])
+            wins = sorted({int(w) for w in (m.get("windows") or []) if isinstance(w, int) and w > 0})
+            if len(wins) >= 2:
+                m_entry["context_windows"] = wins
+                if m.get("default_window"):
+                    m_entry["default_context_window"] = int(m["default_window"])
             model_entries.append(m_entry)
 
         providers.append(

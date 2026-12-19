@@ -304,7 +304,7 @@ export default function RoundtableList({
                   agents={agents}
                   onCreated={(scene, sid) => { refreshSessions(); onCollabCreated?.(scene, sid) }}
                   triggerVariant="primary"
-                  triggerLabel="+ 发起第一场协作"
+                  triggerLabel="发起第一场协作"
                 />
               </div>
             )}

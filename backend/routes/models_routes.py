@@ -36,7 +36,11 @@ async def list_models():
 
     # 动态并入算力账号虚拟通道模型（优先排在顶部，便于用户快速选择）
     try:
-        from backend.compute_accounts.models_provider import get_pro_providers
+        from backend.compute_accounts.models_provider import (
+            get_pro_providers,
+            refresh_stale_pro_catalogs_once,
+        )
+        await refresh_stale_pro_catalogs_once()
         for vp in get_pro_providers():
             for m in vp.get("models", []):
                 entry = {
@@ -55,7 +59,16 @@ async def list_models():
                     "context_length": m.get("context_window", 1048576),
                     "context_length_source": "configured",
                 }
-                for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
+                for bkey in (
+                    "multiplier",
+                    "original_multiplier",
+                    "billing_status",
+                    "billing_status_note",
+                    "reasoning_efforts",
+                    "default_reasoning_effort",
+                    "context_windows",
+                    "default_context_window",
+                ):
                     if m.get(bkey) is not None:
                         entry[bkey] = m[bkey]
                 pro_list.append(entry)
@@ -81,7 +94,16 @@ async def list_models():
             "context_length": cm.get("context_length"),
             "context_length_source": cm.get("context_length_source"),
         }
-        for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
+        for bkey in (
+            "multiplier",
+            "original_multiplier",
+            "billing_status",
+            "billing_status_note",
+            "reasoning_efforts",
+            "default_reasoning_effort",
+            "context_windows",
+            "default_context_window",
+        ):
             if cm.get(bkey) is not None:
                 item[bkey] = cm[bkey]
         custom_models_display.append(item)

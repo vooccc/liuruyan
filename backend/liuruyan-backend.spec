@@ -96,6 +96,11 @@ hiddenimports += collect_submodules(
 )
 # ddgs 是 web_search 的免费兜底；web_tools.py 里 try/except import，静态分析抓不到
 hiddenimports += collect_submodules('ddgs')
+try:
+    hiddenimports += collect_submodules('zstandard')
+    binaries += collect_dynamic_libs('zstandard')
+except Exception:
+    pass
 # read_file 文档支持库 — file_tools.py 里都是函数体内 lazy import，PyInstaller
 # 静态分析抓得到顶层模块但子模块/数据文件可能漏。打包后跑 PDF/docx/pptx/xlsx/ipynb
 # 任意一个 ImportError 都会让 read_file 失能，所以兜底全收。

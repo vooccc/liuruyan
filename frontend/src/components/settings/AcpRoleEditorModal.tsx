@@ -58,7 +58,9 @@ export default function AcpRoleEditorModal({
   const defaultEngine = useMemo(() => {
     if (editingRole?.runtime?.engine) return editingRole.runtime.engine
     if (initialEngineId && engines.some((e) => e.id === initialEngineId)) return initialEngineId
-    const firstConnected = engines.find((e) => e.status.connected)
+    const firstConnected = engines.find(
+      (e) => e.status.connected || (e.accounts || []).some((a) => a.status.connected),
+    )
     const firstInstalled = engines.find((e) => e.status.installed)
     return firstConnected?.id || firstInstalled?.id || engines[0]?.id || 'antigravity'
   }, [editingRole, initialEngineId, engines])
@@ -120,13 +122,31 @@ export default function AcpRoleEditorModal({
     }
   }, [open, editingRole, defaultEngine, engines])
 
-  // 打开弹窗或切引擎时，若该引擎已安装但尚未探测过，自动轻探测拉一次模型目录
+  // 打开弹窗、切引擎或切账号时，若目标引擎/账号已安装但尚未探测过，自动轻探测拉一次模型目录
   useEffect(() => {
-    if (!open || !activeEngine) return
-    if (activeEngine.status.installed && !activeEngine.status.probed && !probingEngine) {
+    if (!open || !activeEngine || !activeEngine.status.installed || probingEngine) return
+    const targetAcc = accountId && activeEngine.supports_multi_account
+      ? (activeEngine.accounts || []).find((a) => a.id === accountId)
+      : null
+    if (targetAcc && !targetAcc.is_default && !targetAcc.status.probed) {
       let cancelled = false
       setProbingEngine(true)
-      probeAcpEngine(activeEngine.id)
+      probeAcpAccount(activeEngine.id, targetAcc.id, false)
+        .then((res) => {
+          if (!cancelled) onEngineUpdated?.(res.engine)
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setProbingEngine(false)
+        })
+      return () => {
+        cancelled = true
+      }
+    }
+    if (!activeEngine.status.probed) {
+      let cancelled = false
+      setProbingEngine(true)
+      probeAcpEngine(activeEngine.id, { includeAccounts: Boolean(activeEngine.supports_multi_account) })
         .then((next) => {
           if (!cancelled) onEngineUpdated?.(next)
         })
@@ -139,7 +159,7 @@ export default function AcpRoleEditorModal({
       }
     }
     return undefined
-  }, [open, activeEngine?.id])
+  }, [open, activeEngine?.id, accountId])
 
   useEffect(() => {
     if (!open) return undefined
@@ -246,6 +266,7 @@ export default function AcpRoleEditorModal({
             <div className="acp-engine-selector">
               {engines.map((eng) => {
                 const selected = eng.id === engineId
+                const engConnected = eng.status.connected || (eng.accounts || []).some((a) => a.status.connected)
                 return (
                   <button
                     key={eng.id}
@@ -257,7 +278,7 @@ export default function AcpRoleEditorModal({
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 600, fontSize: 12.5 }}>{eng.name}</div>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                        {eng.status.connected
+                        {engConnected
                           ? '已连接'
                           : eng.status.auth_required
                             ? '待登录'
@@ -272,26 +293,44 @@ export default function AcpRoleEditorModal({
             </div>
           </div>
 
-          {/* 1.5 多账号绑定（当该引擎配置了多个隔离账号时出现） */}
-          {engineAccounts.length > 1 && (
+          {/* 1.5 多账号绑定（所有支持目录隔离多账号的引擎：Antigravity / Codex） */}
+          {activeEngine?.supports_multi_account && engineAccounts.length > 0 && (
             <div className="acp-field">
               <span className="acp-label">
                 <span>绑定官方账号</span>
-                <span className="acp-label-sub">手动为该角色指定使用哪一个隔离账号</span>
+                <span className="acp-label-sub">
+                  {engineAccounts.length > 1
+                    ? '手动为该角色指定使用哪一个隔离账号'
+                    : '可在 ACP 设置页添加更多隔离账号'}
+                </span>
               </span>
               <div className="acp-seg-group">
                 {engineAccounts.map((acc) => {
                   const val = acc.is_default ? '' : acc.id
                   const isActive = accountId === val
+                  const concreteId =
+                    acc.status.account_label &&
+                    acc.status.account_label !== acc.label &&
+                    !acc.status.account_label.includes('官方账号')
+                      ? acc.status.account_label
+                      : null
+                  const subTag = concreteId
+                    ? concreteId
+                    : acc.status.connected
+                      ? (acc.status.account_tier || '已就绪')
+                      : acc.status.auth_required
+                        ? '未登录'
+                        : ''
                   return (
                     <button
                       key={acc.id}
                       type="button"
                       className={`acp-seg-btn ${isActive ? 'is-active' : ''}`}
+                      title={concreteId ? `${acc.label}（${concreteId}）` : acc.label}
                       onClick={() => setAccountId(val)}
                     >
                       <span>{acc.label}</span>
-                      {acc.status.connected ? ' · 已就绪' : acc.status.auth_required ? ' · 未登录' : ''}
+                      {subTag ? ` · ${subTag.length > 22 ? `${subTag.slice(0, 20)}…` : subTag}` : ''}
                     </button>
                   )
                 })}
@@ -408,8 +447,8 @@ export default function AcpRoleEditorModal({
               <div className="acp-notice-inline">
                 {probingEngine
                   ? '正在向官方 CLI 读取可用模型列表…'
-                  : activeEngine?.status.auth_required
-                    ? '该引擎尚未登录，创建后可随时完成官方登录并切换模型（目前将使用 CLI 默认模型）。'
+                  : effectiveStatus?.auth_required
+                    ? '该账号尚未登录，创建后可随时完成官方登录并切换模型（目前将使用 CLI 默认模型）。'
                     : '未探测到模型列表，将直接使用官方 CLI 的默认模型（也可点击右上角「拉取原生列表」）。'}
               </div>
             )}

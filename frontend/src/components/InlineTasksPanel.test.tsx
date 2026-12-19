@@ -58,6 +58,7 @@ beforeEach(() => {
     lastFetchAt: {},
     allDoneAt: {},
     collapsedBySession: {},
+    dockHandoff: {},
     accessOrder: [],
   })
 })
@@ -245,7 +246,7 @@ describe('InlineTasksPanel lightweight docked tray', () => {
     ).toBe('false')
   })
 
-  it('transitions cleanly through fading -> receipt -> gone and clears collapse override', () => {
+  it('transitions cleanly through confirm -> morphing pill -> gone, publishes dock handoff, and preserves flying handoff on empty refetch', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-14T00:00:00Z'))
 
@@ -264,17 +265,35 @@ describe('InlineTasksPanel lightweight docked tray', () => {
         makeTask({ id: '2', title: 'B', status: 'completed', created_at: 20, started_at: 15, updated_at: 22 }),
       ])
     })
-    expect(el.querySelector('.inline-tasks-panel--fading')).not.toBeNull()
+    expect(el.querySelector('.inline-tasks-panel--confirm')).not.toBeNull()
+    expect(useTasksStore.getState().dockHandoff['sid-life']?.stage).toBe('morphing')
 
     act(() => {
-      vi.advanceTimersByTime(550)
+      vi.advanceTimersByTime(300)
     })
-    expect(el.querySelector('.inline-tasks-panel--receipt')?.textContent).toContain('全部 2 项任务已完成')
+    expect(el.querySelector('.inline-tasks-morph-pill')?.textContent?.trim()).toBe('2/2 步骤')
+    expect(useTasksStore.getState().dockHandoff['sid-life']?.stage).toBe('morphing')
 
     act(() => {
-      vi.advanceTimersByTime(1100)
+      vi.advanceTimersByTime(300)
     })
     expect(el.querySelector('.inline-tasks-panel')).toBeNull()
+    expect(el.querySelector('.inline-tasks-morph-pill')).toBeNull()
     expect(useTasksStore.getState().collapsedBySession['sid-life']).toBeUndefined()
+    expect(useTasksStore.getState().dockHandoff['sid-life']?.stage).toBe('flying')
+
+    // 模拟 DELETE /tasks/ended 后服务端推回空列表：不应误杀正在飞行的交接态
+    act(() => {
+      useTasksStore.getState().setTasks('sid-life', [])
+    })
+    expect(useTasksStore.getState().dockHandoff['sid-life']?.stage).toBe('flying')
+
+    // 一旦开启全新未完成批次：清空旧交接态
+    act(() => {
+      useTasksStore.getState().setTasks('sid-life', [
+        makeTask({ id: '3', title: 'C', status: 'in_progress', created_at: 30 }),
+      ])
+    })
+    expect(useTasksStore.getState().dockHandoff['sid-life']).toBeUndefined()
   })
 })

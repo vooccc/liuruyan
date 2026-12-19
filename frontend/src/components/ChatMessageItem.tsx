@@ -13,6 +13,7 @@ import UserMessageAttachments from './UserMessageAttachments'
 import { parseUserMessageAttachments, type UserMessageAttachment } from './userAttachmentFooter'
 import {
   isSameArchivedTaskBatch,
+  isSameArchivedTaskBatches,
   type ArchivedTaskBatch,
 } from './ArchivedTasksBadge'
 
@@ -78,7 +79,9 @@ interface ChatMessageItemProps {
   renderMarkdown: (text: string) => string
   askStatesByAskId?: import('./runtimeBlocks').AskStatesByAskId
   onSubmitAskAnswer?: (askId: string, toolUseId: string | undefined, answers: import('./AskUserQuestionCard').AskUserAnswer[]) => void
-  /** 本条助手消息收尾的已完成任务批次快照（正文顶部只读归档胶囊，非流式时呈现） */
+  /** 本条助手消息按收尾 segment 落锁的已完成任务批次列表（支持流式实时落地与单轮多批次） */
+  archivedTaskBatches?: ArchivedTaskBatch[] | null
+  /** 兼容旧单批次传参 */
   archivedTaskBatch?: ArchivedTaskBatch | null
   /** v6.1 编辑本条（user + assistant）：打开内联编辑器（取消/保存/发送）。
    *  user 消息的编辑器含「发送」= 保存并截断此条之后重发（原「修改并重新提问」
@@ -116,6 +119,7 @@ function ChatMessageItem({
   renderMarkdown,
   askStatesByAskId,
   onSubmitAskAnswer,
+  archivedTaskBatches,
   archivedTaskBatch,
   onInplaceEdit,
   onSendEdit,
@@ -254,9 +258,9 @@ function ChatMessageItem({
                 renderMarkdown={message.role === 'user' ? renderUserMessageHtml : renderMarkdown}
                 askStatesByAskId={askStatesByAskId}
                 onSubmitAskAnswer={onSubmitAskAnswer}
-                archivedTaskBatch={
-                  message.role === 'assistant' && !message.isStreaming
-                    ? archivedTaskBatch
+                archivedTaskBatches={
+                  message.role === 'assistant'
+                    ? archivedTaskBatches ?? (archivedTaskBatch ? [archivedTaskBatch] : null)
                     : null
                 }
               />
@@ -361,6 +365,7 @@ export function arePropsEqual(prev: ChatMessageItemProps, next: ChatMessageItemP
     prev.renderMarkdown === next.renderMarkdown &&
     prev.askStatesByAskId === next.askStatesByAskId &&
     isSameArchivedTaskBatch(prev.archivedTaskBatch, next.archivedTaskBatch) &&
+    isSameArchivedTaskBatches(prev.archivedTaskBatches, next.archivedTaskBatches) &&
     prev.isBusy === next.isBusy &&
     prev.sessionId === next.sessionId &&
     prev.editMark === next.editMark &&

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
 import { Check, ChevronDown, ChevronRight, CornerDownLeft, Loader2, Square } from 'lucide-react'
 import type { Agent, Model } from '../api/chat'
-import ChatModelPicker from './ChatModelPicker'
+import ChatModelPicker, { type ModelTuningPatch } from './ChatModelPicker'
 import AcpRoleModelPicker from './AcpRoleModelPicker'
+import type { ReasoningEffortSelection } from './reasoningEffort'
 // voice 孤岛模块：流式语音输入（项目里唯一的语音输入入口）。
 // 撤除本功能：删掉本 import + 下方 <VoiceInputSlot> 渲染块，再删 frontend/src/voice/ 目录。
 import { VoiceInputSlot, type VoiceStreamButtonRef } from '../voice'
@@ -33,6 +34,9 @@ interface ChatInputBottomToolbarProps {
   onToggleModelPicker: () => void
   onSelectCustomModel: (model: Model) => void
   onOpenModelSettings: () => void
+  reasoningEffort?: ReasoningEffortSelection
+  contextWindow?: number | null
+  onSelectModelTuning?: (model: Model, patch: ModelTuningPatch) => void
   onSelectInputMode: (mode: ExecutionPermissionMode) => void
   /** 打开设置页 Guardian 权限规则 */
   onOpenPermissionSettings?: () => void
@@ -72,6 +76,9 @@ export default function ChatInputBottomToolbar({
   onToggleModelPicker,
   onSelectCustomModel,
   onOpenModelSettings,
+  reasoningEffort,
+  contextWindow,
+  onSelectModelTuning,
   onSelectInputMode,
   onOpenPermissionSettings,
   onStop,
@@ -134,6 +141,9 @@ export default function ChatInputBottomToolbar({
           onTogglePicker={onToggleModelPicker}
           onSelectCustomModel={onSelectCustomModel}
           onOpenModelSettings={onOpenModelSettings}
+          reasoningEffort={reasoningEffort}
+          contextWindow={contextWindow}
+          onSelectModelTuning={onSelectModelTuning}
         />
       )}
 

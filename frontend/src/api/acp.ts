@@ -52,12 +52,14 @@ export interface AcpEngineStatus {
   account_tier?: string | null
   quota_buckets?: Array<{
     id: string
+    group?: string
     window: string
     label: string
     remaining_percent: number
     reset_time?: string
   }>
   quota_updated_at?: number
+  quota_refreshing?: boolean
   capabilities: {
     load_session?: boolean
     resume_session?: boolean
@@ -199,7 +201,7 @@ export async function getAcpOverview(): Promise<AcpOverviewResponse> {
 
 export async function probeAcpEngine(
   engineId: string,
-  options?: { accountId?: string; forceQuota?: boolean },
+  options?: { accountId?: string; forceQuota?: boolean; includeAccounts?: boolean },
 ): Promise<AcpEngineRow> {
   const params = new URLSearchParams()
   if (options?.accountId && options.accountId !== 'default') {
@@ -207,6 +209,9 @@ export async function probeAcpEngine(
   }
   if (options?.forceQuota) {
     params.set('force_quota', 'true')
+  }
+  if (options?.includeAccounts) {
+    params.set('include_accounts', 'true')
   }
   const qs = params.toString() ? `?${params.toString()}` : ''
   const res = await fetch(`${API_BASE}/acp/engines/${encodeURIComponent(engineId)}/probe${qs}`, {

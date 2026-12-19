@@ -178,9 +178,9 @@ def _infer_capabilities(model_tags: list[str], model_id: str, transport: str) ->
 
     # tool_use
     if (
-        {"tools", "function_call", "tool_use"} & tags_lower
+        {"tools", "function_call", "function_calling", "tool_use"} & tags_lower
         or "claude-3" in mid or "claude-4" in mid or "claude-opus" in mid or "claude-sonnet" in mid
-        or "gpt-4" in mid or "gpt-5" in mid
+        or "gpt-4" in mid or "gpt-5" in mid or "gpt-6" in mid
         or "deepseek" in mid
         or "qwen" in mid
         or "kimi" in mid

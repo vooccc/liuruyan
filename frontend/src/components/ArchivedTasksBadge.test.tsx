@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContentSegment } from '../api/chat'
+import { useTasksStore } from '../stores/tasksStore'
 import ArchivedTasksBadge, {
   deriveArchivedTaskBatches,
   isSameArchivedTaskBatch,
+  isSameArchivedTaskBatches,
 } from './ArchivedTasksBadge'
 import { RuntimeChainSegments } from './runtimeBlocks'
 
@@ -13,6 +15,17 @@ import { RuntimeChainSegments } from './runtimeBlocks'
 
 let host: HTMLDivElement | null = null
 let root: Root | null = null
+
+beforeEach(() => {
+  useTasksStore.setState({
+    tasksBySession: {},
+    lastFetchAt: {},
+    allDoneAt: {},
+    collapsedBySession: {},
+    dockHandoff: {},
+    accessOrder: [],
+  })
+})
 
 afterEach(() => {
   if (root) {
@@ -23,6 +36,9 @@ afterEach(() => {
   host?.remove()
   host = null
   root = null
+  document.querySelectorAll('.archived-tasks-flight-ghost').forEach((n) => n.remove())
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 let segSeq = 1
@@ -131,11 +147,14 @@ describe('deriveArchivedTaskBatches', () => {
 
     const map = deriveArchivedTaskBatches(items)
     expect(map.size).toBe(1)
-    const batch = map.get('2')!
+    const batches = map.get('2')!
+    expect(batches).toHaveLength(1)
+    const batch = batches[0]
     expect(batch.completedCount).toBe(2)
     expect(batch.totalCount).toBe(2)
     expect(batch.tasks.map((t) => t.title)).toEqual(['步骤一', '步骤二'])
-    expect(isSameArchivedTaskBatch(batch, deriveArchivedTaskBatches(items).get('2'))).toBe(true)
+    expect(isSameArchivedTaskBatch(batch, deriveArchivedTaskBatches(items).get('2')?.[0])).toBe(true)
+    expect(isSameArchivedTaskBatches(batches, deriveArchivedTaskBatches(items).get('2'))).toBe(true)
   })
 
   it('attaches multi-turn task batches ONLY to the closing assistant message', () => {
@@ -175,7 +194,7 @@ describe('deriveArchivedTaskBatches', () => {
 
     const map = deriveArchivedTaskBatches(items)
     expect(map.has('10')).toBe(false)
-    const batch = map.get('12')!
+    const batch = map.get('12')![0]
     expect(batch.completedCount).toBe(2)
     expect(batch.totalCount).toBe(2)
     expect(batch.tasks.map((t) => t.title)).toEqual(['先建模块', '再跑单测'])
@@ -218,11 +237,127 @@ describe('deriveArchivedTaskBatches', () => {
 
     const map = deriveArchivedTaskBatches(items)
     expect(map.has('20')).toBe(false)
-    const batch = map.get('21')!
+    const batch = map.get('21')![0]
     expect(batch.completedCount).toBe(1)
     expect(batch.totalCount).toBe(2)
     expect(batch.hasFailed).toBe(true)
     expect(batch.tasks.map((t) => t.title)).toEqual(['新任务 A', '新任务 B'])
+  })
+
+  it('locks each completed todo_write batch immediately at its closing segment even while streaming and supports multiple batches in one turn', () => {
+    const batch1Calling: ContentSegment[] = [
+      { id: segSeq++, type: 'text', content: '第一批开始：' },
+      {
+        id: segSeq++,
+        type: 'tool_call',
+        tool_use_id: 'tw-a1',
+        tool_name: 'todo_write',
+        arguments: {
+          todos: [
+            { title: '步骤 A1', status: 'completed' },
+            { title: '步骤 A2', status: 'completed' },
+          ],
+        },
+        toolCall: { name: 'todo_write', input: {}, status: 'calling' },
+      },
+    ]
+
+    // 流式中工具尚未返回 tool_result 时，不提前锁死
+    expect(
+      deriveArchivedTaskBatches([
+        { role: 'assistant', id: 30, isStreaming: true, segments: batch1Calling },
+      ]).has('30'),
+    ).toBe(false)
+
+    // tool_result 到达瞬间（整条消息仍在 streaming！）立刻锁死第一批在 segIdx = 1
+    const batch1Done: ContentSegment[] = [
+      { ...batch1Calling[0] },
+      { ...batch1Calling[1], toolCall: { name: 'todo_write', input: {}, status: 'done' } },
+      {
+        id: segSeq++,
+        type: 'tool_result',
+        tool_use_id: 'tw-a1',
+        result: JSON.stringify({
+          success: true,
+          todos: [
+            { id: '901', title: '步骤 A1', status: 'completed', position: 0, created_at: 1000, started_at: 1000, updated_at: 1004 },
+            { id: '902', title: '步骤 A2', status: 'completed', position: 1, created_at: 1000, started_at: 1004, updated_at: 1009 },
+          ],
+        }),
+      },
+    ]
+    const afterFirst = deriveArchivedTaskBatches([
+      { role: 'assistant', id: 30, isStreaming: true, segments: batch1Done },
+    ]).get('30')!
+    expect(afterFirst).toHaveLength(1)
+    expect(afterFirst[0].closingSegmentIndex).toBe(1)
+    expect(afterFirst[0].tasks.map((t) => t.title)).toEqual(['步骤 A1', '步骤 A2'])
+
+    // 同轮随后新起第二批（未完成）时，第一批稳如泰山不会消失或跳动
+    const batch2Started: ContentSegment[] = [
+      ...batch1Done,
+      { id: segSeq++, type: 'text', content: '接下来做第二批复核：' },
+      {
+        id: segSeq++,
+        type: 'tool_call',
+        tool_use_id: 'tw-b1',
+        tool_name: 'todo_write',
+        arguments: {
+          todos: [{ title: '复核 B1', status: 'in_progress' }],
+        },
+        toolCall: { name: 'todo_write', input: {}, status: 'done' },
+      },
+      {
+        id: segSeq++,
+        type: 'tool_result',
+        tool_use_id: 'tw-b1',
+        result: JSON.stringify({
+          success: true,
+          todos: [
+            { id: '903', title: '复核 B1', status: 'in_progress', position: 0, created_at: 1020, started_at: 1020, updated_at: 1020 },
+          ],
+        }),
+      },
+    ]
+    const whileSecondRuns = deriveArchivedTaskBatches([
+      { role: 'assistant', id: 30, isStreaming: true, segments: batch2Started },
+    ]).get('30')!
+    expect(whileSecondRuns).toHaveLength(1)
+    expect(whileSecondRuns[0].closingSegmentIndex).toBe(1)
+
+    // 第二批收尾后，两个批次分别锚定在 segIdx = 1 与 segIdx = 6
+    const batch2Done: ContentSegment[] = [
+      ...batch2Started,
+      {
+        id: segSeq++,
+        type: 'tool_call',
+        tool_use_id: 'tw-b2',
+        tool_name: 'todo_write',
+        arguments: {
+          todos: [{ title: '复核 B1', status: 'completed' }],
+        },
+        toolCall: { name: 'todo_write', input: {}, status: 'done' },
+      },
+      {
+        id: segSeq++,
+        type: 'tool_result',
+        tool_use_id: 'tw-b2',
+        result: JSON.stringify({
+          success: true,
+          todos: [
+            { id: '903', title: '复核 B1', status: 'completed', position: 0, created_at: 1020, started_at: 1020, updated_at: 1028 },
+          ],
+        }),
+      },
+      { id: segSeq++, type: 'text', content: '全部完成。' },
+    ]
+    const afterBoth = deriveArchivedTaskBatches([
+      { role: 'assistant', id: 30, isStreaming: true, segments: batch2Done },
+    ]).get('30')!
+    expect(afterBoth).toHaveLength(2)
+    expect(afterBoth[0].closingSegmentIndex).toBe(1)
+    expect(afterBoth[1].closingSegmentIndex).toBe(6)
+    expect(afterBoth[1].tasks.map((t) => t.title)).toEqual(['复核 B1'])
   })
 })
 
@@ -253,7 +388,7 @@ describe('ArchivedTasksBadge UI', () => {
           }),
         ],
       },
-    ]).get('50')!
+    ]).get('50')![0]
 
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -306,7 +441,7 @@ describe('ArchivedTasksBadge UI', () => {
       }),
       { id: segSeq++, type: 'text', content: '全部步骤已收尾完毕。' },
     ]
-    const batch = deriveArchivedTaskBatches([{ role: 'assistant', id: 60, segments }]).get('60')!
+    const batches = deriveArchivedTaskBatches([{ role: 'assistant', id: 60, segments }]).get('60')!
 
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -319,7 +454,7 @@ describe('ArchivedTasksBadge UI', () => {
           messageId={60}
           streaming={false}
           renderMarkdown={(t) => `<p>${t}</p>`}
-          archivedTaskBatch={batch}
+          archivedTaskBatches={batches}
         />,
       )
     })
@@ -391,7 +526,9 @@ describe('ArchivedTasksBadge UI', () => {
       { id: segSeq++, type: 'text', content: '全部安装完成。' },
     ]
 
-    const batch = deriveArchivedTaskBatches([{ role: 'assistant', id: 70, segments }]).get('70')!
+    const batches = deriveArchivedTaskBatches([{ role: 'assistant', id: 70, segments }]).get('70')!
+    expect(batches).toHaveLength(1)
+    const batch = batches[0]
     expect(batch).toBeDefined()
     expect(batch.completedCount).toBe(2)
     expect(batch.totalCount).toBe(2)
@@ -406,9 +543,9 @@ describe('ArchivedTasksBadge UI', () => {
           segments={segments}
           variant="chat"
           messageId={70}
-          streaming={false}
+          streaming={true}
           renderMarkdown={(t) => `<p>${t}</p>`}
-          archivedTaskBatch={batch}
+          archivedTaskBatches={batches}
         />,
       )
     })
@@ -418,5 +555,206 @@ describe('ArchivedTasksBadge UI', () => {
     const summaryIdx = children.findIndex((el) => el.textContent?.includes('全部安装完成'))
     expect(archiveIdx).toBeGreaterThan(-1)
     expect(summaryIdx).toBe(archiveIdx + 1)
+  })
+
+  it('conceals live badge during tray morphing and flies a fixed FLIP ghost into the anchor when launchDockFlight fires', () => {
+    const segments: ContentSegment[] = [
+      {
+        id: segSeq++,
+        type: 'tool_call',
+        tool_use_id: 'tw-fly',
+        tool_name: 'todo_write',
+        arguments: {
+          todos: [
+            { title: '分析代码', status: 'completed' },
+            { title: '实现动画', status: 'completed' },
+          ],
+        },
+      },
+      {
+        id: segSeq++,
+        type: 'tool_result',
+        tool_use_id: 'tw-fly',
+        result: JSON.stringify({
+          success: true,
+          todos: [
+            { id: '801', title: '分析代码', status: 'completed', position: 0, created_at: 3000, started_at: 3000, updated_at: 3005 },
+            { id: '802', title: '实现动画', status: 'completed', position: 1, created_at: 3000, started_at: 3005, updated_at: 3011 },
+          ],
+        }),
+      },
+    ]
+    const batch = deriveArchivedTaskBatches([{ role: 'assistant', id: 80, isStreaming: true, segments }]).get('80')![0]
+
+    // 底部托盘正在确认/收缩成胶囊
+    useTasksStore.getState().startDockHandoff('sid-fly', {
+      id: 12345,
+      batchKey: batch.dockKey,
+      completedCount: 2,
+      totalCount: 2,
+      hasFailed: false,
+    })
+
+    // 模拟真实浏览器视口与 WAAPI
+    let finishCallback: (() => void) | null = null
+    const animateSpy = vi.fn(() => {
+      const anim: Partial<Animation> = {
+        cancel: vi.fn(),
+        set onfinish(cb: ((this: Animation, ev: AnimationPlaybackEvent) => any) | null) {
+          finishCallback = cb ? () => cb.call(anim as Animation, {} as AnimationPlaybackEvent) : null
+        },
+        set oncancel(_cb: ((this: Animation, ev: AnimationPlaybackEvent) => any) | null) {},
+      }
+      return anim as Animation
+    })
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value: animateSpy,
+    })
+
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    act(() => {
+      root!.render(
+        <ArchivedTasksBadge batch={batch} sessionId="sid-fly" liveArrival={true} />,
+      )
+    })
+
+    // 底部托盘 morphing 期间，正文胶囊先占坑隐身避免上下双显
+    const wrap = host.querySelector('.archived-tasks-wrap') as HTMLElement
+    const pill = host.querySelector('.archived-tasks-pill') as HTMLButtonElement
+    expect(wrap.classList.contains('is-dock-pending')).toBe(true)
+
+    vi.spyOn(pill, 'getBoundingClientRect').mockReturnValue({
+      left: 160,
+      top: 420,
+      right: 248,
+      bottom: 446,
+      width: 88,
+      height: 26,
+      x: 160,
+      y: 420,
+      toJSON: () => ({}),
+    } as DOMRect)
+
+    // 底部托盘收缩完毕起飞，交棒 sourceRect
+    act(() => {
+      useTasksStore.getState().launchDockFlight('sid-fly', {
+        id: 12345,
+        batchKey: batch.dockKey,
+        sourceRect: { left: 160, top: 680, width: 88, height: 26 },
+        completedCount: 2,
+        totalCount: 2,
+        hasFailed: false,
+      })
+    })
+
+    const ghost = document.body.querySelector('.archived-tasks-flight-ghost')
+    expect(ghost).not.toBeNull()
+    expect(animateSpy).toHaveBeenCalledTimes(1)
+    expect(wrap.classList.contains('is-dock-pending')).toBe(true)
+
+    // 飞行动画落地：卸载飞行层、显形真实胶囊并点亮落锁脉冲
+    act(() => {
+      finishCallback?.()
+    })
+    expect(document.body.querySelector('.archived-tasks-flight-ghost')).toBeNull()
+    expect(wrap.classList.contains('is-dock-pending')).toBe(false)
+    expect(wrap.classList.contains('is-just-docked')).toBe(true)
+    expect(useTasksStore.getState().dockHandoff['sid-fly']?.stage).toBe('landed')
+  })
+
+  it('skips FLIP flight and settles quietly when the target badge is scrolled outside the messages container viewport', () => {
+    const segments: ContentSegment[] = [
+      {
+        id: segSeq++,
+        type: 'tool_call',
+        tool_use_id: 'tw-off',
+        tool_name: 'todo_write',
+        arguments: { todos: [{ title: '滚出视口测试', status: 'completed' }] },
+      },
+      {
+        id: segSeq++,
+        type: 'tool_result',
+        tool_use_id: 'tw-off',
+        result: JSON.stringify({
+          success: true,
+          todos: [
+            { id: '809', title: '滚出视口测试', status: 'completed', position: 0, created_at: 3100, started_at: 3100, updated_at: 3105 },
+          ],
+        }),
+      },
+    ]
+    const batch = deriveArchivedTaskBatches([{ role: 'assistant', id: 81, isStreaming: true, segments }]).get('81')![0]
+
+    useTasksStore.getState().startDockHandoff('sid-off', {
+      id: 23456,
+      batchKey: batch.dockKey,
+      completedCount: 1,
+      totalCount: 1,
+      hasFailed: false,
+    })
+
+    const animateSpy = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value: animateSpy,
+    })
+
+    host = document.createElement('div')
+    host.className = 'messages-container'
+    document.body.appendChild(host)
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 60,
+      right: 900,
+      bottom: 640,
+      width: 900,
+      height: 580,
+      x: 0,
+      y: 60,
+      toJSON: () => ({}),
+    } as DOMRect)
+
+    root = createRoot(host)
+    act(() => {
+      root!.render(
+        <ArchivedTasksBadge batch={batch} sessionId="sid-off" liveArrival={true} />,
+      )
+    })
+
+    const wrap = host.querySelector('.archived-tasks-wrap') as HTMLElement
+    const pill = host.querySelector('.archived-tasks-pill') as HTMLButtonElement
+    // 模拟用户向上翻看历史，目标胶囊在滚出底栏之外
+    vi.spyOn(pill, 'getBoundingClientRect').mockReturnValue({
+      left: 160,
+      top: 760,
+      right: 248,
+      bottom: 786,
+      width: 88,
+      height: 26,
+      x: 160,
+      y: 760,
+      toJSON: () => ({}),
+    } as DOMRect)
+
+    act(() => {
+      useTasksStore.getState().launchDockFlight('sid-off', {
+        id: 23456,
+        batchKey: batch.dockKey,
+        sourceRect: { left: 160, top: 680, width: 88, height: 26 },
+        completedCount: 1,
+        totalCount: 1,
+        hasFailed: false,
+      })
+    })
+
+    expect(animateSpy).not.toHaveBeenCalled()
+    expect(document.body.querySelector('.archived-tasks-flight-ghost')).toBeNull()
+    expect(wrap.classList.contains('is-dock-pending')).toBe(false)
+    expect(useTasksStore.getState().dockHandoff['sid-off']?.stage).toBe('landed')
   })
 })

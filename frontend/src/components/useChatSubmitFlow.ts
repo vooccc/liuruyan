@@ -64,6 +64,10 @@ interface UseChatSubmitFlowParams {
   input: string
   isLoading: boolean
   permissionMode: ExecutionPermissionMode
+  /** 用户选择的思考/推理强度（unset 或 'default' 时不发送） */
+  reasoningEffort?: string | null
+  /** 用户手选的上下文窗口（tokens；仅支持多档窗口模型发送） */
+  contextWindow?: number | null
   currentSession?: Session | null
   currentAgentId?: string | null
   currentAgent?: Agent | null
@@ -131,6 +135,8 @@ export function useChatSubmitFlow({
   input,
   isLoading,
   permissionMode,
+  reasoningEffort,
+  contextWindow,
   currentSession,
   currentAgentId,
   currentAgent,
@@ -799,6 +805,8 @@ export function useChatSubmitFlow({
         { userClientId, assistantClientId },
         attachmentSnapshot,
         permissionMode,
+        reasoningEffort && reasoningEffort !== 'default' ? reasoningEffort : undefined,
+        typeof contextWindow === 'number' && contextWindow > 0 ? contextWindow : undefined,
       )
     } catch (error: any) {
       onClearPermissions?.(sid)
@@ -869,6 +877,8 @@ export function useChatSubmitFlow({
     onPermissionRequest,
     onClearPermissions,
     permissionMode,
+    reasoningEffort,
+    contextWindow,
     onBeforeSend,
   ])
 

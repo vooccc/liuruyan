@@ -41,6 +41,8 @@ from .runtime import (
     update_acp_role,
 )
 
+from .runtime.engines import ensure_engine_quota_fresh
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/acp", tags=["acp"])
@@ -140,6 +142,12 @@ async def get_acp_overview() -> Dict[str, Any]:
         eid = str((r.get("runtime") or {}).get("engine") or "")
         counts[eid] = counts.get(eid, 0) + 1
 
+    # 对已就绪且支持官方配额接口的引擎（Antigravity / Codex），若额度为空或超过 5 分钟，后台静默补拉（不阻塞页面、不触发全量探测）
+    for spec in specs:
+        if spec.id in ("antigravity", "codex"):
+            for prof in list_engine_accounts(spec.id):
+                ensure_engine_quota_fresh(spec.id, prof.id)
+
     engines = [
         _serialize_engine_row(spec, inspect_engine_quick(spec), counts.get(spec.id, 0), roles=roles)
         for spec in specs
@@ -173,19 +181,32 @@ async def probe_acp_engine(
     engine_id: str,
     account_id: Optional[str] = None,
     force_quota: bool = False,
+    include_accounts: bool = False,
 ) -> Dict[str, Any]:
-    """对指定引擎（及可选账号）发起无提示词 ACP 握手探测，获取登录态与原生可用模型/思考档位。"""
+    """对指定引擎（及可选账号）发起无提示词 ACP 握手探测，获取登录态与原生可用模型/思考档位。
+
+    当 `include_accounts=True` 且该引擎支持多账号隔离时，同时并发探测所有已配置账号档案，
+    避免重启应用后非默认隔离账号一直停留在「待检测」状态。
+    """
     spec = get_engine_spec(engine_id)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"未知 ACP 引擎: {engine_id}")
-    norm_acc = normalize_account_id(account_id)
-    if norm_acc != DEFAULT_ACCOUNT_ID and get_account_profile(engine_id, norm_acc) is None:
-        raise HTTPException(status_code=404, detail=f"账号不存在: {norm_acc}")
 
-    snap = await probe_engine(engine_id, account_id=norm_acc, force_quota=force_quota)
+    if include_accounts and account_id is None and spec.supports_multi_account:
+        profiles = list_engine_accounts(engine_id)
+        snaps = await asyncio.gather(
+            *(probe_engine(engine_id, account_id=p.id, force_quota=force_quota) for p in profiles)
+        )
+        default_snap = snaps[0]
+    else:
+        norm_acc = normalize_account_id(account_id)
+        if norm_acc != DEFAULT_ACCOUNT_ID and get_account_profile(engine_id, norm_acc) is None:
+            raise HTTPException(status_code=404, detail=f"账号不存在: {norm_acc}")
+        snap = await probe_engine(engine_id, account_id=norm_acc, force_quota=force_quota)
+        default_snap = snap if norm_acc == DEFAULT_ACCOUNT_ID else inspect_engine_quick(spec)
+
     roles = list_acp_roles()
     role_count = sum(1 for r in roles if (r.get("runtime") or {}).get("engine") == engine_id)
-    default_snap = snap if norm_acc == DEFAULT_ACCOUNT_ID else inspect_engine_quick(spec)
     return _serialize_engine_row(spec, default_snap, role_count, roles=roles)
 
 
@@ -219,9 +240,11 @@ async def probe_all_installed_engines(force_quota: bool = False) -> Dict[str, An
 
 @router.post("/engines/{engine_id}/login")
 async def launch_acp_engine_login(engine_id: str, account_id: Optional[str] = None) -> Dict[str, Any]:
-    """在系统原生终端拉起官方 CLI 登录命令（零凭据截获）。"""
+    """在系统原生终端拉起官方 CLI 登录命令（零凭据截获），同时释放该账号旧常驻进程以便切号立即生效。"""
     try:
-        return launch_engine_login(engine_id, account_id=account_id)
+        res = launch_engine_login(engine_id, account_id=account_id)
+        await get_acp_host_pool().release_account(engine_id, normalize_account_id(account_id))
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -304,9 +327,11 @@ async def probe_acp_engine_account(
 
 @router.post("/engines/{engine_id}/accounts/{account_id}/login")
 async def launch_acp_account_login(engine_id: str, account_id: str) -> Dict[str, Any]:
-    """在系统独立终端为指定隔离账号拉起官方登录命令（零凭据截获）。"""
+    """在系统独立终端为指定隔离账号拉起官方登录命令（零凭据截获），并释放该账号旧常驻进程。"""
     try:
-        return launch_engine_login(engine_id, account_id=account_id)
+        res = launch_engine_login(engine_id, account_id=account_id)
+        await get_acp_host_pool().release_account(engine_id, normalize_account_id(account_id))
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -403,7 +428,9 @@ async def get_acp_role_options(agent_id: str, refresh: bool = False) -> Dict[str
 
     snap = get_cached_probe(engine_id, account_id=account_id)
     if refresh or snap is None or not snap.probed:
-        snap = await probe_engine(engine_id, account_id=account_id)
+        snap = await probe_engine(engine_id, account_id=account_id, force_quota=refresh)
+    elif snap.connected and engine_id in ("antigravity", "codex"):
+        ensure_engine_quota_fresh(engine_id, account_id=account_id)
 
     prof = get_account_profile(engine_id, account_id)
     return {

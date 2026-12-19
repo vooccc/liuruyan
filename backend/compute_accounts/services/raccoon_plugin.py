@@ -360,6 +360,36 @@ def _resolve_raccoon_thinking_level(reasoning_effort: Any, model: str) -> Option
     return f"level_{max(1, min(5, target_rank))}"
 
 
+_RACCOON_RANK_TO_EFFORT = {
+    1: "minimal",
+    2: "low",
+    3: "medium",
+    4: "high",
+    5: "max",
+}
+
+
+def _raccoon_levels_to_efforts(model: Dict[str, Any]) -> List[str]:
+    """将小浣熊 level_1..5 与 can_disable 转成前端统一思考强度列表。"""
+    raw_levels = model.get("thinking_levels") if isinstance(model.get("thinking_levels"), list) else []
+    out: List[str] = []
+    if model.get("thinking_can_disable"):
+        out.append("none")
+    ranks: List[int] = []
+    for lv in raw_levels:
+        s = str(lv).strip().lower()
+        if s.startswith("level_") and s.split("_", 1)[1].isdigit():
+            r = int(s.split("_", 1)[1])
+            if r not in ranks:
+                ranks.append(r)
+    ranks.sort()
+    for r in ranks:
+        mapped = _RACCOON_RANK_TO_EFFORT.get(r)
+        if mapped and mapped not in out:
+            out.append(mapped)
+    return out
+
+
 def _mask_phone(raw_phone: Any) -> str:
     digits = "".join(ch for ch in str(raw_phone or "") if ch.isdigit())
     if digits.startswith("0086") and len(digits) > 11:
@@ -1449,6 +1479,9 @@ def get_raccoon_pro_providers(manager: Any) -> List[Dict[str, Any]]:
             entry["billing_status"] = model["billing_status"]
         if model.get("billing_status_note"):
             entry["billing_status_note"] = model["billing_status_note"]
+        efforts = _raccoon_levels_to_efforts(model)
+        if efforts:
+            entry["reasoning_efforts"] = efforts
         entries.append(entry)
     return [{
         "id": RACCOON_PROVIDER_ID,

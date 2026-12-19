@@ -9,7 +9,6 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  Code2,
   Copy,
   Cpu,
   ExternalLink,
@@ -23,7 +22,6 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
-  Terminal,
   Trash2,
   UserPlus,
   Zap,
@@ -50,6 +48,7 @@ import type {
   ModelCatalogItem,
 } from './types'
 import { useAccountQuota, AccountQuotaBars } from './AccountQuotaCard'
+import { CodexSection, CodexLogoIcon } from './CodexSection'
 import { WorkBuddySection, WorkBuddyLogoIcon } from './WorkBuddySection'
 import { RaccoonSection, RaccoonLogoIcon } from './RaccoonSection'
 import { DevinSection, DevinLogoIcon } from './DevinSection'
@@ -57,17 +56,6 @@ import { TraeSection, TraeLogoIcon } from './TraeSection'
 import { QoderSection, QoderLogoIcon } from './QoderSection'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import './compute-accounts.css'
-
-function CodexLogoIcon({ size = 18 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M13.795 23.856q-1.188 0-2.256-.448a6.1 6.1 0 0 1-1.9-1.247 5.8 5.8 0 0 1-1.875.306 5.8 5.8 0 0 1-2.944-.777 6.1 6.1 0 0 1-2.184-2.12q-.807-1.34-.808-2.99 0-.682.19-1.482a6.3 6.3 0 0 1-1.472-2.002 5.76 5.76 0 0 1 .024-4.85q.546-1.177 1.52-2.024a5.5 5.5 0 0 1 2.303-1.2A5.55 5.55 0 0 1 5.485 2.62 6.06 6.06 0 0 1 7.575.925 5.85 5.85 0 0 1 10.21.313q1.187 0 2.255.447a6.1 6.1 0 0 1 1.9 1.248 5.8 5.8 0 0 1 1.875-.306q1.59 0 2.944.776a5.9 5.9 0 0 1 2.16 2.12q.832 1.34.832 2.99 0 .682-.19 1.483a6.2 6.2 0 0 1 1.472 2.024q.522 1.13.522 2.378 0 1.272-.546 2.449a6.1 6.1 0 0 1-1.543 2.048 5.45 5.45 0 0 1-2.28 1.177 5.4 5.4 0 0 1-1.115 2.402 5.8 5.8 0 0 1-2.066 1.695 5.85 5.85 0 0 1-2.635.612M7.93 20.913q1.188 0 2.066-.495l4.463-2.542a.52.52 0 0 0 .238-.448v-2.024L8.95 18.676a.97.97 0 0 1-1.044 0L3.419 16.11a.7.7 0 0 1-.024.165v.282q0 1.201.57 2.213.594.99 1.639 1.554 1.044.59 2.326.589m.238-3.838q.143.07.26.07a.46.46 0 0 0 .238-.07l1.781-1.012-5.722-3.296q-.522-.306-.522-.918v-5.11a4.27 4.27 0 0 0-1.9 1.602 4.13 4.13 0 0 0-.712 2.354q0 1.155.594 2.213.593 1.06 1.543 1.601zm5.627 5.227q1.258 0 2.279-.565a4.25 4.25 0 0 0 1.614-1.554q.594-.99.594-2.213v-5.085q0-.283-.237-.424l-1.805-1.036v6.568q0 .613-.522.919l-4.487 2.566q1.163.825 2.564.824m.902-8.617v-3.202l-2.683-1.507-2.707 1.507v3.202l2.707 1.507zm-6.933-7.51q0-.612.522-.918l4.488-2.567a4.34 4.34 0 0 0-2.564-.824q-1.26 0-2.28.565a4.25 4.25 0 0 0-1.614 1.554q-.57.99-.57 2.213v5.062q0 .283.237.447l1.781 1.036zm12.061 11.253a4.13 4.13 0 0 0 1.876-1.6 4.2 4.2 0 0 0 .712-2.355q0-1.154-.593-2.213-.594-1.06-1.544-1.6l-4.44-2.543q-.142-.095-.26-.071a.46.46 0 0 0-.238.07l-1.78.99 5.745 3.319q.26.141.38.377a.9.9 0 0 1 .142.518zm-4.772-11.96q.522-.33 1.045 0l4.51 2.614v-.424q0-1.13-.57-2.142a4.1 4.1 0 0 0-1.59-1.648q-1.02-.613-2.374-.613-1.187 0-2.066.495L9.545 6.292a.52.52 0 0 0-.238.448v2.025z"
-        fill="currentColor"
-      />
-    </svg>
-  )
-}
 
 type ComputeSubTab = 'google' | 'grok' | 'codex' | 'workbuddy' | 'raccoon' | 'devin' | 'trae' | 'qoder'
 const COMPUTE_SUBTAB_KEY = 'lr:settings-compute-subtab'
@@ -723,14 +711,25 @@ export function ComputeAccountsPanel() {
   }, [fetchOverview])
 
   useEffect(() => {
-    if (subTab === 'workbuddy' || subTab === 'raccoon' || subTab === 'devin' || subTab === 'trae' || subTab === 'qoder') return
+    if (subTab === 'codex' || subTab === 'workbuddy' || subTab === 'raccoon' || subTab === 'devin' || subTab === 'trae' || subTab === 'qoder') return
     void fetchCurrentTabAccounts(subTab)
     if (subTab === 'google') {
       void fetchGoogleModels()
     }
   }, [subTab, fetchCurrentTabAccounts, fetchGoogleModels])
 
-  // [Optional Plugin: WorkBuddy] 若后端关闭了插件而本地残留 workbuddy tab，自动回退到 google
+  // [Optional Plugin: Codex] 若后端关闭了插件而本地残留 codex tab，自动回退到 google
+  const hasCodexPlugin = useMemo(
+    () => overviewChannels.some((c) => c.id === 'codex'),
+    [overviewChannels]
+  )
+  useEffect(() => {
+    if (!overviewLoading && overviewChannels.length > 0 && subTab === 'codex' && !hasCodexPlugin) {
+      setSubTab('google')
+    }
+  }, [overviewLoading, overviewChannels.length, subTab, hasCodexPlugin])
+
+  // [Optional Plugin: Raccoon] 若后端关闭了插件而本地残留 raccoon tab，自动回退到 google
   const hasRaccoonPlugin = useMemo(
     () => overviewChannels.some((c) => c.id === 'raccoon'),
     [overviewChannels]
@@ -1064,6 +1063,7 @@ export function ComputeAccountsPanel() {
 
           <nav className="ca-subnav-nav">
             {(['google', 'grok', 'codex'] as ComputeSubTab[]).map((tabKey) => {
+              if (tabKey === 'codex' && overviewChannels.length > 0 && !hasCodexPlugin) return null
               const meta = CHANNELS_META[tabKey]
               const ov = overviewChannels.find((c) => c.id === tabKey)
               const hasAccounts = (ov?.account_count ?? 0) > 0 || (subTab === tabKey && currentAccounts.length > 0)
@@ -1270,7 +1270,9 @@ export function ComputeAccountsPanel() {
 
       {/* ── 右侧：平台子页面（高度紧凑、独立流畅滚动区） ───────────── */}
       <main className="ca-subnav-pane" aria-label="算力平台详情配置">
-        {subTab === 'raccoon' ? (
+        {subTab === 'codex' ? (
+          <CodexSection onAccountsChanged={refreshComputeOverview} />
+        ) : subTab === 'raccoon' ? (
           <RaccoonSection onAccountsChanged={refreshComputeOverview} />
         ) : subTab === 'devin' ? (
           <DevinSection onAccountsChanged={refreshComputeOverview} />
@@ -1412,8 +1414,8 @@ export function ComputeAccountsPanel() {
               ) : currentAccounts.length === 0 ? (
                 <div className="ca-card-section ca-empty-account-card">
                   <div className="ca-empty-card-inner">
-                    <div className={`ca-empty-avatar-icon ${subTab === 'codex' ? 'ca-logo-codex' : ''}`}>
-                      {subTab === 'codex' ? <CodexLogoIcon size={26} /> : <UserPlus size={24} />}
+                    <div className="ca-empty-avatar-icon">
+                      <UserPlus size={24} />
                     </div>
                     <div className="ca-empty-card-text">
                       <h3>尚未关联 {activeMeta.name} 官方平台账号</h3>
@@ -1486,8 +1488,8 @@ export function ComputeAccountsPanel() {
               )}
             </div>
 
-            {/* 5. Grok / Codex 专属：平台能力特性矩阵卡片 */}
-            {(subTab === 'grok' || subTab === 'codex') && (
+            {/* 5. Grok 专属：平台能力特性矩阵卡片 */}
+            {subTab === 'grok' && (
               <section className="ca-card-section">
                 <div className="ca-card-section-header">
                   <div className="ca-card-title-group">
@@ -1498,83 +1500,41 @@ export function ComputeAccountsPanel() {
 
                 <div className="ca-card-section-content">
                   <div className="ca-feature-triad-grid">
-                    {subTab === 'grok' ? (
-                      <>
-                        <div className="ca-feature-mini-card">
-                          <div className="ca-feature-icon-badge" style={{ color: '#e0c59e' }}>
-                            <Flame size={18} />
-                          </div>
-                          <div className="ca-feature-meta">
-                            <span className="ca-feature-item-title">Grok 3 深度推演</span>
-                            <p className="ca-feature-item-desc">
-                              xAI 最新超大规模长上下文推理架构，在复杂前沿数学逻辑与程序推演中表现顶尖。
-                            </p>
-                          </div>
-                        </div>
+                    <div className="ca-feature-mini-card">
+                      <div className="ca-feature-icon-badge" style={{ color: '#e0c59e' }}>
+                        <Flame size={18} />
+                      </div>
+                      <div className="ca-feature-meta">
+                        <span className="ca-feature-item-title">Grok 3 深度推演</span>
+                        <p className="ca-feature-item-desc">
+                          xAI 最新超大规模长上下文推理架构，在复杂前沿数学逻辑与程序推演中表现顶尖。
+                        </p>
+                      </div>
+                    </div>
 
-                        <div className="ca-feature-mini-card">
-                          <div className="ca-feature-icon-badge" style={{ color: '#58a6ff' }}>
-                            <Globe size={18} />
-                          </div>
-                          <div className="ca-feature-meta">
-                            <span className="ca-feature-item-title">全球动态实时情报</span>
-                            <p className="ca-feature-item-desc">
-                              整合 xAI 独家全球动态实时情报源与联网搜索，有效弥补模型静态训练集知识截断。
-                            </p>
-                          </div>
-                        </div>
+                    <div className="ca-feature-mini-card">
+                      <div className="ca-feature-icon-badge" style={{ color: '#58a6ff' }}>
+                        <Globe size={18} />
+                      </div>
+                      <div className="ca-feature-meta">
+                        <span className="ca-feature-item-title">全球动态实时情报</span>
+                        <p className="ca-feature-item-desc">
+                          整合 xAI 独家全球动态实时情报源与联网搜索，有效弥补模型静态训练集知识截断。
+                        </p>
+                      </div>
+                    </div>
 
-                        <div className="ca-feature-mini-card">
-                          <div className="ca-feature-icon-badge" style={{ color: '#3fb950' }}>
-                            <ShieldCheck size={18} />
-                          </div>
-                          <div className="ca-feature-meta">
-                            <span className="ca-feature-item-title">官方订阅算力池直连</span>
-                            <p className="ca-feature-item-desc">
-                              免 API Key 直接复用官方个人或团队订阅额度，无需部署反向代理或预充值。
-                            </p>
-                          </div>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="ca-feature-mini-card">
-                          <div className="ca-feature-icon-badge" style={{ color: '#10A37F' }}>
-                            <Code2 size={18} />
-                          </div>
-                          <div className="ca-feature-meta">
-                            <span className="ca-feature-item-title">工程级多文件代码推演</span>
-                            <p className="ca-feature-item-desc">
-                              深度理解多目录工程依赖，精准分析跨模块符号调用并生成高可用单元测试。
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="ca-feature-mini-card">
-                          <div className="ca-feature-icon-badge" style={{ color: '#bc8cff' }}>
-                            <Terminal size={18} />
-                          </div>
-                          <div className="ca-feature-meta">
-                            <span className="ca-feature-item-title">终端与智能体深度协同</span>
-                            <p className="ca-feature-item-desc">
-                              原生对齐命令执行与工具链调用标准，赋能自主排障与自动化测试验证。
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="ca-feature-mini-card">
-                          <div className="ca-feature-icon-badge" style={{ color: '#f0883e' }}>
-                            <Zap size={18} />
-                          </div>
-                          <div className="ca-feature-meta">
-                            <span className="ca-feature-item-title">极速高吞吐流式通道</span>
-                            <p className="ca-feature-item-desc">
-                              专为代码实时补全与极速多轮交互优化的低延迟高吞吐网络通道。
-                            </p>
-                          </div>
-                        </div>
-                      </>
-                    )}
+                    <div className="ca-feature-mini-card">
+                      <div className="ca-feature-icon-badge" style={{ color: '#3fb950' }}>
+                        <ShieldCheck size={18} />
+                      </div>
+                      <div className="ca-feature-meta">
+                        <span className="ca-feature-item-title">官方订阅算力池直连</span>
+                        <p className="ca-feature-item-desc">
+                          免 API Key 直接复用官方个人或团队订阅额度，无需部署反向代理或预充值。
+                        </p>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </section>

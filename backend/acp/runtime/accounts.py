@@ -32,7 +32,9 @@ DEFAULT_ACCOUNT_ID = "default"
 DEFAULT_ACCOUNT_LABEL = "本机默认账号"
 
 # 当前官方 CLI 支持目录隔离多账号的引擎集合
-MULTI_ACCOUNT_ENGINES = frozenset({"antigravity"})
+# - antigravity: `--gemini-dir <profile>/.gemini` + `GEMINI_HOME` 文件存储隔离
+# - codex: 官方原生 `CODEX_HOME=<profile>/.codex` 目录隔离（完全不碰本机 ~/.codex）
+MULTI_ACCOUNT_ENGINES = frozenset({"antigravity", "codex"})
 
 
 @dataclass(frozen=True)
@@ -48,9 +50,23 @@ class AcpAccountProfile:
 
     @property
     def gemini_dir(self) -> Optional[Path]:
-        if self.is_default or self.profile_root is None:
+        if self.is_default or self.profile_root is None or self.engine_id != "antigravity":
             return None
         return self.profile_root / ".gemini"
+
+    @property
+    def codex_home(self) -> Optional[Path]:
+        if self.is_default or self.profile_root is None or self.engine_id != "codex":
+            return None
+        return self.profile_root / ".codex"
+
+    @property
+    def profile_dir(self) -> Optional[Path]:
+        if self.engine_id == "antigravity":
+            return self.gemini_dir
+        if self.engine_id == "codex":
+            return self.codex_home
+        return None if self.is_default else self.profile_root
 
     def to_public_dict(self) -> Dict[str, Any]:
         return {
@@ -59,7 +75,7 @@ class AcpAccountProfile:
             "label": self.label,
             "is_default": self.is_default,
             "created_at": self.created_at,
-            "profile_dir": str(self.gemini_dir) if self.gemini_dir else None,
+            "profile_dir": str(self.profile_dir) if self.profile_dir else None,
         }
 
 
@@ -183,7 +199,10 @@ def create_account_profile(engine_id: str, label: str) -> AcpAccountProfile:
 
     acc_id = f"acc_{uuid.uuid4().hex[:8]}"
     root = _safe_profile_root(engine_id, acc_id)
-    (root / ".gemini").mkdir(parents=True, exist_ok=True)
+    if engine_id == "codex":
+        (root / ".codex").mkdir(parents=True, exist_ok=True)
+    else:
+        (root / ".gemini").mkdir(parents=True, exist_ok=True)
 
     entry = {
         "id": acc_id,
@@ -235,7 +254,16 @@ def build_account_launch_overrides(
 
     - Antigravity 默认账号：仅注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，完全沿用本机官方登录态。
     - Antigravity 隔离账号：额外传递 `--gemini-dir <root>/.gemini` 与文件存储隔离环境变量。
+    - Codex 默认账号：零覆盖，完全沿用本机 `~/.codex`。
+    - Codex 隔离账号：注入官方 `CODEX_HOME=<root>/.codex`，登录态与配置物理隔离，互不干扰。
     """
+    if engine_id == "codex":
+        prof = resolve_effective_account_profile(engine_id, account_id)
+        if prof.is_default or prof.codex_home is None:
+            return [], {}
+        prof.codex_home.mkdir(parents=True, exist_ok=True)
+        return [], {"CODEX_HOME": str(prof.codex_home)}
+
     if engine_id != "antigravity":
         return [], {}
 

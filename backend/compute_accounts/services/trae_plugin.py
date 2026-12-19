@@ -4166,6 +4166,9 @@ def get_trae_pro_providers(manager: Any) -> List[Dict[str, Any]]:
             for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
                 if m.get(bkey) is not None:
                     m_entry[bkey] = m[bkey]
+            efforts = m.get("supported_efforts") or m.get("reasoning_efforts")
+            if isinstance(efforts, list) and efforts:
+                m_entry["reasoning_efforts"] = [str(e) for e in efforts if e]
             model_entries.append(m_entry)
 
         providers.append(

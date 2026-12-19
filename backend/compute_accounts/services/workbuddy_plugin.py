@@ -210,6 +210,9 @@ def _m(
     reasoning: bool = False,
     max_output_tokens: int = 65536,
     efforts: Optional[List[str]] = None,
+    default_effort: Optional[str] = None,
+    context_windows: Optional[List[int]] = None,
+    default_context_window: Optional[int] = None,
     multiplier: Optional[float] = None,
     original_multiplier: Optional[float] = None,
     billing_status: Optional[str] = None,
@@ -235,6 +238,12 @@ def _m(
         "supported_efforts": efforts or [],
         "tags": tags,
     }
+    if default_effort:
+        entry["default_reasoning_effort"] = default_effort
+    if context_windows and len(context_windows) >= 2:
+        entry["context_windows"] = list(context_windows)
+        if default_context_window:
+            entry["default_context_window"] = int(default_context_window)
     if multiplier is not None:
         entry["multiplier"] = multiplier
     if original_multiplier is not None:
@@ -1018,7 +1027,26 @@ def _parse_workbuddy_catalog(
             continue
         seen.add(mid)
 
-        ctx = int(m.get("maxInputTokens") or m.get("contextWindow") or 200000)
+        cw_raw = m.get("contextWindow")
+        cw_dict = cw_raw if isinstance(cw_raw, dict) else {}
+        raw_lengths = cw_dict.get("supportedLengths") if isinstance(cw_dict.get("supportedLengths"), list) else []
+        context_windows = sorted({
+            int(x) for x in raw_lengths
+            if isinstance(x, (int, float)) and not isinstance(x, bool) and int(x) > 0
+        })
+        raw_def_len = cw_dict.get("defaultLength")
+        default_ctx_window = (
+            int(raw_def_len)
+            if isinstance(raw_def_len, (int, float)) and not isinstance(raw_def_len, bool) and int(raw_def_len) > 0
+            else (context_windows[0] if len(context_windows) >= 2 else None)
+        )
+        ctx_fallback = context_windows[-1] if context_windows else (
+            int(cw_raw) if isinstance(cw_raw, (int, float)) and not isinstance(cw_raw, bool) and int(cw_raw) > 0 else 200000
+        )
+        ctx = int(m.get("maxInputTokens") or ctx_fallback or 200000)
+        if context_windows and context_windows[-1] > ctx:
+            ctx = context_windows[-1]
+
         max_out = int(m.get("maxOutputTokens") or 65536)
         supports_images = bool(m.get("supportsImages", True))
         if no_img_re and no_img_re.search(mid):
@@ -1027,6 +1055,7 @@ def _parse_workbuddy_catalog(
         supports_reasoning = bool(m.get("supportsReasoning", False))
         reasoning_cfg = m.get("reasoning") if isinstance(m.get("reasoning"), dict) else {}
         efforts = [str(e) for e in (reasoning_cfg.get("supportedEfforts") or []) if e]
+        default_effort = str(reasoning_cfg.get("defaultEffort") or reasoning_cfg.get("effort") or "").strip().lower() or None
         if efforts:
             supports_reasoning = True
 
@@ -1043,6 +1072,9 @@ def _parse_workbuddy_catalog(
                 reasoning=supports_reasoning,
                 max_output_tokens=max_out,
                 efforts=efforts,
+                default_effort=default_effort,
+                context_windows=context_windows if len(context_windows) >= 2 else None,
+                default_context_window=default_ctx_window if len(context_windows) >= 2 else None,
                 multiplier=multiplier,
                 original_multiplier=orig_mult,
                 billing_status=b_status,
@@ -2845,6 +2877,16 @@ def get_workbuddy_pro_providers(manager: Any) -> List[Dict[str, Any]]:
             for bkey in ("multiplier", "original_multiplier", "billing_status", "billing_status_note"):
                 if m.get(bkey) is not None:
                     m_entry[bkey] = m[bkey]
+            efforts = m.get("supported_efforts") or m.get("reasoning_efforts")
+            if isinstance(efforts, list) and efforts:
+                m_entry["reasoning_efforts"] = [str(e) for e in efforts if e]
+            if m.get("default_reasoning_effort"):
+                m_entry["default_reasoning_effort"] = str(m["default_reasoning_effort"])
+            wins = m.get("context_windows")
+            if isinstance(wins, list) and len(wins) >= 2:
+                m_entry["context_windows"] = sorted({int(w) for w in wins if isinstance(w, int) and w > 0})
+                if m.get("default_context_window"):
+                    m_entry["default_context_window"] = int(m["default_context_window"])
             model_entries.append(m_entry)
         providers.append(
             {

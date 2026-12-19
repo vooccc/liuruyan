@@ -359,6 +359,53 @@
   color: var(--text-color);
 }
 
+.acp-account-strip.has-quota {
+  gap: 8px;
+  padding: 9px 10px 10px;
+}
+
+.acp-account-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-quota-flat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.acp-quota-flat-grid.is-one {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 460px) {
+  .acp-quota-flat-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.acp-quota-flat-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-color);
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
+}
+
+[data-theme="dark"] .acp-quota-flat-card {
+  background: color-mix(in srgb, var(--bg-color) 82%, rgba(255, 255, 255, 0.04));
+}
+
+.acp-account-item .acp-quota-flat-card {
+  background: color-mix(in srgb, var(--text-color) 2.5%, transparent);
+}
+
 .acp-account-main {
   display: flex;
   align-items: center;
@@ -381,21 +428,156 @@
   background: rgba(22, 163, 74, 0.12);
 }
 
-.acp-quota-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+/* Antigravity 风格分组圆环配额面板 */
+.acp-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 2px;
 }
 
-.acp-quota-pill {
-  font-family: var(--mono-font, ui-monospace, monospace);
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 5px;
+.acp-quota-grid.is-single {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 520px) {
+  .acp-quota-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.acp-quota-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text-color) 2.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
+}
+
+.acp-quota-group-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.acp-quota-group-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acp-quota-group-spin {
+  margin-left: auto;
+  color: var(--text-muted, var(--text-secondary));
+  opacity: 0.7;
+}
+
+.acp-quota-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.acp-quota-metric {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.acp-quota-metric-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.acp-quota-metric-name {
+  font-size: 11px;
+  font-weight: 500;
   color: var(--text-secondary);
-  background: var(--bg-color);
-  border: 1px solid var(--border-color);
+  line-height: 1.3;
+}
+
+.acp-quota-metric-sub {
+  font-size: 10px;
+  color: var(--text-tertiary, var(--text-muted, var(--text-secondary)));
+  opacity: 0.85;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.acp-quota-metric-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.acp-quota-metric-pct {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-color);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.acp-quota-ring {
+  display: block;
+  flex-shrink: 0;
+}
+
+.acp-quota-ring-track {
+  stroke: color-mix(in srgb, var(--text-color) 11%, transparent);
+}
+
+.acp-quota-ring-fill {
+  transition: stroke-dashoffset 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.acp-quota-ring.is-healthy .acp-quota-ring-fill {
+  stroke: #5a9a47;
+}
+
+.acp-quota-ring.is-warn .acp-quota-ring-fill {
+  stroke: #d97706;
+}
+
+.acp-quota-ring.is-low .acp-quota-ring-fill {
+  stroke: #dc2626;
+}
+
+[data-theme="dark"] .acp-quota-ring.is-healthy .acp-quota-ring-fill {
+  stroke: #4ade80;
+}
+
+[data-theme="dark"] .acp-quota-ring.is-warn .acp-quota-ring-fill {
+  stroke: #fbbf24;
+}
+
+[data-theme="dark"] .acp-quota-ring.is-low .acp-quota-ring-fill {
+  stroke: #f87171;
+}
+
+.acp-quota-syncing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text-color) 3%, transparent);
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 [data-theme="dark"] .acp-tier-pill {
@@ -877,16 +1059,88 @@
   font-size: 12px;
 }
 
-.acp-toast {
-  padding: 9px 14px;
-  border-radius: 10px;
-  background: var(--text-color);
-  color: var(--bg-color);
-  font-size: 12px;
-  display: flex;
+/* 悬浮毛玻璃 Toast（Portal 渲染，零布局抖动） */
+.acp-floating-toast-wrap {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 9500;
+  pointer-events: none;
+  max-width: min(460px, calc(100vw - 36px));
+}
+
+.acp-floating-toast {
+  pointer-events: auto;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
+  padding: 9px 11px 9px 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  color: var(--text-color);
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1.4;
+  animation: acpToastFloatIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[data-theme="dark"] .acp-floating-toast {
+  background: rgba(28, 28, 32, 0.92);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.acp-floating-toast-icon {
+  flex-shrink: 0;
+}
+
+.acp-floating-toast-icon.is-success {
+  color: #16a34a;
+}
+
+.acp-floating-toast-icon.is-info {
+  color: var(--primary-color, #4f46e5);
+}
+
+.acp-floating-toast-text {
+  min-width: 0;
+}
+
+.acp-floating-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.acp-floating-toast-close:hover {
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+  color: var(--text-color);
+}
+
+@keyframes acpToastFloatIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 /* 聊天与议事厅内联小徽标 & 原生模型选择器 */
@@ -907,88 +1161,360 @@
   flex-shrink: 0;
 }
 
-.acp-model-popover {
-  position: fixed;
-  z-index: 2500;
-  width: 296px;
-  max-height: 400px;
+/* ACP 原生模型与思考强度选择器（复用 .lr-model-panel + .lr-model-flyout 统一桌面质感） */
+.acp-mp-panel {
+  max-height: min(460px, 72vh);
+}
+
+.acp-mp-root {
   display: flex;
   flex-direction: column;
-  border-radius: 13px;
-  background: var(--bg-color);
-  border: 1px solid var(--border-color);
-  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.16);
-  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+  max-height: inherit;
+  outline: none;
 }
 
-.acp-model-popover-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border-color);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-color);
+.acp-mp-root.is-embedded {
+  max-height: min(390px, 64vh);
 }
 
-.acp-model-popover-body {
-  padding: 8px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.acp-model-item {
+.acp-mp-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  width: 100%;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  color: var(--text-color);
-  text-align: left;
-  cursor: pointer;
+  padding: 9px 10px 8px 12px;
+  border-bottom: 1px solid var(--border-light);
+  flex-shrink: 0;
+}
+
+.acp-mp-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.acp-mp-head-title {
   font-size: 12.5px;
-  transition: background 0.12s ease;
-}
-
-.acp-model-item:hover {
-  background: var(--bg-secondary, rgba(15, 23, 42, 0.05));
-}
-
-.acp-model-item.is-active {
-  background: var(--bg-secondary, rgba(15, 23, 42, 0.08));
   font-weight: 600;
-}
-
-.acp-model-item-desc {
-  font-size: 11px;
-  color: var(--text-tertiary, var(--text-secondary));
+  letter-spacing: -0.01em;
+  color: var(--text-color);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.acp-model-thought-section {
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-color);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.acp-mp-account-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 96px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
-.acp-model-popover-foot {
+.acp-mp-list {
+  padding: 5px 1px 6px 7px;
+}
+
+.acp-mp-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 10px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.acp-mp-sep {
+  height: 1px;
+  margin: 4px 7px;
+  background: var(--border-light);
+}
+
+.acp-mp-row {
+  gap: 9px;
+  padding: 7px 6px 7px 9px;
+  min-height: 35px;
+}
+
+.acp-mp-row--default {
+  padding-top: 7.5px;
+  padding-bottom: 7.5px;
+}
+
+.acp-mp-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.acp-mp-row__content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+}
+
+.acp-mp-row__title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.acp-mp-row__effort-muted {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1.2;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.acp-mp-row__sub {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 去掉右侧 `>` 按钮外框灰底，仅保留干净利落的箭头（展开/悬停时颜色加深） */
+.acp-mp-root .acp-mp-row .lr-model-row__tuning-btn,
+.acp-mp-root .acp-mp-row .lr-model-row__tuning-btn:hover,
+.acp-mp-root .acp-mp-row.submenu-open .lr-model-row__tuning-btn {
+  background: transparent;
+}
+
+.acp-mp-root .acp-mp-row .lr-model-row__tuning-btn:hover,
+.acp-mp-root .acp-mp-row.submenu-open .lr-model-row__tuning-btn {
+  color: var(--text-color);
+}
+
+.acp-mp-row .lr-model-row__tuning-btn:not(.is-active-row) .lr-model-row__tuning-arrow {
+  opacity: 0.42;
+}
+
+.acp-mp-row:hover .lr-model-row__tuning-btn:not(.is-active-row) .lr-model-row__tuning-arrow,
+.acp-mp-row.submenu-open .lr-model-row__tuning-btn:not(.is-active-row) .lr-model-row__tuning-arrow {
+  opacity: 0.9;
+}
+
+/* 二级思考强度浮窗头部对齐 */
+.acp-mp-flyout-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.acp-mp-flyout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.acp-mp-flyout-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 模型弹窗内双列对称配额速览条（同时展示 5h 与周限额及各自重置倒计时） */
+.acp-mp-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--text-color) 2%, transparent);
+  flex-shrink: 0;
+}
+
+.acp-mp-quota-grid.is-one {
+  grid-template-columns: 1fr;
+}
+
+.acp-mp-quota-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 11px;
+  min-width: 0;
+  cursor: default;
+}
+
+.acp-mp-quota-cell + .acp-mp-quota-cell {
+  border-left: 1px solid var(--border-light);
+}
+
+.acp-mp-quota-cell-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-color);
-  background: var(--bg-secondary, rgba(15, 23, 42, 0.02));
+  gap: 6px;
+  min-width: 0;
+}
+
+.acp-mp-quota-win {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acp-mp-quota-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.acp-mp-quota-pct {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-color);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.acp-mp-quota-reset {
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 输入框模型按钮低配额轻预警点（仅余量 < 15% 时出现） */
+.acp-mp-low-quota-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d97706;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.2);
+  flex-shrink: 0;
+}
+
+.acp-mp-low-quota-dot.is-critical {
+  background: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.22);
+}
+
+[data-theme="dark"] .acp-mp-low-quota-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.22);
+}
+
+[data-theme="dark"] .acp-mp-low-quota-dot.is-critical {
+  background: #f87171;
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.24);
+}
+
+/* 底部精简信息与设置入口 */
+.acp-mp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 11px;
+}
+
+.acp-mp-footer-meta {
+  display: inline-flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.acp-mp-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.acp-mp-tier-text {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.acp-mp-tier-sep {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.acp-mp-account-ident {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.acp-mp-tier-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
+  flex-shrink: 0;
+}
+
+.acp-mp-proto-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.acp-mp-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 450;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.acp-mp-settings-btn:hover {
+  background: color-mix(in srgb, var(--text-color) 5.5%, transparent);
+  color: var(--text-color);
 }
 
 /* 多账号隔离档案区块 */
@@ -1039,21 +1565,19 @@
 
 .acp-account-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 8px;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
   background: var(--bg-color);
   border: 1px solid var(--border-color);
 }
 
-.acp-account-item-info {
-  flex: 1;
-  min-width: 0;
+.acp-account-item-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .acp-account-item-top {
@@ -1061,6 +1585,7 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .acp-account-dot {
@@ -1087,6 +1612,15 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--text-color);
+}
+
+.acp-account-email {
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-width: 190px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .acp-account-state-text {

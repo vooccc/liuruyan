@@ -47,7 +47,18 @@ def _clear_account_error_state(acc: Dict[str, Any]) -> None:
 
 def _is_invalid_grant_error(err: Exception) -> bool:
     msg = str(err).lower()
-    return "invalid_grant" in msg or "token has been expired or revoked" in msg or "revoked" in msg
+    return any(
+        marker in msg
+        for marker in (
+            "invalid_grant",
+            "refresh_token_reused",
+            "refresh_token_invalidated",
+            "refresh_token_expired",
+            "token_revoked",
+            "token has been expired or revoked",
+            "revoked",
+        )
+    )
 
 
 async def _call_fetch_quota(
@@ -143,6 +154,12 @@ class ComputeAccountsManager:
         try:
             from .services.qoder_plugin import register_qoder_adapters
             register_qoder_adapters(self)
+        except ImportError:
+            pass
+        # [Optional Plugin: Codex]
+        try:
+            from .services.codex_plugin import register_codex_adapters
+            register_codex_adapters(self)
         except ImportError:
             pass
         self._enabled_models: Dict[str, Optional[List[str]]] = {}
@@ -334,6 +351,14 @@ class ComputeAccountsManager:
                 return qoder_models
         except ImportError:
             pass
+        # [Optional Plugin: Codex]
+        try:
+            from .services.codex_plugin import get_codex_default_models
+            codex_models = get_codex_default_models(provider_id)
+            if codex_models:
+                return codex_models
+        except ImportError:
+            pass
         return []
 
     def get_adapter(self, provider_id: str) -> Optional[BaseAccountAdapter]:
@@ -361,20 +386,8 @@ class ComputeAccountsManager:
         google_model_count = len(active_google_models) if google_adapter else 0
 
         grok_accounts = self._accounts.get("grok", [])
-        codex_accounts = self._accounts.get("codex", [])
 
         channels = [
-            {
-                "id": "codex",
-                "display_name": "Codex",
-                "sub_title": "OpenAI Codex",
-                "author": "",
-                "status": "configured" if codex_accounts else "unconfigured",
-                "account_count": len(codex_accounts),
-                "model_count": len(codex_accounts) * 10,
-                "icon": "codex",
-                "can_add": True,
-            },
             {
                 "id": "grok",
                 "display_name": "Grok",
@@ -398,6 +411,12 @@ class ComputeAccountsManager:
                 "can_add": True,
             },
         ]
+        # [Optional Plugin: Codex]
+        try:
+            from .services.codex_plugin import get_codex_overview_entries
+            channels.extend(get_codex_overview_entries(self))
+        except ImportError:
+            pass
         # [Optional Plugin: WorkBuddy]
         try:
             from .services.workbuddy_plugin import get_workbuddy_overview_entries
@@ -610,7 +629,7 @@ class ComputeAccountsManager:
                     and not acc.get("refresh_end_settled")
                     and (refresh_exp - now < refresh_lead)
                 )
-                if (due_access or due_refresh) and refresh_token:
+                if (due_access or due_refresh) and refresh_token and acc.get("auth_error_code") != "RT_EXPIRED":
                     lock_key = str(acc.get("id") or acc.get("email") or curr_idx)
                     async with self.get_refresh_lock(provider_id, lock_key):
                         now_inner = time.time()
@@ -625,7 +644,7 @@ class ComputeAccountsManager:
                             and not acc.get("refresh_end_settled")
                             and (refresh_exp - now_inner < refresh_lead)
                         )
-                        if (due_access_inner or due_refresh_inner) and refresh_token:
+                        if (due_access_inner or due_refresh_inner) and refresh_token and acc.get("auth_error_code") != "RT_EXPIRED":
                             try:
                                 logger.info("[ComputeAccounts] Token 即将过期，自动调用 refresh_token: %s", acc.get("email"))
                                 refreshed = await adapter.refresh_access_token(refresh_token)
@@ -633,10 +652,19 @@ class ComputeAccountsManager:
                                 acc["expires_at"] = refreshed.get("expires_at", now_inner + 3600)
                                 if refreshed.get("refresh_token"):
                                     acc["refresh_token"] = refreshed.get("refresh_token")
+                                if refreshed.get("id_token"):
+                                    acc["id_token"] = refreshed.get("id_token")
+                                acc.pop("auth_error", None)
+                                acc.pop("auth_error_code", None)
                                 self._save()
                                 access_token = acc["access_token"]
                             except Exception as e:
                                 logger.warning("[ComputeAccounts] 自动刷新 Token 失败: %s", e)
+                                if _is_invalid_grant_error(e):
+                                    acc["auth_error_code"] = "RT_EXPIRED"
+                                    acc["auth_error"] = "Refresh Token 已失效或被撤销，请重新授权"
+                                    self._save()
+                                    continue
                                 if not due_access_inner and expires_at and expires_at > now_inner:
                                     # 仅因 refresh_expires_at 提前续签失败且现有 JWT 仍有效时，继续复用现有 JWT
                                     acc["refresh_end_settled"] = True
@@ -887,6 +915,8 @@ class ComputeAccountsManager:
                 target_acc["expires_at"] = new_token_data.get("expires_at") or (now + new_token_data.get("expires_in", 3599))
                 if new_token_data.get("refresh_token"):
                     target_acc["refresh_token"] = new_token_data["refresh_token"]
+                if new_token_data.get("id_token"):
+                    target_acc["id_token"] = new_token_data["id_token"]
                 self._save()
                 refreshed_this_call = True
             except Exception as e:
@@ -943,6 +973,8 @@ class ComputeAccountsManager:
                     live_acc["expires_at"] = new_token_data.get("expires_at") or (now + new_token_data.get("expires_in", 3599))
                     if new_token_data.get("refresh_token"):
                         live_acc["refresh_token"] = new_token_data["refresh_token"]
+                    if new_token_data.get("id_token"):
+                        live_acc["id_token"] = new_token_data["id_token"]
                     self._save()
                     res = await _call_fetch_quota(
                         adapter,

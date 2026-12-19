@@ -1,0 +1,2516 @@
+"""OpenAI Codex (ChatGPT 订阅直连) 可插拔算力账号插件。
+
+设计原则（与小浣熊 / WorkBuddy / Devin / Trae 插件同构）：
+1. 继承 ``BaseAccountAdapter``，完全接入 ``ComputeAccountsManager`` 多账号池、Token 自动续期、
+   401/429 冷却避让与故障转移、模型目录同步、配额查询及 ``router.py`` 标准接口。
+2. 支持多种官方接入方式（零外部 CLI 进程依赖）：
+   - 浏览器一键 OAuth2 PKCE 登录（本机 localhost:1455 loopback 回调 + 自动轮询，
+     端口被占用时支持粘贴回调链接完成兑换）；
+   - 设备码授权（Device Code Auth，适用于无本机回调端口或远程浏览器场景）；
+   - 本机 ``~/.codex/auth.json`` 一键导入及 JSON / Refresh Token 手动导入。
+3. 直接请求官方 ``https://chatgpt.com/backend-api/codex/responses`` 与
+   ``/backend-api/codex/models``、``/backend-api/wham/usage``：
+   - 原生支持多模态图片输入、并发工具调用、思考强度（reasoning_effort）与 Token/缓存统计；
+   - 自动清洗工具名（``^[a-zA-Z0-9_.-]+$``）、固定 ``strict=false``、限制 ``call_id <= 64``、
+     孤儿 tool_result 降级以及会话级 ``prompt_cache_key`` 亲和头。
+4. 设环境变量 ``LIURUYAN_DISABLE_CODEX=1`` 可运行期零改动停用，或直接删除本文件与前端
+   ``CodexSection.tsx`` 彻底拆除。
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import platform as _py_platform
+import re
+import secrets
+import socket
+import sys as _sys
+import time
+import uuid
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, AsyncGenerator, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import httpx
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+try:
+    import zstandard as _zstd
+except Exception:
+    _zstd = None  # type: ignore[assignment]
+
+from .base import BaseAccountAdapter
+
+logger = logging.getLogger(__name__)
+
+CODEX_PROVIDER_ID = "codex"
+CODEX_PROVIDER_IDS = frozenset({CODEX_PROVIDER_ID})
+
+CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+CODEX_ISSUER = "https://auth.openai.com"
+CODEX_AUTHORIZE_URL = f"{CODEX_ISSUER}/oauth/authorize"
+CODEX_TOKEN_URL = f"{CODEX_ISSUER}/oauth/token"
+CODEX_DEVICE_CODE_URL = f"{CODEX_ISSUER}/api/accounts/deviceauth/usercode"
+CODEX_DEVICE_TOKEN_URL = f"{CODEX_ISSUER}/api/accounts/deviceauth/token"
+CODEX_DEVICE_VERIFY_URL = f"{CODEX_ISSUER}/codex/device"
+CODEX_DEVICE_REDIRECT_URI = f"{CODEX_ISSUER}/deviceauth/callback"
+
+CODEX_CALLBACK_PORT = 1455
+CODEX_CALLBACK_PATH = "/auth/callback"
+CODEX_REDIRECT_URI = f"http://localhost:{CODEX_CALLBACK_PORT}{CODEX_CALLBACK_PATH}"
+CODEX_SCOPES = "openid profile email offline_access api.connectors.read api.connectors.invoke"
+CODEX_ORIGINATOR = "codex_cli_rs"
+
+CODEX_BACKEND_BASE = "https://chatgpt.com/backend-api/codex"
+CODEX_RESPONSES_URL = f"{CODEX_BACKEND_BASE}/responses"
+CODEX_MODELS_URL = f"{CODEX_BACKEND_BASE}/models"
+CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+
+CODEX_CLIENT_VERSION = os.getenv("LIURUYAN_CODEX_CLIENT_VERSION", "").strip() or "0.177.4"
+_VERSION_CACHE: Dict[str, Any] = {"v": "", "at": 0.0}
+_ZSTD_PARAMS = (
+    _zstd.ZstdCompressionParameters.from_level(3, window_log=21, write_checksum=False)
+    if _zstd is not None
+    else None
+)
+_EXPIRED_401_RE = re.compile(
+    r"\btoken_expired\b|authentication token (?:is|has) expired|please try refreshing it",
+    re.I,
+)
+_PERMANENT_REFRESH_MARKERS = (
+    "invalid_grant",
+    "refresh_token_reused",
+    "refresh_token_invalidated",
+    "refresh_token_expired",
+    "token_revoked",
+    "revoked",
+)
+CODEX_LOGIN_TIMEOUT = 600.0
+CODEX_LOGIN_RETENTION = 900.0
+
+_PENDING_LOGINS: Dict[str, Dict[str, Any]] = {}
+_TOOL_NAME_OK_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
+_GPT_VERSION_RE = re.compile(r"^gpt-(\d+)(?:\.(\d+))?(?:$|-)", re.I)
+_VALID_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_DROPPED_QUOTA_PHRASES = (
+    "insufficient_quota",
+    "usage_limit_reached",
+    "exceeded your current quota",
+    "quota_exceeded",
+    "rate_limit_exceeded",
+)
+
+_PLAN_LABELS: Dict[str, str] = {
+    "plus": "ChatGPT Plus",
+    "pro": "ChatGPT Pro",
+    "team": "ChatGPT Team",
+    "business": "ChatGPT Business",
+    "enterprise": "ChatGPT Enterprise",
+    "free": "ChatGPT Free",
+    "go": "ChatGPT Go",
+    "edu": "ChatGPT Edu",
+    "edu_plus": "ChatGPT Edu Plus",
+    "edu_pro": "ChatGPT Edu Pro",
+}
+
+
+def is_codex_enabled() -> bool:
+    return os.getenv("LIURUYAN_DISABLE_CODEX", "").strip().lower() not in {"1", "true", "yes", "on"}
+
+
+def _build_model_entry(
+    model_id: str,
+    name: str,
+    *,
+    context_window: int = 272000,
+    max_tokens: Optional[int] = 128000,
+    vision: bool = True,
+    tools: bool = True,
+    reasoning: bool = True,
+    reasoning_efforts: Optional[List[str]] = None,
+    service_tiers: Optional[List[str]] = None,
+    description: Optional[str] = None,
+) -> Dict[str, Any]:
+    tags: List[str] = []
+    if vision:
+        tags.append("vision")
+    if tools:
+        tags.append("function_calling")
+    if reasoning:
+        tags.append("reasoning")
+    if not tags:
+        tags.append("chat")
+
+    entry: Dict[str, Any] = {
+        "id": model_id,
+        "name": name,
+        "context_window": context_window,
+        "max_tokens": max_tokens,
+        "vision": vision,
+        "tools": tools,
+        "reasoning": reasoning,
+        "tags": tags,
+    }
+    if reasoning_efforts:
+        entry["reasoning_efforts"] = list(reasoning_efforts)
+    if service_tiers:
+        entry["service_tiers"] = list(service_tiers)
+    if description:
+        entry["description"] = description
+    return entry
+
+
+CODEX_FALLBACK_MODELS: List[Dict[str, Any]] = [
+    _build_model_entry("gpt-6.3-astra", "GPT-6.3-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.2-astra", "GPT-6.2-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.2-sol", "GPT-6.2-Sol", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.1-terra", "GPT-6.1 Terra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.1-sol", "GPT-6.1-Sol", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6-astra", "GPT-6-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6-sol", "GPT-6-Sol", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6-luna", "GPT-6-Luna", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high"]),
+    _build_model_entry("gpt-5.4", "GPT-5.4", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-5.4-mini", "GPT-5.4 Mini", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high"]),
+    _build_model_entry("gpt-5.3-codex", "GPT-5.3-Codex", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+]
+
+
+def _semver_key(ver: str) -> Tuple[int, ...]:
+    m = re.match(r"^\s*(\d+(?:\.\d+)*)", str(ver or ""))
+    if not m:
+        return ()
+    return tuple(int(p) for p in m.group(1).split("."))
+
+
+def _resolve_codex_client_version() -> str:
+    env_ver = os.getenv("LIURUYAN_CODEX_CLIENT_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    now = time.time()
+    cached_v = str(_VERSION_CACHE.get("v") or "")
+    if cached_v and (now - float(_VERSION_CACHE.get("at") or 0.0)) < 60.0:
+        return cached_v
+
+    best = CODEX_CLIENT_VERSION
+    candidates: List[Path] = []
+    codex_home = os.getenv("CODEX_HOME", "").strip()
+    if codex_home:
+        candidates.append(Path(codex_home) / "models_cache.json")
+    candidates.append(Path.home() / ".codex" / "models_cache.json")
+    for p in candidates:
+        try:
+            if not p.is_file():
+                continue
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            cv = str(raw.get("client_version") or "").strip() if isinstance(raw, dict) else ""
+            if cv and _semver_key(cv) > _semver_key(best):
+                best = cv
+            break
+        except Exception:
+            continue
+
+    _VERSION_CACHE["v"] = best
+    _VERSION_CACHE["at"] = now
+    return best
+
+
+def _three_segment_ver(raw: str) -> str:
+    parts = [p for p in str(raw or "").strip().split(".") if p]
+    if not parts or len(parts) > 3 or not all(p.isdigit() for p in parts):
+        return str(raw or "").strip() or "0.0.0"
+    while len(parts) < 3:
+        parts.append("0")
+    return ".".join(parts[:3])
+
+
+@lru_cache(maxsize=4)
+def _codex_os_arch() -> Tuple[str, str, str]:
+    sys_name = _py_platform.system()
+    machine = (_py_platform.machine() or "x86_64").lower()
+    if machine in ("amd64", "x86_64"):
+        arch = "x86_64"
+    elif machine in ("arm64", "aarch64"):
+        arch = "arm64" if sys_name == "Darwin" else "aarch64"
+    else:
+        arch = machine
+
+    if sys_name == "Windows":
+        winver = getattr(_sys, "getwindowsversion", None)
+        if callable(winver):
+            try:
+                v = winver()
+                os_str = f"Windows {v.major}.{v.minor}.{v.build}"
+                return os_str, arch, "WindowsTerminal"
+            except Exception:
+                pass
+        ver_str = _py_platform.version() or ""
+        m = re.search(r"\d+(?:\.\d+)+", ver_str)
+        if m:
+            seg = ".".join(m.group(0).split(".")[:3])
+            return f"Windows {seg}", arch, "WindowsTerminal"
+        return f"Windows {_py_platform.release() or '10'}", arch, "WindowsTerminal"
+
+    if sys_name == "Darwin":
+        mac_ver = _py_platform.mac_ver()[0] or "15.0.0"
+        return f"Mac OS {_three_segment_ver(mac_ver)}", arch, "Apple_Terminal/455"
+
+    # Linux：与 os_info crate 对齐，优先读取 /etc/os-release 发行版与三段版本号
+    linux_names = {
+        "ubuntu": "Ubuntu", "debian": "Debian", "fedora": "Fedora", "arch": "Arch Linux",
+        "centos": "CentOS", "rhel": "Red Hat Enterprise Linux", "rocky": "Rocky Linux",
+        "almalinux": "AlmaLinux", "alpine": "Alpine Linux", "opensuse": "openSUSE",
+        "opensuse-leap": "openSUSE", "opensuse-tumbleweed": "openSUSE", "linuxmint": "Linux Mint",
+        "manjaro-arm": "Manjaro", "nixos": "NixOS", "kali": "Kali Linux", "zorin": "Zorin OS",
+    }
+    try:
+        os_rel = Path("/etc/os-release")
+        if os_rel.is_file():
+            kv: Dict[str, str] = {}
+            for ln in os_rel.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    kv[k.strip()] = v.strip().strip('"').strip("'")
+            distro = linux_names.get(kv.get("ID", ""), "")
+            if distro:
+                ver_id = kv.get("VERSION_ID", "")
+                os_str = f"{distro} {_three_segment_ver(ver_id)}" if ver_id else f"{distro} Unknown"
+                return os_str, arch, "xterm-256color"
+    except Exception:
+        pass
+    rel = _three_segment_ver(_py_platform.release().split("-")[0] or "6.0.0")
+    return f"Linux {rel}", arch, "xterm-256color"
+
+
+def _codex_user_agent(version: Optional[str] = None) -> str:
+    ver = version or _resolve_codex_client_version()
+    os_str, arch, term = _codex_os_arch()
+    return f"{CODEX_ORIGINATOR}/{ver} ({os_str}; {arch}) {term}"
+
+
+def _is_token_expired_401(status_code: int, body_text: str) -> bool:
+    if status_code != 401:
+        return False
+    return bool(_EXPIRED_401_RE.search(body_text or ""))
+
+
+def _is_permanent_refresh_error(text: str) -> bool:
+    low = str(text or "").lower()
+    return any(m in low for m in _PERMANENT_REFRESH_MARKERS)
+
+
+def _encode_responses_body(payload: Dict[str, Any]) -> Tuple[bytes, Optional[str]]:
+    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    zstd_flag = os.getenv("LIURUYAN_CODEX_ZSTD", "1").strip().lower()
+    if zstd_flag in {"0", "false", "no", "off"} or _zstd is None or _ZSTD_PARAMS is None:
+        return raw_bytes, None
+    compressor = _zstd.ZstdCompressor(compression_params=_ZSTD_PARAMS)
+    return compressor.compress(raw_bytes), "zstd"
+
+
+def _decode_jwt_payload(token: str) -> Dict[str, Any]:
+    if not isinstance(token, str) or "." not in token:
+        return {}
+    parts = token.split(".")
+    if len(parts) < 2:
+        return {}
+    try:
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        return claims if isinstance(claims, dict) else {}
+    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+
+
+def _jwt_exp(token: str, expires_in: Any = None) -> float:
+    claims = _decode_jwt_payload(token)
+    exp = claims.get("exp")
+    try:
+        if exp is not None and float(exp) > 0:
+            return float(exp)
+    except (TypeError, ValueError):
+        pass
+    try:
+        if expires_in is not None and float(expires_in) > 0:
+            return time.time() + float(expires_in)
+    except (TypeError, ValueError):
+        pass
+    return time.time() + 3600.0
+
+
+def _plan_label(raw_plan: Any) -> str:
+    s = str(raw_plan or "").strip().lower()
+    if not s:
+        return ""
+    return _PLAN_LABELS.get(s, str(raw_plan).strip())
+
+
+def _extract_account_identity(
+    access_token: str,
+    id_token: str = "",
+    explicit_account_id: str = "",
+    explicit_email: str = "",
+) -> Dict[str, Any]:
+    id_claims = _decode_jwt_payload(id_token)
+    at_claims = _decode_jwt_payload(access_token)
+
+    def _from_both(fn) -> str:
+        for claims in (id_claims, at_claims):
+            if claims:
+                val = str(fn(claims) or "").strip()
+                if val:
+                    return val
+        return ""
+
+    account_id = explicit_account_id.strip() or _from_both(
+        lambda c: (
+            (c.get("https://api.openai.com/auth") or {}).get("chatgpt_account_id")
+            if isinstance(c.get("https://api.openai.com/auth"), dict)
+            else None
+        )
+        or c.get("chatgpt_account_id")
+        or (
+            c.get("organizations")[0].get("id")
+            if isinstance(c.get("organizations"), list)
+            and c.get("organizations")
+            and isinstance(c.get("organizations")[0], dict)
+            else None
+        )
+    )
+    email = explicit_email.strip() or _from_both(
+        lambda c: c.get("email")
+        or (
+            (c.get("https://api.openai.com/profile") or {}).get("email")
+            if isinstance(c.get("https://api.openai.com/profile"), dict)
+            else None
+        )
+    )
+    sub = _from_both(lambda c: c.get("sub"))
+    plan_raw = _from_both(
+        lambda c: (
+            (c.get("https://api.openai.com/auth") or {}).get("chatgpt_plan_type")
+            if isinstance(c.get("https://api.openai.com/auth"), dict)
+            else None
+        )
+    )
+    plan_lbl = _plan_label(plan_raw)
+    name_claim = _from_both(
+        lambda c: c.get("name") or c.get("preferred_username") or c.get("nickname")
+    )
+
+    stable_key = account_id or sub or email or hashlib.sha256(access_token.encode("utf-8")).hexdigest()[:24]
+    acc_id = stable_key if stable_key.startswith("codex_") else f"codex_{stable_key}"
+    display_email = email or sub or account_id or acc_id
+    display_name = name_claim or display_email
+    if plan_lbl and plan_lbl.lower() not in display_name.lower():
+        display_name = f"{display_name} · {plan_lbl}"
+
+    return {
+        "id": acc_id,
+        "email": display_email,
+        "name": display_name,
+        "chatgpt_account_id": account_id,
+        "plan_type": plan_raw,
+    }
+
+
+def _lookup_account_meta(access_token: str) -> Dict[str, Any]:
+    try:
+        from ..manager import ComputeAccountsManager
+        mgr = ComputeAccountsManager.get_instance()
+        for acc in mgr._accounts.get(CODEX_PROVIDER_ID, []):
+            if acc.get("access_token") == access_token:
+                return acc
+    except Exception:
+        pass
+    return {}
+
+
+def _lookup_model_meta(model_id: str) -> Dict[str, Any]:
+    try:
+        from ..manager import ComputeAccountsManager
+        mgr = ComputeAccountsManager.get_instance()
+        models = mgr.get_active_models(CODEX_PROVIDER_ID) or CODEX_FALLBACK_MODELS
+        for item in models:
+            if item.get("id") == model_id:
+                return item
+    except Exception:
+        pass
+    for item in CODEX_FALLBACK_MODELS:
+        if item.get("id") == model_id:
+            return item
+    return {}
+
+
+def _generate_pkce() -> Tuple[str, str]:
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).decode("ascii").rstrip("=")
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return verifier, challenge
+
+
+def _parse_codex_models(body: Any) -> List[Dict[str, Any]]:
+    if isinstance(body, dict):
+        raw_list = body.get("models") if isinstance(body.get("models"), list) else body.get("data")
+    elif isinstance(body, list):
+        raw_list = body
+    else:
+        return []
+    if not isinstance(raw_list, list):
+        return []
+
+    items = [m for m in raw_list if isinstance(m, dict)]
+    if any("priority" in m for m in items):
+        items.sort(key=lambda m: int(m.get("priority") or 0) if isinstance(m.get("priority"), (int, float)) else 9999)
+
+    result: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        if item.get("supported_in_api") is False or item.get("supportedInApi") is False:
+            continue
+        vis = str(item.get("visibility") or "").strip().lower()
+        if vis in {"hide", "hidden", "internal"} or item.get("hidden") is True:
+            continue
+        slug = str(item.get("slug") or item.get("id") or item.get("model") or "").strip()
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
+
+        display_name = str(item.get("display_name") or item.get("displayName") or item.get("name") or slug).strip()
+        ctx_raw = item.get("context_window") or item.get("max_context_window") or item.get("context_length") or 272000
+        max_out_raw = item.get("max_output_tokens") or item.get("max_completion_tokens") or 128000
+        try:
+            ctx_window = max(1024, int(ctx_raw))
+        except (TypeError, ValueError):
+            ctx_window = 272000
+        try:
+            max_tokens = int(max_out_raw) if max_out_raw is not None else 128000
+        except (TypeError, ValueError):
+            max_tokens = 128000
+
+        modalities = item.get("input_modalities")
+        if isinstance(modalities, list):
+            vision = "image" in modalities
+        else:
+            vision = bool(item.get("vision", True))
+
+        efforts_raw = (
+            item.get("supported_reasoning_levels")
+            or item.get("supportedReasoningLevels")
+            or item.get("reasoning_levels")
+            or []
+        )
+        efforts: List[str] = []
+        if isinstance(efforts_raw, list):
+            for lv in efforts_raw:
+                val = str(lv.get("effort") if isinstance(lv, dict) else lv or "").strip().lower()
+                if val and val not in efforts:
+                    efforts.append(val)
+        default_effort = str(
+            item.get("default_reasoning_level")
+            or item.get("defaultReasoningLevel")
+            or item.get("default_reasoning_effort")
+            or item.get("defaultReasoningEffort")
+            or item.get("default_effort")
+            or ""
+        ).strip().lower()
+        if default_effort not in _VALID_REASONING_EFFORTS:
+            default_effort = ""
+
+        tiers_raw = item.get("service_tiers")
+        tiers: List[str] = []
+        if isinstance(tiers_raw, list):
+            for t in tiers_raw:
+                tid = str(t.get("id") if isinstance(t, dict) else t or "").strip()
+                if tid and tid not in tiers:
+                    tiers.append(tid)
+
+        is_reasoning = bool(efforts) or any(
+            k in slug.lower() for k in ("gpt-5", "gpt-6", "codex", "o1", "o3", "o4", "astra", "sol", "luna", "terra")
+        )
+        entry_item = _build_model_entry(
+            slug,
+            display_name,
+            context_window=ctx_window,
+            max_tokens=max_tokens,
+            vision=vision,
+            tools=True,
+            reasoning=is_reasoning,
+            reasoning_efforts=efforts or None,
+            service_tiers=tiers or None,
+            description=str(item.get("description") or "").strip() or None,
+        )
+        if default_effort:
+            entry_item["default_reasoning_effort"] = default_effort
+        result.append(entry_item)
+    return result
+
+
+def _bound_call_id(raw_id: Any) -> str:
+    s = str(raw_id or "").strip()
+    if not s:
+        return f"call_{secrets.token_hex(8)}"
+    if len(s) <= 64:
+        return s
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def _codex_tool_name(name: str) -> str:
+    if _TOOL_NAME_OK_RE.match(name):
+        return name
+    cleaned = "".join(ch if _TOOL_NAME_OK_RE.match(ch) else "_" for ch in name)[:55]
+    suffix = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    return f"{cleaned}_{suffix}"
+
+
+def _stringify_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for block in content:
+            if isinstance(block, dict):
+                btype = block.get("type")
+                if btype in ("text", "input_text", "output_text") and block.get("text"):
+                    parts.append(str(block["text"]))
+                elif btype in ("image", "image_url", "input_image"):
+                    parts.append("[图片附件]")
+            elif isinstance(block, str):
+                parts.append(block)
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        return json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _convert_content_parts(
+    raw_content: Any,
+    *,
+    text_type: str = "input_text",
+    allow_images: bool = True,
+) -> List[Dict[str, Any]]:
+    if raw_content is None:
+        return []
+    if isinstance(raw_content, str):
+        return [{"type": text_type, "text": raw_content}] if raw_content else []
+    if not isinstance(raw_content, list):
+        txt = _stringify_content(raw_content)
+        return [{"type": text_type, "text": txt}] if txt else []
+
+    parts: List[Dict[str, Any]] = []
+    for block in raw_content:
+        if isinstance(block, str):
+            if block:
+                parts.append({"type": text_type, "text": block})
+            continue
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype in ("text", "input_text", "output_text"):
+            txt = str(block.get("text") or "")
+            if txt:
+                parts.append({"type": text_type, "text": txt})
+        elif btype in ("image_url", "input_image") and text_type == "input_text":
+            img_obj = block.get("image_url")
+            url_val = img_obj.get("url") if isinstance(img_obj, dict) else str(img_obj or "")
+            if url_val and allow_images:
+                parts.append({"type": "input_image", "image_url": url_val, "detail": "auto"})
+            elif url_val:
+                parts.append({"type": "input_text", "text": "[当前模型不支持图片输入，已省略图片]"})
+        elif btype == "image" and text_type == "input_text" and isinstance(block.get("source"), dict):
+            src = block["source"]
+            if src.get("type") == "base64" and src.get("data"):
+                if allow_images:
+                    mt = src.get("media_type") or "image/png"
+                    parts.append({
+                        "type": "input_image",
+                        "image_url": f"data:{mt};base64,{src['data']}",
+                        "detail": "auto",
+                    })
+                else:
+                    parts.append({"type": "input_text", "text": "[当前模型不支持图片输入，已省略图片]"})
+    return parts
+
+
+def _instructions_after_input(model: str) -> bool:
+    """GPT-6.2 及以上型号会将顶层 instructions 拼到 input 之后（不参与前缀缓存）；
+    返回 True 时应将客户端/柳如烟的系统指令放到 input 首条 developer 消息中。
+    """
+    slug = str(model or "").strip()
+    if "/" in slug:
+        slug = slug.rsplit("/", 1)[-1].strip()
+    m = _GPT_VERSION_RE.match(slug.lower())
+    if not m:
+        return False
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    return major > 6 or (major == 6 and minor >= 2)
+
+
+def _build_responses_payload(
+    model: str,
+    messages: List[Dict[str, Any]],
+    *,
+    allow_images: bool = True,
+    tools: Any = None,
+    tool_choice: Any = None,
+    reasoning_effort: Any = None,
+    session_id: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Dict[str, str], str]:
+    """将柳如烟内部消息列表与工具定义转换为 Codex Responses API 请求体。"""
+    instructions_parts: List[str] = []
+    seen_system: set[str] = set()
+    input_items: List[Dict[str, Any]] = []
+    known_call_ids: set[str] = set()
+    tool_name_reverse: Dict[str, str] = {}
+
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "user").lower()
+        raw_content = msg.get("content")
+
+        if role == "system":
+            sys_txt = _stringify_content(raw_content).strip()
+            if sys_txt and sys_txt not in seen_system:
+                seen_system.add(sys_txt)
+                instructions_parts.append(sys_txt)
+            continue
+
+        if role == "developer":
+            parts = _convert_content_parts(raw_content, text_type="input_text", allow_images=allow_images)
+            if parts:
+                input_items.append({"type": "message", "role": "developer", "content": parts})
+            continue
+
+        if role == "assistant":
+            parts = _convert_content_parts(raw_content, text_type="output_text", allow_images=False)
+            if parts:
+                input_items.append({"type": "message", "role": "assistant", "content": parts})
+            if isinstance(raw_content, list):
+                for idx, block in enumerate(raw_content):
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    orig_name = str(block.get("name") or "").strip()
+                    if not orig_name:
+                        continue
+                    safe_name = _codex_tool_name(orig_name)
+                    tool_name_reverse.setdefault(safe_name, orig_name)
+                    call_id = _bound_call_id(block.get("id") or f"call_{idx}")
+                    fn_args = block.get("input", {})
+                    if not isinstance(fn_args, str):
+                        fn_args = json.dumps(fn_args, ensure_ascii=False)
+                    known_call_ids.add(call_id)
+                    input_items.append({
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": safe_name,
+                        "arguments": fn_args,
+                    })
+            raw_tcs = msg.get("tool_calls")
+            if isinstance(raw_tcs, list):
+                for idx, tc in enumerate(raw_tcs):
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    orig_name = str(fn.get("name") or tc.get("name") or "").strip()
+                    if not orig_name:
+                        continue
+                    safe_name = _codex_tool_name(orig_name)
+                    tool_name_reverse.setdefault(safe_name, orig_name)
+                    call_id = _bound_call_id(tc.get("id") or f"call_{idx}")
+                    fn_args = fn.get("arguments")
+                    if fn_args is None:
+                        fn_args = tc.get("arguments", "{}")
+                    if not isinstance(fn_args, str):
+                        fn_args = json.dumps(fn_args, ensure_ascii=False)
+                    known_call_ids.add(call_id)
+                    input_items.append({
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": safe_name,
+                        "arguments": fn_args,
+                    })
+            continue
+
+        if role == "tool":
+            call_id = _bound_call_id(msg.get("tool_call_id"))
+            out_txt = _stringify_content(raw_content)
+            if call_id in known_call_ids:
+                input_items.append({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": out_txt,
+                })
+            else:
+                tname = str(msg.get("name") or "tool")
+                snippet = out_txt[:16000] + ("\n...[truncated]" if len(out_txt) > 16000 else "")
+                input_items.append({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": f"[Previous {tname} result; call_id={call_id}]: {snippet}"}],
+                })
+            continue
+
+        if isinstance(raw_content, list):
+            pending_user_blocks: List[Dict[str, Any]] = []
+            for block in raw_content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    if pending_user_blocks:
+                        parts = _convert_content_parts(pending_user_blocks, text_type="input_text", allow_images=allow_images)
+                        if parts:
+                            input_items.append({"type": "message", "role": "user", "content": parts})
+                        pending_user_blocks = []
+                    call_id = _bound_call_id(block.get("tool_use_id") or block.get("call_id"))
+                    out_txt = _stringify_content(block.get("content"))
+                    if call_id in known_call_ids:
+                        input_items.append({
+                            "type": "function_call_output",
+                            "call_id": call_id,
+                            "output": out_txt,
+                        })
+                    else:
+                        snippet = out_txt[:16000] + ("\n...[truncated]" if len(out_txt) > 16000 else "")
+                        input_items.append({
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": f"[Previous tool result; call_id={call_id}]: {snippet}"}],
+                        })
+                else:
+                    pending_user_blocks.append(block)
+            if pending_user_blocks:
+                parts = _convert_content_parts(pending_user_blocks, text_type="input_text", allow_images=allow_images)
+                if parts:
+                    input_items.append({"type": "message", "role": "user", "content": parts})
+        else:
+            parts = _convert_content_parts(raw_content, text_type="input_text", allow_images=allow_images)
+            if parts:
+                input_items.append({"type": "message", "role": "user", "content": parts})
+
+    raw_sys = "\n\n".join(instructions_parts).strip()
+    cache_sys = raw_sys or "You are a helpful AI assistant."
+    after_input = _instructions_after_input(model)
+
+    if after_input:
+        dev_text = raw_sys or (
+            ""
+            if any(it.get("role") == "developer" for it in input_items)
+            else "You are a helpful AI assistant."
+        )
+        if dev_text:
+            input_items.insert(
+                0,
+                {
+                    "type": "message",
+                    "role": "developer",
+                    "content": [{"type": "input_text", "text": dev_text}],
+                },
+            )
+
+    # 会话缓存亲和键：与 Codex CLI 一致，保证前缀缓存稳定命中
+    if session_id and str(session_id).strip():
+        seed = str(session_id).strip().encode("utf-8", "replace")
+    else:
+        first_user = next(
+            (json.dumps(it, ensure_ascii=False, sort_keys=True) for it in input_items if it.get("role") == "user"),
+            "",
+        )
+        seed = f"{cache_sys}\n{first_user}".encode("utf-8", "replace")
+    cache_key = str(uuid.UUID(bytes=hashlib.sha256(seed).digest()[:16]))
+
+    payload: Dict[str, Any] = {
+        "model": model,
+        **({} if after_input else {"instructions": cache_sys}),
+        "input": input_items,
+        "stream": True,
+        "store": False,
+        "prompt_cache_key": cache_key,
+        "text": {"verbosity": "medium"},
+    }
+
+    cleaned_tools: List[Dict[str, Any]] = []
+    if isinstance(tools, list):
+        for t in tools:
+            if not isinstance(t, dict):
+                continue
+            fn = t.get("function") if t.get("type") == "function" and isinstance(t.get("function"), dict) else t
+            orig_name = str(fn.get("name") or "").strip()
+            if not orig_name:
+                continue
+            safe_name = _codex_tool_name(orig_name)
+            tool_name_reverse[safe_name] = orig_name
+            params = fn.get("parameters") or fn.get("input_schema") or {"type": "object", "properties": {}}
+            cleaned_tools.append({
+                "type": "function",
+                "name": safe_name,
+                "description": str(fn.get("description") or ""),
+                "parameters": params,
+                "strict": False,
+            })
+
+    if cleaned_tools:
+        payload["tools"] = cleaned_tools
+        payload["parallel_tool_calls"] = True
+        if isinstance(tool_choice, dict):
+            fn_obj = tool_choice.get("function") if isinstance(tool_choice.get("function"), dict) else tool_choice
+            tc_name = str(fn_obj.get("name") or "").strip()
+            if tc_name:
+                payload["tool_choice"] = {"type": "function", "name": _codex_tool_name(tc_name)}
+            else:
+                payload["tool_choice"] = "auto"
+        elif tool_choice in ("auto", "none", "required"):
+            payload["tool_choice"] = tool_choice
+        else:
+            payload["tool_choice"] = "auto"
+
+    effort = str(reasoning_effort or "").strip().lower()
+    if effort in _VALID_REASONING_EFFORTS:
+        if effort == "none":
+            payload["reasoning"] = {"effort": "none"}
+        else:
+            if effort == "max":
+                model_meta = _lookup_model_meta(model)
+                supported = set(model_meta.get("reasoning_efforts") or [])
+                if supported and "max" not in supported and "xhigh" in supported:
+                    effort = "xhigh"
+            payload["reasoning"] = {"effort": effort, "summary": "auto"}
+            payload["include"] = ["reasoning.encrypted_content"]
+    else:
+        payload["include"] = ["reasoning.encrypted_content"]
+
+    return payload, tool_name_reverse, cache_key
+
+
+def _format_reset_window(reset_at: Any, reset_after_sec: Any) -> Tuple[str, str, str]:
+    now_ts = time.time()
+    target_ts: Optional[float] = None
+    try:
+        if reset_at is not None:
+            num = float(reset_at)
+            if num > 0:
+                target_ts = num / 1000.0 if num > 10_000_000_000 else num
+    except (TypeError, ValueError):
+        if isinstance(reset_at, str) and reset_at.strip():
+            try:
+                s = reset_at.strip()
+                if s.endswith("Z"):
+                    s = s[:-1] + "+00:00"
+                target_ts = datetime.fromisoformat(s).timestamp()
+            except ValueError:
+                target_ts = None
+
+    rem_sec: Optional[float] = None
+    if target_ts is not None:
+        rem_sec = max(0.0, target_ts - now_ts)
+    else:
+        try:
+            if reset_after_sec is not None:
+                rem_sec = max(0.0, float(reset_after_sec))
+                target_ts = now_ts + rem_sec
+        except (TypeError, ValueError):
+            rem_sec = None
+
+    reset_in = ""
+    if rem_sec is not None:
+        total_mins = int(rem_sec // 60)
+        days, rem_m = divmod(total_mins, 24 * 60)
+        hours, mins = divmod(rem_m, 60)
+        if days > 0:
+            reset_in = f"{days}d {hours}h"
+        elif hours > 0:
+            reset_in = f"{hours}h {mins}m"
+        else:
+            reset_in = f"{max(1, mins)}m" if rem_sec > 0 else "即将重置"
+
+    reset_formatted = ""
+    reset_iso = ""
+    if target_ts is not None:
+        dt = datetime.fromtimestamp(target_ts).astimezone()
+        reset_formatted = dt.strftime("%m/%d %H:%M")
+        reset_iso = dt.isoformat()
+
+    return reset_iso, reset_in, reset_formatted
+
+
+def _build_quota_summary(data: Dict[str, Any]) -> Dict[str, Any]:
+    plan_raw = data.get("plan_type")
+    plan_lbl = _plan_label(plan_raw) or "ChatGPT"
+    rate_limit = data.get("rate_limit") if isinstance(data.get("rate_limit"), dict) else {}
+
+    buckets: List[Dict[str, Any]] = []
+
+    def _add_window(win: Any, bid: str, default_label: str, default_window: str) -> None:
+        if not isinstance(win, dict):
+            return
+        try:
+            used_pct = float(win.get("used_percent"))
+        except (TypeError, ValueError):
+            return
+        rem_pct = round(max(0.0, min(100.0, 100.0 - used_pct)), 1)
+        sec_span = win.get("limit_window_seconds")
+        label = default_label
+        window_tag = default_window
+        try:
+            secs = int(sec_span)
+            if secs >= 6 * 86400:
+                label = f"{secs // 86400} 天周窗口"
+                window_tag = "weekly"
+            elif secs >= 3600:
+                label = f"{secs // 3600} 小时窗口"
+                window_tag = "5h"
+        except (TypeError, ValueError):
+            pass
+
+        reset_iso, reset_in, reset_fmt = _format_reset_window(
+            win.get("reset_at"),
+            win.get("reset_after_seconds"),
+        )
+        buckets.append({
+            "bucket_id": bid,
+            "display_name": label,
+            "window": window_tag,
+            "remaining_fraction": round(rem_pct / 100.0, 4),
+            "percentage": rem_pct,
+            "reset_time": reset_iso,
+            "reset_in": reset_in or "充裕",
+            "reset_formatted": reset_fmt,
+            "description": f"已用 {round(used_pct, 1)}%" + (f" · 重置 {reset_fmt}" if reset_fmt else ""),
+        })
+
+    _add_window(rate_limit.get("primary_window"), "codex_5h", "5 小时窗口", "5h")
+    _add_window(rate_limit.get("secondary_window"), "codex_weekly", "7 天周窗口", "weekly")
+
+    credits = data.get("credits") if isinstance(data.get("credits"), dict) else {}
+    if credits.get("has_credits") or credits.get("unlimited"):
+        bal = credits.get("balance")
+        bal_str = "无限" if credits.get("unlimited") else (str(bal) if bal is not None else "可用")
+        buckets.append({
+            "bucket_id": "codex_credits",
+            "display_name": "附加 Credits",
+            "window": "credits",
+            "remaining_fraction": 1.0,
+            "percentage": 100.0,
+            "reset_time": "",
+            "reset_in": f"{bal_str}",
+            "reset_formatted": "超额自动抵扣",
+            "description": f"余额: {bal_str}",
+        })
+
+    reset_credits = data.get("rate_limit_reset_credits") if isinstance(data.get("rate_limit_reset_credits"), dict) else {}
+    avail_cards = reset_credits.get("available_count")
+    if avail_cards is not None:
+        try:
+            cards_n = int(avail_cards)
+            buckets.append({
+                "bucket_id": "codex_reset_cards",
+                "display_name": "重置卡",
+                "window": "credits",
+                "remaining_fraction": 1.0 if cards_n > 0 else 0.0,
+                "percentage": 100.0 if cards_n > 0 else 0.0,
+                "reset_time": "",
+                "reset_in": f"{cards_n} 张",
+                "reset_formatted": "可用重置卡",
+                "description": f"当前可用重置卡: {cards_n} 张",
+            })
+        except (TypeError, ValueError):
+            pass
+
+    allowed = rate_limit.get("allowed")
+    status_note = f"订阅类型：{plan_lbl}"
+    if allowed is False:
+        status_note += " · 当前窗口已达上限"
+
+    return {
+        "ok": True,
+        "cached": False,
+        "fetched_at": time.time(),
+        "gemini": {},
+        "claude": {},
+        "groups": [
+            {
+                "display_name": f"Codex 订阅配额 ({plan_lbl})",
+                "description": status_note,
+                "buckets": buckets,
+            }
+        ],
+    }
+
+
+def _extract_reset_seconds(body_text: str) -> int:
+    m_after = re.search(
+        r'"?resets?_(?:in|after)_seconds"?\s*[:=]\s*"?(\d+(?:\.\d+)?)"?',
+        body_text,
+        re.I,
+    )
+    if m_after:
+        try:
+            return max(60, int(float(m_after.group(1))))
+        except ValueError:
+            pass
+    m_at = re.search(r'"?resets?_at"?\s*[:=]\s*"?(\d+(?:\.\d+)?)"?', body_text, re.I)
+    if m_at:
+        try:
+            ts = float(m_at.group(1))
+            if ts > 10_000_000_000:
+                ts /= 1000.0
+            delta = int(ts - time.time())
+            if delta > 0:
+                return max(60, delta)
+        except ValueError:
+            pass
+    return 1800
+
+
+def _local_codex_auth_path() -> Optional[Path]:
+    candidates: List[Path] = []
+    codex_home = os.getenv("CODEX_HOME", "").strip()
+    if codex_home:
+        candidates.append(Path(codex_home) / "auth.json")
+    candidates.append(Path.home() / ".codex" / "auth.json")
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def _parse_codex_auth_payload(raw_data: Any) -> Dict[str, Any]:
+    if not isinstance(raw_data, dict):
+        raise ValueError("凭据 JSON 必须为对象")
+    if str(raw_data.get("auth_mode") or "").strip().lower() == "apikey":
+        raise ValueError("检测到 API Key 模式配置；请改用 ChatGPT 订阅账号登录或导入")
+    tokens = raw_data.get("tokens") if isinstance(raw_data.get("tokens"), dict) else raw_data
+    access_token = str(tokens.get("access_token") or tokens.get("accessToken") or "").strip()
+    refresh_token = str(tokens.get("refresh_token") or tokens.get("refreshToken") or "").strip()
+    id_token = str(tokens.get("id_token") or tokens.get("idToken") or "").strip()
+    account_id = str(
+        tokens.get("account_id")
+        or tokens.get("accountId")
+        or tokens.get("chatgpt_account_id")
+        or ""
+    ).strip()
+    email = str(raw_data.get("email") or tokens.get("email") or "").strip()
+    if not access_token and not refresh_token:
+        raise ValueError("未在 JSON 中找到有效的 access_token 或 refresh_token")
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "id_token": id_token,
+        "account_id": account_id,
+        "email": email,
+    }
+
+
+class CodexAdapter(BaseAccountAdapter):
+    provider_id = CODEX_PROVIDER_ID
+    display_name = "OpenAI Codex"
+    sub_title = "ChatGPT 订阅官方直连"
+    author = "OpenAI"
+    icon = "codex"
+
+    @staticmethod
+    def _headers(
+        access_token: str,
+        account_id: str = "",
+        *,
+        stream: bool = False,
+        include_version: bool = True,
+        cache_key: Optional[str] = None,
+        model: Optional[str] = None,
+        request_id: Optional[str] = None,
+        service_tier: Optional[str] = None,
+    ) -> Dict[str, str]:
+        ver = _resolve_codex_client_version()
+        headers: Dict[str, str] = {
+            "Authorization": f"Bearer {access_token}",
+            "originator": CODEX_ORIGINATOR,
+            "User-Agent": _codex_user_agent(ver),
+            "Accept": "text/event-stream" if stream else "application/json",
+        }
+        if include_version:
+            headers["version"] = ver
+            headers["OpenAI-Beta"] = "responses=experimental"
+        if account_id:
+            headers["ChatGPT-Account-Id"] = account_id
+        if stream:
+            headers["Content-Type"] = "application/json"
+            headers["x-client-request-id"] = request_id or str(uuid.uuid4())
+            if cache_key:
+                headers["session-id"] = cache_key
+                headers["thread-id"] = cache_key
+            if model:
+                hint = f"model={model}"
+                if service_tier:
+                    hint += f";tier={service_tier}"
+                headers["X-Codex-Routing-Hint"] = hint
+        return headers
+
+    def generate_auth_params(self, redirect_uri: str = CODEX_REDIRECT_URI) -> Dict[str, Any]:
+        verifier, challenge = _generate_pkce()
+        state = secrets.token_hex(32)
+        query = urlencode({
+            "response_type": "code",
+            "client_id": CODEX_CLIENT_ID,
+            "redirect_uri": redirect_uri,
+            "scope": CODEX_SCOPES,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "id_token_add_organizations": "true",
+            "codex_cli_simplified_flow": "true",
+            "state": state,
+            "originator": CODEX_ORIGINATOR,
+        })
+        return {
+            "auth_url": f"{CODEX_AUTHORIZE_URL}?{query}",
+            "state": state,
+            "code_verifier": verifier,
+        }
+
+    async def exchange_token(
+        self,
+        code: str,
+        redirect_uri: str = CODEX_REDIRECT_URI,
+        code_verifier: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not code_verifier:
+            raise RuntimeError("缺少 PKCE code_verifier，请重新发起登录")
+        form_data = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": CODEX_CLIENT_ID,
+            "code_verifier": code_verifier,
+        }
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                CODEX_TOKEN_URL,
+                data=form_data,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                    "originator": CODEX_ORIGINATOR,
+                    "User-Agent": _codex_user_agent(),
+                },
+            )
+        body = response.json() if response.content else {}
+        if response.status_code >= 400 or not isinstance(body, dict) or not body.get("access_token"):
+            err_msg = ""
+            if isinstance(body, dict):
+                err_obj = body.get("error")
+                err_msg = str(
+                    body.get("error_description")
+                    or (err_obj.get("message") if isinstance(err_obj, dict) else err_obj)
+                    or body.get("message")
+                    or ""
+                ).strip()
+            raise RuntimeError(err_msg or f"Codex 授权码兑换失败 (HTTP {response.status_code})")
+
+        access_token = str(body["access_token"])
+        refresh_token = str(body.get("refresh_token") or "")
+        id_token = str(body.get("id_token") or "")
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "id_token": id_token,
+            "expires_at": _jwt_exp(access_token, body.get("expires_in")),
+        }
+
+    async def refresh_access_token(self, refresh_token: str) -> Dict[str, Any]:
+        if not refresh_token:
+            raise RuntimeError("invalid_grant: Codex 账号缺少 refresh_token，请重新登录")
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            response = await client.post(
+                CODEX_TOKEN_URL,
+                json={
+                    "client_id": CODEX_CLIENT_ID,
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "refresh_reason": "proactive_expiry",
+                },
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "originator": CODEX_ORIGINATOR,
+                    "User-Agent": _codex_user_agent(),
+                },
+            )
+        body = response.json() if response.content else {}
+        if response.status_code >= 400 or not isinstance(body, dict) or not body.get("access_token"):
+            raw_text = response.text[:300] if hasattr(response, "text") else ""
+            if response.status_code in (400, 401, 403) and _is_permanent_refresh_error(raw_text):
+                raise RuntimeError(f"invalid_grant: Codex 登录态已过期或撤销 ({response.status_code})，请重新登录")
+            raise RuntimeError(f"Codex Token 刷新失败 (HTTP {response.status_code}): {raw_text}")
+
+        new_access = str(body["access_token"])
+        new_refresh = str(body.get("refresh_token") or refresh_token)
+        new_id = str(body.get("id_token") or "")
+        return {
+            "access_token": new_access,
+            "refresh_token": new_refresh,
+            "id_token": new_id,
+            "expires_at": _jwt_exp(new_access, body.get("expires_in")),
+        }
+
+    async def _force_refresh_for_token(
+        self, stale_access_token: str
+    ) -> Tuple[Optional[str], str, Optional[str]]:
+        """遇到 401 token_expired 时加锁执行单次强制续签；若 RT 永久失效则落盘标记，避免死循环重刷。"""
+        try:
+            from ..manager import ComputeAccountsManager
+
+            mgr = ComputeAccountsManager.get_instance()
+        except Exception:
+            return None, "", None
+
+        accs = mgr._accounts.get(CODEX_PROVIDER_ID, [])
+        target = next((a for a in accs if a.get("access_token") == stale_access_token), None)
+        if not target:
+            return None, "", None
+
+        lock_key = str(target.get("id") or target.get("email") or "codex")
+        async with mgr.get_refresh_lock(CODEX_PROVIDER_ID, lock_key):
+            live_accs = mgr._accounts.get(CODEX_PROVIDER_ID, [])
+            acc = next(
+                (a for a in live_accs if target.get("id") and a.get("id") == target.get("id")),
+                target,
+            )
+            cur_tok = str(acc.get("access_token") or "")
+            if cur_tok and cur_tok != stale_access_token:
+                return cur_tok, str(acc.get("chatgpt_account_id") or ""), None
+
+            if acc.get("auth_error_code") == "RT_EXPIRED":
+                return None, "", str(acc.get("auth_error") or "Refresh Token 已失效，请重新登录")
+
+            rt = str(acc.get("refresh_token") or "")
+            if not rt:
+                return None, "", None
+
+            try:
+                refreshed = await self.refresh_access_token(rt)
+                new_at = str(refreshed["access_token"])
+                acc["access_token"] = new_at
+                acc["expires_at"] = refreshed.get("expires_at") or _jwt_exp(new_at)
+                if refreshed.get("refresh_token"):
+                    acc["refresh_token"] = refreshed["refresh_token"]
+                if refreshed.get("id_token"):
+                    acc["id_token"] = refreshed["id_token"]
+                acc.pop("auth_error", None)
+                acc.pop("auth_error_code", None)
+                mgr._save()
+                ident = _extract_account_identity(
+                    new_at,
+                    id_token=str(acc.get("id_token") or ""),
+                    explicit_account_id=str(acc.get("chatgpt_account_id") or ""),
+                )
+                return new_at, str(ident.get("chatgpt_account_id") or acc.get("chatgpt_account_id") or ""), None
+            except Exception as exc:
+                if _is_permanent_refresh_error(str(exc)):
+                    acc["auth_error_code"] = "RT_EXPIRED"
+                    acc["auth_error"] = "Codex 登录态已撤销或在其他端被轮换失效，请重新登录"
+                    mgr._save()
+                    return None, "", acc["auth_error"]
+                logger.debug("[Codex] 401 强制单次刷新失败: %s", exc)
+                return None, "", None
+
+    async def fetch_user_info(self, access_token: str, id_token: str = "", account_id: str = "") -> Dict[str, Any]:
+        meta = _lookup_account_meta(access_token)
+        eff_id_token = id_token or str(meta.get("id_token") or "")
+        eff_account_id = account_id or str(meta.get("chatgpt_account_id") or "")
+        ident = _extract_account_identity(
+            access_token,
+            id_token=eff_id_token,
+            explicit_account_id=eff_account_id,
+            explicit_email=str(meta.get("email") or ""),
+        )
+        return ident
+
+    async def _fetch_live_catalog(self, access_token: str) -> List[Dict[str, Any]]:
+        meta = _lookup_account_meta(access_token)
+        ident = _extract_account_identity(
+            access_token,
+            id_token=str(meta.get("id_token") or ""),
+            explicit_account_id=str(meta.get("chatgpt_account_id") or ""),
+        )
+        headers = self._headers(access_token, ident.get("chatgpt_account_id") or "")
+        ver = _resolve_codex_client_version()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                f"{CODEX_MODELS_URL}?client_version={ver}",
+                headers=headers,
+            )
+        if response.status_code in (401, 403):
+            raise RuntimeError(f"Codex 登录态已失效 (HTTP {response.status_code})，请重新登录")
+        if response.status_code >= 400:
+            raise RuntimeError(f"Codex 模型目录请求失败 (HTTP {response.status_code}): {response.text[:200]}")
+        body = response.json() if response.content else {}
+        models = _parse_codex_models(body)
+        if not models:
+            raise RuntimeError("Codex 上游未返回可用模型列表")
+        return models
+
+    async def fetch_recommended_models(
+        self,
+        access_token: str,
+        project_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if not access_token:
+            return list(CODEX_FALLBACK_MODELS)
+        return await self._fetch_live_catalog(access_token)
+
+    async def list_models(self, access_token: Optional[str] = None) -> List[Dict[str, Any]]:
+        if not access_token:
+            return list(CODEX_FALLBACK_MODELS)
+        models = await self._fetch_live_catalog(access_token)
+        return models or list(CODEX_FALLBACK_MODELS)
+
+    async def test_connection(self, access_token: str) -> Dict[str, Any]:
+        started = time.monotonic()
+        try:
+            models = await self._fetch_live_catalog(access_token)
+            return {
+                "ok": True,
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "model_count": len(models),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def fetch_user_quota_summary(
+        self,
+        access_token: str,
+        project_id: Optional[str] = None,
+        force_refresh: bool = False,
+        account_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        meta = _lookup_account_meta(access_token)
+        ident = _extract_account_identity(
+            access_token,
+            id_token=str(meta.get("id_token") or ""),
+            explicit_account_id=str(meta.get("chatgpt_account_id") or ""),
+        )
+        headers = self._headers(
+            access_token,
+            ident.get("chatgpt_account_id") or "",
+            include_version=False,
+        )
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(CODEX_USAGE_URL, headers=headers)
+                if resp.status_code == 401 and _is_token_expired_401(resp.status_code, resp.text):
+                    new_tok, new_acct_id, refresh_err = await self._force_refresh_for_token(access_token)
+                    if refresh_err:
+                        return {
+                            "ok": False,
+                            "error_code": "RT_EXPIRED",
+                            "error": refresh_err,
+                            "status_code": 401,
+                        }
+                    if new_tok:
+                        headers = self._headers(
+                            new_tok,
+                            new_acct_id or ident.get("chatgpt_account_id") or "",
+                            include_version=False,
+                        )
+                        resp = await client.get(CODEX_USAGE_URL, headers=headers)
+            if resp.status_code in (401, 403):
+                return {
+                    "ok": False,
+                    "error_code": "AT_EXPIRED",
+                    "error": f"Codex 登录态已失效 (HTTP {resp.status_code})",
+                    "status_code": resp.status_code,
+                }
+            if resp.status_code == 429:
+                return {
+                    "ok": False,
+                    "rate_limited": True,
+                    "error_code": "RATE_LIMITED",
+                    "error": "Codex 配额查询过于频繁 (429)",
+                    "status_code": 429,
+                }
+            if resp.status_code >= 400:
+                return {"ok": False, "error": f"Codex 配额接口异常 (HTTP {resp.status_code})"}
+            body = resp.json() if resp.content else {}
+            if not isinstance(body, dict):
+                return {"ok": False, "error": "Codex 配额接口返回格式异常"}
+            return _build_quota_summary(body)
+        except Exception as exc:
+            return {"ok": False, "error": f"Codex 配额查询异常: {exc}"}
+
+    @staticmethod
+    def _classify_http_error(status_code: int, raw_body: str) -> Dict[str, Any]:
+        detail = raw_body.strip()[:400]
+        err_code_raw = ""
+        try:
+            parsed = json.loads(raw_body)
+            if isinstance(parsed, dict):
+                err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+                err_code_raw = str(err_obj.get("code") or err_obj.get("type") or parsed.get("code") or "").strip()
+                detail = str(err_obj.get("message") or parsed.get("detail") or parsed.get("message") or detail).strip()
+        except (ValueError, TypeError):
+            pass
+
+        low = f"{err_code_raw} {detail}".lower()
+        if status_code in (401, 403):
+            return {
+                "type": "error",
+                "status_code": status_code,
+                "error_code": "AT_EXPIRED",
+                "error": f"Codex 鉴权失效 (HTTP {status_code}): {detail}",
+            }
+        if status_code == 429 or any(p in low for p in _DROPPED_QUOTA_PHRASES):
+            cooldown = _extract_reset_seconds(raw_body)
+            return {
+                "type": "error",
+                "status_code": 429,
+                "error_code": "CODEX_QUOTA_EXCEEDED",
+                "cooldown_seconds": cooldown,
+                "no_retry": True,
+                "error": f"Codex 账号额度或速率受限 (429): {detail}",
+            }
+        if status_code == 400 and "not supported when using codex with a chatgpt account" in low:
+            return {
+                "type": "error",
+                "status_code": 400,
+                "error_code": "CODEX_PLAN_RESTRICTED",
+                "no_retry": True,
+                "error": f"当前 ChatGPT 订阅账号不支持该模型: {detail}",
+            }
+        return {"type": "error", "status_code": status_code, "error": f"Codex 网关 HTTP {status_code}: {detail}"}
+
+    async def stream_chat(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        access_token: str,
+        **kwargs: Any,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        if not access_token:
+            yield {"type": "error", "status_code": 401, "error": "Codex 未提供有效凭据，请先登录。"}
+            return
+
+        meta = _lookup_account_meta(access_token)
+        ident = _extract_account_identity(
+            access_token,
+            id_token=str(meta.get("id_token") or ""),
+            explicit_account_id=str(meta.get("chatgpt_account_id") or ""),
+        )
+        model_meta = _lookup_model_meta(model)
+        allow_images = bool(model_meta.get("vision", True))
+
+        payload, tool_name_reverse, cache_key = _build_responses_payload(
+            model,
+            messages,
+            allow_images=allow_images,
+            tools=kwargs.get("tools"),
+            tool_choice=kwargs.get("tool_choice"),
+            reasoning_effort=kwargs.get("reasoning_effort"),
+            session_id=kwargs.get("session_id") or kwargs.get("conversation_id"),
+        )
+        current_token = access_token
+        current_acct_id = ident.get("chatgpt_account_id") or ""
+        headers = self._headers(
+            current_token,
+            current_acct_id,
+            stream=True,
+            cache_key=cache_key,
+            model=model,
+        )
+        body_bytes, content_encoding = _encode_responses_body(payload)
+        if content_encoding:
+            headers["Content-Encoding"] = content_encoding
+
+        # Responses API 工具状态追踪：key 为 output_index（或 item_id）
+        tool_slots: Dict[str, Dict[str, Any]] = {}
+        tool_order: List[str] = []
+        emitted_tool_keys: set[str] = set()
+        streamed_text = ""
+        last_usage: Optional[Dict[str, Any]] = None
+        terminal_done = False
+
+        def _get_slot(event: Dict[str, Any], item: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
+            key = ""
+            if event.get("output_index") is not None:
+                key = f"idx:{event['output_index']}"
+            elif event.get("item_id"):
+                key = f"id:{event['item_id']}"
+            elif isinstance(item, dict) and item.get("id"):
+                key = f"id:{item['id']}"
+            else:
+                key = f"seq:{len(tool_order)}"
+            if key not in tool_slots:
+                tool_slots[key] = {"call_id": "", "name": "", "arguments": ""}
+                tool_order.append(key)
+            return key, tool_slots[key]
+
+        def _emit_slot(key: str) -> Optional[Dict[str, Any]]:
+            if key in emitted_tool_keys:
+                return None
+            slot = tool_slots.get(key)
+            if not slot or not slot.get("name"):
+                return None
+            emitted_tool_keys.add(key)
+            safe_name = str(slot["name"])
+            orig_name = tool_name_reverse.get(safe_name, safe_name)
+            return {
+                "type": "tool_call",
+                "id": str(slot.get("call_id") or f"call_{secrets.token_hex(6)}"),
+                "name": orig_name,
+                "arguments": str(slot.get("arguments") or "{}"),
+            }
+
+        try:
+            timeout = httpx.Timeout(connect=20.0, read=180.0, write=30.0, pool=10.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                for attempt in range(2):
+                    req_headers = dict(headers)
+                    if attempt > 0:
+                        req_headers["Authorization"] = f"Bearer {current_token}"
+                        req_headers["x-client-request-id"] = str(uuid.uuid4())
+                        if current_acct_id:
+                            req_headers["ChatGPT-Account-Id"] = current_acct_id
+                    async with client.stream(
+                        "POST",
+                        CODEX_RESPONSES_URL,
+                        content=body_bytes,
+                        headers=req_headers,
+                    ) as response:
+                        if response.status_code >= 400:
+                            raw_err = (await response.aread()).decode("utf-8", "replace")
+                            if attempt == 0 and _is_token_expired_401(response.status_code, raw_err):
+                                new_tok, new_acct_id, refresh_err = await self._force_refresh_for_token(current_token)
+                                if refresh_err:
+                                    yield {
+                                        "type": "error",
+                                        "status_code": 401,
+                                        "error_code": "RT_EXPIRED",
+                                        "error": refresh_err,
+                                    }
+                                    return
+                                if new_tok:
+                                    current_token = new_tok
+                                    if new_acct_id:
+                                        current_acct_id = new_acct_id
+                                    continue
+                            yield self._classify_http_error(response.status_code, raw_err)
+                            return
+
+                        async for line in response.aiter_lines():
+                            if not line or line.startswith(":") or not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw:
+                                continue
+                            if raw == "[DONE]":
+                                terminal_done = True
+                                break
+                            try:
+                                event = json.loads(raw)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(event, dict):
+                                continue
+
+                            etype = str(event.get("type") or "")
+
+                            if etype == "response.output_text.delta":
+                                delta = event.get("delta")
+                                if isinstance(delta, str) and delta:
+                                    streamed_text += delta
+                                    yield {"type": "delta", "content": delta}
+
+                            elif etype == "response.output_text.done":
+                                final_txt = event.get("text")
+                                if isinstance(final_txt, str) and final_txt.startswith(streamed_text):
+                                    tail = final_txt[len(streamed_text):]
+                                    if tail:
+                                        streamed_text += tail
+                                        yield {"type": "delta", "content": tail}
+
+                            elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                                delta = event.get("delta")
+                                if isinstance(delta, str) and delta:
+                                    yield {"type": "thinking", "content": delta}
+
+                            elif etype == "response.output_item.added":
+                                item = event.get("item")
+                                if isinstance(item, dict) and item.get("type") == "function_call":
+                                    _, slot = _get_slot(event, item)
+                                    if item.get("call_id"):
+                                        slot["call_id"] = str(item["call_id"])
+                                    if item.get("name"):
+                                        slot["name"] = str(item["name"])
+                                    if isinstance(item.get("arguments"), str) and item["arguments"]:
+                                        slot["arguments"] = item["arguments"]
+
+                            elif etype == "response.function_call_arguments.delta":
+                                delta = event.get("delta")
+                                if isinstance(delta, str) and delta:
+                                    _, slot = _get_slot(event)
+                                    slot["arguments"] += delta
+
+                            elif etype == "response.function_call_arguments.done":
+                                args_snap = event.get("arguments")
+                                if isinstance(args_snap, str) and args_snap:
+                                    _, slot = _get_slot(event)
+                                    slot["arguments"] = args_snap
+
+                            elif etype == "response.output_item.done":
+                                item = event.get("item")
+                                if not isinstance(item, dict):
+                                    continue
+                                itype = item.get("type")
+                                if itype == "function_call":
+                                    key, slot = _get_slot(event, item)
+                                    if item.get("call_id"):
+                                        slot["call_id"] = str(item["call_id"])
+                                    if item.get("name"):
+                                        slot["name"] = str(item["name"])
+                                    if isinstance(item.get("arguments"), str) and item["arguments"]:
+                                        slot["arguments"] = item["arguments"]
+                                    tc_ev = _emit_slot(key)
+                                    if tc_ev:
+                                        yield tc_ev
+                                elif itype == "message":
+                                    content_arr = item.get("content")
+                                    if isinstance(content_arr, list):
+                                        full_msg = "".join(
+                                            str(p.get("text") or "")
+                                            for p in content_arr
+                                            if isinstance(p, dict) and p.get("type") in ("output_text", "text")
+                                        )
+                                        if full_msg and full_msg.startswith(streamed_text):
+                                            tail = full_msg[len(streamed_text):]
+                                            if tail:
+                                                streamed_text += tail
+                                                yield {"type": "delta", "content": tail}
+
+                            elif etype in ("response.completed", "response.incomplete"):
+                                terminal_done = True
+                                resp_obj = event.get("response") if isinstance(event.get("response"), dict) else {}
+                                u = resp_obj.get("usage")
+                                if isinstance(u, dict) and u:
+                                    last_usage = {
+                                        "prompt_tokens": int(u.get("input_tokens") or u.get("prompt_tokens") or 0),
+                                        "completion_tokens": int(u.get("output_tokens") or u.get("completion_tokens") or 0),
+                                        "total_tokens": int(u.get("total_tokens") or 0),
+                                    }
+                                    if not last_usage["total_tokens"]:
+                                        last_usage["total_tokens"] = (
+                                            last_usage["prompt_tokens"] + last_usage["completion_tokens"]
+                                        )
+                                    input_details = u.get("input_tokens_details")
+                                    if isinstance(input_details, dict) and input_details.get("cached_tokens") is not None:
+                                        last_usage["cached_tokens"] = int(input_details["cached_tokens"])
+
+                            elif etype in ("response.failed", "error"):
+                                err_payload = event.get("error") if isinstance(event.get("error"), dict) else (
+                                    (event.get("response") or {}).get("error")
+                                    if isinstance(event.get("response"), dict)
+                                    else {}
+                                )
+                                raw_err_str = json.dumps(err_payload or event, ensure_ascii=False)
+                                status_guess = 429 if any(p in raw_err_str.lower() for p in _DROPPED_QUOTA_PHRASES) else 400
+                                yield self._classify_http_error(status_guess, raw_err_str)
+                                return
+                        break
+
+            for key in tool_order:
+                tc_ev = _emit_slot(key)
+                if tc_ev:
+                    yield tc_ev
+
+            if last_usage:
+                yield {"type": "usage", "usage": last_usage}
+
+            if not terminal_done:
+                yield {"type": "error", "error": "Codex 流式响应中途断流（未收到完成事件）"}
+        except Exception as exc:
+            yield {"type": "error", "error": f"Codex 请求失败: {exc}"}
+
+
+def register_codex_adapters(manager: Any) -> None:
+    if not is_codex_enabled():
+        return
+    manager._adapters[CODEX_PROVIDER_ID] = CodexAdapter()
+    manager._accounts.setdefault(CODEX_PROVIDER_ID, [])
+    manager._active_index.setdefault(CODEX_PROVIDER_ID, 0)
+
+
+def get_codex_default_models(provider_id: str) -> List[Dict[str, Any]]:
+    if not is_codex_enabled() or provider_id != CODEX_PROVIDER_ID:
+        return []
+    return list(CODEX_FALLBACK_MODELS)
+
+
+def get_codex_overview_entries(manager: Any) -> List[Dict[str, Any]]:
+    if not is_codex_enabled():
+        return []
+    accounts = manager._accounts.get(CODEX_PROVIDER_ID, [])
+    models = manager.get_active_models(CODEX_PROVIDER_ID) or list(CODEX_FALLBACK_MODELS)
+    return [{
+        "id": CODEX_PROVIDER_ID,
+        "display_name": "Codex",
+        "sub_title": "OpenAI Codex · ChatGPT",
+        "author": "OpenAI",
+        "status": "configured" if accounts else "unconfigured",
+        "account_count": len(accounts),
+        "model_count": len(models),
+        "icon": "codex",
+        "can_add": True,
+    }]
+
+
+def get_codex_pro_providers(manager: Any) -> List[Dict[str, Any]]:
+    if not is_codex_enabled():
+        return []
+    accounts = manager.list_accounts(CODEX_PROVIDER_ID)
+    if not accounts:
+        return []
+    enabled = manager.get_enabled_models(CODEX_PROVIDER_ID)
+    models = manager.get_active_models(CODEX_PROVIDER_ID) or list(CODEX_FALLBACK_MODELS)
+    entries = []
+    for model in models:
+        mid = model.get("id")
+        if not mid or (enabled is not None and mid not in enabled):
+            continue
+        tags = list(model.get("tags") or [])
+        if not tags:
+            if model.get("vision", True):
+                tags.append("vision")
+            if model.get("tools", True):
+                tags.append("function_calling")
+            if model.get("reasoning", True):
+                tags.append("reasoning")
+            if not tags:
+                tags.append("chat")
+        ctx_len = model.get("context_window") or 272000
+        entry: Dict[str, Any] = {
+            "id": mid,
+            "name": model.get("name", mid),
+            "tags": tags,
+            "icon": "⚡",
+            "added_by_user": False,
+            "context_length": ctx_len,
+            "context_length_source": "configured",
+            "context_window": ctx_len,
+            "vision": model.get("vision", True),
+            "tools": model.get("tools", True),
+            "provider": CODEX_PROVIDER_ID,
+            "pricing": None,
+        }
+        if model.get("reasoning_efforts"):
+            entry["reasoning_efforts"] = list(model["reasoning_efforts"])
+        if model.get("default_reasoning_effort"):
+            entry["default_reasoning_effort"] = model["default_reasoning_effort"]
+        entries.append(entry)
+
+    return [{
+        "id": CODEX_PROVIDER_ID,
+        "name": "OpenAI Codex",
+        "display_name": "Codex（ChatGPT 算力账号池）",
+        "base_url": CODEX_BACKEND_BASE,
+        "api_key": "PRO_ACCOUNT_MANAGED",
+        "api_key_prefix": "",
+        "transport": "compute_account",
+        "require_api_key": False,
+        "freeze_url": True,
+        "enabled": True,
+        "is_aggregator": False,
+        "is_builtin": True,
+        "is_virtual": True,
+        "is_pro": True,
+        "extra_headers": {},
+        "description": "OpenAI Codex 官方订阅直连账号池（PKCE OAuth / 设备码 / 多账号自动容灾）",
+        "icon": "⚡",
+        "homepage": "https://chatgpt.com/codex",
+        "api_key_url": "",
+        "has_api_key": True,
+        "models": entries,
+    }]
+
+
+async def _save_account_and_sync(
+    manager: Any,
+    *,
+    access_token: str,
+    refresh_token: str,
+    id_token: str = "",
+    account_id: str = "",
+    email: str = "",
+    expires_at: Optional[float] = None,
+    auth_type: str = "browser_oauth",
+) -> Tuple[Dict[str, Any], int]:
+    adapter = CodexAdapter()
+    profile = await adapter.fetch_user_info(access_token, id_token=id_token, account_id=account_id)
+    if email and ("@" in email or not profile.get("email")):
+        profile["email"] = email
+
+    eff_acct_id = str(profile.get("chatgpt_account_id") or account_id or "").strip()
+    existing_accs = manager._accounts.get(CODEX_PROVIDER_ID, [])
+    if eff_acct_id and profile.get("email"):
+        for acc in existing_accs:
+            other_acct_id = str(acc.get("chatgpt_account_id") or "").strip()
+            if (
+                other_acct_id
+                and other_acct_id != eff_acct_id
+                and acc.get("email") == profile["email"]
+            ):
+                profile["email"] = f"{profile['email']} · {eff_acct_id[:8]}"
+                break
+
+    saved = manager.add_or_update_account(
+        CODEX_PROVIDER_ID,
+        {
+            "id": profile["id"],
+            "email": profile["email"],
+            "name": profile["name"],
+            "chatgpt_account_id": profile.get("chatgpt_account_id") or account_id,
+            "plan_type": profile.get("plan_type") or "",
+            "id_token": id_token,
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "expires_at": expires_at or _jwt_exp(access_token),
+            "auth_type": auth_type,
+            "enabled": True,
+        },
+    )
+
+    synced_count = 0
+    try:
+        live_models = await adapter.fetch_recommended_models(access_token)
+        if live_models:
+            manager.set_synced_models(CODEX_PROVIDER_ID, live_models)
+            synced_count = len(live_models)
+    except Exception as sync_exc:
+        logger.debug("[Codex] 登录后自动同步模型目录跳过: %s", sync_exc)
+    return saved, synced_count
+
+
+async def _finish_browser_login(login_id: str, state: str, code: str) -> None:
+    pending = _PENDING_LOGINS.get(login_id)
+    if not pending or not hmac.compare_digest(str(pending.get("state") or ""), state):
+        return
+    try:
+        adapter = CodexAdapter()
+        token_data = await adapter.exchange_token(
+            code=code,
+            redirect_uri=pending["redirect_uri"],
+            code_verifier=pending["code_verifier"],
+        )
+        saved, synced_count = await _save_account_and_sync(
+            pending["manager"],
+            access_token=token_data["access_token"],
+            refresh_token=token_data.get("refresh_token", ""),
+            id_token=token_data.get("id_token", ""),
+            expires_at=token_data.get("expires_at"),
+            auth_type="browser_oauth",
+        )
+        pending["account"] = {"id": saved.get("id"), "email": saved.get("email"), "name": saved.get("name")}
+        pending["synced_models"] = synced_count
+        pending["status"] = "success"
+    except Exception as exc:
+        logger.warning("[Codex] 浏览器授权处理失败: %s", exc)
+        pending["status"] = "error"
+        pending["error"] = str(exc)
+
+
+def _close_loopback(entry: Dict[str, Any]) -> None:
+    socks = entry.get("socks")
+    if isinstance(socks, list):
+        for sock in socks:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        entry["socks"] = []
+    sock = entry.get("sock")
+    if sock:
+        try:
+            sock.close()
+        except OSError:
+            pass
+        finally:
+            entry["sock"] = None
+
+
+async def _read_http_head(loop: asyncio.AbstractEventLoop, client: socket.socket) -> bytes:
+    chunks: List[bytes] = []
+    total = 0
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and total < 16384:
+        remaining = max(0.1, deadline - time.monotonic())
+        try:
+            data = await asyncio.wait_for(loop.sock_recv(client, 4096), timeout=remaining)
+        except asyncio.TimeoutError:
+            break
+        if not data:
+            break
+        chunks.append(data)
+        total += len(data)
+        joined = b"".join(chunks)
+        if b"\r\n\r\n" in joined:
+            return joined
+    return b"".join(chunks)
+
+
+def _validate_loopback_request(
+    raw: bytes,
+    expected_state: str,
+    peer_ip: str,
+) -> Tuple[Optional[str], Optional[str], str]:
+    """校验本机 OAuth 回调请求；返回 (code, oauth_error, reject_reason)。"""
+    if peer_ip not in {"127.0.0.1", "::1"}:
+        return None, None, "source"
+    head = raw.split(b"\r\n\r\n", 1)[0].decode("ascii", "ignore")
+    lines = head.split("\r\n")
+    if not lines:
+        return None, None, "url"
+    parts = lines[0].split()
+    if len(parts) != 3 or parts[0] != "GET" or not parts[2].startswith("HTTP/"):
+        return None, None, "method"
+
+    parsed = urlsplit(parts[1])
+    if parsed.path != CODEX_CALLBACK_PATH or parsed.fragment:
+        return None, None, "path"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if "error" in query:
+        err_msg = str(query.get("error_description", query["error"])[0] or "授权已取消").strip()
+        return None, err_msg, ""
+
+    recv_state = (query.get("state") or [""])[0]
+    recv_code = (query.get("code") or [""])[0].strip()
+    if not recv_state or not hmac.compare_digest(recv_state, expected_state):
+        return None, None, "state"
+    if not recv_code or len(recv_code) > 4096:
+        return None, None, "code"
+    return recv_code, None, ""
+
+
+async def _handle_loopback_socket(login_id: str, sock: socket.socket) -> None:
+    entry = _PENDING_LOGINS.get(login_id)
+    if not entry:
+        return
+    loop = asyncio.get_running_loop()
+    deadline = entry["created_at"] + CODEX_LOGIN_TIMEOUT
+
+    while time.time() < deadline and entry.get("status") == "pending":
+        try:
+            client, _ = await asyncio.wait_for(loop.sock_accept(sock), timeout=1.0)
+        except asyncio.TimeoutError:
+            continue
+        except OSError:
+            return
+
+        try:
+            client.setblocking(False)
+            peer_ip = client.getpeername()[0]
+            raw = await _read_http_head(loop, client)
+            code, oauth_err, reject_reason = _validate_loopback_request(raw, entry["state"], peer_ip)
+
+            if oauth_err:
+                html = (
+                    "<!doctype html><html><head><meta charset='utf-8'><title>授权失败</title></head>"
+                    "<body style='font-family:sans-serif;text-align:center;padding:60px;background:#09090b;color:#f87171;'>"
+                    f"<h2>Codex 授权未完成</h2><p>{oauth_err}</p></body></html>"
+                )
+                body_bytes = html.encode("utf-8")
+                err_resp = (
+                    "HTTP/1.1 400 Bad Request\r\n"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    f"Content-Length: {len(body_bytes)}\r\n"
+                    "Cache-Control: no-store\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("utf-8") + body_bytes
+                await loop.sock_sendall(client, err_resp)
+                entry["status"] = "error"
+                entry["error"] = oauth_err
+                _close_loopback(entry)
+                return
+
+            if code is None:
+                status_line = "405 Method Not Allowed" if reject_reason == "method" else "400 Bad Request"
+                resp = (
+                    f"HTTP/1.1 {status_line}\r\n"
+                    "Content-Type: text/plain; charset=utf-8\r\n"
+                    "Cache-Control: no-store\r\n"
+                    "Connection: close\r\n\r\n"
+                    f"rejected: {reject_reason}"
+                ).encode("utf-8")
+                await loop.sock_sendall(client, resp)
+                continue
+
+            html = (
+                "<!doctype html><html><head><meta charset='utf-8'><title>授权成功</title></head>"
+                "<body style='font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:60px;background:#09090b;color:#f4f4f5;'>"
+                "<div style='max-width:420px;margin:0 auto;background:#18181b;border:1px solid #27272a;border-radius:16px;padding:32px 24px;'>"
+                "<h2 style='margin:0 0 10px;color:#fff;'>Codex 授权成功！</h2>"
+                "<p style='margin:0;color:#a1a1aa;font-size:14px;'>正在同步模型目录，您可以关闭此页面返回柳如烟。</p>"
+                "</div></body></html>"
+            )
+            body_bytes = html.encode("utf-8")
+            ok_resp = (
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: text/html; charset=utf-8\r\n"
+                f"Content-Length: {len(body_bytes)}\r\n"
+                "Cache-Control: no-store\r\n"
+                "Referrer-Policy: no-referrer\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("utf-8") + body_bytes
+            await loop.sock_sendall(client, ok_resp)
+            entry["status"] = "exchanging"
+            _close_loopback(entry)
+            await _finish_browser_login(login_id, entry["state"], code)
+            return
+        except (OSError, asyncio.TimeoutError):
+            continue
+        finally:
+            try:
+                client.close()
+            except OSError:
+                pass
+
+
+async def _serve_loopback(login_id: str) -> None:
+    entry = _PENDING_LOGINS.get(login_id)
+    if not entry:
+        return
+    socks: List[socket.socket] = list(entry.get("socks") or [])
+    try:
+        if socks:
+            await asyncio.gather(*(_handle_loopback_socket(login_id, s) for s in socks))
+    finally:
+        if entry.get("status") == "pending":
+            entry["status"] = "timeout"
+        _close_loopback(entry)
+
+
+async def _poll_device_login(login_id: str) -> None:
+    entry = _PENDING_LOGINS.get(login_id)
+    if not entry:
+        return
+    deadline = entry["created_at"] + float(entry.get("expires_in") or 900.0)
+    interval = max(2.0, float(entry.get("interval") or 5.0))
+    misses = 0
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            while time.time() < deadline and entry.get("status") == "pending":
+                await asyncio.sleep(interval)
+                if entry.get("status") != "pending":
+                    return
+                try:
+                    resp = await client.post(
+                        CODEX_DEVICE_TOKEN_URL,
+                        json={
+                            "device_auth_id": entry["device_auth_id"],
+                            "user_code": entry["user_code"],
+                        },
+                        headers={
+                            "Accept": "application/json",
+                            "Content-Type": "application/json",
+                            "originator": CODEX_ORIGINATOR,
+                            "User-Agent": _codex_user_agent(),
+                        },
+                    )
+                except Exception as exc:
+                    misses += 1
+                    if misses >= 5:
+                        entry["status"] = "error"
+                        entry["error"] = f"设备码轮询网络异常: {exc}"
+                        return
+                    continue
+
+                if resp.status_code in (403, 404):
+                    misses = 0
+                    continue
+
+                body = resp.json() if resp.content else {}
+                if not isinstance(body, dict):
+                    continue
+                err_code = str(
+                    body.get("error", {}).get("code")
+                    if isinstance(body.get("error"), dict)
+                    else body.get("error") or body.get("status") or ""
+                ).lower()
+                if err_code in ("authorization_pending", "pending", "waiting", "in_progress"):
+                    misses = 0
+                    continue
+                if err_code == "slow_down":
+                    interval = min(15.0, interval + 3.0)
+                    continue
+                if err_code in ("expired_token", "expired"):
+                    entry["status"] = "timeout"
+                    entry["error"] = "设备授权码已过期，请重新获取"
+                    return
+                if err_code in ("access_denied", "denied"):
+                    entry["status"] = "cancelled"
+                    entry["error"] = "用户取消了授权"
+                    return
+
+                if resp.status_code == 200 and body.get("authorization_code") and body.get("code_verifier"):
+                    entry["status"] = "exchanging"
+                    token_data = await CodexAdapter().exchange_token(
+                        code=str(body["authorization_code"]),
+                        redirect_uri=CODEX_DEVICE_REDIRECT_URI,
+                        code_verifier=str(body["code_verifier"]),
+                    )
+                    saved, synced_count = await _save_account_and_sync(
+                        entry["manager"],
+                        access_token=token_data["access_token"],
+                        refresh_token=token_data.get("refresh_token", ""),
+                        id_token=token_data.get("id_token", ""),
+                        expires_at=token_data.get("expires_at"),
+                        auth_type="device_code",
+                    )
+                    entry["account"] = {"id": saved.get("id"), "email": saved.get("email"), "name": saved.get("name")}
+                    entry["synced_models"] = synced_count
+                    entry["status"] = "success"
+                    return
+
+                if resp.status_code >= 400:
+                    entry["status"] = "error"
+                    entry["error"] = str(body.get("error_description") or body.get("message") or f"设备授权失败 ({resp.status_code})")
+                    return
+
+        if entry.get("status") == "pending":
+            entry["status"] = "timeout"
+            entry["error"] = "设备授权超时，请重新发起"
+    except Exception as exc:
+        logger.warning("[Codex] 设备码授权失败: %s", exc)
+        entry["status"] = "error"
+        entry["error"] = str(exc)
+
+
+def _bind_callback_sockets(port: int) -> List[socket.socket]:
+    bound: List[socket.socket] = []
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind((host, port))
+            sock.listen(4)
+            sock.setblocking(False)
+            bound.append(sock)
+        except OSError:
+            sock.close()
+    return bound
+
+
+def _cleanup_stale_logins() -> None:
+    now = time.time()
+    for stale_id, stale in list(_PENDING_LOGINS.items()):
+        if stale.get("status") == "pending" or now - stale["created_at"] > CODEX_LOGIN_RETENTION:
+            if stale.get("status") == "pending":
+                stale["status"] = "cancelled"
+            _close_loopback(stale)
+            if now - stale["created_at"] > CODEX_LOGIN_RETENTION:
+                _PENDING_LOGINS.pop(stale_id, None)
+
+
+class _ManualCallbackBody(BaseModel):
+    callback_url: str
+    login_id: Optional[str] = None
+
+
+class _ImportTokenBody(BaseModel):
+    credential: str
+    email: Optional[str] = None
+
+
+def register_codex_routes(router: APIRouter) -> None:
+    if not is_codex_enabled():
+        return
+
+    @router.get("/codex-plugin/status")
+    async def codex_plugin_status():
+        local_path = _local_codex_auth_path()
+        return {
+            "ok": True,
+            "enabled": is_codex_enabled(),
+            "callback_port": CODEX_CALLBACK_PORT,
+            "local_auth_exists": local_path is not None,
+            "local_auth_path": str(local_path) if local_path else None,
+        }
+
+    @router.post("/codex-plugin/login/start")
+    async def codex_login_start():
+        from ..manager import ComputeAccountsManager
+
+        _cleanup_stale_logins()
+        socks = _bind_callback_sockets(CODEX_CALLBACK_PORT)
+        callback_busy = len(socks) == 0
+
+        auth_params = CodexAdapter().generate_auth_params(CODEX_REDIRECT_URI)
+        login_id = secrets.token_urlsafe(24)
+        _PENDING_LOGINS[login_id] = {
+            "kind": "browser",
+            "state": auth_params["state"],
+            "code_verifier": auth_params["code_verifier"],
+            "redirect_uri": CODEX_REDIRECT_URI,
+            "status": "pending",
+            "manager": ComputeAccountsManager.get_instance(),
+            "created_at": time.time(),
+            "socks": socks,
+        }
+        if socks:
+            asyncio.create_task(_serve_loopback(login_id))
+
+        return {
+            "ok": True,
+            "login_id": login_id,
+            "auth_url": auth_params["auth_url"],
+            "redirect_uri": CODEX_REDIRECT_URI,
+            "callback_port_busy": callback_busy,
+            "expires_in": int(CODEX_LOGIN_TIMEOUT),
+        }
+
+    @router.post("/codex-plugin/device/start")
+    async def codex_device_start():
+        from ..manager import ComputeAccountsManager
+
+        _cleanup_stale_logins()
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                CODEX_DEVICE_CODE_URL,
+                json={"client_id": CODEX_CLIENT_ID},
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "originator": CODEX_ORIGINATOR,
+                    "User-Agent": _codex_user_agent(),
+                },
+            )
+        body = resp.json() if resp.content else {}
+        if resp.status_code >= 400 or not isinstance(body, dict):
+            raise HTTPException(status_code=502, detail=f"获取 OpenAI 设备码失败 (HTTP {resp.status_code})")
+
+        device_auth_id = str(body.get("device_auth_id") or body.get("device_code") or "").strip()
+        user_code = str(body.get("user_code") or body.get("usercode") or "").strip()
+        if not device_auth_id or not user_code:
+            raise HTTPException(status_code=502, detail="OpenAI 未返回完整设备授权码")
+
+        try:
+            interval = float(body.get("interval") or 5.0)
+        except (TypeError, ValueError):
+            interval = 5.0
+        try:
+            expires_in = float(body.get("expires_in") or 900.0)
+        except (TypeError, ValueError):
+            expires_in = 900.0
+
+        login_id = secrets.token_urlsafe(24)
+        _PENDING_LOGINS[login_id] = {
+            "kind": "device",
+            "device_auth_id": device_auth_id,
+            "user_code": user_code,
+            "interval": interval,
+            "expires_in": expires_in,
+            "status": "pending",
+            "manager": ComputeAccountsManager.get_instance(),
+            "created_at": time.time(),
+            "socks": [],
+        }
+        asyncio.create_task(_poll_device_login(login_id))
+        return {
+            "ok": True,
+            "login_id": login_id,
+            "user_code": user_code,
+            "verification_url": CODEX_DEVICE_VERIFY_URL,
+            "expires_in": int(expires_in),
+            "interval": int(interval),
+        }
+
+    @router.get("/codex-plugin/login/poll/{login_id}")
+    async def codex_login_poll(login_id: str):
+        entry = _PENDING_LOGINS.get(login_id)
+        if not entry:
+            raise HTTPException(status_code=404, detail="登录会话已失效")
+        limit = float(entry.get("expires_in") or CODEX_LOGIN_TIMEOUT)
+        if time.time() - entry["created_at"] > limit and entry["status"] == "pending":
+            entry["status"] = "timeout"
+            _close_loopback(entry)
+        return {
+            "status": entry["status"],
+            "error": entry.get("error"),
+            "account": entry.get("account"),
+            "synced_models": entry.get("synced_models", 0),
+        }
+
+    @router.post("/codex-plugin/login/cancel/{login_id}")
+    async def codex_login_cancel(login_id: str):
+        entry = _PENDING_LOGINS.get(login_id)
+        if entry:
+            if entry.get("status") == "pending":
+                entry["status"] = "cancelled"
+            _close_loopback(entry)
+        return {"ok": True}
+
+    @router.post("/codex-plugin/login/manual")
+    async def codex_login_manual(body: _ManualCallbackBody):
+        raw = body.callback_url.strip()
+        if not raw:
+            raise HTTPException(status_code=400, detail="请粘贴浏览器回调链接或授权码")
+
+        code = ""
+        state = ""
+        if "://" in raw or "code=" in raw:
+            parsed = urlsplit(raw if "://" in raw else f"http://localhost/auth/callback?{raw.lstrip('?')}")
+            qs = parse_qs(parsed.query)
+            code = (qs.get("code") or [""])[0].strip()
+            state = (qs.get("state") or [""])[0].strip()
+        else:
+            code = raw
+
+        if not code:
+            raise HTTPException(status_code=400, detail="未解析到授权码 code，请粘贴包含 ?code=... 的完整回调地址")
+
+        entry = _PENDING_LOGINS.get(body.login_id) if body.login_id else None
+        if not entry and state:
+            entry = next(
+                (
+                    v for v in reversed(list(_PENDING_LOGINS.values()))
+                    if v.get("kind") == "browser" and v.get("state") == state
+                ),
+                None,
+            )
+        if not entry:
+            entry = next(
+                (
+                    v for v in reversed(list(_PENDING_LOGINS.values()))
+                    if v.get("kind") == "browser" and v.get("status") == "pending"
+                ),
+                None,
+            )
+        if not entry:
+            raise HTTPException(status_code=400, detail="未找到对应的待完成登录会话，请先点击「浏览器登录」重新发起")
+
+        if state and entry.get("state") and not hmac.compare_digest(state, entry["state"]):
+            raise HTTPException(status_code=400, detail="回调链接与当前登录会话 state 不匹配，请重新登录")
+
+        _close_loopback(entry)
+        entry["status"] = "exchanging"
+        try:
+            token_data = await CodexAdapter().exchange_token(
+                code=code,
+                redirect_uri=entry["redirect_uri"],
+                code_verifier=entry["code_verifier"],
+            )
+            saved, synced_count = await _save_account_and_sync(
+                entry["manager"],
+                access_token=token_data["access_token"],
+                refresh_token=token_data.get("refresh_token", ""),
+                id_token=token_data.get("id_token", ""),
+                expires_at=token_data.get("expires_at"),
+                auth_type="browser_oauth",
+            )
+            entry["status"] = "success"
+            return {"ok": True, "account": saved, "synced_models": synced_count}
+        except Exception as exc:
+            entry["status"] = "error"
+            entry["error"] = str(exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/codex-plugin/import-local")
+    async def codex_import_local():
+        from ..manager import ComputeAccountsManager
+
+        local_path = _local_codex_auth_path()
+        if not local_path:
+            raise HTTPException(status_code=404, detail="未检测到本机 ~/.codex/auth.json")
+        try:
+            parsed = json.loads(local_path.read_text(encoding="utf-8"))
+            creds = _parse_codex_auth_payload(parsed)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"读取本机 Codex 凭据失败: {exc}") from exc
+
+        access_token = creds["access_token"]
+        refresh_token = creds["refresh_token"]
+        id_token = creds["id_token"]
+        expires_at = _jwt_exp(access_token) if access_token else 0.0
+
+        if (not access_token or expires_at <= time.time() + 60) and refresh_token:
+            refreshed = await CodexAdapter().refresh_access_token(refresh_token)
+            access_token = refreshed["access_token"]
+            refresh_token = refreshed.get("refresh_token") or refresh_token
+            id_token = refreshed.get("id_token") or id_token
+            expires_at = refreshed.get("expires_at") or _jwt_exp(access_token)
+
+        saved, synced_count = await _save_account_and_sync(
+            ComputeAccountsManager.get_instance(),
+            access_token=access_token,
+            refresh_token=refresh_token,
+            id_token=id_token,
+            account_id=creds["account_id"],
+            email=creds["email"],
+            expires_at=expires_at,
+            auth_type="local_cli",
+        )
+        return {"ok": True, "account": saved, "synced_models": synced_count, "source": str(local_path)}
+
+    @router.post("/codex-plugin/import-token")
+    async def codex_import_token(body: _ImportTokenBody):
+        from ..manager import ComputeAccountsManager
+
+        raw = body.credential.strip()
+        if not raw:
+            raise HTTPException(status_code=400, detail="请粘贴 auth.json 内容或 Refresh Token")
+
+        access_token = ""
+        refresh_token = ""
+        id_token = ""
+        account_id = ""
+        email = (body.email or "").strip()
+
+        if raw.startswith("{"):
+            try:
+                creds = _parse_codex_auth_payload(json.loads(raw))
+                access_token = creds["access_token"]
+                refresh_token = creds["refresh_token"]
+                id_token = creds["id_token"]
+                account_id = creds["account_id"]
+                email = email or creds["email"]
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"解析凭据 JSON 失败: {exc}") from exc
+        elif raw.count(".") == 2 and len(raw) > 80:
+            access_token = raw
+        else:
+            refresh_token = raw
+
+        expires_at = _jwt_exp(access_token) if access_token else 0.0
+        if (not access_token or expires_at <= time.time() + 60) and refresh_token:
+            try:
+                refreshed = await CodexAdapter().refresh_access_token(refresh_token)
+                access_token = refreshed["access_token"]
+                refresh_token = refreshed.get("refresh_token") or refresh_token
+                id_token = refreshed.get("id_token") or id_token
+                expires_at = refreshed.get("expires_at") or _jwt_exp(access_token)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"使用 Refresh Token 兑换凭证失败: {exc}") from exc
+
+        if not access_token:
+            raise HTTPException(status_code=400, detail="未能获取有效的 access_token")
+
+        saved, synced_count = await _save_account_and_sync(
+            ComputeAccountsManager.get_instance(),
+            access_token=access_token,
+            refresh_token=refresh_token,
+            id_token=id_token,
+            account_id=account_id,
+            email=email,
+            expires_at=expires_at,
+            auth_type="manual_token",
+        )
+        return {"ok": True, "account": saved, "synced_models": synced_count}

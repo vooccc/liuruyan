@@ -458,6 +458,10 @@ class ChatRequest(BaseModel):
     attachments: Optional[List[str]] = None
     # 会话级执行权限档位：readonly（只读分析）| confirm（变更前确认）| auto（自动执行，默认）
     permission_mode: Optional[str] = None
+    # 可选思考/推理强度：low | medium | high | xhigh | max（未传或 default 时遵循模型默认）
+    reasoning_effort: Optional[str] = None
+    # 可选上下文窗口档位（tokens；仅支持多档窗口的模型如 Qoder 会传，未传时走模型默认）
+    context_window: Optional[int] = None
 
 
 class SessionCreate(BaseModel):
@@ -1672,7 +1676,11 @@ async def chat(request: ChatRequest, http_request: Request = None):
                             # use_call_config 注入 per-request cfg；call_config=None
                             # 时 no-op → LLMClient fallback 到 self 字段（老行为）。
                             cur_session_history = session.conversation_history.copy() if session else None
-                            with use_call_config(call_config):
+                            from backend.llm_client import use_context_window, use_reasoning_effort
+                            _is_acp_turn = getattr(agent, "is_acp", False)
+                            _eff_reasoning = None if _is_acp_turn else request.reasoning_effort
+                            _eff_ctx_window = None if _is_acp_turn else request.context_window
+                            with use_call_config(call_config), use_reasoning_effort(_eff_reasoning), use_context_window(_eff_ctx_window):
                                 _extra_chat_kw = (
                                     {
                                         "requested_model": request.model or (getattr(session, "model", None) if session else None),
@@ -2058,7 +2066,11 @@ async def chat(request: ChatRequest, http_request: Request = None):
         collected_credits_nonstream: Optional[float] = None
         try:
             # use_call_config 注入 per-request cfg；call_config=None 时 no-op。
-            with use_call_config(call_config):
+            from backend.llm_client import use_context_window, use_reasoning_effort
+            _is_acp_turn_ns = getattr(agent, "is_acp", False)
+            _eff_reasoning_ns = None if _is_acp_turn_ns else request.reasoning_effort
+            _eff_ctx_window_ns = None if _is_acp_turn_ns else request.context_window
+            with use_call_config(call_config), use_reasoning_effort(_eff_reasoning_ns), use_context_window(_eff_ctx_window_ns):
                 _extra_chat_kw_ns = (
                     {
                         "requested_model": request.model or (getattr(session, "model", None) if session else None),

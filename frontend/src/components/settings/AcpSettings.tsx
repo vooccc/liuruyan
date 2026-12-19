@@ -8,12 +8,15 @@
  * - 支持同一引擎创建多个不同职责的工作角色，直接参与单聊与议事厅。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   ExternalLink,
+  Info,
   Loader2,
   LogIn,
   Pencil,
@@ -24,7 +27,10 @@ import {
   Trash2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react'
+import ClaudeColor from '@lobehub/icons/es/Claude/components/Color'
+import GeminiColor from '@lobehub/icons/es/Gemini/components/Color'
 import {
   createAcpAccount,
   deleteAcpAccount,
@@ -39,10 +45,12 @@ import {
   probeAllAcpEngines,
   type AcpAccountRow,
   type AcpEngineRow,
+  type AcpEngineStatus,
   type AcpInstructionPreset,
   type AcpRoleRecord,
 } from '../../api/acp'
 import AcpEngineIcon, { LEGACY_ACP_EMOJI_AVATARS, parseAcpAvatarEngine } from '../AcpEngineIcon'
+import { invalidateAcpOptionsCache } from '../AcpRoleModelPicker'
 import AcpRoleEditorModal from './AcpRoleEditorModal'
 import AcpCustomEngineModal from './AcpCustomEngineModal'
 import './AcpSettings.css'
@@ -51,6 +59,201 @@ const PERM_BADGE_LABELS: Record<string, string> = {
   readonly: '仅只读',
   confirm: '变更前确认',
   auto: '自动执行',
+}
+
+type QuotaBucket = NonNullable<AcpEngineStatus['quota_buckets']>[number]
+
+function formatResetCountdown(resetTime?: string, percent?: number): string {
+  if (!resetTime) {
+    return percent !== undefined && percent >= 100 ? '满额可用' : ''
+  }
+  const ts = Date.parse(resetTime)
+  if (!Number.isFinite(ts)) return ''
+  const diffMs = ts - Date.now()
+  if (diffMs <= 0) return '即将重置'
+  const totalMins = Math.floor(diffMs / 60000)
+  const days = Math.floor(totalMins / (60 * 24))
+  const hours = Math.floor((totalMins % (60 * 24)) / 60)
+  const mins = totalMins % 60
+  if (days >= 1) {
+    return hours > 0 ? `${days}天 ${hours}h 后重置` : `${days}天 后重置`
+  }
+  if (hours >= 1) {
+    return mins > 0 ? `${hours}h ${mins}m 后重置` : `${hours}h 后重置`
+  }
+  return `${Math.max(1, mins)}m 后重置`
+}
+
+function inferQuotaGroupKey(b: QuotaBucket): string {
+  if (b.group) return b.group
+  const blob = `${b.id} ${b.label}`.toLowerCase()
+  if (blob.includes('gemini')) return 'Gemini'
+  if (blob.includes('3p') || blob.includes('claude') || blob.includes('gpt')) return 'Claude/GPT'
+  return '额度'
+}
+
+function formatQuotaGroupTitle(groupKey: string): string {
+  if (groupKey === 'Claude/GPT') return 'Claude & GPT'
+  return groupKey
+}
+
+function formatQuotaWindowName(b: QuotaBucket): string {
+  const win = (b.window || b.id || '').toLowerCase()
+  if (win.includes('5h') || win === 'pt5h') return '5h 限额'
+  if (win.includes('week') || win === 'p7d') return '周限额'
+  return b.label
+}
+
+function QuotaRing({ percent }: { percent: number }) {
+  const clamped = Math.max(0, Math.min(100, percent))
+  const r = 7.4
+  const circumference = 2 * Math.PI * r
+  const offset = circumference * (1 - clamped / 100)
+  const tone = clamped >= 50 ? 'is-healthy' : clamped >= 20 ? 'is-warn' : 'is-low'
+  return (
+    <svg
+      className={`acp-quota-ring ${tone}`}
+      width="18"
+      height="18"
+      viewBox="0 0 20 20"
+      aria-hidden="true"
+    >
+      <circle className="acp-quota-ring-track" cx="10" cy="10" r={r} fill="none" strokeWidth="2.3" />
+      {clamped > 0 && (
+        <circle
+          className="acp-quota-ring-fill"
+          cx="10"
+          cy="10"
+          r={r}
+          fill="none"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+          transform="rotate(-90 10 10)"
+        />
+      )}
+    </svg>
+  )
+}
+
+function AcpQuotaPanel({
+  buckets,
+  refreshing,
+  compactSingleGroup = false,
+}: {
+  buckets: QuotaBucket[]
+  refreshing?: boolean
+  compactSingleGroup?: boolean
+}) {
+  if (buckets.length === 0) {
+    if (!refreshing) return null
+    return (
+      <div className="acp-quota-syncing">
+        <Loader2 size={11.5} className="spin" />
+        <span>正在同步剩余额度…</span>
+      </div>
+    )
+  }
+
+  const groupOrder: string[] = []
+  const groupMap = new Map<string, QuotaBucket[]>()
+  for (const b of buckets) {
+    const key = inferQuotaGroupKey(b)
+    if (!groupMap.has(key)) {
+      groupMap.set(key, [])
+      groupOrder.push(key)
+    }
+    groupMap.get(key)!.push(b)
+  }
+
+  // 单池单账号引擎（如 Codex 的 5h + 周限额）：横向双列小卡平铺，紧凑且与 Antigravity 圆环体系完全一致
+  if (compactSingleGroup && groupOrder.length === 1) {
+    const items = groupMap.get(groupOrder[0]) || []
+    return (
+      <div className={`acp-quota-flat-grid ${items.length === 1 ? 'is-one' : ''}`}>
+        {items.map((b) => {
+          const sub = formatResetCountdown(b.reset_time, b.remaining_percent)
+          return (
+            <div
+              key={b.id}
+              className="acp-quota-flat-card"
+              title={b.reset_time ? `重置时间：${new Date(b.reset_time).toLocaleString()}` : undefined}
+            >
+              <div className="acp-quota-metric-left">
+                <span className="acp-quota-metric-name">{formatQuotaWindowName(b)}</span>
+                {sub && <span className="acp-quota-metric-sub">{sub}</span>}
+              </div>
+              <div className="acp-quota-metric-right">
+                <span className="acp-quota-metric-pct">{b.remaining_percent}%</span>
+                <QuotaRing percent={b.remaining_percent} />
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  return (
+    <div className={`acp-quota-grid ${groupOrder.length === 1 ? 'is-single' : ''}`}>
+      {groupOrder.map((groupKey) => {
+        const items = groupMap.get(groupKey) || []
+        const isGemini = groupKey.toLowerCase().includes('gemini')
+        const isClaude = groupKey.toLowerCase().includes('claude')
+        return (
+          <div key={groupKey} className="acp-quota-group">
+            <div className="acp-quota-group-head">
+              {isGemini && <GeminiColor size={12.5} style={{ flexShrink: 0, display: 'block' }} />}
+              {isClaude && <ClaudeColor size={12.5} style={{ flexShrink: 0, display: 'block' }} />}
+              <span className="acp-quota-group-title">{formatQuotaGroupTitle(groupKey)}</span>
+              {refreshing && <Loader2 size={10} className="spin acp-quota-group-spin" />}
+            </div>
+            <div className="acp-quota-metrics">
+              {items.map((b) => {
+                const sub = formatResetCountdown(b.reset_time, b.remaining_percent)
+                return (
+                  <div
+                    key={b.id}
+                    className="acp-quota-metric"
+                    title={b.reset_time ? `重置时间：${new Date(b.reset_time).toLocaleString()}` : undefined}
+                  >
+                    <div className="acp-quota-metric-left">
+                      <span className="acp-quota-metric-name">{formatQuotaWindowName(b)}</span>
+                      {sub && <span className="acp-quota-metric-sub">{sub}</span>}
+                    </div>
+                    <div className="acp-quota-metric-right">
+                      <span className="acp-quota-metric-pct">{b.remaining_percent}%</span>
+                      <QuotaRing percent={b.remaining_percent} />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function getEffectiveEngineState(engine: AcpEngineRow) {
+  const accounts = engine.supports_multi_account ? (engine.accounts || []) : []
+  const readyAccounts = accounts.filter((a) => a.status.connected)
+  const anyConnected = engine.status.connected || readyAccounts.length > 0
+  const primaryStatus = engine.status.connected
+    ? engine.status
+    : (readyAccounts[0]?.status || engine.status)
+  const effectiveAuthRequired = !anyConnected && (
+    accounts.length > 0
+      ? accounts.some((a) => a.status.auth_required)
+      : engine.status.auth_required
+  )
+  return {
+    anyConnected,
+    primaryStatus,
+    effectiveAuthRequired,
+  }
 }
 
 export default function AcpSettings() {
@@ -66,13 +269,16 @@ export default function AcpSettings() {
     engineId: string
     accountId: string
     label: string
+    hint?: string
+    wasConnected?: boolean
+    startedAt: number
   } | null>(null)
   const [addingAccountEngineId, setAddingAccountEngineId] = useState<string | null>(null)
   const [newAccountLabel, setNewAccountLabel] = useState('')
   const [creatingAccount, setCreatingAccount] = useState(false)
   const [copiedCmdId, setCopiedCmdId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ id: number; text: string; tone: 'success' | 'info' } | null>(null)
 
   const [roleModalOpen, setRoleModalOpen] = useState(false)
   const [roleModalEngineId, setRoleModalEngineId] = useState<string | undefined>(undefined)
@@ -80,12 +286,25 @@ export default function AcpSettings() {
   const [customModalOpen, setCustomModalOpen] = useState(false)
 
   const autoProbedRef = useRef(false)
+  const toastTimerRef = useRef<number | null>(null)
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-    window.setTimeout(() => {
-      setToast((cur) => (cur === msg ? null : cur))
-    }, 4500)
+  const showToast = useCallback((msg: string, tone?: 'success' | 'info') => {
+    const resolvedTone = tone || (msg.includes('就绪') || msg.includes('成功') || msg.includes('已创建') || msg.includes('已更新') ? 'success' : 'info')
+    const id = Date.now()
+    setToast({ id, text: msg.replace(/^✓\s*/, ''), tone: resolvedTone })
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null
+      setToast((cur) => (cur?.id === id ? null : cur))
+    }, 3600)
+  }, [])
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
   }, [])
 
   const loadOverview = useCallback(async () => {
@@ -104,36 +323,99 @@ export default function AcpSettings() {
     }
   }, [])
 
-  // 首屏立即渲染快检结果，随后后台无感探测所有已安装但尚未探测的引擎
+  // 首屏立即渲染快检结果，随后后台无感探测所有已安装但尚未探测的引擎及多账号隔离档案
   useEffect(() => {
     void loadOverview().then((loaded) => {
       if (autoProbedRef.current) return
       const needProbe = loaded.filter((e) => e.status.installed && !e.status.probed)
-      if (needProbe.length === 0) return
+      const unprobedExtraAccounts: Array<{ engineId: string; accountId: string }> = []
+      for (const eng of loaded) {
+        if (!eng.status.installed || !eng.status.probed || !eng.supports_multi_account) continue
+        for (const acc of eng.accounts || []) {
+          if (!acc.is_default && !acc.status.probed) {
+            unprobedExtraAccounts.push({ engineId: eng.id, accountId: acc.id })
+          }
+        }
+      }
+      if (needProbe.length === 0 && unprobedExtraAccounts.length === 0) return
       autoProbedRef.current = true
-      setProbingIds(Object.fromEntries(needProbe.map((e) => [e.id, true])))
-      void Promise.allSettled(
-        needProbe.map(async (eng) => {
+      if (needProbe.length > 0) {
+        setProbingIds(Object.fromEntries(needProbe.map((e) => [e.id, true])))
+      }
+      if (unprobedExtraAccounts.length > 0) {
+        setProbingAccounts((prev) => ({
+          ...prev,
+          ...Object.fromEntries(unprobedExtraAccounts.map((x) => [`${x.engineId}:${x.accountId}`, true])),
+        }))
+      }
+      void Promise.allSettled([
+        ...needProbe.map(async (eng) => {
           try {
-            const updated = await probeAcpEngine(eng.id)
+            const updated = await probeAcpEngine(eng.id, {
+              includeAccounts: Boolean(eng.supports_multi_account),
+            })
             setEngines((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
           } finally {
             setProbingIds((prev) => ({ ...prev, [eng.id]: false }))
           }
         }),
-      )
+        ...unprobedExtraAccounts.map(async ({ engineId, accountId }) => {
+          const key = `${engineId}:${accountId}`
+          try {
+            const res = await probeAcpAccount(engineId, accountId, false)
+            setEngines((prev) => prev.map((x) => (x.id === res.engine.id ? res.engine : x)))
+          } finally {
+            setProbingAccounts((prev) => ({ ...prev, [key]: false }))
+          }
+        }),
+      ])
     })
   }, [loadOverview])
 
+  // 当后端正在异步拉取 Antigravity 剩余额度（~10s）时，轻量静默轮询一次快照让圆环自动浮现，无需手动点刷新
+  const hasQuotaRefreshing = engines.some(
+    (e) => Boolean(e.status.quota_refreshing) || (e.accounts || []).some((a) => Boolean(a.status.quota_refreshing)),
+  )
+  useEffect(() => {
+    if (!hasQuotaRefreshing) return undefined
+    let stopped = false
+    let ticks = 0
+    const timer = window.setInterval(() => {
+      if (stopped) return
+      ticks += 1
+      if (ticks > 16) {
+        window.clearInterval(timer)
+        return
+      }
+      void getAcpOverview()
+        .then((data) => {
+          if (!stopped && data.engines) {
+            setEngines(data.engines)
+          }
+        })
+        .catch(() => {})
+    }, 2500)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+    }
+  }, [hasQuotaRefreshing])
+
   const handleProbeOne = async (engineId: string) => {
+    const target = engines.find((e) => e.id === engineId)
     setProbingIds((prev) => ({ ...prev, [engineId]: true }))
     setError(null)
     try {
-      const updated = await probeAcpEngine(engineId, { forceQuota: true })
+      const updated = await probeAcpEngine(engineId, {
+        forceQuota: true,
+        includeAccounts: Boolean(target?.supports_multi_account),
+      })
+      invalidateAcpOptionsCache(engineId)
       setEngines((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
-      if (updated.status.connected) {
-        showToast(`${updated.name} 已就绪（发现 ${updated.status.catalog.models.length} 个原生模型）`)
-      } else if (updated.status.auth_required) {
+      const eff = getEffectiveEngineState(updated)
+      if (eff.anyConnected) {
+        showToast(`${updated.name} 已就绪（发现 ${eff.primaryStatus.catalog.models.length} 个原生模型）`)
+      } else if (eff.effectiveAuthRequired) {
         showToast(`${updated.name} 需要完成官方登录`)
       }
     } catch (exc) {
@@ -148,8 +430,9 @@ export default function AcpSettings() {
     setError(null)
     try {
       const res = await probeAllAcpEngines(true)
+      invalidateAcpOptionsCache()
       setEngines(res.engines || [])
-      const ready = (res.engines || []).filter((e) => e.status.connected).length
+      const ready = (res.engines || []).filter((e) => getEffectiveEngineState(e).anyConnected).length
       showToast(`探测完成：${ready} 个引擎已就绪`)
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
@@ -158,39 +441,57 @@ export default function AcpSettings() {
     }
   }
 
-  // 点击「官方登录」后自动轮询 + 窗口切回焦点即刻检测（支持默认账号与隔离多账号）
+  // 点击「官方登录 / 切换账号」后自动检测：
+  // - 首次未登录：3s 轮询 + 窗口聚焦即检，登录成功自动转就绪；
+  // - 切换 / 重登（原本已连接）：避免 3 秒后被旧登录态误判完成，改为等你完成授权切回窗口（或点「已完成，立即检测」）再刷新探测。
   useEffect(() => {
     if (!awaitingLoginTarget) return undefined
     let stopped = false
     let inFlight = false
-    const deadline = Date.now() + 3 * 60 * 1000 // 最长自动等待 3 分钟
-    const { engineId, accountId, label } = awaitingLoginTarget
+    const deadline = Date.now() + 5 * 60 * 1000 // 最长自动等待 5 分钟
+    const { engineId, accountId, label, wasConnected, startedAt } = awaitingLoginTarget
 
-    const checkOnce = async () => {
+    const checkOnce = async (fromFocus: boolean) => {
       if (stopped || inFlight) return
       if (Date.now() > deadline) {
         setAwaitingLoginTarget(null)
         return
       }
+      if (wasConnected) {
+        // 切号场景只在切回窗口且已过 3 秒后触发，避免在浏览器刚打开时拿旧登录态提前结束等待
+        if (!fromFocus || Date.now() - startedAt < 3000) return
+      }
       inFlight = true
       try {
         if (accountId && accountId !== 'default') {
-          const res = await probeAcpAccount(engineId, accountId, false)
+          const res = await probeAcpAccount(engineId, accountId, true)
           if (stopped) return
+          invalidateAcpOptionsCache(engineId)
           setEngines((prev) => prev.map((x) => (x.id === res.engine.id ? res.engine : x)))
           if (res.status.connected) {
             setAwaitingLoginTarget(null)
             const tierSuffix = res.status.account_tier ? `（${res.status.account_tier}）` : ''
-            showToast(`✓ 账号「${label}」官方登录成功${tierSuffix}，已就绪`)
+            showToast(
+              wasConnected
+                ? `已刷新账号「${label}」最新登录态${tierSuffix}`
+                : `账号「${label}」官方登录成功${tierSuffix}，已就绪`,
+              'success',
+            )
           }
         } else {
-          const updated = await probeAcpEngine(engineId, { forceQuota: false })
+          const updated = await probeAcpEngine(engineId, { forceQuota: true })
           if (stopped) return
+          invalidateAcpOptionsCache(engineId)
           setEngines((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
           if (updated.status.connected) {
             setAwaitingLoginTarget(null)
             const tierSuffix = updated.status.account_tier ? `（${updated.status.account_tier}）` : ''
-            showToast(`✓ ${updated.name} 官方登录成功${tierSuffix}，已就绪`)
+            showToast(
+              wasConnected
+                ? `已刷新 ${updated.name} 最新登录态与模型列表${tierSuffix}`
+                : `${updated.name} 官方登录成功${tierSuffix}，已就绪`,
+              'success',
+            )
           }
         }
       } catch {
@@ -200,27 +501,57 @@ export default function AcpSettings() {
       }
     }
 
-    const timer = window.setInterval(() => {
-      void checkOnce()
-    }, 3000)
+    const timer = wasConnected
+      ? null
+      : window.setInterval(() => {
+          void checkOnce(false)
+        }, 3000)
     const onFocus = () => {
-      void checkOnce()
+      void checkOnce(true)
     }
     window.addEventListener('focus', onFocus)
 
     return () => {
       stopped = true
-      window.clearInterval(timer)
+      if (timer !== null) window.clearInterval(timer)
       window.removeEventListener('focus', onFocus)
     }
   }, [awaitingLoginTarget, showToast])
 
+  const handleConfirmReloginCheck = async () => {
+    if (!awaitingLoginTarget) return
+    const { engineId, accountId, label } = awaitingLoginTarget
+    setAwaitingLoginTarget(null)
+    if (accountId && accountId !== 'default') {
+      const eng = engines.find((e) => e.id === engineId)
+      const acc = eng?.accounts?.find((a) => a.id === accountId)
+      if (acc) {
+        await handleProbeAccount(engineId, acc)
+        return
+      }
+    }
+    await handleProbeOne(engineId)
+    void label
+  }
+
   const handleOfficialLogin = async (engine: AcpEngineRow) => {
     setError(null)
     try {
-      const res = await launchAcpEngineLogin(engine.id)
-      setAwaitingLoginTarget({ engineId: engine.id, accountId: 'default', label: engine.name })
-      showToast(`已打开 ${engine.name} 官方登录终端（${res.command}），完成授权后会自动检测并切换为「已就绪」。`)
+      await launchAcpEngineLogin(engine.id)
+      invalidateAcpOptionsCache(engine.id)
+      setAwaitingLoginTarget({
+        engineId: engine.id,
+        accountId: 'default',
+        label: engine.name,
+        wasConnected: Boolean(engine.status.connected),
+        startedAt: Date.now(),
+      })
+      showToast(
+        engine.status.connected
+          ? `已打开 ${engine.name} 切换登录终端，浏览器授权完成后切回本窗口自动刷新`
+          : `已打开 ${engine.name} 官方登录终端，授权完成后自动生效`,
+        'info',
+      )
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
     }
@@ -236,7 +567,7 @@ export default function AcpSettings() {
       setEngines((prev) => prev.map((x) => (x.id === res.engine.id ? res.engine : x)))
       setNewAccountLabel('')
       setAddingAccountEngineId(null)
-      showToast(`已创建隔离账号「${res.account.label}」，点击右侧「登录」即可用另一个 Google 账号独立授权。`)
+      showToast(`已创建隔离账号「${res.account.label}」，点右侧「登录」即可独立授权`, 'success')
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
     } finally {
@@ -250,6 +581,7 @@ export default function AcpSettings() {
     setError(null)
     try {
       const res = await probeAcpAccount(engineId, account.id, true)
+      invalidateAcpOptionsCache(engineId)
       setEngines((prev) => prev.map((x) => (x.id === res.engine.id ? res.engine : x)))
       if (res.status.connected) {
         showToast(`账号「${account.label}」已就绪`)
@@ -269,15 +601,20 @@ export default function AcpSettings() {
       const res = account.is_default
         ? await launchAcpEngineLogin(engine.id)
         : await launchAcpAccountLogin(engine.id, account.id)
+      invalidateAcpOptionsCache(engine.id)
       setAwaitingLoginTarget({
         engineId: engine.id,
         accountId: account.id,
         label: account.label,
+        hint: !account.is_default ? res.hint : undefined,
+        wasConnected: Boolean(account.status.connected),
+        startedAt: Date.now(),
       })
       showToast(
         account.is_default
-          ? `已打开 ${engine.name} 官方登录终端，完成授权后会自动检测。`
-          : `已为「${account.label}」打开独立登录终端：${res.hint}`,
+          ? `已打开 ${engine.name} 官方登录终端，授权完成后自动生效`
+          : `已打开「${account.label}」独立登录终端，请按卡片提示完成授权`,
+        'info',
       )
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
@@ -344,7 +681,7 @@ export default function AcpSettings() {
     }
   }
 
-  const connectedCount = engines.filter((e) => e.status.connected).length
+  const connectedCount = engines.filter((e) => getEffectiveEngineState(e).anyConnected).length
   const installedCount = engines.filter((e) => e.status.installed).length
 
   if (loading) {
@@ -406,17 +743,26 @@ export default function AcpSettings() {
       </header>
 
       {error && <div className="acp-error-banner">{error}</div>}
-      {toast && (
-        <div className="acp-toast">
-          <span>{toast}</span>
-          <button
-            type="button"
-            style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 11, opacity: 0.75 }}
-            onClick={() => setToast(null)}
-          >
-            知道了
-          </button>
-        </div>
+      {toast && createPortal(
+        <div className="acp-floating-toast-wrap" role="status" aria-live="polite">
+          <div className={`acp-floating-toast is-${toast.tone}`}>
+            {toast.tone === 'success' ? (
+              <CheckCircle2 size={14.5} className="acp-floating-toast-icon is-success" />
+            ) : (
+              <Info size={14.5} className="acp-floating-toast-icon is-info" />
+            )}
+            <span className="acp-floating-toast-text">{toast.text}</span>
+            <button
+              type="button"
+              className="acp-floating-toast-close"
+              onClick={() => setToast(null)}
+              aria-label="关闭提示"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>,
+        document.body,
       )}
 
       {/* 区块一：官方 ACP 引擎矩阵 */}
@@ -439,30 +785,31 @@ export default function AcpSettings() {
         <div className="acp-engine-grid">
           {engines.map((engine) => {
             const st = engine.status
+            const { anyConnected, primaryStatus, effectiveAuthRequired } = getEffectiveEngineState(engine)
             const isAwaitingLogin = awaitingLoginTarget?.engineId === engine.id
             const isProbing = Boolean(probingIds[engine.id]) || probingAll
             const detailsOpen = Boolean(expandedDetails[engine.id])
-            const modelCount = st.catalog?.models?.length || 0
-            const thoughtCount = st.catalog?.thought_levels?.length || 0
+            const modelCount = primaryStatus.catalog?.models?.length || 0
+            const thoughtCount = primaryStatus.catalog?.thought_levels?.length || 0
             const accounts = engine.accounts || []
             const showMultiAccountPanel = Boolean(engine.supports_multi_account && st.installed)
 
             const pillClass = isAwaitingLogin
               ? 'is-installed'
-              : st.connected
+              : anyConnected
                 ? 'is-ready'
-                : st.auth_required
+                : effectiveAuthRequired
                   ? 'is-auth'
                   : st.installed
                     ? 'is-installed'
                     : 'is-missing'
             const pillLabel = isAwaitingLogin
               ? '等待完成登录…'
-              : isProbing
+              : isProbing && !anyConnected
                 ? '探测中…'
-                : st.connected
+                : anyConnected
                   ? '已就绪'
-                  : st.auth_required
+                  : effectiveAuthRequired
                     ? '需官方登录'
                     : st.installed
                       ? '已安装'
@@ -471,7 +818,7 @@ export default function AcpSettings() {
             return (
               <article
                 key={engine.id}
-                className={`acp-engine-card ${st.connected ? 'is-connected' : ''}`}
+                className={`acp-engine-card ${anyConnected ? 'is-connected' : ''}`}
               >
                 <div className="acp-engine-top">
                   <div className="acp-engine-identity">
@@ -500,24 +847,25 @@ export default function AcpSettings() {
                   </span>
                 </div>
 
-                {/* 已登录账号 / 套餐 / 额度摘要（单账号引擎展示简版；多账号引擎由下方账号列表展示） */}
-                {!showMultiAccountPanel && st.connected && (st.account_label || st.account_tier || (st.quota_buckets && st.quota_buckets.length > 0)) && (
-                  <div className="acp-account-strip">
+                {/* 已登录账号 / 套餐 / 额度摘要（单账号引擎展示简版 + 环形额度卡；多账号引擎由下方账号列表展示） */}
+                {!showMultiAccountPanel && st.connected && (st.account_label || st.account_tier || (st.quota_buckets && st.quota_buckets.length > 0) || st.quota_refreshing) && (
+                  <div className={`acp-account-strip ${(st.quota_buckets && st.quota_buckets.length > 0) || st.quota_refreshing ? 'has-quota' : ''}`}>
                     <div className="acp-account-main">
                       <Check size={12} className="acp-account-check" />
-                      <span>{st.account_label || '已通过官方认证'}</span>
+                      <span className="acp-account-label-text">{st.account_label || '已通过官方认证'}</span>
                       {st.account_tier && (
                         <span className="acp-tier-pill">{st.account_tier}</span>
                       )}
+                      {st.quota_refreshing && st.quota_buckets && st.quota_buckets.length > 0 && (
+                        <Loader2 size={10.5} className="spin acp-quota-group-spin" />
+                      )}
                     </div>
-                    {st.quota_buckets && st.quota_buckets.length > 0 && (
-                      <div className="acp-quota-row">
-                        {st.quota_buckets.map((b) => (
-                          <span key={b.id} className="acp-quota-pill" title={b.reset_time ? `重置时间：${b.reset_time}` : undefined}>
-                            {b.label} {b.remaining_percent}%
-                          </span>
-                        ))}
-                      </div>
+                    {((st.quota_buckets && st.quota_buckets.length > 0) || st.quota_refreshing) && (
+                      <AcpQuotaPanel
+                        buckets={st.quota_buckets || []}
+                        refreshing={Boolean(st.quota_refreshing)}
+                        compactSingleGroup
+                      />
                     )}
                   </div>
                 )}
@@ -590,7 +938,7 @@ export default function AcpSettings() {
                       {accounts.map((acc) => {
                         const accSt = acc.status
                         const accKey = `${engine.id}:${acc.id}`
-                        const accProbing = Boolean(probingAccounts[accKey]) || (acc.is_default && isProbing) || probingAll
+                        const accProbing = Boolean(probingAccounts[accKey]) || isProbing || probingAll
                         const accAwaiting =
                           awaitingLoginTarget?.engineId === engine.id &&
                           awaitingLoginTarget?.accountId === acc.id
@@ -602,14 +950,30 @@ export default function AcpSettings() {
                               ? 'is-auth'
                               : 'is-installed'
 
+                        const accountEmailHint =
+                          accSt.connected &&
+                          accSt.account_label &&
+                          accSt.account_label !== acc.label &&
+                          !accSt.account_label.includes('官方账号')
+                            ? accSt.account_label
+                            : null
+
                         return (
                           <div key={acc.id} className="acp-account-item">
-                            <div className="acp-account-item-info">
+                            <div className="acp-account-item-head">
                               <div className="acp-account-item-top">
                                 <span className={`acp-account-dot ${dotCls}`} />
                                 <span className="acp-account-item-label">{acc.label}</span>
                                 {accSt.account_tier && (
                                   <span className="acp-tier-pill">{accSt.account_tier}</span>
+                                )}
+                                {accountEmailHint && (
+                                  <span
+                                    className="acp-account-email"
+                                    title={accountEmailHint}
+                                  >
+                                    {accountEmailHint}
+                                  </span>
                                 )}
                                 {!accSt.connected && (
                                   <span className="acp-account-state-text">
@@ -619,58 +983,55 @@ export default function AcpSettings() {
                                         ? '检测中…'
                                         : accSt.auth_required
                                           ? '未登录'
-                                          : '待检测'}
+                                          : accSt.probed
+                                            ? '检测异常'
+                                            : '待检测'}
                                   </span>
                                 )}
                               </div>
-                              {accSt.connected && accSt.quota_buckets && accSt.quota_buckets.length > 0 && (
-                                <div className="acp-quota-row">
-                                  {accSt.quota_buckets.map((b) => (
-                                    <span
-                                      key={b.id}
-                                      className="acp-quota-pill"
-                                      title={b.reset_time ? `重置时间：${b.reset_time}` : undefined}
-                                    >
-                                      {b.label} {b.remaining_percent}%
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
 
-                            <div className="acp-account-item-actions">
-                              <button
-                                type="button"
-                                className="acp-btn acp-btn-icon acp-btn-soft"
-                                style={{ width: 24, height: 24 }}
-                                disabled={accProbing}
-                                onClick={() => void handleProbeAccount(engine.id, acc)}
-                                title="刷新该账号登录态与额度"
-                              >
-                                {accProbing ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
-                              </button>
-                              <button
-                                type="button"
-                                className={`acp-btn acp-btn-sm ${!accSt.connected ? 'acp-btn-primary' : 'acp-btn-soft'}`}
-                                style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                                onClick={() => void handleLoginAccount(engine, acc)}
-                                title={accSt.connected ? '重新登录或切换该目录的官方账号' : '在终端中登录该账号'}
-                              >
-                                <LogIn size={11} />
-                                <span>{accSt.connected ? '重登' : '登录'}</span>
-                              </button>
-                              {!acc.is_default && (
+                              <div className="acp-account-item-actions">
                                 <button
                                   type="button"
-                                  className="acp-btn acp-btn-danger-ghost"
+                                  className="acp-btn acp-btn-icon acp-btn-soft"
                                   style={{ width: 24, height: 24 }}
-                                  onClick={() => void handleDeleteAccount(engine, acc)}
-                                  title="删除该隔离账号档案"
+                                  disabled={accProbing}
+                                  onClick={() => void handleProbeAccount(engine.id, acc)}
+                                  title="刷新该账号登录态与额度"
                                 >
-                                  <Trash2 size={11.5} />
+                                  {accProbing ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
                                 </button>
-                              )}
+                                <button
+                                  type="button"
+                                  className={`acp-btn acp-btn-sm ${!accSt.connected ? 'acp-btn-primary' : 'acp-btn-soft'}`}
+                                  style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                                  onClick={() => void handleLoginAccount(engine, acc)}
+                                  title={accSt.connected ? '重新登录或切换该目录的官方账号' : '在终端中登录该账号'}
+                                >
+                                  <LogIn size={11} />
+                                  <span>{accSt.connected ? '重登' : '登录'}</span>
+                                </button>
+                                {!acc.is_default && (
+                                  <button
+                                    type="button"
+                                    className="acp-btn acp-btn-danger-ghost"
+                                    style={{ width: 24, height: 24 }}
+                                    onClick={() => void handleDeleteAccount(engine, acc)}
+                                    title="删除该隔离账号档案"
+                                  >
+                                    <Trash2 size={11.5} />
+                                  </button>
+                                )}
+                              </div>
                             </div>
+
+                            {accSt.connected && ((accSt.quota_buckets && accSt.quota_buckets.length > 0) || accSt.quota_refreshing) && (
+                              <AcpQuotaPanel
+                                buckets={accSt.quota_buckets || []}
+                                refreshing={Boolean(accSt.quota_refreshing)}
+                                compactSingleGroup
+                              />
+                            )}
                           </div>
                         )
                       })}
@@ -685,36 +1046,57 @@ export default function AcpSettings() {
                 )}
 
                 {isAwaitingLogin && (
-                  <div className="acp-notice-inline" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <span>
-                      已在终端拉起「{awaitingLoginTarget?.label}」官方登录，完成授权后切回此窗口会自动更新状态…
-                    </span>
-                    <button
-                      type="button"
-                      className="acp-btn acp-btn-sm acp-btn-soft"
-                      style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                      onClick={() => setAwaitingLoginTarget(null)}
-                    >
-                      停止等待
-                    </button>
+                  <div className="acp-notice-inline" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                      <span style={{ fontWeight: 550 }}>
+                        {awaitingLoginTarget?.wasConnected
+                          ? `已在终端拉起「${awaitingLoginTarget?.label}」切换登录，在浏览器授权完成后切回此窗口即可刷新最新账号…`
+                          : `已在终端拉起「${awaitingLoginTarget?.label}」官方登录，完成授权后切回此窗口会自动更新状态…`}
+                      </span>
+                      {awaitingLoginTarget?.hint && (
+                        <span style={{ fontSize: 11.5, opacity: 0.88, lineHeight: 1.5 }}>
+                          {awaitingLoginTarget.hint}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                      {awaitingLoginTarget?.wasConnected && (
+                        <button
+                          type="button"
+                          className="acp-btn acp-btn-sm acp-btn-primary"
+                          style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                          onClick={() => void handleConfirmReloginCheck()}
+                        >
+                          已完成，立即检测
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="acp-btn acp-btn-sm acp-btn-soft"
+                        style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                        onClick={() => setAwaitingLoginTarget(null)}
+                      >
+                        停止等待
+                      </button>
+                    </div>
                   </div>
                 )}
 
                 {/* 能力摘要 chips */}
                 <div className="acp-engine-meta">
-                  {st.connected && modelCount > 0 && (
+                  {anyConnected && modelCount > 0 && (
                     <span className="acp-meta-chip">
                       <Sparkles size={11} />
                       <span>{modelCount} 个原生模型</span>
                     </span>
                   )}
-                  {st.connected && thoughtCount > 0 && (
+                  {anyConnected && thoughtCount > 0 && (
                     <span className="acp-meta-chip">思考强度可调</span>
                   )}
-                  {st.capabilities?.resume_session && (
+                  {primaryStatus.capabilities?.resume_session && (
                     <span className="acp-meta-chip">断线续接</span>
                   )}
-                  {st.capabilities?.steering && (
+                  {primaryStatus.capabilities?.steering && (
                     <span className="acp-meta-chip">支持实时插话</span>
                   )}
                   {engine.role_count > 0 && (
@@ -723,7 +1105,7 @@ export default function AcpSettings() {
                 </div>
 
                 {/* 需登录或异常提示（克制简洁，不堆红框） */}
-                {st.auth_required && (
+                {effectiveAuthRequired && (
                   <div className="acp-notice-inline is-amber">
                     {st.auth_message && st.auth_message.includes('migrate to the Antigravity')
                       ? 'Google 个人账号已统一迁移至 Antigravity，建议直接使用 Antigravity 卡片；企业 / GCP 账号可完成登录后使用。'
@@ -746,7 +1128,7 @@ export default function AcpSettings() {
                   </div>
                 )}
 
-                {st.installed && st.error && !st.auth_required && (
+                {st.installed && st.error && !effectiveAuthRequired && !anyConnected && (
                   <div className="acp-notice-inline">{st.error}</div>
                 )}
 
@@ -825,10 +1207,10 @@ export default function AcpSettings() {
                   </div>
 
                   <div className="acp-engine-foot-right">
-                    {st.installed && (st.auth_required || !st.connected) && (
+                    {st.installed && (effectiveAuthRequired || !anyConnected) && (
                       <button
                         type="button"
-                        className={`acp-btn acp-btn-sm ${st.auth_required ? 'acp-btn-primary' : ''}`}
+                        className={`acp-btn acp-btn-sm ${effectiveAuthRequired ? 'acp-btn-primary' : ''}`}
                         onClick={() => void handleOfficialLogin(engine)}
                       >
                         <LogIn size={12} />
@@ -838,7 +1220,7 @@ export default function AcpSettings() {
                     {st.installed && (
                       <button
                         type="button"
-                        className={`acp-btn acp-btn-sm ${st.connected ? 'acp-btn-primary' : ''}`}
+                        className={`acp-btn acp-btn-sm ${anyConnected ? 'acp-btn-primary' : ''}`}
                         onClick={() => handleOpenCreateRole(engine.id)}
                       >
                         <Plus size={12.5} />

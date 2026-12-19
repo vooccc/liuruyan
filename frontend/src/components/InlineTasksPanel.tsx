@@ -7,25 +7,56 @@
  *   - 智能默认折叠：1–5 条默认展开，≥ 6 条自动折叠成 36px 单行活态条（避免吃掉视口），
  *     用户点击顶栏可随时切换并按 sid 记忆选择
  *   - 极致减重：零阴影细线白卡、无边框轻柔活跃底纹、轻圈勾标、无删除线、逐行精准连线
- *   - allDone 生命周期：0.5s fade-out → 1s 精简完成回执 → 消失并归档终态任务
+ *   - allDone 生命周期：0.26s 完结确认 → 0.26s 就地收缩成「N/M 步骤」胶囊 →
+ *     发布起点坐标交棒给正文 ArchivedTasksBadge 执行 FLIP 飞入归位并清理终态任务
  */
 
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronUp } from 'lucide-react'
 import { API_BASE } from '../api/base'
 import { useSessionTasks } from '../hooks/useSessionTasks'
-import { useTasksStore, type Task, type TaskStatus } from '../stores/tasksStore'
+import {
+  useTasksStore,
+  type Task,
+  type TaskDockRect,
+  type TaskStatus,
+} from '../stores/tasksStore'
 
 interface InlineTasksPanelProps {
   sid: string
 }
 
-const FADE_OUT_MS = 500
-const RECEIPT_HOLD_MS = 1000
+export const CONFIRM_HOLD_MS = 260
+export const MORPH_TO_PILL_MS = 260
 /** 任务条数达到此阈值且用户未手动展开时，默认折成 36px 单行条避免侵占对话视口 */
 export const AUTO_COLLAPSE_THRESHOLD = 6
 
-type Phase = 'normal' | 'fading' | 'receipt' | 'gone'
+type Phase = 'normal' | 'confirm' | 'morphing' | 'gone'
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+function readValidRect(el: HTMLElement | null): TaskDockRect | null {
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) {
+    return null
+  }
+  return { left: r.left, top: r.top, width: r.width, height: r.height }
+}
+
+/** 构造与 ArchivedTasksBadge 同口径的批次交接指纹（completed/total + 稳定排序标题） */
+export function buildTaskBatchDockKey(tasks: Task[]): string {
+  const sorted = sortTasksDeterministically(tasks)
+  const completedCount = sorted.filter((t) => t.status === 'completed').length
+  const titles = sorted.map((t) => t.title.trim().toLowerCase()).join('\u001f')
+  return `${completedCount}/${sorted.length}:${titles}`
+}
 
 /**
  * 稳定按计划顺序排序：
@@ -162,14 +193,33 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
   const collapsedOverride = useTasksStore((s) => s.collapsedBySession[sid])
   const setCollapsed = useTasksStore((s) => s.setCollapsed)
   const clearCollapsed = useTasksStore((s) => s.clearCollapsed)
+  const startDockHandoff = useTasksStore((s) => s.startDockHandoff)
+  const launchDockFlight = useTasksStore((s) => s.launchDockFlight)
+  const clearDockHandoff = useTasksStore((s) => s.clearDockHandoff)
 
   // 未手动干预时：≥6 条自动折成单行活态条，1–5 条默认展开
   const collapsed = collapsedOverride ?? (sortedTasks.length >= AUTO_COLLAPSE_THRESHOLD)
 
+  const completedCount = useMemo(
+    () => sortedTasks.filter((t) => t.status === 'completed').length,
+    [sortedTasks],
+  )
+  const total = sortedTasks.length
+  const hasFailed = useMemo(() => sortedTasks.some((t) => t.status === 'failed'), [sortedTasks])
+  const batchKey = useMemo(() => buildTaskBatchDockKey(sortedTasks), [sortedTasks])
+
   useEffect(() => {
-    if (allDone) markAllDone(sid)
-    else clearAllDone(sid)
-  }, [allDone, sid, markAllDone, clearAllDone])
+    if (allDone) {
+      markAllDone(sid)
+    } else {
+      clearAllDone(sid)
+      // 仅在新批次（非空未完成任务）开启时清空交接态；
+      // 避免 DELETE /tasks/ended 把 tasks 清空成 [] 时误杀正在飞行的胶囊交接。
+      if (sortedTasks.length > 0) {
+        clearDockHandoff(sid)
+      }
+    }
+  }, [allDone, sortedTasks.length, sid, markAllDone, clearAllDone, clearDockHandoff])
 
   // 相位推进重渲染触发器
   const [phaseTick, setPhaseTick] = useState(0)
@@ -177,26 +227,154 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
   const phase: Phase = useMemo(() => {
     if (!allDone || !allDoneAt) return 'normal'
     const elapsed = Date.now() - allDoneAt
-    if (elapsed < FADE_OUT_MS) return 'fading'
-    if (elapsed < FADE_OUT_MS + RECEIPT_HOLD_MS) return 'receipt'
+    if (elapsed < CONFIRM_HOLD_MS) return 'confirm'
+    if (elapsed < CONFIRM_HOLD_MS + MORPH_TO_PILL_MS) return 'morphing'
     return 'gone'
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allDone, allDoneAt, phaseTick])
+
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const morphPillRef = useRef<HTMLDivElement | null>(null)
+  const preMorphRectRef = useRef<TaskDockRect | null>(null)
+  const preMorphStyleRef = useRef<{ backgroundColor: string; borderColor: string } | null>(null)
+  const lastMorphRectRef = useRef<TaskDockRect | null>(null)
+  const launchedAtRef = useRef<number | null>(null)
+
+  const fireLaunchIfNeeded = (sourceRect: TaskDockRect | null) => {
+    if (!allDoneAt || !sid) return
+    if (launchedAtRef.current === allDoneAt) return
+    launchedAtRef.current = allDoneAt
+    launchDockFlight(sid, {
+      id: allDoneAt,
+      batchKey,
+      sourceRect,
+      completedCount,
+      totalCount: total,
+      hasFailed,
+    })
+  }
+
+  // 进入 confirm/morphing 阶段时通知 store 启动交接，让正文里刚落锁的胶囊先占坑隐身等待起飞
+  useEffect(() => {
+    if (!allDone || !allDoneAt || !sid || phase === 'gone') return
+    startDockHandoff(sid, {
+      id: allDoneAt,
+      batchKey,
+      completedCount,
+      totalCount: total,
+      hasFailed,
+    })
+  }, [allDone, allDoneAt, sid, phase, batchKey, completedCount, total, hasFailed, startDockHandoff])
+
+  // 在 normal / confirm 阶段记录面板真实几何尺寸，供进入 morphing 时平滑收缩为胶囊
+  useLayoutEffect(() => {
+    if (phase !== 'normal' && phase !== 'confirm') return
+    const el = panelRef.current
+    const rect = readValidRect(el)
+    if (rect && el) {
+      preMorphRectRef.current = rect
+      const cs = window.getComputedStyle(el)
+      preMorphStyleRef.current = {
+        backgroundColor: cs.backgroundColor,
+        borderColor: cs.borderColor,
+      }
+    }
+  }, [phase, sortedTasks.length, collapsed])
+
+  // morphing 阶段：将面板外框像素级平滑收缩为紧凑「N/M 步骤」胶囊
+  useLayoutEffect(() => {
+    if (phase !== 'morphing') return
+    const pillEl = morphPillRef.current
+    if (!pillEl) return
+    const toRect = readValidRect(pillEl)
+    if (toRect) {
+      lastMorphRectRef.current = toRect
+    }
+    const fromRect = preMorphRectRef.current
+    if (
+      !fromRect ||
+      !toRect ||
+      prefersReducedMotion() ||
+      typeof pillEl.animate !== 'function'
+    ) {
+      return
+    }
+
+    const cs = window.getComputedStyle(pillEl)
+    const fromBg = preMorphStyleRef.current?.backgroundColor || cs.backgroundColor
+    const fromBorder = preMorphStyleRef.current?.borderColor || 'transparent'
+
+    const anim = pillEl.animate(
+      [
+        {
+          width: `${fromRect.width}px`,
+          height: `${fromRect.height}px`,
+          borderRadius: '14px',
+          backgroundColor: fromBg,
+          borderColor: fromBorder,
+          paddingLeft: '13px',
+          paddingRight: '13px',
+          opacity: 0.96,
+        },
+        {
+          width: `${toRect.width}px`,
+          height: `${toRect.height}px`,
+          borderRadius: cs.borderRadius || '8px',
+          backgroundColor: cs.backgroundColor,
+          borderColor: 'transparent',
+          paddingLeft: cs.paddingLeft || '9px',
+          paddingRight: cs.paddingRight || '9px',
+          opacity: 1,
+        },
+      ],
+      {
+        duration: MORPH_TO_PILL_MS - 20,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'none',
+      },
+    )
+
+    return () => {
+      anim.cancel()
+    }
+  }, [phase, allDoneAt])
 
   useEffect(() => {
     if (!allDoneAt || phase === 'gone') return
     const elapsed = Date.now() - allDoneAt
     const nextDelay =
-      phase === 'fading'
-        ? FADE_OUT_MS - elapsed + 20
-        : FADE_OUT_MS + RECEIPT_HOLD_MS - elapsed + 20
+      phase === 'confirm'
+        ? CONFIRM_HOLD_MS - elapsed + 16
+        : CONFIRM_HOLD_MS + MORPH_TO_PILL_MS - elapsed + 16
+
+    const advance = () => {
+      if (phase === 'confirm') {
+        const el = panelRef.current
+        const rect = readValidRect(el)
+        if (rect && el) {
+          preMorphRectRef.current = rect
+          const cs = window.getComputedStyle(el)
+          preMorphStyleRef.current = {
+            backgroundColor: cs.backgroundColor,
+            borderColor: cs.borderColor,
+          }
+        }
+      } else if (phase === 'morphing') {
+        // 必须在卸载 morphPillRef 之前的同一拍读取最终胶囊坐标并交棒起飞
+        const launchRect = readValidRect(morphPillRef.current) ?? lastMorphRectRef.current
+        fireLaunchIfNeeded(launchRect)
+      }
+      setPhaseTick((n) => n + 1)
+    }
+
     if (nextDelay <= 0) {
-      const raf = window.requestAnimationFrame(() => setPhaseTick((n) => n + 1))
+      const raf = window.requestAnimationFrame(advance)
       return () => window.cancelAnimationFrame(raf)
     }
-    const timer = window.setTimeout(() => setPhaseTick((n) => n + 1), nextDelay)
+    const timer = window.setTimeout(advance, nextDelay)
     return () => window.clearTimeout(timer)
-  }, [allDoneAt, phase])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allDoneAt, phase, sid, batchKey, completedCount, total, hasFailed])
 
   const activeTasks = useMemo(
     () => sortedTasks.filter((t) => t.status === 'in_progress'),
@@ -221,40 +399,45 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
     return () => window.clearInterval(id)
   }, [activeTask, phase])
 
-  // phase=gone 时归档后端终态任务并重置本会话折叠覆盖
+  // phase=gone 时补发交接兜底（如跨页重挂已超 520ms）、归档后端终态任务并重置本会话折叠覆盖
   const archivedAtRef = useRef<number | null>(null)
   useEffect(() => {
     if (phase !== 'gone' || !allDoneAt || !sid) return
+    fireLaunchIfNeeded(lastMorphRectRef.current)
     if (archivedAtRef.current === allDoneAt) return
     archivedAtRef.current = allDoneAt
     clearCollapsed(sid)
     fetch(`${API_BASE}/tasks/ended?session_id=${encodeURIComponent(sid)}`, {
       method: 'DELETE',
     }).catch((e) => console.debug('[InlineTasksPanel] archive failed:', e))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, allDoneAt, sid, clearCollapsed])
 
   if (sortedTasks.length === 0 || phase === 'gone') return null
 
-  const completedCount = sortedTasks.filter((t) => t.status === 'completed').length
-  const total = sortedTasks.length
-  const hasFailed = sortedTasks.some((t) => t.status === 'failed')
-
-  // ── 完成回执态：轻薄单行托盘收束 ──
-  if (phase === 'receipt') {
-    const allSucceeded = completedCount === total
+  // ── 胶囊收缩态：原地折成与正文归档胶囊同源的「N/M 步骤」小胶囊，准备起飞归位 ──
+  if (phase === 'morphing') {
+    const allSucceeded = completedCount === total && !hasFailed
     return (
-      <div className="inline-tasks-panel inline-tasks-panel--receipt" role="status">
-        <div className="inline-tasks-receipt-left">
-          <span className="inline-tasks-receipt-badge">
-            <TaskStatusIcon status={allSucceeded ? 'completed' : 'failed'} />
+      <div className="inline-tasks-morph-wrap" role="status" aria-live="polite">
+        <div
+          ref={morphPillRef}
+          className={`inline-tasks-morph-pill${hasFailed ? ' has-failed' : ''}`}
+        >
+          <span
+            className={`inline-tasks-morph-pill-ring${
+              allSucceeded ? ' is-done' : hasFailed ? ' is-failed' : ''
+            }`}
+            aria-hidden="true"
+          >
+            <svg width="13" height="13" viewBox="0 0 18 18" fill="none">
+              <circle cx="9" cy="9" r="6.6" stroke="currentColor" strokeWidth="1.9" />
+            </svg>
           </span>
-          <span className="inline-tasks-receipt-text">
-            {allSucceeded ? `全部 ${total} 项任务已完成` : '任务执行已结束'}
+          <span className="inline-tasks-morph-pill-label">
+            {completedCount}/{total} 步骤
           </span>
         </div>
-        <span className="inline-tasks-counter">
-          {completedCount} / {total}
-        </span>
       </div>
     )
   }
@@ -265,10 +448,11 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
 
   return (
     <div
+      ref={panelRef}
       className={[
         'inline-tasks-panel',
         collapsed ? 'is-collapsed' : '',
-        phase === 'fading' ? 'inline-tasks-panel--fading' : '',
+        phase === 'confirm' ? 'inline-tasks-panel--confirm' : '',
       ]
         .filter(Boolean)
         .join(' ')}

@@ -182,6 +182,19 @@ class AcpHostPool:
         self._max_concurrent_per_engine = max(1, int(max_concurrent_per_engine))
         self._reaper_task: Optional[asyncio.Task] = None
 
+    def get_live_host_conn(
+        self,
+        engine_id: str,
+        *,
+        account_id: Optional[str] = None,
+    ) -> Any:
+        """若目标引擎（及账号）已有存活的常驻 ACP 连接，直接返回其 conn 供只读查询复用。"""
+        norm_acc = normalize_account_id(account_id)
+        for (eid, acc, _inc, _sb), host in list(self._hosts.items()):
+            if eid == engine_id and acc == norm_acc and host.alive:
+                return host.conn
+        return None
+
     def get_engine_semaphore(self, engine_id: str) -> asyncio.Semaphore:
         sem = self._engine_sems.get(engine_id)
         if sem is None:
@@ -245,7 +258,7 @@ class AcpHostPool:
                 )
 
             exit_stack = contextlib.AsyncExitStack()
-            client = LiuruyanAcpHostClient(spec.id)
+            client = LiuruyanAcpHostClient(spec.id, account_id=norm_acc)
             _, extra_env = build_account_launch_overrides(spec.id, norm_acc)
             env = build_clean_spawn_env(extra_env)
 

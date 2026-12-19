@@ -628,6 +628,10 @@ export async function sendMessage(
   attachments?: string[],
   /** 会话级执行权限档位：readonly | confirm | auto */
   permissionMode?: 'readonly' | 'confirm' | 'auto',
+  /** 可选思考/推理强度（low / medium / high / xhigh / max；空或 default 不下传） */
+  reasoningEffort?: string | null,
+  /** 可选上下文窗口档位（tokens；仅多档窗口模型如 Qoder 下传） */
+  contextWindow?: number | null,
 ): Promise<void> {
   const body: any = { message, stream: true }
   if (sessionId) body.session_id = sessionId
@@ -638,6 +642,12 @@ export async function sendMessage(
   if (clientIds?.assistantClientId) body.client_id = clientIds.assistantClientId
   if (attachments && attachments.length > 0) body.attachments = attachments
   if (permissionMode) body.permission_mode = permissionMode
+  if (reasoningEffort && reasoningEffort !== 'default') {
+    body.reasoning_effort = reasoningEffort
+  }
+  if (typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0) {
+    body.context_window = Math.round(contextWindow)
+  }
 
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
@@ -1910,6 +1920,14 @@ export interface Model {
   original_multiplier?: number | null
   billing_status?: string | null
   billing_status_note?: string | null
+  /** 模型声明的可选思考强度档位（如 low / medium / high / xhigh / max）。 */
+  reasoning_efforts?: string[]
+  /** 上游声明的默认思考强度（如 xhigh / medium）。 */
+  default_reasoning_effort?: string | null
+  /** 上游声明的可选多档上下文窗口列表（仅存在 ≥2 档时透传，如 [200000, 1000000]）。 */
+  context_windows?: number[]
+  /** 上游声明的默认上下文窗口大小（tokens）。 */
+  default_context_window?: number | null
 }
 
 export interface ModelsResponse {

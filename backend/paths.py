@@ -179,6 +179,11 @@ def acp_profiles_dir() -> Path:
     return path
 
 
+def acp_probe_cache_path() -> Path:
+    """ACP 引擎与隔离账号的非敏感探测状态快照缓存（仅存版本/模型目录/套餐/额度展示，绝不存凭据）。"""
+    return data_dir() / "acp_probe_cache.json"
+
+
 def models_json_path() -> Path:
     return data_dir() / "models.json"
 

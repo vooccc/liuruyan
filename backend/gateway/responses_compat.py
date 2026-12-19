@@ -138,7 +138,15 @@ def req_to_chat(
 
     # —— reasoning.effort → reasoning_effort（非标准；上游不支持则被透传忽略）
     reasoning = req.get("reasoning")
-    if isinstance(reasoning, dict) and reasoning.get("effort") in ("low", "medium", "high"):
+    if isinstance(reasoning, dict) and reasoning.get("effort") in (
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ):
         chat["reasoning_effort"] = reasoning["effort"]
 
     # —— text.format → response_format

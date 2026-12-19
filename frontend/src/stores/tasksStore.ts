@@ -34,6 +34,33 @@ export interface Task {
   agent_id?: string | null
 }
 
+export interface TaskDockRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export interface TaskDockHandoff {
+  /** 与触发本次收束的 allDoneAt 绑定，用于区分同一会话内的不同批次 */
+  id: number
+  /** 任务批次内容指纹（completed/total + 排序标题），防止错配 */
+  batchKey: string
+  /**
+   * 交接阶段：
+   * - 'morphing': 底部面板正在确认打勾并收缩为胶囊（正文新胶囊暂占坑隐身避免双显）
+   * - 'flying':   底部面板已量好胶囊起点并退场，正文新胶囊接棒执行 FLIP 飞入
+   * - 'landed':   飞行落地或已降级直显，交接完成
+   */
+  stage: 'morphing' | 'flying' | 'landed'
+  sourceRect: TaskDockRect | null
+  completedCount: number
+  totalCount: number
+  hasFailed: boolean
+  startedAt: number
+  launchedAt?: number
+}
+
 const LRU_CAPACITY = 5
 
 interface TasksStore {
@@ -41,12 +68,14 @@ interface TasksStore {
   lastFetchAt: Record<string, number>
   /**
    * 某 sid 进入"全部完成"那一刻的 wall-clock 时间戳。phase 由此值 + Date.now()
-   * 计算（fading→receipt→gone），从而 InlineTasksPanel 即使因 Portal target
+   * 计算（confirm→morphing→gone），从而 InlineTasksPanel 即使因 Portal target
    * 切换被 unmount/remount，重 mount 时仍能算出对应 phase 而非倒回 normal。
    */
   allDoneAt: Record<string, number>
   /** 每个会话的托盘折叠态（默认 false = 展开），遵循 per-sid 隔离与 LRU 清理 */
   collapsedBySession: Record<string, boolean>
+  /** 底部任务托盘 → 正文归档胶囊的跨容器收缩/飞入交接态 */
+  dockHandoff: Record<string, TaskDockHandoff>
   /** LRU 顺序：访问时移到末尾；写入超出容量时砍头。 */
   accessOrder: string[]
   setTasks: (sid: string, tasks: Task[]) => void
@@ -61,6 +90,27 @@ interface TasksStore {
   setCollapsed: (sid: string, collapsed: boolean) => void
   /** 清除某会话的手动折叠覆盖（整批任务归档后恢复智能默认） */
   clearCollapsed: (sid: string) => void
+  /** 启动底部托盘收束交接（同 id 幂等，不回退已进入 flying/landed 的阶段） */
+  startDockHandoff: (
+    sid: string,
+    payload: Omit<TaskDockHandoff, 'stage' | 'sourceRect' | 'startedAt' | 'launchedAt'>,
+  ) => void
+  /** 底部托盘完成胶囊化、退场起飞：发布起点坐标给正文归档胶囊 */
+  launchDockFlight: (
+    sid: string,
+    payload: {
+      id: number
+      batchKey: string
+      sourceRect: TaskDockRect | null
+      completedCount: number
+      totalCount: number
+      hasFailed: boolean
+    },
+  ) => void
+  /** 标记本次交接已落地完成 */
+  finishDockHandoff: (sid: string, id?: number) => void
+  /** 清空本会话交接态（新批次开始时调用） */
+  clearDockHandoff: (sid: string) => void
 }
 
 export const useTasksStore = create<TasksStore>((set, get) => ({
@@ -68,6 +118,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
   lastFetchAt: {},
   allDoneAt: {},
   collapsedBySession: {},
+  dockHandoff: {},
   accessOrder: [],
 
   setTasks: (sid, tasks) => set((state) => {
@@ -78,6 +129,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
     let nextLastFetch = { ...state.lastFetchAt, [sid]: Date.now() }
     let nextAllDoneAt = { ...state.allDoneAt }
     let nextCollapsed = { ...state.collapsedBySession }
+    let nextDockHandoff = { ...state.dockHandoff }
     let finalOrder = nextOrder
 
     // LRU evict：超出容量砍最旧的
@@ -87,6 +139,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
       delete nextLastFetch[evict]
       delete nextAllDoneAt[evict]
       delete nextCollapsed[evict]
+      delete nextDockHandoff[evict]
     }
 
     return {
@@ -94,6 +147,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
       lastFetchAt: nextLastFetch,
       allDoneAt: nextAllDoneAt,
       collapsedBySession: nextCollapsed,
+      dockHandoff: nextDockHandoff,
       accessOrder: finalOrder,
     }
   }),
@@ -105,11 +159,13 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
     const { [sid]: __, ...restFetch } = state.lastFetchAt
     const { [sid]: ___, ...restAllDone } = state.allDoneAt
     const { [sid]: ____, ...restCollapsed } = state.collapsedBySession
+    const { [sid]: _____, ...restDockHandoff } = state.dockHandoff
     return {
       tasksBySession: rest,
       lastFetchAt: restFetch,
       allDoneAt: restAllDone,
       collapsedBySession: restCollapsed,
+      dockHandoff: restDockHandoff,
       accessOrder: state.accessOrder.filter((s) => s !== sid),
     }
   }),
@@ -143,6 +199,69 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
     if (!(sid in state.collapsedBySession)) return state
     const { [sid]: _, ...rest } = state.collapsedBySession
     return { collapsedBySession: rest }
+  }),
+
+  startDockHandoff: (sid, payload) => set((state) => {
+    const existing = state.dockHandoff[sid]
+    if (existing && existing.id === payload.id) return state
+    return {
+      dockHandoff: {
+        ...state.dockHandoff,
+        [sid]: {
+          ...payload,
+          stage: 'morphing',
+          sourceRect: null,
+          startedAt: Date.now(),
+        },
+      },
+    }
+  }),
+
+  launchDockFlight: (sid, payload) => set((state) => {
+    const existing = state.dockHandoff[sid]
+    if (existing && existing.id === payload.id && existing.stage === 'landed') {
+      return state
+    }
+    const now = Date.now()
+    return {
+      dockHandoff: {
+        ...state.dockHandoff,
+        [sid]: {
+          id: payload.id,
+          batchKey: payload.batchKey,
+          completedCount: payload.completedCount,
+          totalCount: payload.totalCount,
+          hasFailed: payload.hasFailed,
+          stage: 'flying',
+          sourceRect: payload.sourceRect,
+          startedAt: existing?.id === payload.id ? existing.startedAt : now,
+          launchedAt: now,
+        },
+      },
+    }
+  }),
+
+  finishDockHandoff: (sid, id) => set((state) => {
+    const existing = state.dockHandoff[sid]
+    if (!existing) return state
+    if (id !== undefined && existing.id !== id) return state
+    if (existing.stage === 'landed') return state
+    return {
+      dockHandoff: {
+        ...state.dockHandoff,
+        [sid]: {
+          ...existing,
+          stage: 'landed',
+          sourceRect: null,
+        },
+      },
+    }
+  }),
+
+  clearDockHandoff: (sid) => set((state) => {
+    if (!(sid in state.dockHandoff)) return state
+    const { [sid]: _, ...rest } = state.dockHandoff
+    return { dockHandoff: rest }
   }),
 }))
 

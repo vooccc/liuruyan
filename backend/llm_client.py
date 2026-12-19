@@ -332,6 +332,75 @@ _disable_thinking_var: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
     "llm_disable_thinking", default=False
 )
 
+_VALID_REASONING_EFFORTS = frozenset({
+    "none", "minimal", "low", "medium", "high", "xhigh", "max",
+})
+
+_active_reasoning_effort_var: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "llm_reasoning_effort", default=None
+)
+
+_active_context_window_var: "contextvars.ContextVar[Optional[int]]" = contextvars.ContextVar(
+    "llm_context_window", default=None
+)
+
+
+def normalize_reasoning_effort(effort: Optional[str]) -> Optional[str]:
+    """Normalize user-selected reasoning effort; return None when unset/'default'/'auto'."""
+    if not effort:
+        return None
+    val = str(effort).strip().lower()
+    if val in ("", "default", "auto"):
+        return None
+    if val in _VALID_REASONING_EFFORTS:
+        return val
+    return None
+
+
+def normalize_context_window(window: Optional[int]) -> Optional[int]:
+    """Normalize optional positive context window override (in tokens); None means model default."""
+    if window is None or isinstance(window, bool):
+        return None
+    try:
+        val = int(window)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def use_reasoning_effort(effort: Optional[str]):
+    """Context manager：为当前 asyncio task 作用域绑定用户选定的 reasoning_effort。"""
+    from contextlib import contextmanager
+
+    normalized = normalize_reasoning_effort(effort)
+
+    @contextmanager
+    def _ctx():
+        token = _active_reasoning_effort_var.set(normalized)
+        try:
+            yield
+        finally:
+            _active_reasoning_effort_var.reset(token)
+
+    return _ctx()
+
+
+def use_context_window(window: Optional[int]):
+    """Context manager：为当前 asyncio task 作用域绑定用户手选的 context_window。"""
+    from contextlib import contextmanager
+
+    normalized = normalize_context_window(window)
+
+    @contextmanager
+    def _ctx():
+        token = _active_context_window_var.set(normalized)
+        try:
+            yield
+        finally:
+            _active_context_window_var.reset(token)
+
+    return _ctx()
+
 
 def use_disable_thinking():
     """Context manager：本块内的 LLM 调用一律关 reasoning。
@@ -705,6 +774,22 @@ class LLMClient:
         """
         cc = _active_call_config_var.get()
         return cc.model if cc is not None else self.model
+
+    @staticmethod
+    def _inject_reasoning_effort_extra(extras: Dict[str, Any]) -> Dict[str, Any]:
+        """Inject active per-request reasoning_effort & compute-account context_window unless suppressed."""
+        if _disable_thinking_var.get():
+            return extras
+        effort = _active_reasoning_effort_var.get()
+        if effort and "reasoning_effort" not in extras:
+            extras["reasoning_effort"] = effort
+        cw = _active_context_window_var.get()
+        if cw and "context_window" not in extras:
+            cc = _active_call_config_var.get()
+            transport = getattr(cc, "transport", None) if cc is not None else None
+            if transport in ("compute_account", "google-antigravity"):
+                extras["context_window"] = cw
+        return extras
 
     def _get_api_client(self):
         """OpenAI 兼容路径拿 ApiClient（registry LRU cache 命中 ~µs；fail-fast on
@@ -1412,7 +1497,7 @@ class LLMClient:
         # thinking={enabled,...}，行为完全可控，不会 schema 错）。
         # 真要彻底关 reasoning 的用户：去设置→模型服务→「辅助模型」选个
         # 非 reasoning 的 fast model，比 in-band 字段控制可靠多了。
-        extras: Dict[str, Any] = {}
+        extras: Dict[str, Any] = self._inject_reasoning_effort_extra({})
 
         core_req = CoreRequest(
             messages=messages,
@@ -1458,7 +1543,7 @@ class LLMClient:
                 tools=None,
                 model=self._resolve_active_model(),
                 max_tokens=get_effective_max_output_tokens("openai"),
-                extras={},
+                extras=self._inject_reasoning_effort_extra({}),
             )
             ctx = RequestContext(cancel_event=None)
             result = await api_client.send_completion(req, ctx)
@@ -1836,10 +1921,10 @@ class LLMClient:
             tools=tools,
             model=self._resolve_active_model(),
             max_tokens=get_effective_max_output_tokens("openai"),
-            extras={
+            extras=self._inject_reasoning_effort_extra({
                 "stream_options": {"include_usage": True},
                 "tool_choice": "auto",
-            },
+            }),
         )
         core_ctx = RequestContext(
             agent_id=_current_agent_id_var.get(),
@@ -2397,7 +2482,8 @@ class LLMClient:
             api_client = self._get_api_client()
             req = CoreRequest(
                 messages=messages, system=None, tools=tools_arg,
-                model=self._resolve_active_model(), extras=extras or {},
+                model=self._resolve_active_model(),
+                extras=self._inject_reasoning_effort_extra(dict(extras) if extras else {}),
             )
             ctx = RequestContext(agent_id=_current_agent_id_var.get(), session_id=_current_session_id_var.get())
             msg = await api_client.send_completion(req, ctx)

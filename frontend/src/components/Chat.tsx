@@ -11,6 +11,17 @@ import { useCopyFeedback } from './useCopyFeedback'
 import ChatCommandsPanel from './ChatCommandsPanel'
 import ChatInputTopToolbar, { ChatCorridorTrigger } from './ChatInputTopToolbar'
 import ChatInputBottomToolbar from './ChatInputBottomToolbar'
+import type { ModelTuningPatch } from './ChatModelPicker'
+import {
+  getModelContextWindowOptions,
+  getModelReasoningEffortOptions,
+  loadModelContextWindow,
+  loadModelReasoningEffort,
+  saveModelContextWindow,
+  saveModelReasoningEffort,
+  type ReasoningEffortSelection,
+} from './reasoningEffort'
+import type { Model } from '../api/chat'
 import ChatInputComposer, { hasDraggedFiles } from './ChatInputComposer'
 import ChatEmptyStarters, { type ChatEmptyStarterItem } from './ChatEmptyStarters'
 import ToolPermissionCard from './ToolPermissionCard'
@@ -405,6 +416,75 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     activeSession: currentSession ?? null,
   })
 
+  const reasoningOptions = useMemo(
+    () => (
+      currentAgent?.runtime?.type === 'acp'
+        ? []
+        : getModelReasoningEffortOptions(currentModelMeta, selectedModel)
+    ),
+    [currentAgent?.runtime?.type, currentModelMeta, selectedModel],
+  )
+  const contextWindowOptions = useMemo(
+    () => (
+      currentAgent?.runtime?.type === 'acp'
+        ? []
+        : getModelContextWindowOptions(currentModelMeta)
+    ),
+    [currentAgent?.runtime?.type, currentModelMeta],
+  )
+  const effectiveReasoningKeyModel = currentModelMeta?.id || selectedModel
+  const effectiveReasoningKeyProvider = currentModelMeta?.provider ?? selectedProvider
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortSelection>('default')
+  const [contextWindow, setContextWindow] = useState<number | null>(null)
+
+  useEffect(() => {
+    setReasoningEffort(
+      loadModelReasoningEffort(
+        effectiveReasoningKeyProvider,
+        effectiveReasoningKeyModel,
+        reasoningOptions,
+      ),
+    )
+    setContextWindow(
+      loadModelContextWindow(
+        effectiveReasoningKeyProvider,
+        effectiveReasoningKeyModel,
+        contextWindowOptions,
+      ),
+    )
+  }, [effectiveReasoningKeyProvider, effectiveReasoningKeyModel, reasoningOptions, contextWindowOptions])
+
+  const handleSelectModelTuning = useCallback((targetModel: Model, patch: ModelTuningPatch) => {
+    const targetProvider = getModelProvider(targetModel)
+    const isSameModel = (
+      targetModel.id === effectiveReasoningKeyModel &&
+      (!effectiveReasoningKeyProvider || targetProvider === effectiveReasoningKeyProvider)
+    )
+    if (patch.reasoningEffort !== undefined) {
+      saveModelReasoningEffort(targetProvider, targetModel.id, patch.reasoningEffort)
+      if (isSameModel) {
+        setReasoningEffort(patch.reasoningEffort)
+      }
+    }
+    if (patch.contextWindow !== undefined) {
+      saveModelContextWindow(targetProvider, targetModel.id, patch.contextWindow)
+      if (isSameModel) {
+        setContextWindow(patch.contextWindow)
+      }
+    }
+    if (!isSameModel) {
+      switchCustomModel(targetModel)
+    } else {
+      setShowModelPicker(false)
+    }
+  }, [
+    effectiveReasoningKeyModel,
+    effectiveReasoningKeyProvider,
+    getModelProvider,
+    setShowModelPicker,
+    switchCustomModel,
+  ])
+
   const getMessageSourceAgent = useCallback((message: MessageType) => {
     if (message.role !== 'assistant') return null
     const sourceAgentId = message.segments?.find((segment) => segment.agent_id)?.agent_id
@@ -656,6 +736,16 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     input,
     isLoading,
     permissionMode,
+    reasoningEffort: (
+      currentAgent?.runtime?.type === 'acp' || reasoningOptions.length === 0 || reasoningEffort === 'default'
+    )
+      ? undefined
+      : reasoningEffort,
+    contextWindow: (
+      currentAgent?.runtime?.type === 'acp' || contextWindowOptions.length < 2
+    )
+      ? undefined
+      : contextWindow,
     currentSession,
     currentAgentId,
     currentAgent,
@@ -1227,6 +1317,9 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             onToggleModelPicker={handleToggleModelPicker}
             onSelectCustomModel={switchCustomModel}
             onOpenModelSettings={openModelSettings}
+            reasoningEffort={reasoningEffort}
+            contextWindow={contextWindow}
+            onSelectModelTuning={handleSelectModelTuning}
             onSelectInputMode={setPermissionMode}
             onOpenPermissionSettings={handleOpenPermissionSettings}
             onStop={() => {

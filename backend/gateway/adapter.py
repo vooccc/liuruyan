@@ -502,20 +502,21 @@ async def forward_openai_chat_via_anthropic_stream(
         yield ev
 
 
-async def forward_anthropic_messages_via_openai_nonstream(
+async def _forward_anthropic_via_openai_shape_nonstream(
     provider: ProviderConfig,
     anthropic_body: Dict[str, Any],
     vendor_model: str,
     *,
+    openai_forwarder,
     incoming_headers: Dict[str, str],
     timeout_secs: float = 600.0,
 ) -> Tuple[int, bytes, Dict[str, str]]:
-    """客户端 Anthropic Messages 请求 → provider 走 OpenAI Chat → 响应翻译回 Anthropic。"""
+    """客户端 Anthropic Messages 请求 → 任意 OpenAI Chat 形态 forwarder → 响应翻译回 Anthropic。"""
     from .translate import anthropic_request_to_openai, openai_response_to_anthropic
 
     openai_body = anthropic_request_to_openai(anthropic_body)
     openai_body.setdefault("model", vendor_model)
-    status, body_bytes, resp_headers = await forward_openai_chat_nonstream(
+    status, body_bytes, resp_headers = await openai_forwarder(
         provider, openai_body, vendor_model,
         incoming_headers=_strip_client_headers_for_upstream(incoming_headers),
         timeout_secs=timeout_secs,
@@ -533,15 +534,35 @@ async def forward_anthropic_messages_via_openai_nonstream(
     return status, body_bytes, resp_headers
 
 
-async def forward_anthropic_messages_via_openai_stream(
+async def forward_anthropic_messages_via_openai_nonstream(
     provider: ProviderConfig,
     anthropic_body: Dict[str, Any],
     vendor_model: str,
     *,
     incoming_headers: Dict[str, str],
+    timeout_secs: float = 600.0,
+) -> Tuple[int, bytes, Dict[str, str]]:
+    """客户端 Anthropic Messages 请求 → provider 走 OpenAI Chat → 响应翻译回 Anthropic。"""
+    return await _forward_anthropic_via_openai_shape_nonstream(
+        provider,
+        anthropic_body,
+        vendor_model,
+        openai_forwarder=forward_openai_chat_nonstream,
+        incoming_headers=incoming_headers,
+        timeout_secs=timeout_secs,
+    )
+
+
+async def _forward_anthropic_via_openai_shape_stream(
+    provider: ProviderConfig,
+    anthropic_body: Dict[str, Any],
+    vendor_model: str,
+    *,
+    openai_stream_forwarder,
+    incoming_headers: Dict[str, str],
     idle_timeout_secs: float = 180.0,
 ) -> AsyncIterator[bytes]:
-    """流式互转：Anthropic 客户端 ↔ OpenAI 上游。"""
+    """流式互转：Anthropic 客户端 ↔ 任意 OpenAI Chat SSE 形态 forwarder。"""
     from .translate import anthropic_request_to_openai
     from .translate.response_stream import OpenAIToAnthropicStreamTranslator, parse_sse_events
 
@@ -551,7 +572,7 @@ async def forward_anthropic_messages_via_openai_stream(
 
     translator = OpenAIToAnthropicStreamTranslator(model=vendor_model)
     buf = ""
-    async for chunk in forward_openai_chat_stream(
+    async for chunk in openai_stream_forwarder(
         provider, openai_body, vendor_model,
         incoming_headers=_strip_client_headers_for_upstream(incoming_headers),
         idle_timeout_secs=idle_timeout_secs,
@@ -561,7 +582,7 @@ async def forward_anthropic_messages_via_openai_stream(
         except Exception:
             continue
         events, buf = parse_sse_events(buf)
-        for event_type, data in events:
+        for _event_type, data in events:
             # OpenAI SSE 的 [DONE] 哨兵已被 parse 转成事件，跳过即可
             if isinstance(data, dict) and data.get("_done_sentinel"):
                 continue
@@ -569,6 +590,26 @@ async def forward_anthropic_messages_via_openai_stream(
                 yield out_chunk
     # 收尾
     for ev in translator.finish():
+        yield ev
+
+
+async def forward_anthropic_messages_via_openai_stream(
+    provider: ProviderConfig,
+    anthropic_body: Dict[str, Any],
+    vendor_model: str,
+    *,
+    incoming_headers: Dict[str, str],
+    idle_timeout_secs: float = 180.0,
+) -> AsyncIterator[bytes]:
+    """流式互转：Anthropic 客户端 ↔ OpenAI 上游。"""
+    async for ev in _forward_anthropic_via_openai_shape_stream(
+        provider,
+        anthropic_body,
+        vendor_model,
+        openai_stream_forwarder=forward_openai_chat_stream,
+        incoming_headers=incoming_headers,
+        idle_timeout_secs=idle_timeout_secs,
+    ):
         yield ev
 
 
@@ -634,6 +675,47 @@ async def forward_embeddings(
         ) from exc
 
 
+def _compute_account_kwargs(body: Dict[str, Any], incoming_headers: Dict[str, str]) -> Dict[str, Any]:
+    kwargs: Dict[str, Any] = {}
+    if body.get("temperature") is not None:
+        kwargs["temperature"] = body["temperature"]
+    max_tok = body.get("max_tokens")
+    if max_tok is None:
+        max_tok = body.get("max_completion_tokens")
+    if max_tok is not None:
+        kwargs["max_tokens"] = max_tok
+    if body.get("tools"):
+        kwargs["tools"] = body["tools"]
+    if body.get("tool_choice") is not None:
+        kwargs["tool_choice"] = body["tool_choice"]
+    if body.get("reasoning_effort"):
+        kwargs["reasoning_effort"] = body["reasoning_effort"]
+
+    hdr_lower = {str(k).lower(): str(v).strip() for k, v in (incoming_headers or {}).items() if v}
+    session_id = (
+        hdr_lower.get("session-id")
+        or hdr_lower.get("thread-id")
+        or hdr_lower.get("x-session-id")
+        or hdr_lower.get("x-thread-id")
+        or hdr_lower.get("conversation-id")
+        or str(body.get("prompt_cache_key") or body.get("user") or "").strip()
+    )
+    if session_id:
+        kwargs["session_id"] = session_id
+    return kwargs
+
+
+def _compute_error_status(err_msg: str, explicit_status: Any = None) -> int:
+    if isinstance(explicit_status, int) and 400 <= explicit_status < 600:
+        return explicit_status
+    low = err_msg.lower()
+    if "429" in err_msg or "配额" in err_msg or "quota" in low:
+        return 429
+    if "401" in err_msg or "403" in err_msg or "授权" in err_msg:
+        return 401
+    return 502
+
+
 async def forward_compute_account_nonstream(
     provider: ProviderConfig,
     body: Dict[str, Any],
@@ -642,26 +724,21 @@ async def forward_compute_account_nonstream(
     incoming_headers: Dict[str, str],
     timeout_secs: float = 600.0,
 ) -> Tuple[int, bytes, Dict[str, str]]:
-    """Pro 算力账号池（Google Antigravity 等）非流式 OpenAI Chat 转发。"""
+    """Pro 算力账号池（Google Antigravity / Codex / 小浣熊等）非流式 OpenAI Chat 转发。"""
     from ..compute_accounts.models_provider import stream_pro_chat
 
     messages = list(body.get("messages") or [])
-    kwargs: Dict[str, Any] = {}
-    if body.get("temperature") is not None:
-        kwargs["temperature"] = body["temperature"]
-    if body.get("max_tokens") is not None:
-        kwargs["max_tokens"] = body["max_tokens"]
-    if body.get("tools"):
-        kwargs["tools"] = body["tools"]
+    kwargs = _compute_account_kwargs(body, incoming_headers)
 
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     tool_calls: list[Dict[str, Any]] = []
     usage_obj: Optional[Dict[str, Any]] = None
     last_error = ""
+    last_status: Any = None
 
     async def _collect() -> None:
-        nonlocal usage_obj, last_error
+        nonlocal usage_obj, last_error, last_status
         async for chunk in stream_pro_chat(provider.id, vendor_model, messages, **kwargs):
             ctype = chunk.get("type")
             if ctype == "delta" and chunk.get("content"):
@@ -681,6 +758,7 @@ async def forward_compute_account_nonstream(
                 usage_obj = dict(chunk["usage"])
             elif ctype == "error":
                 last_error = str(chunk.get("error") or "compute account error")
+                last_status = chunk.get("status_code")
 
     try:
         await asyncio.wait_for(_collect(), timeout=timeout_secs)
@@ -690,9 +768,7 @@ async def forward_compute_account_nonstream(
         ) from exc
 
     if last_error and not content_parts and not tool_calls:
-        status = 429 if ("429" in last_error or "配额" in last_error or "quota" in last_error.lower()) else (
-            401 if ("401" in last_error or "403" in last_error or "授权" in last_error) else 502
-        )
+        status = _compute_error_status(last_error, last_status)
         err_body = json.dumps(
             {"error": {"message": last_error, "type": "compute_account_error", "code": status}},
             ensure_ascii=False,
@@ -735,23 +811,18 @@ async def forward_compute_account_stream(
     idle_timeout_secs: float = 180.0,
     overall_timeout_secs: float = 1800.0,
 ) -> AsyncIterator[bytes]:
-    """Pro 算力账号池（Google Antigravity 等）流式 OpenAI SSE 转发。"""
+    """Pro 算力账号池（Google Antigravity / Codex / 小浣熊等）流式 OpenAI SSE 转发。"""
     from ..compute_accounts.models_provider import stream_pro_chat
 
     messages = list(body.get("messages") or [])
-    kwargs: Dict[str, Any] = {}
-    if body.get("temperature") is not None:
-        kwargs["temperature"] = body["temperature"]
-    if body.get("max_tokens") is not None:
-        kwargs["max_tokens"] = body["max_tokens"]
-    if body.get("tools"):
-        kwargs["tools"] = body["tools"]
+    kwargs = _compute_account_kwargs(body, incoming_headers)
 
     cid = f"chatcmpl-ca-{int(time.time() * 1000)}"
     created = int(time.time())
     emitted = False
     usage_obj: Optional[Dict[str, Any]] = None
     saw_tool_call = False
+    tool_call_idx = 0
     gen = stream_pro_chat(provider.id, vendor_model, messages, **kwargs)
     try:
         while True:
@@ -806,8 +877,8 @@ async def forward_compute_account_stream(
                             "delta": {
                                 "tool_calls": [
                                     {
-                                        "index": 0,
-                                        "id": str(chunk.get("id") or "call_0"),
+                                        "index": tool_call_idx,
+                                        "id": str(chunk.get("id") or f"call_{tool_call_idx}"),
                                         "type": "function",
                                         "function": {
                                             "name": str(chunk.get("name") or ""),
@@ -820,19 +891,18 @@ async def forward_compute_account_stream(
                         }
                     ],
                 }
+                tool_call_idx += 1
                 yield b"data: " + json.dumps(evt, ensure_ascii=False).encode("utf-8") + b"\n\n"
             elif ctype == "usage" and isinstance(chunk.get("usage"), dict):
                 usage_obj = dict(chunk["usage"])
             elif ctype == "error":
                 err_msg = str(chunk.get("error") or "compute account error")
+                status = _compute_error_status(err_msg, chunk.get("status_code"))
                 if not emitted:
-                    status = 429 if ("429" in err_msg or "配额" in err_msg or "quota" in err_msg.lower()) else (
-                        401 if ("401" in err_msg or "403" in err_msg or "授权" in err_msg) else 502
-                    )
                     raise GatewayUpstreamError(err_msg, status=status, code="compute_account_error")
                 yield (
                     b"data: "
-                    + json.dumps({"error": {"code": "upstream_error", "status": 502, "message": err_msg}}, ensure_ascii=False).encode("utf-8")
+                    + json.dumps({"error": {"code": "upstream_error", "status": status, "message": err_msg}}, ensure_ascii=False).encode("utf-8")
                     + b"\n\n"
                 )
                 yield b"data: [DONE]\n\n"
@@ -855,6 +925,45 @@ async def forward_compute_account_stream(
     yield b"data: [DONE]\n\n"
 
 
+async def forward_anthropic_messages_via_compute_account_nonstream(
+    provider: ProviderConfig,
+    anthropic_body: Dict[str, Any],
+    vendor_model: str,
+    *,
+    incoming_headers: Dict[str, str],
+    timeout_secs: float = 600.0,
+) -> Tuple[int, bytes, Dict[str, str]]:
+    """客户端 Anthropic Messages 请求 → 算力账号池 → 响应翻译回 Anthropic。"""
+    return await _forward_anthropic_via_openai_shape_nonstream(
+        provider,
+        anthropic_body,
+        vendor_model,
+        openai_forwarder=forward_compute_account_nonstream,
+        incoming_headers=incoming_headers,
+        timeout_secs=timeout_secs,
+    )
+
+
+async def forward_anthropic_messages_via_compute_account_stream(
+    provider: ProviderConfig,
+    anthropic_body: Dict[str, Any],
+    vendor_model: str,
+    *,
+    incoming_headers: Dict[str, str],
+    idle_timeout_secs: float = 180.0,
+) -> AsyncIterator[bytes]:
+    """流式互转：Anthropic 客户端 ↔ 算力账号池。"""
+    async for ev in _forward_anthropic_via_openai_shape_stream(
+        provider,
+        anthropic_body,
+        vendor_model,
+        openai_stream_forwarder=forward_compute_account_stream,
+        incoming_headers=incoming_headers,
+        idle_timeout_secs=idle_timeout_secs,
+    ):
+        yield ev
+
+
 __all__ = [
     "GatewayUpstreamError",
     "forward_openai_chat_nonstream",
@@ -865,6 +974,8 @@ __all__ = [
     "forward_openai_chat_via_anthropic_stream",
     "forward_anthropic_messages_via_openai_nonstream",
     "forward_anthropic_messages_via_openai_stream",
+    "forward_anthropic_messages_via_compute_account_nonstream",
+    "forward_anthropic_messages_via_compute_account_stream",
     "forward_compute_account_nonstream",
     "forward_compute_account_stream",
     "forward_embeddings",

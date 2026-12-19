@@ -531,4 +531,11 @@ try:
 except ImportError:
     pass
 
+# [Optional Plugin: Codex]
+try:
+    from .services.codex_plugin import register_codex_routes
+    register_codex_routes(router)
+except ImportError:
+    pass
+
 

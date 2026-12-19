@@ -323,9 +323,13 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       }
       setQuotaMap((prev) => ({ ...prev, ...nextQuota }))
 
-      // 兼容旧版缓存目录：若已有账号且目录尚未写入消耗倍率，后台静默同步一次 /v3/config（不覆盖用户已勾选的模型）
+      // 兼容旧版缓存目录：若已有账号且目录缺失消耗倍率或新版上下文窗口/默认强度字段，后台静默同步一次 /v3/config（不覆盖用户已勾选的模型）
       const hasAnyMultiplier = mdlList.some((m) => typeof m.multiplier === 'number')
-      if (accs.length > 0 && !hasAnyMultiplier && !autoSyncedSitesRef.current.has(targetSite)) {
+      const hasWindowOrDefaultMeta = mdlList.some((m: any) => (
+        (Array.isArray(m?.context_windows) && m.context_windows.length >= 2) ||
+        Boolean(m?.default_reasoning_effort)
+      ))
+      if (accs.length > 0 && (!hasAnyMultiplier || !hasWindowOrDefaultMeta) && !autoSyncedSitesRef.current.has(targetSite)) {
         autoSyncedSitesRef.current.add(targetSite)
         void syncChannelModels(targetSite)
           .then((synced) => {

@@ -557,7 +557,7 @@ function ChatTimeline({
               onSubmitAskAnswer={onSubmitAskAnswer
                 ? (...args) => latestCallbacksRef.current.onSubmitAskAnswer?.(...args)
                 : undefined}
-              archivedTaskBatch={archivedTaskBatchesByMsgId.get(String(message.id)) ?? null}
+              archivedTaskBatches={archivedTaskBatchesByMsgId.get(String(message.id)) ?? null}
               editMark={editMark}
               onInplaceEdit={onInplaceEditMessage
                 ? (payload) => {

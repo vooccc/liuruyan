@@ -316,6 +316,9 @@ export function CollabSingleAgentModelPopover({
   useEffect(() => {
     const onMouseDown = (event: MouseEvent) => {
       const target = event.target as Node
+      if (target instanceof Element && target.closest('[data-acp-model-flyout="true"]')) {
+        return
+      }
       if (
         popoverRef.current
         && !popoverRef.current.contains(target)
@@ -325,7 +328,10 @@ export function CollabSingleAgentModelPopover({
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') {
+        if (document.querySelector('[data-acp-model-flyout="true"]')) return
+        onClose()
+      }
     }
     document.addEventListener('mousedown', onMouseDown)
     document.addEventListener('keydown', onKeyDown)
@@ -366,6 +372,7 @@ export function CollabSingleAgentModelPopover({
         <AcpModelOptionPanel
           agentId={agentId}
           currentModel={currentModel}
+          embedded
           onChanged={(nextModel) => {
             onSelect(agentId, nextModel || '', currentProvider)
           }}
@@ -444,6 +451,9 @@ export function CollabTeamModelsButton({
     if (!open) return undefined
     const onMouseDown = (event: MouseEvent) => {
       const target = event.target as Node
+      if (target instanceof Element && target.closest('[data-acp-model-flyout="true"]')) {
+        return
+      }
       if (
         popoverRef.current
         && !popoverRef.current.contains(target)
@@ -455,6 +465,7 @@ export function CollabTeamModelsButton({
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (document.querySelector('[data-acp-model-flyout="true"]')) return
         if (editingAgentId) {
           setEditingAgentId(null)
         } else {
@@ -539,6 +550,7 @@ export function CollabTeamModelsButton({
                   agentId={editingAgentId}
                   currentModel={editingAgent?.runtime?.model ?? editingModelInfo?.model}
                   currentThoughtLevel={editingAgent?.runtime?.thought_level}
+                  embedded
                   onChanged={(nextModel) => {
                     onSelectAgentModel(
                       editingAgentId,
