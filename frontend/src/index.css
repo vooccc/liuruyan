@@ -11259,11 +11259,39 @@ input[type="password"]::-ms-clear {
   outline: 2px solid var(--accent-blue);
   outline-offset: 2px;
 }
-.user-msg-attachment-thumb img {
+.user-msg-attachment-thumb img,
+.user-msg-attachment-thumb video {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+.user-msg-attachment-thumb--video {
+  position: relative;
+  background: #111;
+}
+.user-msg-attachment-video-badge,
+.chat-attachment-video-badge {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+.chat-attachment-video-badge {
+  width: 22px;
+  height: 22px;
+}
+.chat-attachment-thumb-video {
+  background: #111;
 }
 .user-msg-attachment-file {
   display: inline-flex;
@@ -11336,6 +11364,10 @@ input[type="password"]::-ms-clear {
   box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
   background: #1a1a1a;
   display: block;
+}
+.lr-video-lightbox-video {
+  min-width: min(480px, 80vw);
+  background: #000;
 }
 .lr-image-lightbox-caption {
   display: flex;
@@ -13346,6 +13378,7 @@ input[type="password"]::-ms-clear {
   flex-shrink: 0;
 }
 .search-eng-icon.devin { color: #60a5fa; }
+.search-eng-icon.codex { color: #f59e0b; }
 .search-eng-icon.exa { color: #ec4899; }
 .search-eng-icon.tavily { color: #10b981; }
 

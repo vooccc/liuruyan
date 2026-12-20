@@ -1551,7 +1551,31 @@ class Agent:
             messages.extend(anthropic_messages)
         else:
             # openai_compat / unknown → openai_compat adapter（返回纯 list）
-            openai_messages = to_openai_messages(normalized_history)
+            # 当下游目标是原生支持 video_ref / input_audio 的适配器（OpenAI Responses /
+            # Codex / Google Antigravity Gemini）时保留原生媒体块，避免跨轮回放被提前降级。
+            preserve_native_media = False
+            cc_active = _active_call_config_var.get()
+            if cc_active is not None:
+                pid_l = (getattr(cc_active, "provider_id", "") or "").lower()
+                tr_l = (getattr(cc_active, "transport", "") or "").lower()
+                burl_l = (getattr(cc_active, "base_url", "") or "").lower()
+                mod_l = (getattr(cc_active, "model", "") or "").lower()
+                if (
+                    tr_l == "openai_responses"
+                    or pid_l in ("codex", "google", "google-antigravity")
+                ):
+                    preserve_native_media = True
+                elif pid_l == "openai" or "api.openai.com" in burl_l:
+                    try:
+                        from liuruyan.llm.clients.openai_responses import model_supports_responses_video_read
+                        if model_supports_responses_video_read(mod_l):
+                            preserve_native_media = True
+                    except Exception:
+                        pass
+            openai_messages = to_openai_messages(
+                normalized_history,
+                preserve_native_media=preserve_native_media,
+            )
             messages.extend(openai_messages)
 
         # 追加用户消息（已被 caller 提前持久化到 conversation_history 时跳过，

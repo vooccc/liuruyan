@@ -1,7 +1,8 @@
 import { useState, type MouseEvent } from 'react'
-import { AlertCircle, FileAudio, FileText, Loader2, X } from 'lucide-react'
+import { AlertCircle, FileAudio, FileText, FileVideo, Loader2, Play, X } from 'lucide-react'
 import type { ChatAttachment } from './useChatAttachments'
 import ImageLightbox from './ImageLightbox'
+import VideoLightbox from './VideoLightbox'
 
 interface ChatAttachmentChipsProps {
   attachments: ChatAttachment[]
@@ -44,7 +45,7 @@ function ImageThumb({
   return (
     <div
       className={`chat-attachment-thumb is-${att.status}${previewable ? ' is-clickable' : ''}`}
-      title={previewable ? `${titleText}（点击查看大图）` : titleText}
+      title={previewable ? `${titleText}（点击${att.isVideo ? '播放视频' : '查看大图'}）` : titleText}
       role={previewable ? 'button' : undefined}
       tabIndex={previewable ? 0 : undefined}
       onClick={handleClick}
@@ -57,9 +58,28 @@ function ImageThumb({
       }}
     >
       {att.thumbUrl ? (
-        <img src={att.thumbUrl} alt={att.name} className="chat-attachment-thumb-img" />
+        att.isVideo ? (
+          <>
+            <video
+              src={att.thumbUrl}
+              muted
+              playsInline
+              preload="metadata"
+              className="chat-attachment-thumb-img chat-attachment-thumb-video"
+            />
+            {att.status === 'ok' && (
+              <div className="chat-attachment-video-badge" aria-hidden="true">
+                <Play size={14} fill="currentColor" />
+              </div>
+            )}
+          </>
+        ) : (
+          <img src={att.thumbUrl} alt={att.name} className="chat-attachment-thumb-img" />
+        )
       ) : (
-        <div className="chat-attachment-thumb-fallback"><FileText size={20} /></div>
+        <div className="chat-attachment-thumb-fallback">
+          {att.isVideo ? <FileVideo size={20} /> : <FileText size={20} />}
+        </div>
       )}
       {att.status === 'uploading' && (
         <div className="chat-attachment-thumb-overlay">
@@ -94,11 +114,11 @@ export default function ChatAttachmentChips({ attachments, onRemove }: ChatAttac
   return (
     <div className="chat-attachment-chips">
       {attachments.map(att => {
-        // 图片走缩略图卡片（含失败的图，让用户看到自己粘了啥）
-        if (att.isImage) {
+        // 图片 / 视频走缩略图卡片
+        if (att.isImage || att.isVideo) {
           return <ImageThumb key={att.id} att={att} onRemove={onRemove} onPreview={setPreviewing} />
         }
-        // 非图片文件保留原文本 chip
+        // 非图/视频文件保留原文本 chip
         return (
           <div
             key={att.id}
@@ -125,13 +145,22 @@ export default function ChatAttachmentChips({ attachments, onRemove }: ChatAttac
         )
       })}
       {livePreview && livePreview.thumbUrl && (
-        <ImageLightbox
-          src={livePreview.thumbUrl}
-          alt={livePreview.name}
-          caption={livePreview.name}
-          subCaption={`${formatSize(livePreview.size)}${livePreview.mime ? ` · ${livePreview.mime}` : ''}`}
-          onClose={() => setPreviewing(null)}
-        />
+        livePreview.isVideo ? (
+          <VideoLightbox
+            src={livePreview.thumbUrl}
+            caption={livePreview.name}
+            subCaption={`${formatSize(livePreview.size)}${livePreview.mime ? ` · ${livePreview.mime}` : ''}`}
+            onClose={() => setPreviewing(null)}
+          />
+        ) : (
+          <ImageLightbox
+            src={livePreview.thumbUrl}
+            alt={livePreview.name}
+            caption={livePreview.name}
+            subCaption={`${formatSize(livePreview.size)}${livePreview.mime ? ` · ${livePreview.mime}` : ''}`}
+            onClose={() => setPreviewing(null)}
+          />
+        )
       )}
     </div>
   )

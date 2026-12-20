@@ -21,7 +21,12 @@ const ATTACHMENT_HEADERS = [
   LEGACY_ATTACHMENT_HEADER,
 ] as const
 const _IMG_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|heic|heif)$/i
+const _VIDEO_RE = /\.(mp4|mov|avi|mkv|wmv|flv|m4v|mpeg|mpg)$/i
 const _AUDIO_RE = /\.(mp3|wav|m4a|ogg|flac|aac|opus|wma|aiff|mpga|amr|webm)$/i
+
+export function isVideoAttachmentPath(path: string): boolean {
+  return _VIDEO_RE.test(String(path || '').trim())
+}
 
 export function isAudioAttachmentPath(path: string): boolean {
   return _AUDIO_RE.test(String(path || '').trim())
@@ -51,6 +56,8 @@ export interface UserMessageAttachment {
   name: string
   /** 是否图片（按扩展名判定）。仅图片走缩略图渲染，其它类型走紧凑 chip。 */
   isImage: boolean
+  /** 是否视频（按扩展名判定）。走视频缩略图卡片 + 弹窗播放器。 */
+  isVideo?: boolean
   /** 是否音频（按扩展名判定）。 */
   isAudio?: boolean
 }
@@ -92,11 +99,13 @@ export function parseUserMessageAttachments(text: string | null | undefined): Pa
     if (!path) continue
     const name = path.split(/[\\/]/).filter(Boolean).pop() || path
     const isImg = _IMG_RE.test(name)
+    const isVid = !isImg && _VIDEO_RE.test(name)
     attachments.push({
       path,
       name,
       isImage: isImg,
-      isAudio: !isImg && _AUDIO_RE.test(name),
+      ...(isVid ? { isVideo: true } : {}),
+      isAudio: !isImg && !isVid && _AUDIO_RE.test(name),
     })
   }
 

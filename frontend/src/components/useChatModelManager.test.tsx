@@ -285,4 +285,63 @@ describe('ChatModelPicker & useChatModelManager', () => {
     expect(document.body.querySelector('[data-row-idx="3"] .lr-model-row.active.highlighted')).not.toBeNull()
     expect(scrollSpy).toHaveBeenCalledWith({ block: 'center' })
   })
+
+  it('self-heals when initial listModels fails: refetches on picker open and backendOnline recovery', async () => {
+    const recoveredModels: Model[] = [
+      { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', provider: 'codex', provider_name: 'Codex' },
+    ]
+    mockListModels
+      .mockRejectedValueOnce(new Error('Backend booting'))
+      .mockResolvedValueOnce({
+        custom_models: [],
+        custom_models_display: recoveredModels,
+        current_model: 'gpt-6.3-astra',
+        current_provider: 'codex',
+      })
+    mockGetActiveModel.mockResolvedValue({ provider_id: 'codex', model: 'gpt-6.3-astra' })
+
+    function Harness({ online }: { online: boolean }) {
+      const mgr = useChatModelManager({
+        activeAgentId: 'ruyan',
+        activeSessionId: null,
+        activeSession: null,
+        backendOnline: online,
+      })
+      return (
+        <div>
+          <span data-testid="count">{mgr.customModels.length}</span>
+          <button type="button" data-testid="open" onClick={() => mgr.setShowModelPicker(true)}>
+            open
+          </button>
+        </div>
+      )
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    dispose = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    await act(async () => {
+      root.render(<Harness online={false} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 首次启动拉取失败时目录暂时为空
+    expect(container.querySelector('[data-testid="count"]')?.textContent).toBe('0')
+
+    // 点开选择器时自动按需补拉，无需刷新页面即可恢复完整模型列表
+    await act(async () => {
+      ;(container.querySelector('[data-testid="open"]') as HTMLButtonElement).click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockListModels).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('[data-testid="count"]')?.textContent).toBe('1')
+  })
 })

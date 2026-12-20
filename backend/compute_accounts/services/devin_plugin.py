@@ -43,7 +43,13 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .base import BaseAccountAdapter
+from .base import (
+    BaseAccountAdapter,
+    TRANSIENT_TRANSPORT_RETRY_DELAYS,
+    build_transport_error_chunk,
+    format_transport_error,
+    is_transient_transport_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2944,8 +2950,12 @@ class DevinAdapter(BaseAccountAdapter):
         cap_images, cap_docs, is_router = _model_capabilities(model)
         url = f"{_devin_base_url()}{DEVIN_API_SERVER_PREFIX}/GetChatMessage"
         timeout = httpx.Timeout(connect=25.0, read=300.0, write=60.0, pool=15.0)
+        auth_healed = False
+        has_effective_output = False
+        transient_retries = 0
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
 
-        for attempt in range(2):
+        while True:
             effective_model = model
             assignment_jwt = ""
             req_body, wire_to_orig, cascade_id = build_devin_chat_request(
@@ -2966,11 +2976,12 @@ class DevinAdapter(BaseAccountAdapter):
             )
 
             emitted_any = False
+            attempt_had_thinking = False
             needs_self_heal_retry = False
             accumulator = _DevinStreamAccumulator(wire_to_orig=wire_to_orig, stop_sequences=stop_list)
 
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with httpx.AsyncClient(timeout=timeout, http2=False) as client:
                     if is_router:
                         try:
                             effective_model, assignment_jwt = await self._resolve_router_model(
@@ -2980,12 +2991,29 @@ class DevinAdapter(BaseAccountAdapter):
                             if assignment_jwt:
                                 req_body["modelAssignmentJwt"] = assignment_jwt
                         except Exception as router_exc:
-                            if attempt == 0 and "401" in str(router_exc):
+                            if not auth_healed and "401" in str(router_exc):
+                                auth_healed = True
                                 healed = await self._try_self_heal_token(active_token)
                                 if healed:
                                     active_token = healed
                                     continue
-                            yield {"type": "error", "status_code": 502, "error": f"【Devin 算力账号】模型路由解析失败: {router_exc}"}
+                            if (
+                                is_transient_transport_error(router_exc)
+                                and not has_effective_output
+                                and transient_retries < max_transient_retries
+                            ):
+                                delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                                transient_retries += 1
+                                logger.warning(
+                                    "[DevinPlugin] 路由解析遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重试 (%d/%d)",
+                                    format_transport_error(router_exc),
+                                    delay,
+                                    transient_retries,
+                                    max_transient_retries,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+                            yield build_transport_error_chunk("【Devin 算力账号】模型路由解析失败", router_exc)
                             return
 
                     frame_bytes = encode_connect_json_frame(req_body, compress=True)
@@ -3008,12 +3036,29 @@ class DevinAdapter(BaseAccountAdapter):
                             except Exception:
                                 pass
                             classified = _classify_connect_error(err_code, err_msg, http_status=resp.status_code)
-                            if attempt == 0 and classified.get("status_code") == 401:
+                            if not auth_healed and classified.get("status_code") == 401:
+                                auth_healed = True
                                 healed = await self._try_self_heal_token(active_token)
                                 if healed:
                                     active_token = healed
                                     needs_self_heal_retry = True
                                     continue
+                            if (
+                                resp.status_code in (502, 503, 504)
+                                and not has_effective_output
+                                and transient_retries < max_transient_retries
+                            ):
+                                delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                                transient_retries += 1
+                                logger.warning(
+                                    "[DevinPlugin] 上游返回 HTTP %d，%.1fs 后重建连接自动重试 (%d/%d)",
+                                    resp.status_code,
+                                    delay,
+                                    transient_retries,
+                                    max_transient_retries,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
                             yield classified
                             return
 
@@ -3057,7 +3102,8 @@ class DevinAdapter(BaseAccountAdapter):
                                             str(err_obj.get("code") or ""),
                                             str(err_obj.get("message") or ""),
                                         )
-                                        if attempt == 0 and not emitted_any and classified.get("status_code") == 401:
+                                        if not auth_healed and not emitted_any and classified.get("status_code") == 401:
+                                            auth_healed = True
                                             healed = await self._try_self_heal_token(active_token)
                                             if healed:
                                                 active_token = healed
@@ -3067,8 +3113,13 @@ class DevinAdapter(BaseAccountAdapter):
                                     break
 
                                 for ev in accumulator.feed_frame(obj):
-                                    if ev.get("type") in ("delta", "thinking", "tool_call"):
+                                    etype = ev.get("type")
+                                    if etype == "thinking":
                                         emitted_any = True
+                                        attempt_had_thinking = True
+                                    elif etype in ("delta", "tool_call"):
+                                        emitted_any = True
+                                        has_effective_output = True
                                     yield ev
 
                             if needs_self_heal_retry or stream_err_chunk is not None:
@@ -3084,16 +3135,32 @@ class DevinAdapter(BaseAccountAdapter):
                     yield ev
                 return
 
-            except httpx.HTTPError as net_exc:
-                yield {
-                    "type": "error",
-                    "status_code": 502,
-                    "error": f"【Devin 算力账号】上游网络通信异常: {net_exc}",
-                }
-                return
             except Exception as exc:
-                logger.error("[DevinPlugin] stream_chat 异常: %s", exc, exc_info=True)
-                yield {"type": "error", "error": f"【Devin 算力账号】流式调用异常: {exc}"}
+                err_desc = format_transport_error(exc)
+                if (
+                    is_transient_transport_error(exc)
+                    and not has_effective_output
+                    and transient_retries < max_transient_retries
+                ):
+                    delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                    transient_retries += 1
+                    logger.warning(
+                        "[DevinPlugin] stream_chat 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/%d)",
+                        err_desc,
+                        delay,
+                        transient_retries,
+                        max_transient_retries,
+                    )
+                    if attempt_had_thinking:
+                        yield {"type": "thinking", "content": "\n\n"}
+                    await asyncio.sleep(delay)
+                    continue
+                if isinstance(exc, httpx.HTTPError) or is_transient_transport_error(exc):
+                    logger.warning("[DevinPlugin] stream_chat 上游网络通信异常: %s", err_desc, exc_info=True)
+                    yield build_transport_error_chunk("【Devin 算力账号】上游网络通信异常", exc)
+                    return
+                logger.error("[DevinPlugin] stream_chat 异常: %s", err_desc, exc_info=True)
+                yield {"type": "error", "error": f"【Devin 算力账号】流式调用异常: {err_desc}"}
                 return
 
 

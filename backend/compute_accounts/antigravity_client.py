@@ -19,6 +19,7 @@ from liuruyan.llm.events import (
     Usage,
 )
 from backend.anthropic_client import LLMError, LLMErrorCode
+from .services.base import format_transport_error, is_transient_transport_error
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,46 @@ class AntigravityApiClient:
                         raise LLMError(err_msg, LLMErrorCode.RATE_LIMIT, retryable=False)
                     if status_code in (401, 403) or err_code in ("AT_EXPIRED", "TRAE_PLAN_RESTRICTED", "QODER_MODEL_DISABLED", "CODEX_PLAN_RESTRICTED"):
                         raise LLMError(err_msg, LLMErrorCode.AUTHENTICATION, retryable=False)
+                    is_transport_error = (
+                        bool(chunk.get("transient"))
+                        or err_code in (
+                            "TRANSPORT_ERROR",
+                            "TRANSPORT_TIMEOUT",
+                            "STREAM_TRUNCATED",
+                            "TRAE_READ_TIMEOUT",
+                            "QODER_TIMEOUT",
+                        )
+                        or any(
+                            k in lower_err
+                            for k in (
+                                "bad record mac",
+                                "decryption_failed",
+                                "ssl:",
+                                "readtimeout",
+                                "writetimeout",
+                                "connecttimeout",
+                                "readerror",
+                                "writeerror",
+                                "connecterror",
+                                "remoteprotocolerror",
+                                "connection reset",
+                                "broken pipe",
+                                "forcibly closed",
+                                "中途断流",
+                                "意外掐断",
+                                "网络传输异常",
+                                "网络通信异常",
+                                "响应超时",
+                                "timeout",
+                            )
+                        )
+                    )
+                    if is_transport_error:
+                        raise LLMError(
+                            err_msg,
+                            LLMErrorCode.NETWORK_ERROR,
+                            retryable=not bool(chunk.get("no_retry")),
+                        )
                     is_retryable_upstream = (not chunk.get("no_retry")) and any(
                         k in lower_err for k in ("空响应", "capacity", "503", "502", "504", "500")
                     )
@@ -124,8 +165,15 @@ class AntigravityApiClient:
         except LLMError:
             raise
         except Exception as e:
-            logger.error("[AntigravityApiClient] send_stream 异常: %s", e, exc_info=True)
-            raise LLMError(f"Google Antigravity 调用异常: {e}", LLMErrorCode.UNKNOWN) from e
+            err_desc = format_transport_error(e)
+            logger.error("[AntigravityApiClient] send_stream 异常: %s", err_desc, exc_info=True)
+            if is_transient_transport_error(e):
+                raise LLMError(
+                    f"Pro 算力网络传输异常: {err_desc}",
+                    LLMErrorCode.NETWORK_ERROR,
+                    retryable=True,
+                ) from e
+            raise LLMError(f"Google Antigravity 调用异常: {err_desc}", LLMErrorCode.UNKNOWN) from e
 
         yield RoundEnd(finish_reason="tool_calls" if had_tool_call else "stop")
 
@@ -138,6 +186,7 @@ class AntigravityApiClient:
         （fallback / 健康检查路径用）。
         """
         content_parts: List[str] = []
+        reasoning_parts: List[str] = []
         tool_calls: List[Dict[str, Any]] = []
         finish_reason: Optional[str] = None
         usage: Any = None
@@ -146,6 +195,8 @@ class AntigravityApiClient:
             ev_type = ev.type
             if ev_type == "content_delta":
                 content_parts.append(ev.text)
+            elif ev_type == "reasoning_delta":
+                reasoning_parts.append(ev.text)
             elif ev_type == "tool_call_complete":
                 tc_item = {
                     "id": ev.id,
@@ -163,10 +214,13 @@ class AntigravityApiClient:
             elif ev_type == "usage":
                 usage = ev.payload
 
-        return {
+        result: Dict[str, Any] = {
             "content": "".join(content_parts) if content_parts else None,
             "tool_calls": tool_calls if tool_calls else None,
             "finish_reason": finish_reason,
             "usage": usage,
             "model": req.model or self.model,
         }
+        if reasoning_parts:
+            result["reasoning_content"] = "".join(reasoning_parts)
+        return result

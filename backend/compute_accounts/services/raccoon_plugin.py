@@ -27,7 +27,13 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException
 
-from .base import BaseAccountAdapter
+from .base import (
+    BaseAccountAdapter,
+    TRANSIENT_TRANSPORT_RETRY_DELAYS,
+    build_transport_error_chunk,
+    format_transport_error,
+    is_transient_transport_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1309,97 +1315,167 @@ class RaccoonAdapter(BaseAccountAdapter):
         if cleaned_tools:
             payload["tools"] = cleaned_tools
 
-        tool_acc: Dict[int, Dict[str, str]] = {}
-        saw_done = False
-        saw_finish_reason = False
-        last_usage: Optional[Dict[str, Any]] = None
+        timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=10.0)
+        has_effective_output = False
+        transient_retries = 0
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
 
-        try:
-            timeout = httpx.Timeout(connect=20.0, read=180.0, write=30.0, pool=10.0)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream(
-                    "POST",
-                    f"{RACCOON_BASE}{RACCOON_LLM_PREFIX}/chat/completions",
-                    json=payload,
-                    headers=headers,
-                ) as response:
-                    if response.status_code >= 400:
-                        raw_err = (await response.aread()).decode("utf-8", "replace")
-                        yield self._classify_http_error(response.status_code, raw_err)
-                        return
+        while True:
+            tool_acc: Dict[int, Dict[str, str]] = {}
+            saw_done = False
+            saw_finish_reason = False
+            last_usage: Optional[Dict[str, Any]] = None
+            attempt_had_thinking = False
+            attempt_has_output = False
 
-                    async for line in response.aiter_lines():
-                        if not line or line.startswith(":") or not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if not raw:
-                            continue
-                        if raw == "[DONE]":
-                            saw_done = True
-                            break
-                        try:
-                            chunk = json.loads(raw)
-                        except json.JSONDecodeError:
-                            continue
-                        if not isinstance(chunk, dict):
-                            continue
-
-                        if chunk.get("code") not in (None, 0) and not chunk.get("choices"):
-                            yield self._classify_http_error(400, json.dumps(chunk, ensure_ascii=False))
+            try:
+                # 每次尝试使用独立 AsyncClient（且禁用 h2），避免复用已损坏的 TLS/代理连接
+                async with httpx.AsyncClient(timeout=timeout, http2=False) as client:
+                    async with client.stream(
+                        "POST",
+                        f"{RACCOON_BASE}{RACCOON_LLM_PREFIX}/chat/completions",
+                        json=payload,
+                        headers=headers,
+                    ) as response:
+                        if response.status_code >= 400:
+                            raw_err = (await response.aread()).decode("utf-8", "replace")
+                            if (
+                                response.status_code in (502, 503, 504)
+                                and not has_effective_output
+                                and transient_retries < max_transient_retries
+                            ):
+                                delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                                transient_retries += 1
+                                logger.warning(
+                                    "[Raccoon] 上游返回 HTTP %d，%.1fs 后重建连接自动重试 (%d/%d)",
+                                    response.status_code,
+                                    delay,
+                                    transient_retries,
+                                    max_transient_retries,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+                            yield self._classify_http_error(response.status_code, raw_err)
                             return
 
-                        usage = chunk.get("usage")
-                        if isinstance(usage, dict) and usage:
-                            last_usage = usage
+                        async for line in response.aiter_lines():
+                            if not line or line.startswith(":") or not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw:
+                                continue
+                            if raw == "[DONE]":
+                                saw_done = True
+                                break
+                            try:
+                                chunk = json.loads(raw)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(chunk, dict):
+                                continue
 
-                        choices = chunk.get("choices") or []
-                        if not isinstance(choices, list) or not choices:
-                            continue
-                        choice = choices[0] if isinstance(choices[0], dict) else {}
-                        if choice.get("finish_reason"):
-                            saw_finish_reason = True
+                            if chunk.get("code") not in (None, 0) and not chunk.get("choices"):
+                                yield self._classify_http_error(400, json.dumps(chunk, ensure_ascii=False))
+                                return
 
-                        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                        if isinstance(reasoning, str) and reasoning:
-                            yield {"type": "thinking", "content": reasoning}
+                            usage = chunk.get("usage")
+                            if isinstance(usage, dict) and usage:
+                                last_usage = usage
 
-                        content = delta.get("content")
-                        if isinstance(content, str) and content:
-                            yield {"type": "delta", "content": content}
+                            choices = chunk.get("choices") or []
+                            if not isinstance(choices, list) or not choices:
+                                continue
+                            choice = choices[0] if isinstance(choices[0], dict) else {}
+                            if choice.get("finish_reason"):
+                                saw_finish_reason = True
 
-                        raw_tcs = delta.get("tool_calls")
-                        if isinstance(raw_tcs, list) and raw_tcs:
-                            for tc in raw_tcs:
-                                if not isinstance(tc, dict):
-                                    continue
-                                idx = int(tc.get("index", 0) or 0)
-                                slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                                if tc.get("id"):
-                                    slot["id"] = str(tc["id"])
-                                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                                if fn.get("name"):
-                                    slot["name"] += str(fn["name"])
-                                if fn.get("arguments"):
-                                    slot["arguments"] += str(fn["arguments"])
+                            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                            if isinstance(reasoning, str) and reasoning:
+                                attempt_had_thinking = True
+                                yield {"type": "thinking", "content": reasoning}
 
-            for idx in sorted(tool_acc.keys()):
-                slot = tool_acc[idx]
-                if slot["name"]:
+                            content = delta.get("content")
+                            if isinstance(content, str) and content:
+                                attempt_has_output = True
+                                has_effective_output = True
+                                yield {"type": "delta", "content": content}
+
+                            raw_tcs = delta.get("tool_calls")
+                            if isinstance(raw_tcs, list) and raw_tcs:
+                                for tc in raw_tcs:
+                                    if not isinstance(tc, dict):
+                                        continue
+                                    idx = int(tc.get("index", 0) or 0)
+                                    slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                                    if tc.get("id"):
+                                        slot["id"] = str(tc["id"])
+                                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                                    if fn.get("name"):
+                                        slot["name"] += str(fn["name"])
+                                    if fn.get("arguments"):
+                                        slot["arguments"] += str(fn["arguments"])
+
+                for idx in sorted(tool_acc.keys()):
+                    slot = tool_acc[idx]
+                    if slot["name"]:
+                        attempt_has_output = True
+                        has_effective_output = True
+                        yield {
+                            "type": "tool_call",
+                            "id": slot["id"] or f"call_{idx}_{secrets.token_hex(4)}",
+                            "name": slot["name"],
+                            "arguments": slot["arguments"] or "{}",
+                        }
+
+                if last_usage:
+                    yield {"type": "usage", "usage": last_usage}
+
+                if not saw_done and not saw_finish_reason:
+                    if not has_effective_output and not attempt_has_output and transient_retries < max_transient_retries:
+                        delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                        transient_retries += 1
+                        logger.warning(
+                            "[Raccoon] 流式输出未收到结束标记（尚未产出正文/工具），%.1fs 后重建连接自动重试 (%d/%d)",
+                            delay,
+                            transient_retries,
+                            max_transient_retries,
+                        )
+                        if attempt_had_thinking:
+                            yield {"type": "thinking", "content": "\n\n"}
+                        await asyncio.sleep(delay)
+                        continue
                     yield {
-                        "type": "tool_call",
-                        "id": slot["id"] or f"call_{idx}_{secrets.token_hex(4)}",
-                        "name": slot["name"],
-                        "arguments": slot["arguments"] or "{}",
+                        "type": "error",
+                        "status_code": 502,
+                        "error_code": "STREAM_TRUNCATED",
+                        "transient": True,
+                        "error": "小浣熊流式输出中途断流（未收到 [DONE] 或 finish_reason）",
                     }
-
-            if last_usage:
-                yield {"type": "usage", "usage": last_usage}
-
-            if not saw_done and not saw_finish_reason:
-                yield {"type": "error", "error": "小浣熊流式输出中途断流（未收到 [DONE] 或 finish_reason）"}
-        except Exception as exc:
-            yield {"type": "error", "error": f"小浣熊请求失败: {exc}"}
+                return
+            except Exception as exc:
+                err_desc = format_transport_error(exc)
+                if (
+                    is_transient_transport_error(exc)
+                    and not has_effective_output
+                    and transient_retries < max_transient_retries
+                ):
+                    delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                    transient_retries += 1
+                    logger.warning(
+                        "[Raccoon] stream_chat 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/%d)",
+                        err_desc,
+                        delay,
+                        transient_retries,
+                        max_transient_retries,
+                    )
+                    if attempt_had_thinking:
+                        yield {"type": "thinking", "content": "\n\n"}
+                    await asyncio.sleep(delay)
+                    continue
+                logger.warning("[Raccoon] stream_chat 请求失败: %s", err_desc, exc_info=True)
+                yield build_transport_error_chunk("小浣熊请求失败", exc)
+                return
 
 
 def register_raccoon_adapters(manager: Any) -> None:

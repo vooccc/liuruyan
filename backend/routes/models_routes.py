@@ -184,9 +184,17 @@ async def test_model_connection(request: TestConnectionRequest):
             except Exception as _e:
                 logger.warning("[TEST-CONN] 读 ProviderConfig.extra_headers 失败（忽略）: %s", _e)
 
-        if request.provider == "anthropic":
+        if request.provider == "anthropic" or request.transport == "anthropic_messages":
             from liuruyan.llm.clients.anthropic import AnthropicApiClient
             api_client = AnthropicApiClient(
+                api_key=request.api_key,
+                model=request.model,
+                base_url=request.base_url,
+                default_headers=provider_extra_headers,
+            )
+        elif request.transport == "openai_responses" or request.provider == "openai_responses":
+            from liuruyan.llm.clients.openai_responses import OpenAIResponsesApiClient
+            api_client = OpenAIResponsesApiClient(
                 api_key=request.api_key,
                 model=request.model,
                 base_url=request.base_url,

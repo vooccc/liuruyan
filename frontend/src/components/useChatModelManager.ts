@@ -39,12 +39,23 @@ interface UseChatModelManagerArgs {
   activeAgentId?: string | null
   /** 当前 Session 对象，读 session.model 作为 override 种子（页面刷新后回灌） */
   activeSession?: Session | null
+  /** 后端连通状态：从离线恢复在线且模型目录仍为空时自动补拉 */
+  backendOnline?: boolean
 }
 
 export function useChatModelManager(args: UseChatModelManagerArgs = {}) {
-  const { activeSessionId, activeAgentId, activeSession } = args
+  const { activeSessionId, activeAgentId, activeSession, backendOnline = true } = args
 
   const [customModels, setCustomModels] = useState<Model[]>([])
+  const [loadingModels, setLoadingModels] = useState(false)
+  const loadingModelsRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   // per-session 的 UI override：用户在该会话顶栏主动选过的 model id + provider
   // 优先级高于 session.model（已发送的 override）和 effective fallback
   const [perSessionOverride, setPerSessionOverride] = useState<
@@ -74,13 +85,41 @@ export function useChatModelManager(args: UseChatModelManagerArgs = {}) {
   }, [])
 
   const applyModelCatalog = useCallback((data: ModelsResponse) => {
-    setCustomModels(data.custom_models_display || [])
+    const list: Model[] =
+      Array.isArray(data?.custom_models_display) && data.custom_models_display.length > 0
+        ? data.custom_models_display
+        : Array.isArray(data?.custom_models)
+          ? data.custom_models.map((item) => ({
+              id: item.id,
+              name: item.name || item.id,
+              provider: item.provider,
+              is_custom: true,
+            }))
+          : []
+    setCustomModels(list)
     // 全局 current_model 作为 effective fallback 兜底（agent 无 active_model 时）。
     // 若已经从 /providers/active 拉到更精确的 effective，就不再覆盖。
-    setEffectiveFallback((prev) => prev ?? (data.current_model
+    setEffectiveFallback((prev) => prev ?? (data?.current_model
       ? { model: data.current_model, provider: data.current_provider || '' }
       : null))
   }, [])
+
+  const refreshModelCatalog = useCallback(async (): Promise<boolean> => {
+    if (loadingModelsRef.current) return false
+    loadingModelsRef.current = true
+    if (mountedRef.current) setLoadingModels(true)
+    try {
+      const data = await listModels()
+      if (!mountedRef.current) return false
+      applyModelCatalog(data)
+      return true
+    } catch {
+      return false
+    } finally {
+      loadingModelsRef.current = false
+      if (mountedRef.current) setLoadingModels(false)
+    }
+  }, [applyModelCatalog])
 
   // 切到新会话时，把 session.model 作为 override 种子（如果该 sid 还没本地 override）。
   // 场景：页面刷新后 perSessionOverride 内存清空，靠 session.model 持久化字段回灌
@@ -235,20 +274,52 @@ export function useChatModelManager(args: UseChatModelManagerArgs = {}) {
     setPendingPickerSelection(null)
   }, [activeSessionId, pendingPickerSelection])
 
+  // 首次挂载拉全量模型目录；若遇到后端冷启动/重启瞬断导致首拉失败，短延迟自动静默重试，
+  // 杜绝单次失败被吞掉后整个会话永久卡在「尚未配置任何模型」。
   useEffect(() => {
-    listModels()
-      .then(applyModelCatalog)
-      .catch(() => {})
-  }, [applyModelCatalog])
+    let cancelled = false
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    const bootLoad = async (attempt = 0) => {
+      const ok = await refreshModelCatalog()
+      if (cancelled || ok) return
+      const delays = [1500, 3500]
+      if (attempt < delays.length) {
+        retryTimer = setTimeout(() => {
+          if (!cancelled) void bootLoad(attempt + 1)
+        }, delays[attempt])
+      }
+    }
+    void bootLoad(0)
+    return () => {
+      cancelled = true
+      if (retryTimer) clearTimeout(retryTimer)
+    }
+  }, [refreshModelCatalog])
+
+  // 后端从离线恢复在线且目录仍为空时，自动补拉模型目录与默认模型
+  const prevBackendOnlineRef = useRef(backendOnline)
+  useEffect(() => {
+    const wasOffline = !prevBackendOnlineRef.current
+    prevBackendOnlineRef.current = backendOnline
+    if (wasOffline && backendOnline && customModels.length === 0) {
+      void refreshModelCatalog()
+      refetchEffective()
+    }
+  }, [backendOnline, customModels.length, refreshModelCatalog, refetchEffective])
+
+  // 用户点开模型选择器时若目录仍为空，按需静默重拉自愈（不阻塞已加载好的 0ms 瞬开场景）
+  useEffect(() => {
+    if (showModelPicker && customModels.length === 0) {
+      void refreshModelCatalog()
+    }
+  }, [showModelPicker, customModels.length, refreshModelCatalog])
 
   // 监听 ProviderSettings / ComputeAccounts 改动 providers/models 或全局默认后的事件：
   // 同时重拉 listModels() 与 effectiveFallback，保证回到聊天页 / 新开会话无需刷新即可同步最新默认模型。
   useEffect(() => {
     let cancelEffective: (() => void) | undefined
     const handler = () => {
-      listModels()
-        .then(applyModelCatalog)
-        .catch(() => {})
+      void refreshModelCatalog()
       cancelEffective?.()
       cancelEffective = refetchEffective()
     }
@@ -257,7 +328,7 @@ export function useChatModelManager(args: UseChatModelManagerArgs = {}) {
       cancelEffective?.()
       window.removeEventListener(MODELS_CATALOG_CHANGED_EVENT, handler)
     }
-  }, [applyModelCatalog, refetchEffective])
+  }, [refreshModelCatalog, refetchEffective])
 
   // 监听"重置所有会话模型"信号：CharacterWorkshop 调用后端清完 session.model
   // 后会 dispatch 这个事件，hook 把内存里的 perSessionOverride 也整体清空。
@@ -291,6 +362,7 @@ export function useChatModelManager(args: UseChatModelManagerArgs = {}) {
 
   return {
     customModels,
+    loadingModels,
     selectedModel,
     selectedProvider,
     /** 仅当用户主动 override 时才有值；交给 useChatSubmitFlow 塞 chat body */

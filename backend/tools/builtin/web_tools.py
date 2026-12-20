@@ -47,16 +47,16 @@ CHUNK_SIZE = 100_000  # 每块 100KB
 MAX_OUTPUT_SIZE = 5000  # 最终输出最大 5KB
 
 # 后端优先级（按顺序尝试 fallthrough，默认优先使用已启用的 AI 引擎，末尾免 Key 引擎兜底）
-_BACKEND_PRIORITY = ["devin", "exa", "tavily", "searxng", "bing", "ddg", "firecrawl"]
+_BACKEND_PRIORITY = ["devin", "codex", "exa", "tavily", "searxng", "bing", "ddg", "firecrawl"]
 
 # 中文 query 专用优先级（付费服务优先，爬虫兜底）：
-#   devin/exa/tavily — 用户已配置 API key 说明愿意花钱，必须先用（爬虫不稳定）
-#   searxng          — 自部署元搜索，已配置则质量很好
-#   baidu            — 中文搜索本土最强，但反爬/HTML 结构变更风险
-#   bing             — 中英文都不错，反爬比百度松
-#   ddg              — region="cn-zh" 兜底
-#   firecrawl        — 中文覆盖弱，最后位
-_BACKEND_PRIORITY_CJK = ["devin", "exa", "tavily", "searxng", "baidu", "bing", "ddg", "firecrawl"]
+#   devin/codex/exa/tavily — 已配置凭据或算力账号的高质量 AI 搜索
+#   searxng                — 自部署元搜索，已配置则质量很好
+#   baidu                  — 中文搜索本土最强，但反爬/HTML 结构变更风险
+#   bing                   — 中英文都不错，反爬比百度松
+#   ddg                    — region="cn-zh" 兜底
+#   firecrawl              — 中文覆盖弱，最后位
+_BACKEND_PRIORITY_CJK = ["devin", "codex", "exa", "tavily", "searxng", "baidu", "bing", "ddg", "firecrawl"]
 
 
 def _get_backend_priority(query: str) -> List[str]:
@@ -323,6 +323,12 @@ def _has_env(name: str) -> bool:
 def _backend_available(backend: str) -> bool:
     if backend == "devin":
         return _has_env("DEVIN_API_KEY")
+    if backend == "codex":
+        try:
+            from backend.compute_accounts.services.codex_plugin import get_codex_search_status
+            return bool(get_codex_search_status().get("available"))
+        except Exception:
+            return False
     if backend == "tavily":
         return _has_env("TAVILY_API_KEY")
     if backend == "exa":
@@ -449,6 +455,42 @@ async def _devin_search(
 
 async def _devin_extract(urls: List[str]) -> List[Dict[str, Any]]:
     """Devin 提取：复用通用的 httpx 抓取提取逻辑"""
+    return await _ddg_extract(urls)
+
+
+# ============================================================================
+# Codex 原生联网搜索后端（复用已登录 Codex 算力账号，零模型配置，自动选最轻模型）
+# ============================================================================
+
+async def _codex_search(
+    query: str,
+    limit: int = 5,
+    topic: str = "general",
+    time_range: Optional[str] = None,
+    include_domains: Optional[List[str]] = None,
+    exclude_domains: Optional[List[str]] = None,
+    **_ignore,
+) -> dict:
+    """借用当前已登录的 Codex 算力账号执行 OpenAI 原生 web_search。"""
+    from backend.compute_accounts.services.codex_plugin import run_codex_web_search
+
+    result = await run_codex_web_search(
+        query=query,
+        limit=limit,
+        topic=topic,
+        time_range=time_range,
+        include_domains=include_domains,
+        exclude_domains=exclude_domains,
+    )
+    if (include_domains or exclude_domains) and isinstance(result.get("data", {}).get("web"), list):
+        result["data"]["web"] = _apply_domain_filter(
+            result["data"]["web"], include_domains, exclude_domains
+        )
+    return result
+
+
+async def _codex_extract(urls: List[str]) -> List[Dict[str, Any]]:
+    """Codex 提取：复用通用的 httpx 抓取提取逻辑"""
     return await _ddg_extract(urls)
 
 
@@ -1231,6 +1273,7 @@ async def _duckduckgo_extract(urls: List[str]) -> List[Dict[str, Any]]:
 
 _SEARCH_IMPLS = {
     "devin": _devin_search,
+    "codex": _codex_search,
     "tavily": _tavily_search,
     "searxng": _searxng_search,
     "baidu": _baidu_search,
@@ -1242,6 +1285,7 @@ _SEARCH_IMPLS = {
 
 _EXTRACT_IMPLS = {
     "devin": _devin_extract,
+    "codex": _codex_extract,
     "tavily": _tavily_extract,
     "searxng": _searxng_extract,
     "baidu": _baidu_extract,

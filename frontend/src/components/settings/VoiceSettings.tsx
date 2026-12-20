@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Sparkles,
   Volume2,
+  Zap,
 } from 'lucide-react'
 import VoiceStreamSettingsPane from '../../voice/VoiceStreamSettingsPane'
 import VoiceTranscriptionPane from './VoiceTranscriptionPane'
@@ -192,7 +193,8 @@ interface EngineMeta {
   urlText?: string
   url?: string
   placeholder: string
-  icon: 'devin' | 'exa' | 'tavily'
+  icon: 'devin' | 'codex' | 'exa' | 'tavily'
+  accountBound?: boolean
 }
 
 const ENGINE_METAS: Record<string, EngineMeta> = {
@@ -204,6 +206,16 @@ const ENGINE_METAS: Record<string, EngineMeta> = {
     placeholder: 'devin-session-token$xxxxxxxxxxxxxxxxxxxx',
     hint: '支持个人 sessionToken（形如 devin-session-token$...）。若已在电脑上登录 Devin，可通过会话提取并粘贴在此。',
     icon: 'devin',
+  },
+  codex: {
+    key: 'codex',
+    title: 'Codex',
+    tag: 'OpenAI 原生搜索 · 免配 Key',
+    subtitle: '复用已登录的 Codex 算力账号执行 OpenAI 原生实时联网搜索（按官方模型优先级自动选用，免配密钥）',
+    placeholder: '',
+    hint: '使用 Codex 模型聊天时会原生直通 web_search；其他模型（Claude / Gemini 等）可按此处优先级借用此引擎。',
+    icon: 'codex',
+    accountBound: true,
   },
   exa: {
     key: 'exa',
@@ -273,10 +285,11 @@ function SearchEnginePane() {
   })
   const [enabled, setEnabled] = useState<Record<string, boolean>>({
     devin: true,
+    codex: true,
     exa: true,
     tavily: true,
   })
-  const [priority, setPriority] = useState<string[]>(['devin', 'exa', 'tavily'])
+  const [priority, setPriority] = useState<string[]>(['devin', 'codex', 'exa', 'tavily'])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -292,18 +305,19 @@ function SearchEnginePane() {
       })
       setEnabled({
         devin: engs.devin?.enabled ?? true,
+        codex: engs.codex?.enabled ?? true,
         exa: engs.exa?.enabled ?? true,
         tavily: engs.tavily?.enabled ?? true,
       })
       if (Array.isArray(r.priority_order) && r.priority_order.length > 0) {
         // 确保包含所有支持的引擎
         const base = [...r.priority_order]
-        for (const k of ['devin', 'exa', 'tavily']) {
+        for (const k of ['devin', 'codex', 'exa', 'tavily']) {
           if (!base.includes(k)) base.push(k)
         }
         setPriority(base)
       } else {
-        setPriority(['devin', 'exa', 'tavily'])
+        setPriority(['devin', 'codex', 'exa', 'tavily'])
       }
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e))
@@ -352,9 +366,10 @@ function SearchEnginePane() {
       keys.exa.trim() !== (data.engines?.exa?.api_key || '') ||
       keys.tavily.trim() !== (data.engines?.tavily?.api_key || data.tavily?.api_key || '') ||
       enabled.devin !== (data.engines?.devin?.enabled ?? true) ||
+      enabled.codex !== (data.engines?.codex?.enabled ?? true) ||
       enabled.exa !== (data.engines?.exa?.enabled ?? true) ||
       enabled.tavily !== (data.engines?.tavily?.enabled ?? true) ||
-      JSON.stringify(priority) !== JSON.stringify(data.priority_order || ['devin', 'exa', 'tavily'])
+      JSON.stringify(priority) !== JSON.stringify(data.priority_order || ['devin', 'codex', 'exa', 'tavily'])
     )
   )
 
@@ -411,7 +426,7 @@ function SearchEnginePane() {
         <div className="voice-settings-hero-text">
           <h2>搜索引擎</h2>
           <p>
-            配置与编排 <strong>Devin</strong>、<strong>Exa</strong>、<strong>Tavily</strong> 三大 AI 搜索引擎。
+            配置与编排 <strong>Devin</strong>、<strong>Codex</strong>、<strong>Exa</strong>、<strong>Tavily</strong> 四大 AI 搜索引擎。
             通过上下箭头自定义调用优先级；任一引擎失败或额度耗尽时，系统将<strong>自动沿流水线无缝降级</strong>，末尾恒有百度与 Bing 兜底。
           </p>
         </div>
@@ -490,6 +505,7 @@ function SearchEnginePane() {
                 <div className="search-card-header">
                   <div className="search-card-title-wrap">
                     {meta.icon === 'devin' && <Code2 size={16} className="search-eng-icon devin" />}
+                    {meta.icon === 'codex' && <Zap size={16} className="search-eng-icon codex" />}
                     {meta.icon === 'exa' && <Sparkles size={16} className="search-eng-icon exa" />}
                     {meta.icon === 'tavily' && <Globe size={16} className="search-eng-icon tavily" />}
                     <h3 className="search-card-title">{meta.title}</h3>
@@ -497,6 +513,11 @@ function SearchEnginePane() {
                     {isDevin && localDevin?.installed && (
                       <span className="search-card-detected-pill" title={localDevin.path}>
                         ✓ 已对齐本机 v{localDevin.ideVersion} / 核心 v{localDevin.extensionVersion}
+                      </span>
+                    )}
+                    {meta.accountBound && cfg?.configured && cfg.default_model && (
+                      <span className="search-card-detected-pill" title="严格跟随 Codex 服务端官方 priority 优先级自动选用">
+                        ✓ 官方优先模型：{cfg.default_model}
                       </span>
                     )}
                   </div>
@@ -515,40 +536,42 @@ function SearchEnginePane() {
 
                 <div className="search-card-sub">{meta.subtitle}</div>
 
-                {/* 密钥输入行 */}
-                <div className="search-card-input-row">
-                  <input
-                    className="voice-input search-key-input"
-                    type={reveals[engKey] ? 'text' : 'password'}
-                    value={keys[engKey]}
-                    onChange={(e) => setKeys((prev) => ({ ...prev, [engKey]: e.target.value }))}
-                    placeholder={meta.placeholder}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <button
-                    type="button"
-                    className="toolbar-action-btn"
-                    onClick={() => setReveals((prev) => ({ ...prev, [engKey]: !prev[engKey] }))}
-                    title={reveals[engKey] ? '隐藏' : '显示'}
-                    style={{ flexShrink: 0 }}
-                  >
-                    {reveals[engKey] ? <Eye size={15} /> : <EyeOff size={15} />}
-                  </button>
-
-                  {isDevin && localDevin?.installed && (
+                {/* 密钥输入行（Codex 等算力账号复用引擎免填密钥） */}
+                {!meta.accountBound && (
+                  <div className="search-card-input-row">
+                    <input
+                      className="voice-input search-key-input"
+                      type={reveals[engKey] ? 'text' : 'password'}
+                      value={keys[engKey]}
+                      onChange={(e) => setKeys((prev) => ({ ...prev, [engKey]: e.target.value }))}
+                      placeholder={meta.placeholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
                     <button
                       type="button"
-                      className="search-sync-token-btn"
-                      onClick={handleSyncDevinToken}
-                      disabled={syncingToken}
-                      title="点击手动读取本机 Devin 当前登录的 Session Token 并填入"
+                      className="toolbar-action-btn"
+                      onClick={() => setReveals((prev) => ({ ...prev, [engKey]: !prev[engKey] }))}
+                      title={reveals[engKey] ? '隐藏' : '显示'}
+                      style={{ flexShrink: 0 }}
                     >
-                      <RefreshCw size={12} className={syncingToken ? 'spin' : ''} />
-                      <span>{syncingToken ? '读取中…' : '获取本机登录态'}</span>
+                      {reveals[engKey] ? <Eye size={15} /> : <EyeOff size={15} />}
                     </button>
-                  )}
-                </div>
+
+                    {isDevin && localDevin?.installed && (
+                      <button
+                        type="button"
+                        className="search-sync-token-btn"
+                        onClick={handleSyncDevinToken}
+                        disabled={syncingToken}
+                        title="点击手动读取本机 Devin 当前登录的 Session Token 并填入"
+                      >
+                        <RefreshCw size={12} className={syncingToken ? 'spin' : ''} />
+                        <span>{syncingToken ? '读取中…' : '获取本机登录态'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {isDevin && syncMsg && (
                   <div className={`search-sync-msg ${syncMsg.type}`}>
@@ -560,7 +583,17 @@ function SearchEnginePane() {
                 {/* 提示与状态 */}
                 <div className="search-card-footer">
                   <div className="search-card-status">
-                    {cfg?.configured ? (
+                    {meta.accountBound ? (
+                      cfg?.configured ? (
+                        <span className="voice-settings-status ok">
+                          <CheckCircle2 size={13} /> 已自动复用算力账号：<code>{cfg.masked}</code>
+                        </span>
+                      ) : (
+                        <span className="voice-settings-status" style={{ opacity: 0.7 }}>
+                          <AlertCircle size={13} /> 未登录 Codex 算力账号（前往「模型服务 → 算力账号」登录后自动生效）
+                        </span>
+                      )
+                    ) : cfg?.configured ? (
                       <span className="voice-settings-status ok">
                         <CheckCircle2 size={13} /> 已配置：<code>{cfg.masked}</code>
                       </span>

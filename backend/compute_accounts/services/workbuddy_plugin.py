@@ -32,7 +32,13 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .base import BaseAccountAdapter
+from .base import (
+    BaseAccountAdapter,
+    TRANSIENT_TRANSPORT_RETRY_DELAYS,
+    build_transport_error_chunk,
+    format_transport_error,
+    is_transient_transport_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1891,7 +1897,7 @@ class WorkBuddyAdapter(BaseAccountAdapter):
         conv_id: str = "",
         turn_id: str = "",
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        timeout = httpx.Timeout(connect=20.0, read=180.0, write=30.0, pool=10.0)
+        timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=10.0)
         endpoints = self._chat_endpoints()
 
         sys_key = _system_digest_of(payload.get("messages") or [])
@@ -1910,8 +1916,10 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                 rewrite_stage = "system_as_user"
 
         last_err: Optional[Dict[str, Any]] = None
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
         for ep_idx, ep in enumerate(endpoints):
             url = f"{ep}/v2/chat/completions"
+            transient_retries = 0
 
             while True:
                 tool_acc: Dict[int, Dict[str, str]] = {}
@@ -1919,6 +1927,8 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                 saw_finish_reason = False
                 finish_reason_val = "stop"
                 emitted_any = False
+                has_effective_output = False
+                attempt_had_thinking = False
                 last_usage: Optional[Dict[str, Any]] = None
                 started_ms = int(time.time() * 1000)
 
@@ -1943,7 +1953,8 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                 try:
                     refused_retry = False
                     route_fallback = False
-                    async with httpx.AsyncClient(timeout=timeout) as client:
+                    retry_transient_http = False
+                    async with httpx.AsyncClient(timeout=timeout, http2=False) as client:
                         async with client.stream("POST", url, headers=headers, json=cur_payload) as resp:
                             if resp.status_code != 200:
                                 raw_err = (await resp.aread()).decode("utf-8", errors="replace")
@@ -1955,6 +1966,13 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                                     if resp.status_code >= 500 and ep_idx + 1 < len(endpoints):
                                         last_err = parsed_err
                                         route_fallback = True
+                                    elif (
+                                        resp.status_code in (502, 503, 504)
+                                        and not has_effective_output
+                                        and transient_retries < max_transient_retries
+                                    ):
+                                        last_err = parsed_err
+                                        retry_transient_http = True
                                     else:
                                         yield parsed_err
                                         return
@@ -2001,11 +2019,13 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                                     rc = delta.get("reasoning_content")
                                     if isinstance(rc, str) and rc:
                                         emitted_any = True
+                                        attempt_had_thinking = True
                                         yield {"type": "thinking", "content": rc}
 
                                     txt = delta.get("content")
                                     if isinstance(txt, str) and txt:
                                         emitted_any = True
+                                        has_effective_output = True
                                         yield {"type": "delta", "content": txt}
 
                                     # 重要：腾讯上游常在纯思考帧附带 tool_calls: []，空数组必须忽略
@@ -2026,6 +2046,17 @@ class WorkBuddyAdapter(BaseAccountAdapter):
 
                     if refused_retry:
                         continue
+                    if retry_transient_http:
+                        delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                        transient_retries += 1
+                        logger.warning(
+                            "[WorkBuddy] 上游 5xx 临时故障，%.1fs 后重建连接自动重试 (%d/%d)",
+                            delay,
+                            transient_retries,
+                            max_transient_retries,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
                     if route_fallback:
                         break
 
@@ -2038,6 +2069,7 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                         slot = tool_acc[idx]
                         if slot["name"]:
                             emitted_any = True
+                            has_effective_output = True
                             yield {
                                 "type": "tool_call",
                                 "id": slot["id"] or f"call_{idx}_{secrets.token_hex(4)}",
@@ -2049,10 +2081,35 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                         yield {"type": "usage", "usage": last_usage}
 
                     if not saw_done and not saw_finish_reason:
-                        if not emitted_any and ep_idx + 1 < len(endpoints):
-                            last_err = {"type": "error", "error": "WorkBuddy 流式连接被意外掐断（未收到结束标记）"}
+                        if not has_effective_output and transient_retries < max_transient_retries:
+                            delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                            transient_retries += 1
+                            logger.warning(
+                                "[WorkBuddy] 流式连接意外中断（尚未产出正文/工具），%.1fs 后重建连接自动重试 (%d/%d)",
+                                delay,
+                                transient_retries,
+                                max_transient_retries,
+                            )
+                            if attempt_had_thinking:
+                                yield {"type": "thinking", "content": "\n\n"}
+                            await asyncio.sleep(delay)
+                            continue
+                        if not has_effective_output and ep_idx + 1 < len(endpoints):
+                            last_err = {
+                                "type": "error",
+                                "status_code": 502,
+                                "error_code": "STREAM_TRUNCATED",
+                                "transient": True,
+                                "error": "WorkBuddy 流式连接被意外掐断（未收到结束标记）",
+                            }
                             break
-                        yield {"type": "error", "error": "WorkBuddy 流式输出中途断流（未收到 [DONE] 或 finish_reason）"}
+                        yield {
+                            "type": "error",
+                            "status_code": 502,
+                            "error_code": "STREAM_TRUNCATED",
+                            "transient": True,
+                            "error": "WorkBuddy 流式输出中途断流（未收到 [DONE] 或 finish_reason）",
+                        }
                         return
 
                     _schedule_telemetry_report(
@@ -2067,11 +2124,31 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                         started_ms,
                     )
                     return
-                except httpx.HTTPError as e:
-                    last_err = {"type": "error", "error": f"WorkBuddy 网络通信异常: {e}"}
-                    if not emitted_any and ep_idx + 1 < len(endpoints):
-                        break
-                    yield last_err
+                except Exception as exc:
+                    err_desc = format_transport_error(exc)
+                    if is_transient_transport_error(exc) and not has_effective_output:
+                        if transient_retries < max_transient_retries:
+                            delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                            transient_retries += 1
+                            logger.warning(
+                                "[WorkBuddy] 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/%d)",
+                                err_desc,
+                                delay,
+                                transient_retries,
+                                max_transient_retries,
+                            )
+                            if attempt_had_thinking:
+                                yield {"type": "thinking", "content": "\n\n"}
+                            await asyncio.sleep(delay)
+                            continue
+                        last_err = build_transport_error_chunk("WorkBuddy 网络通信异常", exc)
+                        if ep_idx + 1 < len(endpoints):
+                            break
+                        logger.warning("[WorkBuddy] stream_openai_compat 网络/TLS 异常: %s", err_desc, exc_info=True)
+                        yield last_err
+                        return
+                    logger.warning("[WorkBuddy] stream_openai_compat 异常: %s", err_desc, exc_info=True)
+                    yield build_transport_error_chunk("WorkBuddy 网络通信异常", exc)
                     return
 
         if last_err:
@@ -2107,22 +2184,28 @@ class WorkBuddyAdapter(BaseAccountAdapter):
         req_headers = dict(headers)
         req_headers["anthropic-version"] = "2023-06-01"
 
-        timeout = httpx.Timeout(connect=20.0, read=180.0, write=30.0, pool=10.0)
+        timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=10.0)
         endpoints = self._chat_endpoints()
         sig_stripped = False
+        last_err: Optional[Dict[str, Any]] = None
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
 
         for ep_idx, ep in enumerate(endpoints):
             url = f"{ep}/v1/messages"
+            transient_retries = 0
             while True:
                 active_tools: Dict[int, Dict[str, str]] = {}
                 last_usage: Optional[Dict[str, Any]] = None
                 had_tool_use = False
+                has_effective_output = False
+                attempt_had_thinking = False
                 started_ms = int(time.time() * 1000)
 
                 try:
                     sig_retry = False
                     route_fallback = False
-                    async with httpx.AsyncClient(timeout=timeout) as client:
+                    retry_transient_http = False
+                    async with httpx.AsyncClient(timeout=timeout, http2=False) as client:
                         async with client.stream("POST", url, headers=req_headers, json=payload) as resp:
                             if resp.status_code != 200:
                                 raw_err = (await resp.aread()).decode("utf-8", errors="replace")
@@ -2135,7 +2218,15 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                                 if not sig_retry:
                                     parsed_err = self._classify_http_error(resp.status_code, raw_err)
                                     if resp.status_code >= 500 and ep_idx + 1 < len(endpoints):
+                                        last_err = parsed_err
                                         route_fallback = True
+                                    elif (
+                                        resp.status_code in (502, 503, 504)
+                                        and not has_effective_output
+                                        and transient_retries < max_transient_retries
+                                    ):
+                                        last_err = parsed_err
+                                        retry_transient_http = True
                                     else:
                                         yield parsed_err
                                         return
@@ -2171,8 +2262,10 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                                         delta = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
                                         dtype = delta.get("type")
                                         if dtype == "text_delta" and delta.get("text"):
+                                            has_effective_output = True
                                             yield {"type": "delta", "content": str(delta["text"])}
                                         elif dtype == "thinking_delta" and delta.get("thinking"):
+                                            attempt_had_thinking = True
                                             yield {"type": "thinking", "content": str(delta["thinking"])}
                                         elif dtype == "input_json_delta" and idx in active_tools:
                                             active_tools[idx]["arguments"] += str(delta.get("partial_json") or "")
@@ -2181,6 +2274,7 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                                         if idx in active_tools:
                                             slot = active_tools.pop(idx)
                                             if slot["name"]:
+                                                has_effective_output = True
                                                 yield {
                                                     "type": "tool_call",
                                                     "id": slot["id"],
@@ -2198,6 +2292,17 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                                         return
                     if sig_retry:
                         continue
+                    if retry_transient_http:
+                        delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                        transient_retries += 1
+                        logger.warning(
+                            "[WorkBuddy Claude] 上游 5xx 临时故障，%.1fs 后重建连接自动重试 (%d/%d)",
+                            delay,
+                            transient_retries,
+                            max_transient_retries,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
                     if route_fallback:
                         break
                     _schedule_telemetry_report(
@@ -2212,11 +2317,35 @@ class WorkBuddyAdapter(BaseAccountAdapter):
                         started_ms,
                     )
                     return
-                except httpx.HTTPError as e:
-                    if ep_idx + 1 < len(endpoints):
-                        break
-                    yield {"type": "error", "error": f"WorkBuddy Claude 通道异常: {e}"}
+                except Exception as exc:
+                    err_desc = format_transport_error(exc)
+                    if is_transient_transport_error(exc) and not has_effective_output:
+                        if transient_retries < max_transient_retries:
+                            delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                            transient_retries += 1
+                            logger.warning(
+                                "[WorkBuddy Claude] 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/%d)",
+                                err_desc,
+                                delay,
+                                transient_retries,
+                                max_transient_retries,
+                            )
+                            if attempt_had_thinking:
+                                yield {"type": "thinking", "content": "\n\n"}
+                            await asyncio.sleep(delay)
+                            continue
+                        last_err = build_transport_error_chunk("WorkBuddy Claude 通道异常", exc)
+                        if ep_idx + 1 < len(endpoints):
+                            break
+                        logger.warning("[WorkBuddy Claude] 网络/TLS 异常: %s", err_desc, exc_info=True)
+                        yield last_err
+                        return
+                    logger.warning("[WorkBuddy Claude] 通道异常: %s", err_desc, exc_info=True)
+                    yield build_transport_error_chunk("WorkBuddy Claude 通道异常", exc)
                     return
+
+        if last_err:
+            yield last_err
 
     def _classify_http_error(
         self,

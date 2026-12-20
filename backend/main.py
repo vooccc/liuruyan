@@ -1072,11 +1072,15 @@ async def get_config(agent_id: Optional[str] = None):
 
 
 # ----- 聊天附件上传 -----
-_UPLOAD_MAX_SIZE = 50 * 1024 * 1024  # 50 MB。超过这个上传趋于不理智；LLM 读这么大的文件本身也费 token
+_UPLOAD_MAX_SIZE = 50 * 1024 * 1024  # 50 MB（普通附件上限）
+_UPLOAD_VIDEO_MAX_SIZE = 100 * 1024 * 1024  # 100 MB（视频附件上限，对齐 OpenAI 100 MiB）
 _UPLOAD_FILENAME_UNSAFE_RE = re.compile(r"[^\w\u4e00-\u9fff.\-]+")  # 保留中文/字母/数字/./_/-，其余 → _
 _AUDIO_ATTACHMENT_EXTS = frozenset({
     ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac",
     ".opus", ".wma", ".aiff", ".mpga", ".amr", ".webm",
+})
+_VIDEO_ATTACHMENT_EXTS = frozenset({
+    ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg",
 })
 _IMAGE_ATTACHMENT_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
@@ -1088,6 +1092,10 @@ def _is_audio_attachment_path(path: str) -> bool:
     return Path(str(path or "")).suffix.lower() in _AUDIO_ATTACHMENT_EXTS
 
 
+def _is_video_attachment_path(path: str) -> bool:
+    return Path(str(path or "")).suffix.lower() in _VIDEO_ATTACHMENT_EXTS
+
+
 def _is_image_attachment_path(path: str) -> bool:
     return Path(str(path or "")).suffix.lower() in _IMAGE_ATTACHMENT_EXTS
 
@@ -1096,6 +1104,7 @@ def _build_chat_attachment_footer(attachments: List[str], *, has_vision: bool) -
     if not attachments:
         return ""
     image_paths = [p for p in attachments if _is_image_attachment_path(p)]
+    video_paths = [p for p in attachments if _is_video_attachment_path(p)]
     non_image_paths = [p for p in attachments if not _is_image_attachment_path(p)]
     bullet_lines = "\n".join(f"- {p}" for p in attachments)
 
@@ -1106,8 +1115,13 @@ def _build_chat_attachment_footer(attachments: List[str], *, has_vision: bool) -
         )
 
     footer = f"\n\n[附件 / 用户上传，请用 read_file 工具读取]\n{bullet_lines}"
-    if image_paths and not has_vision:
-        footer += "\n（当前模型无 vision 能力，无法识别图片内容；音频/文档/文本附件仍可用 read_file 读取）"
+    if (image_paths or video_paths) and not has_vision:
+        if video_paths and image_paths:
+            footer += "\n（当前模型无 vision 能力，无法识别图片和视频画面；视频元信息/音频/文档/文本附件仍可用 read_file 读取）"
+        elif video_paths:
+            footer += "\n（当前模型无 vision 能力，无法识别视频画面；视频元信息/音频/文档/文本附件仍可用 read_file 读取）"
+        else:
+            footer += "\n（当前模型无 vision 能力，无法识别图片内容；音频/文档/文本附件仍可用 read_file 读取）"
     return footer
 
 
@@ -1139,6 +1153,11 @@ async def chat_upload(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="No file provided")
 
     # 流式读 、边读边检 size，避免 一次性 read() 爆内存
+    is_video_upload = (
+        _is_video_attachment_path(file.filename)
+        or (file.content_type or "").lower().startswith("video/")
+    )
+    max_upload_size = _UPLOAD_VIDEO_MAX_SIZE if is_video_upload else _UPLOAD_MAX_SIZE
     chunks: List[bytes] = []
     total = 0
     while True:
@@ -1146,13 +1165,13 @@ async def chat_upload(file: UploadFile = File(...)):
         if not chunk:
             break
         total += len(chunk)
-        if total > _UPLOAD_MAX_SIZE:
+        if total > max_upload_size:
             await file.close()
             raise HTTPException(
                 status_code=413,
                 detail=(
                     f"File too large: {total / 1024 / 1024:.1f} MB exceeds "
-                    f"{_UPLOAD_MAX_SIZE / 1024 / 1024:.0f} MB limit"
+                    f"{max_upload_size / 1024 / 1024:.0f} MB limit"
                 ),
             )
         chunks.append(chunk)

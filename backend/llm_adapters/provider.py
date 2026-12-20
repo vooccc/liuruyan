@@ -20,7 +20,7 @@ def _transport_to_kind(transport: str) -> ProviderKind:
     """ProviderDef.transport → ProviderKind。"""
     if transport == "anthropic_messages":
         return "anthropic"
-    if transport == "openai_chat":
+    if transport in ("openai_chat", "openai_responses"):
         return "openai_compat"
     # 未知 transport 保守默认（未来扩展 gemini_native / bedrock_invoke 等
     # 时按需加映射）

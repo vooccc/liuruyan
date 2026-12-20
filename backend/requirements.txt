@@ -56,6 +56,7 @@ tree-sitter-go>=0.23
 # Computer Use（M1+，跨平台屏幕/键鼠控制）
 # 协议契约对齐 anthropic computer_20250124（公开规范），实现自研
 Pillow>=10.0  # 图像处理：截屏后缩放/JPEG 编码/diff
+av>=14.0  # 本地视频解码引擎（PyAV，wheel 内置 FFmpeg 库，免系统另装 ffmpeg，支持抽帧/元信息/音轨切片）
 mss>=9.0,<10  # 跨平台快速截屏（MIT，用 ctypes 直调系统 API，比 PIL.ImageGrab 快 5x）
 pyautogui>=0.9.54  # 跨平台键鼠控制（BSD-3-Clause）
 pyperclip>=1.8.2  # 跨平台剪贴板（BSD-3-Clause），中文/IME 走粘贴模式必需

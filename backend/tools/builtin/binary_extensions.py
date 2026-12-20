@@ -54,6 +54,25 @@ IMAGE_MEDIA_TYPES = {
 }
 
 
+VIDEO_EXTENSIONS = frozenset({
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg",
+})
+
+
+VIDEO_MEDIA_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".avi": "video/x-msvideo",
+    ".mkv": "video/x-matroska",
+    ".wmv": "video/x-ms-wmv",
+    ".flv": "video/x-flv",
+    ".mpeg": "video/mpeg",
+    ".mpg": "video/mpeg",
+}
+
+
 def has_binary_extension(path: str) -> bool:
     """Check if a file path has a binary extension. Pure string check, no I/O."""
     dot = path.rfind(".")
@@ -76,3 +95,19 @@ def image_media_type(path: str) -> str | None:
     if dot == -1:
         return None
     return IMAGE_MEDIA_TYPES.get(path[dot:].lower())
+
+
+def is_video(path: str) -> bool:
+    """Check if a file path has a supported video container extension."""
+    dot = path.rfind(".")
+    if dot == -1:
+        return False
+    return path[dot:].lower() in VIDEO_EXTENSIONS
+
+
+def video_media_type(path: str) -> str | None:
+    """Return MIME media_type for recognized video extensions, else None."""
+    dot = path.rfind(".")
+    if dot == -1:
+        return None
+    return VIDEO_MEDIA_TYPES.get(path[dot:].lower())

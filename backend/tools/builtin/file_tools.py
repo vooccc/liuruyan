@@ -19,7 +19,13 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .binary_extensions import has_binary_extension, image_media_type, is_image
+from .binary_extensions import (
+    has_binary_extension,
+    image_media_type,
+    is_image,
+    is_video,
+    video_media_type,
+)
 from .file_diff import build_file_diff_payload
 
 logger = logging.getLogger(__name__)
@@ -1656,16 +1662,514 @@ _FILE_TYPE_HANDLERS: Dict[str, Callable[..., str]] = {
     ".ipynb": _read_ipynb,
 }
 
-# read_file 原生支持的音视频格式（统一入口，绕过上游裁剪自定义工具并兼容所有模型）
+# read_file 原生支持的纯音频格式（视频格式走独立 _read_video_async，.webm 按音/视频轨自动判别）
 _AUDIO_EXTENSIONS = frozenset({
     ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac",
-    ".opus", ".wma", ".aiff", ".mpga", ".amr", ".webm", ".mp4", ".mpeg",
+    ".opus", ".wma", ".aiff", ".mpga", ".amr",
 })
+
+_AUDIO_MEDIA_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".webm": "audio/webm",
+}
+_NATIVE_AUDIO_INLINE_MAX_BYTES = 12 * 1024 * 1024
+_VIDEO_DEFAULT_MAX_FRAMES = 8
+_VIDEO_HARD_MAX_FRAMES = 24
 
 
 def is_audio_file(path: str) -> bool:
-    """按扩展名判断是否为可转写音视频文件。"""
+    """按扩展名判断是否为纯音频文件。"""
     return Path(str(path or "")).suffix.lower() in _AUDIO_EXTENSIONS
+
+
+def _resolve_active_video_strategy(explicit_slice: bool = False) -> str:
+    """根据当前任务级 CallModelConfig 决定最原生的视频读取策略。
+
+    返回值：
+    - ``"openai_responses_video_read"``：官方 OpenAI Responses API + GPT-6.3+（无显式切片参数时），
+      返回轻量 ``video_ref``，由模型自主发 ``video_metadata_call`` / ``video_read_call``；
+    - ``"gemini_native_video"``：Google Antigravity Gemini（无显式切片参数时），
+      文件 <= 15MB 且容器受支持时返回轻量 ``video_ref`` 直传原生 ``inlineData``；
+    - ``"frames_and_native_audio"``：Codex GPT-6.3+ 或显式切片下的原生音频 Responses 模型，
+      抽取带时间戳关键帧 + 紧凑 M4A 原生音轨；
+    - ``"frames_and_transcript"``：其余所有视觉/文本模型，抽取关键帧 + 可选语音转写。
+    """
+    try:
+        from backend.llm_client import _active_call_config_var
+        cfg = _active_call_config_var.get()
+    except Exception:
+        cfg = None
+    if cfg is None:
+        return "frames_and_transcript"
+
+    pid = (getattr(cfg, "provider_id", "") or "").lower()
+    transport = (getattr(cfg, "transport", "") or "").lower()
+    model = (getattr(cfg, "model", "") or "").strip()
+    model_l = model.lower()
+    base_url_l = (getattr(cfg, "base_url", "") or "").lower()
+
+    if pid in ("google", "google-antigravity") and "gemini" in model_l:
+        return "frames_and_transcript" if explicit_slice else "gemini_native_video"
+
+    if pid == "codex":
+        try:
+            from backend.compute_accounts.services.codex_plugin import codex_model_supports_audio
+            if codex_model_supports_audio(model):
+                return "frames_and_native_audio"
+        except Exception:
+            if "gpt-6.3" in model_l:
+                return "frames_and_native_audio"
+        return "frames_and_transcript"
+
+    is_responses = transport == "openai_responses"
+    is_official_openai = pid == "openai" or "api.openai.com" in base_url_l
+    try:
+        from liuruyan.llm.clients.openai_responses import (
+            model_supports_responses_audio,
+            model_supports_responses_video_read,
+        )
+        supports_vr = model_supports_responses_video_read(model)
+        supports_aud = model_supports_responses_audio(model)
+    except Exception:
+        supports_vr = "gpt-6.3" in model_l
+        supports_aud = supports_vr
+
+    if (is_responses or is_official_openai) and supports_vr:
+        return "frames_and_native_audio" if explicit_slice else "openai_responses_video_read"
+    if is_responses and supports_aud:
+        return "frames_and_native_audio"
+
+    return "frames_and_transcript"
+
+
+def _active_model_supports_native_audio() -> bool:
+    try:
+        from backend.llm_client import _active_call_config_var, _active_call_supports_native_audio
+        return _active_call_supports_native_audio(_active_call_config_var.get())
+    except Exception:
+        return False
+
+
+def _read_native_audio_as_blocks(orig_path: str, resolved: Path) -> Optional[str]:
+    """当前模型支持原生音频输入时，将独立音频文件编码为 ``_content_blocks`` 直传。"""
+    import base64 as _b64
+
+    ext = resolved.suffix.lower()
+    media_type = _AUDIO_MEDIA_TYPES.get(ext)
+    if not media_type:
+        return None
+    try:
+        size = resolved.stat().st_size
+    except OSError:
+        return None
+    if size <= 0 or size > _NATIVE_AUDIO_INLINE_MAX_BYTES:
+        return None
+    try:
+        raw = resolved.read_bytes()
+    except OSError:
+        return None
+    b64 = _b64.b64encode(raw).decode("ascii")
+    summary_text = f"Native audio attachment: {resolved} ({media_type}, {size} bytes)."
+    payload = {
+        "_content_blocks": [
+            {"type": "text", "text": summary_text},
+            {
+                "type": "audio",
+                "source": {
+                    "type": "base64",
+                    "media_type": media_type,
+                    "data": b64,
+                },
+            },
+        ],
+        "_meta": {
+            "path": str(resolved),
+            "size_bytes": size,
+            "media_type": media_type,
+            "route": "native_audio",
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _current_agent_id_or_none() -> Optional[str]:
+    try:
+        from backend.llm_client import _current_agent_id_var
+        aid = _current_agent_id_var.get()
+        return str(aid) if aid else None
+    except Exception:
+        return None
+
+
+async def _read_video_async(
+    orig_path: str,
+    resolved: Path,
+    *,
+    offset: int = 1,
+    limit: int = 2000,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+    fps: Optional[float] = None,
+    max_frames: Optional[int] = None,
+    crop: Optional[Dict[str, Any]] = None,
+    size: Optional[Dict[str, Any]] = None,
+    modalities: Optional[List[str]] = None,
+) -> str:
+    """多策略原生视频读取：
+    1. OpenAI Responses GPT-6.3+ → 轻量 ``video_ref``（模型自主发起 ``video_read`` 客户端拉帧与音轨）；
+    2. Gemini Antigravity（<=15MB 且原生容器）→ 轻量 ``video_ref``（直传原生 ``inlineData``）；
+    3. Codex GPT-6.3+ / 原生音频模型 → 带时间戳采样帧 + 原生紧凑 M4A 音轨（支持 start_sec/end_sec/fps/crop/size/modalities 对齐官方 video_read）；
+    4. 其他视觉模型 → 带时间戳采样帧 + 可选语音转写。
+    纯音频容器（如浏览器录音的无视频轨 .webm）自动路由至 ``_read_audio_async``。
+    """
+    if not resolved.exists():
+        return json.dumps({"error": f"File not found: {orig_path}", **_suggest_path(resolved)}, ensure_ascii=False)
+    if not resolved.is_file():
+        return json.dumps({"error": f"Not a file: {orig_path}", **_suggest_dir(resolved)}, ensure_ascii=False)
+
+    # 参数校验
+    norm_start: Optional[float] = None
+    norm_end: Optional[float] = None
+    norm_fps: Optional[float] = None
+    norm_max_frames: int = _VIDEO_DEFAULT_MAX_FRAMES
+    norm_crop: Optional[Dict[str, int]] = None
+    norm_size: Optional[Dict[str, int]] = None
+    norm_modalities: List[str] = ["frames", "audio"]
+    try:
+        if start_sec is not None:
+            norm_start = max(0.0, float(start_sec))
+        if end_sec is not None:
+            norm_end = max(0.0, float(end_sec))
+        if norm_start is not None and norm_end is not None and norm_end <= norm_start:
+            return json.dumps(
+                {"error": f"Invalid video range: end_sec ({norm_end}) must be greater than start_sec ({norm_start})."},
+                ensure_ascii=False,
+            )
+        if fps is not None:
+            norm_fps = float(fps)
+            if norm_fps <= 0:
+                return json.dumps({"error": f"Invalid fps: {fps}; must be > 0."}, ensure_ascii=False)
+        if max_frames is not None:
+            norm_max_frames = max(1, min(int(max_frames), _VIDEO_HARD_MAX_FRAMES))
+        if crop is not None:
+            if not isinstance(crop, dict):
+                return json.dumps({"error": "Invalid crop: expected object {x, y, width, height}."}, ensure_ascii=False)
+            cx = int(crop["x"])
+            cy = int(crop["y"])
+            cw = int(crop["width"])
+            ch = int(crop["height"])
+            if cx < 0 or cy < 0 or cw <= 0 or ch <= 0:
+                return json.dumps(
+                    {"error": f"Invalid crop: x/y must be >= 0 and width/height must be > 0 (got {crop})."},
+                    ensure_ascii=False,
+                )
+            norm_crop = {"x": cx, "y": cy, "width": cw, "height": ch}
+        if size is not None:
+            if not isinstance(size, dict):
+                return json.dumps({"error": "Invalid size: expected object {width, height}."}, ensure_ascii=False)
+            sw = int(size["width"])
+            sh = int(size["height"])
+            if sw <= 0 or sh <= 0:
+                return json.dumps(
+                    {"error": f"Invalid size: width and height must be > 0 (got {size})."},
+                    ensure_ascii=False,
+                )
+            norm_size = {"width": min(sw, 4096), "height": min(sh, 4096)}
+        if modalities is not None:
+            if not isinstance(modalities, (list, tuple)) or not modalities:
+                return json.dumps(
+                    {"error": "Invalid modalities: expected non-empty list containing 'frames' and/or 'audio'."},
+                    ensure_ascii=False,
+                )
+            cleaned_mods: List[str] = []
+            for item in modalities:
+                m = str(item or "").strip().lower()
+                if m not in ("frames", "audio"):
+                    return json.dumps(
+                        {"error": f"Invalid modality {item!r}: must be 'frames' or 'audio'."},
+                        ensure_ascii=False,
+                    )
+                if m not in cleaned_mods:
+                    cleaned_mods.append(m)
+            norm_modalities = cleaned_mods
+    except (TypeError, ValueError, KeyError) as exc:
+        return json.dumps({"error": f"Invalid video parameter: {exc}"}, ensure_ascii=False)
+
+    try:
+        from backend.media.video_decoder import (
+            VideoDecodeError,
+            extract_video_audio,
+            format_timestamp,
+            probe_video,
+            read_video_frames,
+        )
+    except ImportError as exc:
+        return json.dumps({"error": f"Video decoder module unavailable: {exc}"}, ensure_ascii=False)
+
+    try:
+        meta = await asyncio.to_thread(probe_video, resolved)
+    except VideoDecodeError as exc:
+        return json.dumps({"error": str(exc), "path": str(resolved)}, ensure_ascii=False)
+
+    # 纯音频容器（常见于浏览器录制的 audio-only .webm / .mp4）自动路由音频处理
+    if not meta.has_video:
+        if meta.has_audio:
+            return await _read_audio_async(orig_path, resolved, offset=offset, limit=limit)
+        return json.dumps(
+            {"error": f"Media file '{orig_path}' contains neither video nor audio streams.", "path": str(resolved)},
+            ensure_ascii=False,
+        )
+
+    explicit_slice = any(
+        x is not None for x in (start_sec, end_sec, fps, max_frames, crop, size, modalities)
+    )
+    strategy = _resolve_active_video_strategy(explicit_slice=explicit_slice)
+    mime = video_media_type(str(resolved)) or "video/mp4"
+    agent_id = _current_agent_id_or_none()
+    dur_str = format_timestamp(meta.duration_seconds)
+    fps_str = f"{meta.source_fps:.2f}fps" if meta.source_fps > 0 else "unknown fps"
+    audio_flag = "with audio" if meta.has_audio else "no audio"
+
+    # ── 策略 1：OpenAI Responses API 原生 video_read (execution: "client") ──
+    if strategy == "openai_responses_video_read":
+        from backend.attachments import persist_video_file_ref
+        vref = await asyncio.to_thread(
+            persist_video_file_ref,
+            resolved,
+            agent_id=agent_id,
+            media_type=mime,
+            duration_seconds=meta.duration_seconds,
+            width=meta.width,
+            height=meta.height,
+            source_fps=meta.source_fps,
+            has_audio=meta.has_audio,
+        )
+        summary_text = (
+            f"Video attachment (native video_read reference): {resolved} "
+            f"({mime}, {meta.size_bytes} bytes, {meta.width}x{meta.height}, "
+            f"duration={dur_str} [{meta.duration_seconds:.2f}s], {fps_str}, {audio_flag}, "
+            f"video_id={vref['video_id']})."
+        )
+        return json.dumps(
+            {
+                "_content_blocks": [
+                    {"type": "text", "text": summary_text},
+                    vref,
+                ],
+                "_meta": {
+                    "path": str(resolved),
+                    "size_bytes": meta.size_bytes,
+                    "media_type": mime,
+                    "route": "openai_responses_video_read",
+                    "video_id": vref["video_id"],
+                    "duration_sec": round(meta.duration_seconds, 2),
+                    "width": meta.width,
+                    "height": meta.height,
+                    "fps": round(meta.source_fps, 2),
+                    "has_audio": meta.has_audio,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    # ── 策略 2：Gemini 原生 inlineData 视频直传（<= 15MB 且支持容器）──
+    if strategy == "gemini_native_video":
+        from backend.compute_accounts.services.google_antigravity import (
+            GEMINI_NATIVE_VIDEO_MIMES,
+            GEMINI_VIDEO_INLINE_MAX_BYTES,
+        )
+        if meta.size_bytes <= GEMINI_VIDEO_INLINE_MAX_BYTES and mime in GEMINI_NATIVE_VIDEO_MIMES:
+            from backend.attachments import persist_video_file_ref
+            vref = await asyncio.to_thread(
+                persist_video_file_ref,
+                resolved,
+                agent_id=agent_id,
+                media_type=mime,
+                duration_seconds=meta.duration_seconds,
+                width=meta.width,
+                height=meta.height,
+                source_fps=meta.source_fps,
+                has_audio=meta.has_audio,
+            )
+            summary_text = (
+                f"Video attachment (native Gemini video stream): {resolved} "
+                f"({mime}, {meta.size_bytes} bytes, {meta.width}x{meta.height}, "
+                f"duration={dur_str} [{meta.duration_seconds:.2f}s], {fps_str}, {audio_flag})."
+            )
+            return json.dumps(
+                {
+                    "_content_blocks": [
+                        {"type": "text", "text": summary_text},
+                        vref,
+                    ],
+                    "_meta": {
+                        "path": str(resolved),
+                        "size_bytes": meta.size_bytes,
+                        "media_type": mime,
+                        "route": "gemini_native_video",
+                        "video_id": vref["video_id"],
+                        "duration_sec": round(meta.duration_seconds, 2),
+                        "width": meta.width,
+                        "height": meta.height,
+                        "fps": round(meta.source_fps, 2),
+                        "has_audio": meta.has_audio,
+                    },
+                },
+                ensure_ascii=False,
+            )
+        # 超 15MB 或非原生容器 → 平滑降级抽帧+音轨
+        strategy = "frames_and_transcript"
+
+    # ── 策略 3 & 4：抽关键帧 + 原生音轨（Codex GPT-6.3+）或可选转写（全视觉模型）──
+    eff_start = norm_start if norm_start is not None else 0.0
+    eff_end = norm_end if norm_end is not None else (meta.duration_seconds if meta.duration_seconds > 0 else None)
+    want_frames = "frames" in norm_modalities
+    want_audio = "audio" in norm_modalities
+
+    frames = []
+    if want_frames:
+        try:
+            frames = await asyncio.to_thread(
+                read_video_frames,
+                resolved,
+                start_seconds=eff_start,
+                end_seconds=eff_end,
+                fps=norm_fps,
+                max_frames=norm_max_frames,
+                crop=norm_crop,
+                size=norm_size,
+                metadata=meta,
+            )
+        except VideoDecodeError as exc:
+            return json.dumps({"error": str(exc), "path": str(resolved)}, ensure_ascii=False)
+
+        if not frames:
+            return json.dumps(
+                {"error": f"No video frames could be decoded from '{orig_path}' in range [{eff_start}, {eff_end}]."},
+                ensure_ascii=False,
+            )
+    elif want_audio and not meta.has_audio:
+        return json.dumps(
+            {"error": f"Video '{orig_path}' has no audio track (modalities=['audio'] requested).", "path": str(resolved)},
+            ensure_ascii=False,
+        )
+
+    range_desc = f"{format_timestamp(eff_start)}..{format_timestamp(eff_end or meta.duration_seconds)}"
+    header_lines = [
+        (
+            f"Video attachment: {resolved} ({mime}, {meta.size_bytes} bytes, "
+            f"{meta.width}x{meta.height}, duration={dur_str} [{meta.duration_seconds:.2f}s], "
+            f"{fps_str}, {audio_flag})."
+        ),
+    ]
+    if frames:
+        ts_summary = ", ".join(f"{format_timestamp(f.timestamp_seconds)}" for f in frames)
+        extra_opts = []
+        if norm_crop:
+            extra_opts.append(
+                f"crop=({norm_crop['x']},{norm_crop['y']},{norm_crop['width']}x{norm_crop['height']})"
+            )
+        if norm_size:
+            extra_opts.append(f"size={norm_size['width']}x{norm_size['height']}")
+        opt_suffix = f" ({', '.join(extra_opts)})" if extra_opts else ""
+        header_lines.append(
+            f"Sampled {len(frames)} frame(s) across {range_desc}{opt_suffix} at timestamps: [{ts_summary}]. "
+            f"To inspect a moment or region more closely, call read_file again with start_sec, end_sec, fps, max_frames, crop, size, or modalities."
+        )
+    else:
+        header_lines.append(
+            f"Audio-only slice across {range_desc} (frames omitted per modalities={norm_modalities})."
+        )
+
+    content_blocks: List[Dict[str, Any]] = []
+    audio_attached = False
+    transcript_included = False
+
+    if want_audio and strategy == "frames_and_native_audio" and meta.has_audio:
+        try:
+            audio_clip = await asyncio.to_thread(
+                extract_video_audio,
+                resolved,
+                start_seconds=eff_start,
+                end_seconds=eff_end,
+                max_duration_seconds=600.0,
+                fmt="m4a",
+                sample_rate=16000,
+            )
+            if audio_clip is not None and len(audio_clip.audio_bytes) <= _NATIVE_AUDIO_INLINE_MAX_BYTES:
+                audio_attached = True
+                header_lines.append(
+                    f"Native audio track attached for {format_timestamp(audio_clip.start_seconds)}.."
+                    f"{format_timestamp(audio_clip.start_seconds + audio_clip.duration_seconds)} "
+                    f"({audio_clip.duration_seconds:.1f}s, {audio_clip.media_type})."
+                )
+        except Exception as exc:
+            logger.debug("[read_file:video] native audio extraction skipped path=%s: %s", resolved, exc)
+            audio_clip = None
+    else:
+        audio_clip = None
+
+    if want_audio and strategy == "frames_and_transcript" and meta.has_audio:
+        # 仅在用户已开启语音转写时尽力附带音频文字稿；未开启或失败时绝不阻断视频帧查看
+        try:
+            from backend.voice_transcription.config import load_transcription_config
+            from backend.voice_transcription.engine import transcribe_file
+            t_cfg = load_transcription_config()
+            if t_cfg.enabled:
+                t_res = await transcribe_file(resolved, cfg_override=t_cfg)
+                t_text = (t_res.text or "").strip()
+                if t_text:
+                    transcript_included = True
+                    header_lines.append(f"[Audio transcript]\n{t_text}")
+            elif not want_frames:
+                header_lines.append(
+                    "Note: current model does not accept native audio input and local voice transcription is disabled."
+                )
+        except Exception as exc:
+            logger.debug("[read_file:video] optional transcript skipped path=%s: %s", resolved, exc)
+
+    content_blocks.append({"type": "text", "text": "\n".join(header_lines)})
+    for idx, frame in enumerate(frames, start=1):
+        content_blocks.append({
+            "type": "text",
+            "text": f"[Frame {idx}/{len(frames)} @ {format_timestamp(frame.timestamp_seconds)} ({frame.timestamp_seconds:.2f}s)]",
+        })
+        content_blocks.append(frame.to_anthropic_image_block())
+
+    if audio_attached and audio_clip is not None:
+        content_blocks.append(audio_clip.to_audio_block())
+
+    meta_out: Dict[str, Any] = {
+        "path": str(resolved),
+        "size_bytes": meta.size_bytes,
+        "media_type": mime,
+        "route": strategy,
+        "duration_sec": round(meta.duration_seconds, 2),
+        "width": meta.width,
+        "height": meta.height,
+        "fps": round(meta.source_fps, 2),
+        "has_audio": meta.has_audio,
+        "modalities": norm_modalities,
+        "frames_sampled": len(frames),
+        "frame_timestamps": [f.timestamp_seconds for f in frames],
+        "native_audio_attached": audio_attached,
+        "transcript_included": transcript_included,
+    }
+    if norm_crop:
+        meta_out["crop"] = norm_crop
+    if norm_size:
+        meta_out["size"] = norm_size
+
+    return json.dumps(
+        {
+            "_content_blocks": content_blocks,
+            "_meta": meta_out,
+        },
+        ensure_ascii=False,
+    )
 
 
 def _run_coro_sync(coro):
@@ -1703,6 +2207,12 @@ async def _read_audio_async(
 
     cfg = load_transcription_config()
     if not cfg.enabled:
+        # 当前模型支持原生音频输入（如 Codex/OpenAI GPT-6.3-Astra 或 Gemini）时，
+        # 即使未开启语音转写设置，也直接将原始音轨直传给模型听音。
+        if _active_model_supports_native_audio():
+            native_payload = await asyncio.to_thread(_read_native_audio_as_blocks, orig_path, resolved)
+            if native_payload is not None:
+                return native_payload
         return json.dumps({
             "error": (
                 "Voice transcription is currently disabled in Settings "
@@ -1894,8 +2404,15 @@ async def read_file_async(
     pages: Optional[List[int]] = None,
     pdf_extractor: str = "pypdf",
     symbol: Optional[str] = None,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+    fps: Optional[float] = None,
+    max_frames: Optional[int] = None,
+    crop: Optional[Dict[str, Any]] = None,
+    size: Optional[Dict[str, Any]] = None,
+    modalities: Optional[List[str]] = None,
 ) -> str:
-    """异步读取文件内容（供 registry async handler 调用；音频走原生 async 转写）。"""
+    """异步读取文件内容（供 registry async handler 调用；音视频走原生 async 处理）。"""
     if not isinstance(offset, int) or offset < 1:
         offset = 1
     if not isinstance(limit, int) or limit < 1:
@@ -1905,6 +2422,20 @@ async def read_file_async(
         if _is_blocked_device(path):
             return json.dumps({"error": f"Cannot read '{path}': this is a device file"})
         resolved = _resolve_read_path(path)
+        if is_video(str(resolved)):
+            return await _read_video_async(
+                path,
+                resolved,
+                offset=offset,
+                limit=limit,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                fps=fps,
+                max_frames=max_frames,
+                crop=crop,
+                size=size,
+                modalities=modalities,
+            )
         if resolved.suffix.lower() in _AUDIO_EXTENSIONS:
             return await _read_audio_async(path, resolved, offset=offset, limit=limit)
         return _read_non_audio_file(
@@ -1923,8 +2454,15 @@ def read_file_tool(
     pages: Optional[List[int]] = None,
     pdf_extractor: str = "pypdf",
     symbol: Optional[str] = None,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+    fps: Optional[float] = None,
+    max_frames: Optional[int] = None,
+    crop: Optional[Dict[str, Any]] = None,
+    size: Optional[Dict[str, Any]] = None,
+    modalities: Optional[List[str]] = None,
 ) -> str:
-    """读取文件内容 — 路由到各专用 handler（image / audio / pdf / docx / pptx / xlsx）或普通文本。"""
+    """读取文件内容 — 路由到各专用 handler（image / video / audio / pdf / docx / pptx / xlsx）或普通文本。"""
     if not isinstance(offset, int) or offset < 1:
         offset = 1
     if not isinstance(limit, int) or limit < 1:
@@ -1936,6 +2474,22 @@ def read_file_tool(
                 "error": f"Cannot read '{path}': this is a device file"
             })
         resolved = _resolve_read_path(path)
+        if is_video(str(resolved)):
+            return _run_coro_sync(
+                _read_video_async(
+                    path,
+                    resolved,
+                    offset=offset,
+                    limit=limit,
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                    fps=fps,
+                    max_frames=max_frames,
+                    crop=crop,
+                    size=size,
+                    modalities=modalities,
+                )
+            )
         if resolved.suffix.lower() in _AUDIO_EXTENSIONS:
             return _run_coro_sync(_read_audio_async(path, resolved, offset=offset, limit=limit))
         return _read_non_audio_file(

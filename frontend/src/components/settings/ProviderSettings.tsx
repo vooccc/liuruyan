@@ -742,11 +742,16 @@ function ProviderDetail({
   const { confirm: showConfirm, dialog: confirmDialog } = useConfirmDialog()
   const { alert: showAlert, dialog: alertDialog } = useAlertDialog()
 
-  /* ── 自定义 provider 协议切换：openai_chat ↔ anthropic_messages ── */
-  const onChangeTransport = async (next: 'openai_chat' | 'anthropic_messages') => {
+  /* ── 自定义 provider 协议切换：openai_chat ↔ openai_responses ↔ anthropic_messages ── */
+  const onChangeTransport = async (next: 'openai_chat' | 'openai_responses' | 'anthropic_messages') => {
     if (provider.is_builtin || transportSwitching) return
     if (next === provider.transport) return
-    const nextLabel = next === 'anthropic_messages' ? 'Anthropic Messages' : 'OpenAI 兼容'
+    const nextLabel =
+      next === 'anthropic_messages'
+        ? 'Anthropic Messages'
+        : next === 'openai_responses'
+          ? 'OpenAI Responses'
+          : 'OpenAI 兼容'
     const ok = await showConfirm(
       '切换协议',
       `切换协议到「${nextLabel}」？\n切换后请确认 base_url 与 API Key 仍匹配新协议。`,
@@ -762,7 +767,9 @@ function ProviderDetail({
       const vals = Object.values(currHeaders)
       const isCodex = keys.some(k => k.toLowerCase().includes('codex')) || vals.some(v => typeof v === 'string' && v.toLowerCase().includes('codex'))
       const isAnthropic = keys.some(k => k.toLowerCase().includes('anthropic')) || vals.some(v => typeof v === 'string' && v.toLowerCase().includes('claude'))
-      const shouldClearHeaders = (next === 'anthropic_messages' && isCodex) || (next === 'openai_chat' && isAnthropic)
+      const shouldClearHeaders =
+        (next === 'anthropic_messages' && isCodex)
+        || ((next === 'openai_chat' || next === 'openai_responses') && isAnthropic)
 
       await updateProvider(provider.id, {
         transport: next,
@@ -1041,17 +1048,28 @@ function ProviderDetail({
           {/* 协议：内置只读徽章，自定义用 TransportDropdown（自绘 popover，保 a11y + 视觉精致） */}
           {provider.is_builtin ? (
             <span className="settings-detail-kind">
-              {provider.transport === 'anthropic_messages' ? 'Anthropic 协议' : 'OpenAI 兼容'}
+              {provider.transport === 'anthropic_messages'
+                ? 'Anthropic 协议'
+                : provider.transport === 'openai_responses'
+                  ? 'OpenAI Responses'
+                  : 'OpenAI 兼容'}
             </span>
           ) : (
             <TransportDropdown
               ariaLabel="API 协议"
               title="切换 API 协议"
-              value={provider.transport === 'anthropic_messages' ? 'anthropic_messages' : 'openai_chat'}
+              value={
+                provider.transport === 'anthropic_messages'
+                  ? 'anthropic_messages'
+                  : provider.transport === 'openai_responses'
+                    ? 'openai_responses'
+                    : 'openai_chat'
+              }
               busy={transportSwitching}
               options={[
-                { value: 'openai_chat',        label: 'OpenAI 兼容' },
-                { value: 'anthropic_messages', label: 'Anthropic 协议' },
+                { value: 'openai_chat',        label: 'OpenAI 兼容',      hint: '/v1/chat/completions' },
+                { value: 'openai_responses',   label: 'OpenAI Responses', hint: '/v1/responses（原生视频/音频）' },
+                { value: 'anthropic_messages', label: 'Anthropic 协议',    hint: '/v1/messages' },
               ]}
               onChange={(v) => onChangeTransport(v)}
             />

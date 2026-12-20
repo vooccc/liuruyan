@@ -62,6 +62,7 @@ export function extractTurnOutlineLabel(message: MessageType, fallbackIndex: num
     const first = parsed.attachments[0]
     const extra = parsed.attachments.length > 1 ? ` 等 ${parsed.attachments.length} 个` : ''
     if (first.isImage) return `[图片] ${first.name}${extra}`
+    if (first.isVideo) return `[视频] ${first.name}${extra}`
     if (first.isAudio) return `[音频] ${first.name}${extra}`
     return `[附件] ${first.name}${extra}`
   }

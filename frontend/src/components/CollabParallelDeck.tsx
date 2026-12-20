@@ -66,6 +66,7 @@ import type { ChatAttachment } from './useChatAttachments'
 import { parseUserMessageAttachments } from './userAttachmentFooter'
 
 const LANE_IMG_RE = /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|heic|heif)$/i
+const LANE_VIDEO_RE = /\.(mp4|mov|avi|mkv|wmv|flv|m4v|mpeg|mpg)$/i
 const LANE_AUDIO_RE = /\.(mp3|wav|m4a|ogg|flac|aac|opus|wma|aiff|mpga|amr|webm)$/i
 
 function laneLooksLikeImage(file: File): boolean {
@@ -73,8 +74,17 @@ function laneLooksLikeImage(file: File): boolean {
   return LANE_IMG_RE.test(file.name)
 }
 
+function laneLooksLikeVideo(file: File): boolean {
+  if (file.type) {
+    if (/^video\//i.test(file.type)) return true
+    if (/^audio\//i.test(file.type)) return false
+  }
+  return LANE_VIDEO_RE.test(file.name)
+}
+
 function laneLooksLikeAudio(file: File): boolean {
   if (file.type && /^audio\//i.test(file.type)) return true
+  if (file.type && /^video\//i.test(file.type)) return false
   return LANE_AUDIO_RE.test(file.name)
 }
 
@@ -564,7 +574,8 @@ function CollabParallelDeck({
     const fileArray = Array.from(files)
     const placeholders: ChatAttachment[] = fileArray.map((f) => {
       const isImg = laneLooksLikeImage(f)
-      const isAud = !isImg && laneLooksLikeAudio(f)
+      const isVid = !isImg && laneLooksLikeVideo(f)
+      const isAud = !isImg && !isVid && laneLooksLikeAudio(f)
       return {
         id: `latt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         name: f.name,
@@ -572,8 +583,9 @@ function CollabParallelDeck({
         mime: f.type || undefined,
         status: 'uploading' as const,
         isImage: isImg,
+        isVideo: isVid,
         isAudio: isAud,
-        thumbUrl: isImg ? URL.createObjectURL(f) : undefined,
+        thumbUrl: (isImg || isVid) ? URL.createObjectURL(f) : undefined,
       }
     })
     setLaneAttachments((prev) => ({

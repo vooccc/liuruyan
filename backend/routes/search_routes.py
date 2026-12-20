@@ -42,6 +42,30 @@ def _snapshot() -> Dict[str, Any]:
     engines_data: Dict[str, Any] = {}
 
     for eng in SUPPORTED_AI_ENGINES:
+        if eng == "codex":
+            try:
+                from backend.compute_accounts.services.codex_plugin import get_codex_search_status
+                codex_status = get_codex_search_status()
+            except Exception:
+                codex_status = {
+                    "available": False,
+                    "configured": False,
+                    "account_label": "",
+                    "plan_label": "",
+                    "default_model": "gpt-6.3-astra",
+                }
+            engines_data[eng] = {
+                "api_key": "",
+                "masked": codex_status.get("account_label") or "",
+                "configured": bool(codex_status.get("configured")),
+                "env_fallback": False,
+                "enabled": cfg.enabled_engines.get(eng, True),
+                "account_bound": True,
+                "plan_label": codex_status.get("plan_label") or "",
+                "default_model": codex_status.get("default_model") or "gpt-6.3-astra",
+            }
+            continue
+
         ui_key = (getattr(cfg, f"{eng}_api_key", "") or "").strip()
         env_var = ENV_KEYS.get(eng, "")
         env_present = bool((os.getenv(env_var) or "").strip()) if env_var else False

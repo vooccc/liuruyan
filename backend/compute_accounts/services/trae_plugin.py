@@ -42,7 +42,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .base import BaseAccountAdapter
+from .base import (
+    BaseAccountAdapter,
+    TRANSIENT_TRANSPORT_RETRY_DELAYS,
+    build_transport_error_chunk,
+    format_transport_error,
+    is_transient_transport_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -3155,68 +3161,70 @@ class TraeAdapter(BaseAccountAdapter):
         queue_timeout_s = _env_timeout_s("TRAE_QUEUE_TIMEOUT_SECONDS", TRAE_QUEUE_TIMEOUT_S)
         deep_queue_fast_fail_s = _env_timeout_s("TRAE_DEEP_QUEUE_FAST_FAIL_SECONDS", TRAE_DEEP_QUEUE_FAST_FAIL_S)
         first_answer_timeout_s = _env_timeout_s("TRAE_FIRST_ANSWER_TIMEOUT_SECONDS", TRAE_FIRST_ANSWER_TIMEOUT_S)
-        timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)
+        timeout = httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=10.0)
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            for fn in fn_candidates:
-                body: Dict[str, Any] = {
-                    "messages": trae_messages,
-                    "function": fn,
-                    "config_name": base_model,
-                    "model": base_model,
-                    "stream": True,
-                    "request_id": str(uuid.uuid4()),
-                    "session_id": session_id,
+        for fn in fn_candidates:
+            body: Dict[str, Any] = {
+                "messages": trae_messages,
+                "function": fn,
+                "config_name": base_model,
+                "model": base_model,
+                "stream": True,
+                "request_id": str(uuid.uuid4()),
+                "session_id": session_id,
+            }
+            if listed_model_name and (fn == listed_fn or is_max):
+                body["model_name"] = listed_model_name
+
+            effort = _resolve_trae_effort(supported_efforts, kwargs.get("reasoning_effort"))
+            if effort:
+                body["reasoning_effort"] = effort
+
+            asked_max = kwargs.get("max_tokens")
+            if isinstance(asked_max, (int, float)) and asked_max > 0:
+                body["max_tokens"] = min(int(asked_max), meta_max_tokens) if meta_max_tokens > 0 else int(asked_max)
+            elif meta_max_tokens > 0:
+                body["max_tokens"] = meta_max_tokens
+
+            if is_max and model_meta.get("trae_max_window"):
+                max_win = int(model_meta["trae_max_window"])
+                body["user_message_context"] = {
+                    "model_info": {"prompt_max_tokens": max(1024, max_win - int(body.get("max_tokens") or 0))}
                 }
-                if listed_model_name and (fn == listed_fn or is_max):
-                    body["model_name"] = listed_model_name
 
-                effort = _resolve_trae_effort(supported_efforts, kwargs.get("reasoning_effort"))
-                if effort:
-                    body["reasoning_effort"] = effort
+            if isinstance(kwargs.get("temperature"), (int, float)):
+                body["temperature"] = float(kwargs["temperature"])
 
-                asked_max = kwargs.get("max_tokens")
-                if isinstance(asked_max, (int, float)) and asked_max > 0:
-                    body["max_tokens"] = min(int(asked_max), meta_max_tokens) if meta_max_tokens > 0 else int(asked_max)
-                elif meta_max_tokens > 0:
-                    body["max_tokens"] = meta_max_tokens
+            if trae_tools:
+                body["tools"] = trae_tools
+                if isinstance(tool_choice, dict):
+                    tc_fn = tool_choice.get("function") if isinstance(tool_choice.get("function"), dict) else {}
+                    body["tool_choice"] = tc_fn.get("name") or tool_choice.get("name") or "auto"
+                elif isinstance(tool_choice, str):
+                    body["tool_choice"] = tool_choice
 
-                if is_max and model_meta.get("trae_max_window"):
-                    max_win = int(model_meta["trae_max_window"])
-                    body["user_message_context"] = {
-                        "model_info": {"prompt_max_tokens": max(1024, max_win - int(body.get("max_tokens") or 0))}
-                    }
+            # 仅在未收到有效正文/工具前的网络/TLS/502/503/504 故障进行有限重试（不重试 429/4011/排队超时）
+            retry_next_fn = False
+            for attempt in range(1, 4):
+                rid = str(uuid.uuid4())
+                headers = _ide_headers(
+                    acc,
+                    self.site,
+                    access_token=access_token,
+                    extra={"Accept": "text/event-stream", "x-request-id": rid},
+                    use_ide_client=use_ide_client,
+                )
+                emitted_any = False
+                has_effective_output = False
+                attempt_had_thinking = False
+                thought_dedup = _ThoughtDedup()
+                native_calls = _NativeCallAssembler()
+                text_parser = _TextToolParser(raw_tools if isinstance(raw_tools, list) else [])
+                last_usage: Optional[Dict[str, Any]] = None
+                saw_done = False
 
-                if isinstance(kwargs.get("temperature"), (int, float)):
-                    body["temperature"] = float(kwargs["temperature"])
-
-                if trae_tools:
-                    body["tools"] = trae_tools
-                    if isinstance(tool_choice, dict):
-                        tc_fn = tool_choice.get("function") if isinstance(tool_choice.get("function"), dict) else {}
-                        body["tool_choice"] = tc_fn.get("name") or tool_choice.get("name") or "auto"
-                    elif isinstance(tool_choice, str):
-                        body["tool_choice"] = tool_choice
-
-                # 仅在未收到任何事件前的网络/502/503/504 故障进行有限重试（不重试 429/4011/排队超时）
-                retry_next_fn = False
-                for attempt in range(1, 4):
-                    rid = str(uuid.uuid4())
-                    headers = _ide_headers(
-                        acc,
-                        self.site,
-                        access_token=access_token,
-                        extra={"Accept": "text/event-stream", "x-request-id": rid},
-                        use_ide_client=use_ide_client,
-                    )
-                    emitted_any = False
-                    thought_dedup = _ThoughtDedup()
-                    native_calls = _NativeCallAssembler()
-                    text_parser = _TextToolParser(raw_tools if isinstance(raw_tools, list) else [])
-                    last_usage: Optional[Dict[str, Any]] = None
-                    saw_done = False
-
-                    try:
+                try:
+                    async with httpx.AsyncClient(timeout=timeout, http2=False) as client:
                         async with client.stream("POST", chat_url, headers=headers, json=body) as resp:
                             if resp.status_code in (502, 503, 504) and attempt < 3:
                                 await resp.aread()
@@ -3473,6 +3481,7 @@ class TraeAdapter(BaseAccountAdapter):
                                         deduped = thought_dedup.add(r_cand)
                                         if deduped:
                                             emitted_any = True
+                                            attempt_had_thinking = True
                                             yield {"type": "thinking", "content": deduped}
                                         break
 
@@ -3494,12 +3503,15 @@ class TraeAdapter(BaseAccountAdapter):
                                         deduped = thought_dedup.add(out_reason)
                                         if deduped:
                                             emitted_any = True
+                                            attempt_had_thinking = True
                                             yield {"type": "thinking", "content": deduped}
                                     if out_txt:
                                         emitted_any = True
+                                        has_effective_output = True
                                         yield {"type": "delta", "content": out_txt}
                                     for c in out_calls:
                                         emitted_any = True
+                                        has_effective_output = True
                                         yield {"type": "tool_call", **c}
 
                                 if isinstance(d.get("tool_calls"), list):
@@ -3522,15 +3534,19 @@ class TraeAdapter(BaseAccountAdapter):
                                 deduped = thought_dedup.add(tail_reason)
                                 if deduped:
                                     emitted_any = True
+                                    attempt_had_thinking = True
                                     yield {"type": "thinking", "content": deduped}
                             if tail_txt:
                                 emitted_any = True
+                                has_effective_output = True
                                 yield {"type": "delta", "content": tail_txt}
                             for c in tail_calls:
                                 emitted_any = True
+                                has_effective_output = True
                                 yield {"type": "tool_call", **c}
                             for c in native_calls.finalize(raw_tools if isinstance(raw_tools, list) else []):
                                 emitted_any = True
+                                has_effective_output = True
                                 yield {"type": "tool_call", **c}
 
                             if not emitted_any and not saw_done:
@@ -3560,27 +3576,43 @@ class TraeAdapter(BaseAccountAdapter):
                                 yield {"type": "usage", "usage": last_usage}
                             return
 
-                    except httpx.ReadTimeout as timeout_exc:
-                        yield {
-                            "type": "error",
-                            "status_code": 504,
-                            "error_code": "TRAE_READ_TIMEOUT",
-                            "no_retry": True,
-                            "error": f"{self.site.display_name} 响应超时（上游长时间无输出）: {timeout_exc}",
-                        }
+                except httpx.ReadTimeout as timeout_exc:
+                    err_desc = format_transport_error(timeout_exc)
+                    logger.warning("[%s] stream_chat 响应超时: %s", self.site.display_name, err_desc)
+                    yield {
+                        "type": "error",
+                        "status_code": 504,
+                        "error_code": "TRAE_READ_TIMEOUT",
+                        "no_retry": True,
+                        "transient": True,
+                        "error": f"{self.site.display_name} 响应超时（上游长时间无输出）: {err_desc}",
+                    }
+                    return
+                except Exception as exc:
+                    err_desc = format_transport_error(exc)
+                    if is_transient_transport_error(exc) and not has_effective_output and attempt < 3:
+                        delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[min(attempt - 1, len(TRANSIENT_TRANSPORT_RETRY_DELAYS) - 1)]
+                        logger.warning(
+                            "[%s] stream_chat 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/2)",
+                            self.site.display_name,
+                            err_desc,
+                            delay,
+                            attempt,
+                        )
+                        if attempt_had_thinking:
+                            yield {"type": "thinking", "content": "\n\n"}
+                        await asyncio.sleep(delay + random.uniform(0.0, 0.15))
+                        continue
+                    if isinstance(exc, httpx.HTTPError) or is_transient_transport_error(exc):
+                        logger.warning("[%s] stream_chat 网络传输异常: %s", self.site.display_name, err_desc, exc_info=True)
+                        yield build_transport_error_chunk(f"{self.site.display_name} 网络传输异常", exc)
                         return
-                    except (httpx.ConnectError, httpx.RemoteProtocolError) as net_exc:
-                        if not emitted_any and attempt < 3:
-                            await asyncio.sleep((0.4 if attempt == 1 else 1.2) + random.uniform(0.0, 0.2))
-                            continue
-                        yield {"type": "error", "error": f"{self.site.display_name} 网络传输异常: {net_exc}"}
-                        return
-                    except Exception as exc:
-                        yield {"type": "error", "error": f"{self.site.display_name} 流式调用异常: {exc}"}
-                        return
+                    logger.warning("[%s] stream_chat 流式调用异常: %s", self.site.display_name, err_desc, exc_info=True)
+                    yield {"type": "error", "error": f"{self.site.display_name} 流式调用异常: {err_desc}"}
+                    return
 
-                if not retry_next_fn:
-                    break
+            if not retry_next_fn:
+                break
 
         yield last_err or {"type": "error", "error": f"{self.site.display_name} 调用失败，所有候选通道均未响应。"}
 

@@ -69,7 +69,11 @@ def register(registry):
             "image-only PDFs) page images inlined as base64 blocks for any vision model; see `pages` / `pdf_extractor` params\n"
             "  - Office (.docx / .pptx / .xlsx) -> paragraphs / slides / sheets with tables auto-converted to markdown\n"
             "  - Jupyter notebook (.ipynb) -> cells rendered as markdown / fenced code blocks; outputs truncated\n"
-            "  - Audio / media (.mp3 / .wav / .m4a / .ogg / .flac / .aac / .wma / .opus / .webm / .mp4) -> speech-to-text transcription\n"
+            "  - Videos (.mp4 / .mov / .webm / .mkv / .avi / .m4v / .wmv / .flv / .mpeg / .mpg) -> native video_read "
+            "(OpenAI Responses GPT-6.3+), native inline video (Gemini), or sampled timestamped frames + native audio / "
+            "transcript for all vision models; see `start_sec` / `end_sec` / `fps` / `max_frames` / `crop` / `size` / `modalities` params\n"
+            "  - Audio (.mp3 / .wav / .m4a / .ogg / .flac / .aac / .wma / .opus) -> speech-to-text transcription "
+            "(or native audio on supported models)\n"
             "- Screenshots: ALWAYS use this tool — multimodal models see images directly.\n"
             "- Binary (.zip / .exe / .doc / .ppt / .xls / ...) and directories return errors "
             "(use `glob_search` to list directories).\n"
@@ -107,6 +111,70 @@ def register(registry):
                         "PDF only: text extractor — 'pypdf' (default, fast) or "
                         "'pdfplumber' (slower, better tables / complex layouts; "
                         "tables converted to markdown). Ignored for non-PDF files."
+                    ),
+                },
+                "start_sec": {
+                    "type": "number",
+                    "description": (
+                        "Video only: start timestamp in seconds (inclusive) for reading a specific segment. "
+                        "Ignored for non-video files."
+                    ),
+                },
+                "end_sec": {
+                    "type": "number",
+                    "description": (
+                        "Video only: end timestamp in seconds (exclusive) for reading a specific segment. "
+                        "Ignored for non-video files."
+                    ),
+                },
+                "fps": {
+                    "type": "number",
+                    "description": (
+                        "Video only: target frame sampling rate in frames per second (e.g. 0.5, 1, 2). "
+                        "Ignored for non-video files."
+                    ),
+                },
+                "max_frames": {
+                    "type": "integer",
+                    "description": (
+                        "Video only: maximum number of frames to sample (default 8, max 24). "
+                        "Ignored for non-video files."
+                    ),
+                },
+                "crop": {
+                    "type": "object",
+                    "properties": {
+                        "x": {"type": "integer", "description": "Left X in full-resolution display pixels (>= 0)"},
+                        "y": {"type": "integer", "description": "Top Y in full-resolution display pixels (>= 0)"},
+                        "width": {"type": "integer", "description": "Crop width in display pixels (> 0)"},
+                        "height": {"type": "integer", "description": "Crop height in display pixels (> 0)"},
+                    },
+                    "required": ["x", "y", "width", "height"],
+                    "description": (
+                        "Video only: crop rectangle in full-resolution display pixels from top-left "
+                        "(applied before resizing; matches OpenAI video_read). Useful for zooming into small text or UI regions. "
+                        "Ignored for non-video files."
+                    ),
+                },
+                "size": {
+                    "type": "object",
+                    "properties": {
+                        "width": {"type": "integer", "description": "Output frame width in pixels (> 0, <= 4096)"},
+                        "height": {"type": "integer", "description": "Output frame height in pixels (> 0, <= 4096)"},
+                    },
+                    "required": ["width", "height"],
+                    "description": (
+                        "Video only: target output frame dimensions after cropping (matches OpenAI video_read). "
+                        "Ignored for non-video files."
+                    ),
+                },
+                "modalities": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["frames", "audio"]},
+                    "description": (
+                        "Video only: modalities to return, subset of ['frames', 'audio'] (default both). "
+                        "Use ['frames'] when zooming visually without re-sending audio, or ['audio'] to inspect sound only. "
+                        "Ignored for non-video files."
                     ),
                 },
             },

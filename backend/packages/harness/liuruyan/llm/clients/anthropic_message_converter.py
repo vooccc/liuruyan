@@ -201,8 +201,26 @@ def to_anthropic_messages(messages: List[Dict[str, Any]]) -> Tuple[Optional[str]
                             if "cache_control" in part:
                                 blk_u["cache_control"] = part["cache_control"]
                             preserved_blocks.append(blk_u)
-                    elif ptype in ("tool_result", "image", "image_ref"):
+                    elif ptype in ("tool_result", "image", "image_ref", "document"):
                         preserved_blocks.append(part)
+                    elif ptype in ("video", "video_ref"):
+                        vid = str(part.get("video_id") or part.get("sha256") or "?")[:16]
+                        dur = part.get("duration_seconds")
+                        dur_s = f", {float(dur):.1f}s" if isinstance(dur, (int, float)) else ""
+                        preserved_blocks.append({
+                            "type": "text",
+                            "text": f"[video attachment: id={vid}{dur_s} (native video unsupported on Anthropic; use read_file frame sampling)]",
+                        })
+                    elif ptype in ("audio", "audio_ref", "input_audio"):
+                        mt = (
+                            (part.get("source") or {}).get("media_type")
+                            if isinstance(part.get("source"), dict)
+                            else part.get("media_type")
+                        ) or "audio"
+                        preserved_blocks.append({
+                            "type": "text",
+                            "text": f"[audio attachment: {mt} (native audio unsupported on Anthropic)]",
+                        })
                 elif isinstance(part, str) and part:
                     preserved_blocks.append({"type": "text", "text": part})
             if not preserved_blocks:

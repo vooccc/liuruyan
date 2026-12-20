@@ -23,21 +23,30 @@ from .provider_def import ProviderDef
 def _make_anthropic_client(api_key: str, model: str, base_url=None, **kwargs):
     """AnthropicApiClient 工厂。延迟 import 避免循环依赖。
 
-    丢弃 OpenAI 路径专用 kwarg（get_known_tool_names 等）—— LLMClient._get_api_client
+    丢弃 OpenAI 路径专用 kwarg（get_known_tool_names / video_resolver 等）—— LLMClient._get_api_client
     无条件透传给 registry，但 Anthropic 路径不需要这类参数，硬透会让
     AnthropicApiClient.__init__ TypeError。Anthropic 协议下 final_message 是
     tool_call 的权威源，本身就不需要 text_leaked_tool_call 救火 grammar。
     """
     from .clients.anthropic import AnthropicApiClient
-    # 已知仅 OpenAI 兼容路径用的 kwarg，过滤掉防止透到 AnthropicApiClient.__init__
+    # 已知仅 OpenAI 兼容 / Responses 路径用的 kwarg，过滤掉防止透到 AnthropicApiClient.__init__
     kwargs.pop("get_known_tool_names", None)
+    kwargs.pop("video_resolver", None)
     return AnthropicApiClient(api_key=api_key, model=model, base_url=base_url, **kwargs)
 
 
 def _make_openai_client(api_key: str, model: str, base_url=None, **kwargs):
     """OpenAICompatibleApiClient 工厂。"""
     from .clients.openai_compat import OpenAICompatibleApiClient
+    kwargs.pop("video_resolver", None)
     return OpenAICompatibleApiClient(api_key=api_key, model=model, base_url=base_url, **kwargs)
+
+
+def _make_openai_responses_client(api_key: str, model: str, base_url=None, **kwargs):
+    """OpenAIResponsesApiClient 工厂（支持原生 video_read 与 input_audio）。"""
+    from .clients.openai_responses import OpenAIResponsesApiClient
+    kwargs.pop("get_known_tool_names", None)
+    return OpenAIResponsesApiClient(api_key=api_key, model=model, base_url=base_url, **kwargs)
 
 
 # ── Anthropic 原生 ────────────────────────────────────────────────────
@@ -65,6 +74,17 @@ OPENAI = ProviderDef(
     api_key_env_vars=("OPENAI_API_KEY",),
     aliases=("gpt",),
     description="OpenAI GPT 系列官方端点。",
+)
+
+OPENAI_RESPONSES = ProviderDef(
+    id="openai_responses",
+    name="OpenAI Responses",
+    transport="openai_responses",
+    api_client_factory=_make_openai_responses_client,
+    base_url="https://api.openai.com/v1",
+    api_key_env_vars=("OPENAI_API_KEY",),
+    aliases=("responses",),
+    description="OpenAI Responses API (/v1/responses)，支持 GPT-6.3 Astra 原生 video_read 与音频理解。",
 )
 
 XUNFEI = ProviderDef(
@@ -229,6 +249,7 @@ GEMINI = ProviderDef(
 BUILTIN_PROVIDERS: Tuple[ProviderDef, ...] = (
     ANTHROPIC,
     OPENAI,
+    OPENAI_RESPONSES,
     XUNFEI,
     GLM,
     DEEPSEEK,
@@ -249,6 +270,7 @@ __all__ = [
     "BUILTIN_PROVIDERS",
     "ANTHROPIC",
     "OPENAI",
+    "OPENAI_RESPONSES",
     "XUNFEI",
     "GLM",
     "DEEPSEEK",

@@ -6,6 +6,7 @@ import logging
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set
 
 from .manager import ComputeAccountsManager
+from .services.base import build_transport_error_chunk, format_transport_error, is_transient_transport_error
 from .services.google_antigravity import ANTIGRAVITY_43_MODELS
 
 logger = logging.getLogger(__name__)
@@ -388,8 +389,12 @@ async def stream_pro_chat(
             if not failover_triggered:
                 return
         except Exception as e:
-            logger.error("[ComputeAccounts] 流式调用异常: %s", e, exc_info=True)
-            yield {"type": "error", "error": f"Pro 算力调用异常: {str(e)}"}
+            err_desc = format_transport_error(e)
+            logger.error("[ComputeAccounts] 流式调用异常: %s", err_desc, exc_info=True)
+            if is_transient_transport_error(e):
+                yield build_transport_error_chunk("Pro 算力网络传输异常", e)
+            else:
+                yield {"type": "error", "error": f"Pro 算力调用异常: {err_desc}"}
             return
 
     if last_error_chunk is not None:

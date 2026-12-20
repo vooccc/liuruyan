@@ -398,6 +398,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   }, [agentsProp, currentAgent, currentAgentId])
   const {
     customModels,
+    loadingModels,
     selectedModel,
     selectedProvider,
     submitModel,
@@ -414,6 +415,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     activeSessionId: currentSession?.id ?? null,
     activeAgentId: currentAgentId ?? null,
     activeSession: currentSession ?? null,
+    backendOnline,
   })
 
   const reasoningOptions = useMemo(
@@ -1306,6 +1308,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             selectedInputMode={permissionMode}
             currentModelMeta={currentModelMeta}
             customModels={customModels}
+            loadingModels={loadingModels}
             selectedModel={selectedModel}
             selectedProvider={selectedProvider}
             showModelPicker={showModelPicker}

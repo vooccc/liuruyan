@@ -149,9 +149,9 @@ def infer_capabilities(model_id: str, name: Optional[str] = None) -> List[str]:
 
     if _matches_any(text, _REASONING_PATTERNS):
         add("reasoning")
-    # GPT-5 家族：cherry 同款规则——包含 gpt-5 且不含 chat 都算 reasoning
-    # 覆盖 gpt-5 / gpt-5.1 / gpt-5.2-codex / gpt-5.4-mini 等所有变体；排除 gpt-5-chat / gpt-5.1-chat
-    elif re.search(r"gpt-5", text, re.IGNORECASE) and not re.search(r"\bchat\b", text, re.IGNORECASE):
+    # GPT-5 / GPT-6 家族：包含 gpt-5 / gpt-6 且不含 chat 都算 reasoning
+    # 覆盖 gpt-5 / gpt-5.4-mini / gpt-6-astra / gpt-6.3-astra 等所有变体；排除 *-chat
+    elif re.search(r"gpt-?[56]", text, re.IGNORECASE) and not re.search(r"\bchat\b", text, re.IGNORECASE):
         add("reasoning")
     if _matches_any(text, _VISION_PATTERNS):
         add("vision")
@@ -215,6 +215,7 @@ def infer_context_length(model_id: str) -> Optional[int]:
         "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6-cyber",
         "gpt-6.1-sol", "gpt-6.1-terra",
         "gpt-6.2-astra", "gpt-6.2-sol",
+        "gpt-6.3-astra", "gpt-6.3-sol",
     }:
         return 1_050_000
     if "chat-latest" in text:

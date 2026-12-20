@@ -30,13 +30,14 @@ import re
 import secrets
 import socket
 import sys as _sys
+import threading
 import time
 import uuid
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -47,7 +48,13 @@ try:
 except Exception:
     _zstd = None  # type: ignore[assignment]
 
-from .base import BaseAccountAdapter
+from .base import (
+    BaseAccountAdapter,
+    TRANSIENT_TRANSPORT_RETRY_DELAYS,
+    build_transport_error_chunk,
+    format_transport_error,
+    is_transient_transport_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +142,8 @@ def _build_model_entry(
     vision: bool = True,
     tools: bool = True,
     reasoning: bool = True,
+    audio_input: bool = False,
+    supports_search_tool: bool = True,
     reasoning_efforts: Optional[List[str]] = None,
     service_tiers: Optional[List[str]] = None,
     description: Optional[str] = None,
@@ -157,8 +166,11 @@ def _build_model_entry(
         "vision": vision,
         "tools": tools,
         "reasoning": reasoning,
+        "supports_search_tool": bool(supports_search_tool),
         "tags": tags,
     }
+    if audio_input:
+        entry["audio_input"] = True
     if reasoning_efforts:
         entry["reasoning_efforts"] = list(reasoning_efforts)
     if service_tiers:
@@ -169,7 +181,7 @@ def _build_model_entry(
 
 
 CODEX_FALLBACK_MODELS: List[Dict[str, Any]] = [
-    _build_model_entry("gpt-6.3-astra", "GPT-6.3-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.3-astra", "GPT-6.3-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, audio_input=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
     _build_model_entry("gpt-6.2-astra", "GPT-6.2-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
     _build_model_entry("gpt-6.2-sol", "GPT-6.2-Sol", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
     _build_model_entry("gpt-6.1-terra", "GPT-6.1 Terra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
@@ -498,8 +510,10 @@ def _parse_codex_models(body: Any) -> List[Dict[str, Any]]:
         modalities = item.get("input_modalities")
         if isinstance(modalities, list):
             vision = "image" in modalities
+            audio_input = "audio" in modalities
         else:
             vision = bool(item.get("vision", True))
+            audio_input = _model_is_gpt_63_plus(slug)
 
         efforts_raw = (
             item.get("supported_reasoning_levels")
@@ -535,6 +549,9 @@ def _parse_codex_models(body: Any) -> List[Dict[str, Any]]:
         is_reasoning = bool(efforts) or any(
             k in slug.lower() for k in ("gpt-5", "gpt-6", "codex", "o1", "o3", "o4", "astra", "sol", "luna", "terra")
         )
+        supports_search = item.get("supports_search_tool")
+        if supports_search is None:
+            supports_search = True
         entry_item = _build_model_entry(
             slug,
             display_name,
@@ -543,6 +560,8 @@ def _parse_codex_models(body: Any) -> List[Dict[str, Any]]:
             vision=vision,
             tools=True,
             reasoning=is_reasoning,
+            audio_input=audio_input,
+            supports_search_tool=bool(supports_search),
             reasoning_efforts=efforts or None,
             service_tiers=tiers or None,
             description=str(item.get("description") or "").strip() or None,
@@ -582,8 +601,12 @@ def _stringify_content(content: Any) -> str:
                 btype = block.get("type")
                 if btype in ("text", "input_text", "output_text") and block.get("text"):
                     parts.append(str(block["text"]))
-                elif btype in ("image", "image_url", "input_image"):
+                elif btype in ("image", "image_url", "input_image", "image_ref"):
                     parts.append("[图片附件]")
+                elif btype in ("audio", "input_audio", "audio_ref"):
+                    parts.append("[音频附件]")
+                elif btype in ("video", "video_ref", "input_video_reference"):
+                    parts.append("[视频附件]")
             elif isinstance(block, str):
                 parts.append(block)
         return "\n".join(parts)
@@ -592,11 +615,74 @@ def _stringify_content(content: Any) -> str:
     return str(content)
 
 
+def _model_is_gpt_63_plus(model: str) -> bool:
+    slug = str(model or "").strip()
+    if "/" in slug:
+        slug = slug.rsplit("/", 1)[-1].strip()
+    m = _GPT_VERSION_RE.match(slug.lower())
+    if not m:
+        return False
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    return major > 6 or (major == 6 and minor >= 3)
+
+
+def codex_model_supports_audio(model: str) -> bool:
+    """判断 Codex 模型是否支持原生 ``input_audio``（如 GPT-6.3-Astra）。"""
+    meta = _lookup_model_meta(model)
+    if "audio_input" in meta:
+        return bool(meta.get("audio_input"))
+    return _model_is_gpt_63_plus(model)
+
+
+def codex_model_supports_web_search(model: str) -> bool:
+    """判断 Codex 模型是否支持原生 ``web_search`` 工具。"""
+    meta = _lookup_model_meta(model)
+    if "supports_search_tool" in meta:
+        return bool(meta.get("supports_search_tool"))
+    return True
+
+
+def _codex_native_web_search_enabled() -> bool:
+    flag = (os.getenv("LIURUYAN_CODEX_NATIVE_WEB_SEARCH", "1") or "1").strip().lower()
+    return flag not in ("0", "false", "no", "off")
+
+
+def _format_web_search_action_note(item: Dict[str, Any]) -> Optional[str]:
+    """将 Codex Responses API 原生 ``web_search_call`` 转为简洁可读的搜索进度提示。"""
+    action = item.get("action")
+    if not isinstance(action, dict):
+        return None
+    atype = str(action.get("type") or "").strip().lower()
+    if atype == "search":
+        queries = action.get("queries")
+        qs = [str(q).strip() for q in queries if str(q).strip()] if isinstance(queries, list) else []
+        if not qs and action.get("query"):
+            qs = [str(action["query"]).strip()]
+        if qs:
+            shown = " / ".join(qs[:3])
+            if len(qs) > 3:
+                shown += f" (+{len(qs) - 3})"
+            return f"\n🔍 [联网搜索] {shown}\n"
+        return "\n🔍 [联网搜索]\n"
+    if atype == "open_page":
+        url = str(action.get("url") or "").strip()
+        if url:
+            return f"\n🌐 [打开网页] {url}\n"
+    if atype == "find_in_page":
+        url = str(action.get("url") or "").strip()
+        pat = str(action.get("pattern") or "").strip()
+        if pat:
+            return f"\n🔎 [页内查找] {pat}" + (f" ({url})" if url else "") + "\n"
+    return None
+
+
 def _convert_content_parts(
     raw_content: Any,
     *,
     text_type: str = "input_text",
     allow_images: bool = True,
+    allow_audio: bool = False,
 ) -> List[Dict[str, Any]]:
     if raw_content is None:
         return []
@@ -638,6 +724,34 @@ def _convert_content_parts(
                     })
                 else:
                     parts.append({"type": "input_text", "text": "[当前模型不支持图片输入，已省略图片]"})
+        elif btype == "audio" and text_type == "input_text" and isinstance(block.get("source"), dict):
+            src = block["source"]
+            if src.get("type") == "base64" and src.get("data"):
+                if allow_audio:
+                    mt = src.get("media_type") or "audio/mp4"
+                    parts.append({
+                        "type": "input_audio",
+                        "audio_url": f"data:{mt};base64,{src['data']}",
+                    })
+                else:
+                    parts.append({"type": "input_text", "text": "[当前模型不支持原生音频输入，已省略音频]"})
+        elif btype == "input_audio" and text_type == "input_text":
+            aurl = block.get("audio_url")
+            if isinstance(aurl, str) and aurl:
+                if allow_audio:
+                    parts.append({"type": "input_audio", "audio_url": aurl})
+                else:
+                    parts.append({"type": "input_text", "text": "[当前模型不支持原生音频输入，已省略音频]"})
+        elif btype in ("video_ref", "input_video_reference", "video") and text_type == "input_text":
+            vid = str(block.get("video_id") or block.get("sha256") or "?")[:16]
+            parts.append({
+                "type": "input_text",
+                "text": f"[视频引用 id={vid}（Codex 通道不支持 video_read，可调用 read_file 读取该视频关键帧与音轨）]",
+            })
+        elif btype in ("image_ref", "audio_ref") and text_type == "input_text":
+            sha = str(block.get("sha256") or "?")[:8]
+            label = "图片" if btype == "image_ref" else "音频"
+            parts.append({"type": "input_text", "text": f"[{label}附件未加载: sha256={sha}...]"})
     return parts
 
 
@@ -661,6 +775,8 @@ def _build_responses_payload(
     messages: List[Dict[str, Any]],
     *,
     allow_images: bool = True,
+    allow_audio: bool = False,
+    enable_native_web_search: bool = False,
     tools: Any = None,
     tool_choice: Any = None,
     reasoning_effort: Any = None,
@@ -687,7 +803,7 @@ def _build_responses_payload(
             continue
 
         if role == "developer":
-            parts = _convert_content_parts(raw_content, text_type="input_text", allow_images=allow_images)
+            parts = _convert_content_parts(raw_content, text_type="input_text", allow_images=allow_images, allow_audio=allow_audio)
             if parts:
                 input_items.append({"type": "message", "role": "developer", "content": parts})
             continue
@@ -766,7 +882,7 @@ def _build_responses_payload(
             for block in raw_content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     if pending_user_blocks:
-                        parts = _convert_content_parts(pending_user_blocks, text_type="input_text", allow_images=allow_images)
+                        parts = _convert_content_parts(pending_user_blocks, text_type="input_text", allow_images=allow_images, allow_audio=allow_audio)
                         if parts:
                             input_items.append({"type": "message", "role": "user", "content": parts})
                         pending_user_blocks = []
@@ -788,11 +904,11 @@ def _build_responses_payload(
                 else:
                     pending_user_blocks.append(block)
             if pending_user_blocks:
-                parts = _convert_content_parts(pending_user_blocks, text_type="input_text", allow_images=allow_images)
+                parts = _convert_content_parts(pending_user_blocks, text_type="input_text", allow_images=allow_images, allow_audio=allow_audio)
                 if parts:
                     input_items.append({"type": "message", "role": "user", "content": parts})
         else:
-            parts = _convert_content_parts(raw_content, text_type="input_text", allow_images=allow_images)
+            parts = _convert_content_parts(raw_content, text_type="input_text", allow_images=allow_images, allow_audio=allow_audio)
             if parts:
                 input_items.append({"type": "message", "role": "user", "content": parts})
 
@@ -838,13 +954,30 @@ def _build_responses_payload(
     }
 
     cleaned_tools: List[Dict[str, Any]] = []
+    native_web_search_added = False
+    replaced_web_search_fn = False
     if isinstance(tools, list):
         for t in tools:
             if not isinstance(t, dict):
                 continue
-            fn = t.get("function") if t.get("type") == "function" and isinstance(t.get("function"), dict) else t
+            ttype = str(t.get("type") or "").strip()
+            if ttype in ("web_search", "web_search_2025_08_26"):
+                if not native_web_search_added:
+                    cleaned_tools.append(dict(t))
+                    native_web_search_added = True
+                continue
+            fn = t.get("function") if ttype == "function" and isinstance(t.get("function"), dict) else t
             orig_name = str(fn.get("name") or "").strip()
             if not orig_name:
+                continue
+            if enable_native_web_search and orig_name == "web_search":
+                if not native_web_search_added:
+                    cleaned_tools.append({
+                        "type": "web_search",
+                        "external_web_access": True,
+                    })
+                    native_web_search_added = True
+                replaced_web_search_fn = True
                 continue
             safe_name = _codex_tool_name(orig_name)
             tool_name_reverse[safe_name] = orig_name
@@ -863,7 +996,9 @@ def _build_responses_payload(
         if isinstance(tool_choice, dict):
             fn_obj = tool_choice.get("function") if isinstance(tool_choice.get("function"), dict) else tool_choice
             tc_name = str(fn_obj.get("name") or "").strip()
-            if tc_name:
+            if replaced_web_search_fn and tc_name == "web_search":
+                payload["tool_choice"] = {"type": "web_search"}
+            elif tc_name:
                 payload["tool_choice"] = {"type": "function", "name": _codex_tool_name(tc_name)}
             else:
                 payload["tool_choice"] = "auto"
@@ -1507,11 +1642,17 @@ class CodexAdapter(BaseAccountAdapter):
         )
         model_meta = _lookup_model_meta(model)
         allow_images = bool(model_meta.get("vision", True))
+        allow_audio = codex_model_supports_audio(model)
+        enable_native_ws = kwargs.get("enable_native_web_search")
+        if enable_native_ws is None:
+            enable_native_ws = codex_model_supports_web_search(model) and _codex_native_web_search_enabled()
 
         payload, tool_name_reverse, cache_key = _build_responses_payload(
             model,
             messages,
             allow_images=allow_images,
+            allow_audio=allow_audio,
+            enable_native_web_search=bool(enable_native_ws),
             tools=kwargs.get("tools"),
             tool_choice=kwargs.get("tool_choice"),
             reasoning_effort=kwargs.get("reasoning_effort"),
@@ -1531,54 +1672,63 @@ class CodexAdapter(BaseAccountAdapter):
             headers["Content-Encoding"] = content_encoding
 
         # Responses API 工具状态追踪：key 为 output_index（或 item_id）
-        tool_slots: Dict[str, Dict[str, Any]] = {}
-        tool_order: List[str] = []
-        emitted_tool_keys: set[str] = set()
-        streamed_text = ""
-        last_usage: Optional[Dict[str, Any]] = None
-        terminal_done = False
+        timeout = httpx.Timeout(connect=20.0, read=180.0, write=60.0, pool=10.0)
+        has_effective_output = False
+        refreshed_401 = False
+        transient_retries = 0
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
 
-        def _get_slot(event: Dict[str, Any], item: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
-            key = ""
-            if event.get("output_index") is not None:
-                key = f"idx:{event['output_index']}"
-            elif event.get("item_id"):
-                key = f"id:{event['item_id']}"
-            elif isinstance(item, dict) and item.get("id"):
-                key = f"id:{item['id']}"
-            else:
-                key = f"seq:{len(tool_order)}"
-            if key not in tool_slots:
-                tool_slots[key] = {"call_id": "", "name": "", "arguments": ""}
-                tool_order.append(key)
-            return key, tool_slots[key]
+        while True:
+            tool_slots: Dict[str, Dict[str, Any]] = {}
+            tool_order: List[str] = []
+            emitted_tool_keys: set[str] = set()
+            streamed_text = ""
+            last_usage: Optional[Dict[str, Any]] = None
+            terminal_done = False
+            attempt_had_thinking = False
+            attempt_has_output = False
 
-        def _emit_slot(key: str) -> Optional[Dict[str, Any]]:
-            if key in emitted_tool_keys:
-                return None
-            slot = tool_slots.get(key)
-            if not slot or not slot.get("name"):
-                return None
-            emitted_tool_keys.add(key)
-            safe_name = str(slot["name"])
-            orig_name = tool_name_reverse.get(safe_name, safe_name)
-            return {
-                "type": "tool_call",
-                "id": str(slot.get("call_id") or f"call_{secrets.token_hex(6)}"),
-                "name": orig_name,
-                "arguments": str(slot.get("arguments") or "{}"),
-            }
+            def _get_slot(event: Dict[str, Any], item: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
+                key = ""
+                if event.get("output_index") is not None:
+                    key = f"idx:{event['output_index']}"
+                elif event.get("item_id"):
+                    key = f"id:{event['item_id']}"
+                elif isinstance(item, dict) and item.get("id"):
+                    key = f"id:{item['id']}"
+                else:
+                    key = f"seq:{len(tool_order)}"
+                if key not in tool_slots:
+                    tool_slots[key] = {"call_id": "", "name": "", "arguments": ""}
+                    tool_order.append(key)
+                return key, tool_slots[key]
 
-        try:
-            timeout = httpx.Timeout(connect=20.0, read=180.0, write=30.0, pool=10.0)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                for attempt in range(2):
-                    req_headers = dict(headers)
-                    if attempt > 0:
-                        req_headers["Authorization"] = f"Bearer {current_token}"
-                        req_headers["x-client-request-id"] = str(uuid.uuid4())
-                        if current_acct_id:
-                            req_headers["ChatGPT-Account-Id"] = current_acct_id
+            def _emit_slot(key: str) -> Optional[Dict[str, Any]]:
+                if key in emitted_tool_keys:
+                    return None
+                slot = tool_slots.get(key)
+                if not slot or not slot.get("name"):
+                    return None
+                emitted_tool_keys.add(key)
+                safe_name = str(slot["name"])
+                orig_name = tool_name_reverse.get(safe_name, safe_name)
+                return {
+                    "type": "tool_call",
+                    "id": str(slot.get("call_id") or f"call_{secrets.token_hex(6)}"),
+                    "name": orig_name,
+                    "arguments": str(slot.get("arguments") or "{}"),
+                }
+
+            req_headers = dict(headers)
+            if refreshed_401 or transient_retries > 0:
+                req_headers["Authorization"] = f"Bearer {current_token}"
+                req_headers["x-client-request-id"] = str(uuid.uuid4())
+                if current_acct_id:
+                    req_headers["ChatGPT-Account-Id"] = current_acct_id
+
+            try:
+                # 每次尝试使用独立 AsyncClient（且禁用 h2），避免复用已损坏的 TLS/代理连接
+                async with httpx.AsyncClient(timeout=timeout, http2=False) as client:
                     async with client.stream(
                         "POST",
                         CODEX_RESPONSES_URL,
@@ -1587,7 +1737,8 @@ class CodexAdapter(BaseAccountAdapter):
                     ) as response:
                         if response.status_code >= 400:
                             raw_err = (await response.aread()).decode("utf-8", "replace")
-                            if attempt == 0 and _is_token_expired_401(response.status_code, raw_err):
+                            if not refreshed_401 and _is_token_expired_401(response.status_code, raw_err):
+                                refreshed_401 = True
                                 new_tok, new_acct_id, refresh_err = await self._force_refresh_for_token(current_token)
                                 if refresh_err:
                                     yield {
@@ -1602,6 +1753,22 @@ class CodexAdapter(BaseAccountAdapter):
                                     if new_acct_id:
                                         current_acct_id = new_acct_id
                                     continue
+                            if (
+                                response.status_code in (502, 503, 504)
+                                and not has_effective_output
+                                and transient_retries < max_transient_retries
+                            ):
+                                delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                                transient_retries += 1
+                                logger.warning(
+                                    "[Codex] 上游返回 HTTP %d，%.1fs 后重建连接自动重试 (%d/%d)",
+                                    response.status_code,
+                                    delay,
+                                    transient_retries,
+                                    max_transient_retries,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
                             yield self._classify_http_error(response.status_code, raw_err)
                             return
 
@@ -1627,6 +1794,8 @@ class CodexAdapter(BaseAccountAdapter):
                                 delta = event.get("delta")
                                 if isinstance(delta, str) and delta:
                                     streamed_text += delta
+                                    attempt_has_output = True
+                                    has_effective_output = True
                                     yield {"type": "delta", "content": delta}
 
                             elif etype == "response.output_text.done":
@@ -1635,11 +1804,14 @@ class CodexAdapter(BaseAccountAdapter):
                                     tail = final_txt[len(streamed_text):]
                                     if tail:
                                         streamed_text += tail
+                                        attempt_has_output = True
+                                        has_effective_output = True
                                         yield {"type": "delta", "content": tail}
 
                             elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
                                 delta = event.get("delta")
                                 if isinstance(delta, str) and delta:
+                                    attempt_had_thinking = True
                                     yield {"type": "thinking", "content": delta}
 
                             elif etype == "response.output_item.added":
@@ -1680,7 +1852,14 @@ class CodexAdapter(BaseAccountAdapter):
                                         slot["arguments"] = item["arguments"]
                                     tc_ev = _emit_slot(key)
                                     if tc_ev:
+                                        attempt_has_output = True
+                                        has_effective_output = True
                                         yield tc_ev
+                                elif itype == "web_search_call":
+                                    ws_note = _format_web_search_action_note(item)
+                                    if ws_note:
+                                        attempt_had_thinking = True
+                                        yield {"type": "thinking", "content": ws_note}
                                 elif itype == "message":
                                     content_arr = item.get("content")
                                     if isinstance(content_arr, list):
@@ -1693,6 +1872,8 @@ class CodexAdapter(BaseAccountAdapter):
                                             tail = full_msg[len(streamed_text):]
                                             if tail:
                                                 streamed_text += tail
+                                                attempt_has_output = True
+                                                has_effective_output = True
                                                 yield {"type": "delta", "content": tail}
 
                             elif etype in ("response.completed", "response.incomplete"):
@@ -1723,20 +1904,62 @@ class CodexAdapter(BaseAccountAdapter):
                                 status_guess = 429 if any(p in raw_err_str.lower() for p in _DROPPED_QUOTA_PHRASES) else 400
                                 yield self._classify_http_error(status_guess, raw_err_str)
                                 return
-                        break
 
-            for key in tool_order:
-                tc_ev = _emit_slot(key)
-                if tc_ev:
-                    yield tc_ev
+                for key in tool_order:
+                    tc_ev = _emit_slot(key)
+                    if tc_ev:
+                        attempt_has_output = True
+                        has_effective_output = True
+                        yield tc_ev
 
-            if last_usage:
-                yield {"type": "usage", "usage": last_usage}
+                if last_usage:
+                    yield {"type": "usage", "usage": last_usage}
 
-            if not terminal_done:
-                yield {"type": "error", "error": "Codex 流式响应中途断流（未收到完成事件）"}
-        except Exception as exc:
-            yield {"type": "error", "error": f"Codex 请求失败: {exc}"}
+                if not terminal_done:
+                    if not has_effective_output and not attempt_has_output and transient_retries < max_transient_retries:
+                        delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                        transient_retries += 1
+                        logger.warning(
+                            "[Codex] 流式响应未收到完成事件（尚未产出正文/工具），%.1fs 后重建连接自动重试 (%d/%d)",
+                            delay,
+                            transient_retries,
+                            max_transient_retries,
+                        )
+                        if attempt_had_thinking:
+                            yield {"type": "thinking", "content": "\n\n"}
+                        await asyncio.sleep(delay)
+                        continue
+                    yield {
+                        "type": "error",
+                        "status_code": 502,
+                        "error_code": "STREAM_TRUNCATED",
+                        "transient": True,
+                        "error": "Codex 流式响应中途断流（未收到完成事件）",
+                    }
+                return
+            except Exception as exc:
+                err_desc = format_transport_error(exc)
+                if (
+                    is_transient_transport_error(exc)
+                    and not has_effective_output
+                    and transient_retries < max_transient_retries
+                ):
+                    delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                    transient_retries += 1
+                    logger.warning(
+                        "[Codex] stream_chat 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/%d)",
+                        err_desc,
+                        delay,
+                        transient_retries,
+                        max_transient_retries,
+                    )
+                    if attempt_had_thinking:
+                        yield {"type": "thinking", "content": "\n\n"}
+                    await asyncio.sleep(delay)
+                    continue
+                logger.warning("[Codex] stream_chat 请求失败: %s", err_desc, exc_info=True)
+                yield build_transport_error_chunk("Codex 请求失败", exc)
+                return
 
 
 def register_codex_adapters(manager: Any) -> None:
@@ -2514,3 +2737,397 @@ def register_codex_routes(router: APIRouter) -> None:
             auth_type="manual_token",
         )
         return {"ok": True, "account": saved, "synced_models": synced_count}
+
+
+# ---------------------------------------------------------------------------
+# 供全局 web_search 借用的 Codex 原生搜索后端（零模型配置，自动选最轻模型）
+# ---------------------------------------------------------------------------
+
+_CODEX_SEARCH_FALLBACK_MODELS: Tuple[str, ...] = tuple(
+    str(m["id"]) for m in CODEX_FALLBACK_MODELS if m.get("supports_search_tool", True)
+)
+_MD_LINK_RE = re.compile(r"\[([^\]]{1,200})\]\((https?://[^\s\)\"'>]+)\)")
+
+# 借用 Codex 搜索熔断保护（仅在遇到 429/403/封禁信号时立刻熔断避让，不做冗余并发/频次限制）
+_CODEX_SEARCH_GUARD_LOCK = threading.Lock()
+_CODEX_SEARCH_BREAKER_UNTIL: float = 0.0
+_CODEX_SEARCH_BREAKER_REASON: str = ""
+
+
+def _reset_codex_search_guard() -> None:
+    """仅供单测重置熔断状态。"""
+    global _CODEX_SEARCH_BREAKER_UNTIL, _CODEX_SEARCH_BREAKER_REASON
+    with _CODEX_SEARCH_GUARD_LOCK:
+        _CODEX_SEARCH_BREAKER_UNTIL = 0.0
+        _CODEX_SEARCH_BREAKER_REASON = ""
+
+
+def _codex_search_breaker_remaining(now: Optional[float] = None) -> Tuple[float, str]:
+    ts = time.time() if now is None else now
+    with _CODEX_SEARCH_GUARD_LOCK:
+        rem = _CODEX_SEARCH_BREAKER_UNTIL - ts
+        if rem > 0:
+            return rem, _CODEX_SEARCH_BREAKER_REASON
+        return 0.0, ""
+
+
+def _trip_codex_search_breaker(cooldown_seconds: float, reason: str) -> None:
+    global _CODEX_SEARCH_BREAKER_UNTIL, _CODEX_SEARCH_BREAKER_REASON
+    until = time.time() + max(60.0, float(cooldown_seconds))
+    with _CODEX_SEARCH_GUARD_LOCK:
+        if until > _CODEX_SEARCH_BREAKER_UNTIL:
+            _CODEX_SEARCH_BREAKER_UNTIL = until
+            _CODEX_SEARCH_BREAKER_REASON = reason
+    logger.warning(
+        "[web_search] Codex 搜索熔断保护触发：%.0fs (%s)，期间自动让路给其他搜索引擎",
+        max(60.0, float(cooldown_seconds)),
+        reason,
+    )
+
+
+def pick_codex_search_model_candidates() -> List[str]:
+    """严格遵循 Codex 服务端 ``/models`` 返回的官方 ``priority`` 顺序返回搜索候选模型。
+
+    与官方 Codex 客户端保持一致：
+    - Plus / Pro 账号官方排第 1 的是当前旗舰模型（如 ``gpt-6.3-astra``），搜索查询改写与多源引用质量最好；
+    - Free / Go 账号服务端只会下发该等级可用模型，同样按官方优先级自动取第 1 个（如 ``gpt-6-luna``）；
+    - 未来 OpenAI 上新模型时无需改代码即可自动对齐官方默认优先级。
+    """
+    ordered: List[str] = []
+    try:
+        from ..manager import ComputeAccountsManager
+        mgr = ComputeAccountsManager.get_instance()
+        active_models = mgr.get_active_models(CODEX_PROVIDER_ID) or []
+        for item in active_models:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            if mid and item.get("supports_search_tool", True) and mid not in ordered:
+                ordered.append(mid)
+    except Exception:
+        pass
+
+    if not ordered:
+        for mid in _CODEX_SEARCH_FALLBACK_MODELS:
+            if mid not in ordered:
+                ordered.append(mid)
+    return ordered or ["gpt-6.3-astra"]
+
+
+def pick_codex_search_model() -> str:
+    """返回按官方优先级选出的默认 Codex 搜索模型名。"""
+    return pick_codex_search_model_candidates()[0]
+
+
+def get_codex_search_status() -> Dict[str, Any]:
+    """轻量探测当前是否已配置可用的 Codex 算力账号（不发起网络请求）。"""
+    default_model = pick_codex_search_model()
+    if not is_codex_enabled():
+        return {
+            "available": False,
+            "configured": False,
+            "account_label": "",
+            "plan_label": "",
+            "default_model": default_model,
+        }
+    breaker_rem, _ = _codex_search_breaker_remaining()
+    try:
+        from ..manager import ComputeAccountsManager
+        mgr = ComputeAccountsManager.get_instance()
+        accounts = mgr._accounts.get(CODEX_PROVIDER_ID) or []
+        now = time.time()
+        configured_label = ""
+        configured_plan = ""
+        has_healthy_account = False
+        for acc in accounts:
+            if not isinstance(acc, dict) or not acc.get("enabled", True):
+                continue
+            if acc.get("disabled_reason"):
+                continue
+            if not (acc.get("access_token") or acc.get("refresh_token")):
+                continue
+            email = str(acc.get("email") or "").strip()
+            plan_lbl = _plan_label(acc.get("plan_type") or "") or "ChatGPT"
+            label = f"{plan_lbl} ({email})" if email else plan_lbl
+            if not configured_label:
+                configured_label = label
+                configured_plan = plan_lbl
+            if float(acc.get("cooling_until") or 0) <= now:
+                has_healthy_account = True
+        if configured_label:
+            return {
+                "available": has_healthy_account and breaker_rem <= 0,
+                "configured": True,
+                "account_label": configured_label,
+                "plan_label": configured_plan,
+                "default_model": default_model,
+            }
+    except Exception:
+        pass
+    return {
+        "available": False,
+        "configured": False,
+        "account_label": "",
+        "plan_label": "",
+        "default_model": default_model,
+    }
+
+
+def _strip_openai_utm(url: str) -> str:
+    """移除 OpenAI url_citation 自动附加的 utm_source=openai 参数，保留其余查询参数。"""
+    raw = str(url or "").strip()
+    if not raw or "utm_source=" not in raw:
+        return raw
+    try:
+        parsed = urlsplit(raw)
+        pairs = [
+            (k, v)
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if not (k.lower() == "utm_source" and v.lower() == "openai")
+        ]
+        new_query = urlencode(pairs, doseq=True)
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
+    except Exception:
+        return raw
+
+
+def _extract_codex_search_citations(
+    output_items: List[Dict[str, Any]],
+    answer_text: str,
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """从 Codex Responses API ``output_item.done`` 注解与正文链接提取结构化网页列表。"""
+    seen_urls: set[str] = set()
+    hits: List[Dict[str, Any]] = []
+
+    def _add(title: str, url: str) -> None:
+        clean_url = _strip_openai_utm(url)
+        if not clean_url or not clean_url.startswith(("http://", "https://")):
+            return
+        norm_key = clean_url.rstrip("/")
+        if norm_key in seen_urls:
+            return
+        seen_urls.add(norm_key)
+        clean_title = (title or "").strip()
+        if not clean_title:
+            try:
+                clean_title = urlsplit(clean_url).netloc or clean_url
+            except Exception:
+                clean_title = clean_url
+        hits.append({
+            "title": clean_title,
+            "url": clean_url,
+            "position": len(hits) + 1,
+        })
+
+    for item in output_items:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        content_arr = item.get("content")
+        if not isinstance(content_arr, list):
+            continue
+        for part in content_arr:
+            if not isinstance(part, dict):
+                continue
+            anns = part.get("annotations")
+            if not isinstance(anns, list):
+                continue
+            for ann in anns:
+                if not isinstance(ann, dict):
+                    continue
+                if ann.get("type") == "url_citation":
+                    _add(str(ann.get("title") or ""), str(ann.get("url") or ""))
+
+    if len(hits) < limit and answer_text:
+        for m in _MD_LINK_RE.finditer(answer_text):
+            _add(m.group(1), m.group(2))
+            if len(hits) >= limit:
+                break
+
+    return hits[:limit]
+
+
+async def run_codex_web_search(
+    query: str,
+    *,
+    limit: int = 5,
+    topic: str = "general",
+    time_range: Optional[str] = None,
+    include_domains: Optional[List[str]] = None,
+    exclude_domains: Optional[List[str]] = None,
+    timeout_seconds: float = 40.0,
+) -> Dict[str, Any]:
+    """借用当前已登录的 Codex 算力账号执行一次原生 ``web_search``，供全模型共享。"""
+    if not is_codex_enabled():
+        raise ValueError("Codex compute account plugin is disabled")
+
+    breaker_rem, breaker_reason = _codex_search_breaker_remaining()
+    if breaker_rem > 0:
+        raise ValueError(
+            f"Codex search circuit breaker active ({int(breaker_rem)}s remaining: {breaker_reason})"
+        )
+
+    from ..manager import ComputeAccountsManager
+
+    mgr = ComputeAccountsManager.get_instance()
+    adapter = mgr._adapters.get(CODEX_PROVIDER_ID)
+    if adapter is None:
+        adapter = CodexAdapter()
+    token = await mgr.get_valid_access_token(CODEX_PROVIDER_ID)
+    if not token:
+        raise ValueError("No enabled Codex compute account available")
+
+    meta = _lookup_account_meta(token)
+    if meta.get("disabled_reason") or float(meta.get("cooling_until") or 0) > time.time():
+        raise ValueError("Codex account is currently cooling or disabled")
+    ident = _extract_account_identity(
+        token,
+        id_token=str(meta.get("id_token") or ""),
+        explicit_account_id=str(meta.get("chatgpt_account_id") or ""),
+    )
+    current_token = token
+    current_acct_id = ident.get("chatgpt_account_id") or ""
+
+    lim = max(1, min(int(limit or 5), 15))
+    constraints: List[str] = []
+    if topic and topic != "general":
+        constraints.append(f"Topic focus: {topic}.")
+    if time_range:
+        constraints.append(f"Time range: past {time_range}.")
+    if include_domains:
+        constraints.append("Restrict sources to domains: " + ", ".join(include_domains) + ".")
+    if exclude_domains:
+        constraints.append("Exclude domains: " + ", ".join(exclude_domains) + ".")
+    constraint_str = (" " + " ".join(constraints)) if constraints else ""
+
+    search_messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a concise web research assistant. Always call the web_search tool to verify facts "
+                f"and gather up to {lim} authoritative, directly relevant sources. Reply with a brief, factual "
+                "synthesis (2-5 sentences) citing each source inline."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Search the web for: {query.strip()}{constraint_str}",
+        },
+    ]
+
+    candidates = pick_codex_search_model_candidates()
+    last_err: Optional[Exception] = None
+    timeout = httpx.Timeout(connect=15.0, read=timeout_seconds, write=20.0, pool=10.0)
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for cand_model in candidates[:3]:
+            payload, _, cache_key = _build_responses_payload(
+                cand_model,
+                search_messages,
+                allow_images=False,
+                allow_audio=False,
+                enable_native_web_search=False,
+                tools=[{"type": "web_search", "external_web_access": True}],
+                reasoning_effort="low",
+            )
+            payload["text"] = {"verbosity": "low"}
+            body_bytes, content_encoding = _encode_responses_body(payload)
+
+            try:
+                for attempt in range(2):
+                    headers = adapter._headers(
+                        current_token,
+                        current_acct_id,
+                        stream=True,
+                        cache_key=cache_key,
+                        model=cand_model,
+                    )
+                    if content_encoding:
+                        headers["Content-Encoding"] = content_encoding
+
+                    async with client.stream(
+                        "POST",
+                        CODEX_RESPONSES_URL,
+                        content=body_bytes,
+                        headers=headers,
+                    ) as resp:
+                        if resp.status_code >= 400:
+                            raw_err = (await resp.aread()).decode("utf-8", "replace")
+                            if attempt == 0 and _is_token_expired_401(resp.status_code, raw_err):
+                                new_tok, new_acct_id, refresh_err = await adapter._force_refresh_for_token(current_token)
+                                if refresh_err or not new_tok:
+                                    raise ValueError(refresh_err or "Codex token refresh failed")
+                                current_token = new_tok
+                                if new_acct_id:
+                                    current_acct_id = new_acct_id
+                                continue
+                            low_err = raw_err.lower()
+                            if resp.status_code == 429 or any(p in low_err for p in _DROPPED_QUOTA_PHRASES):
+                                cd = max(300, min(int(_extract_reset_seconds(raw_err) or 900), 3600))
+                                _trip_codex_search_breaker(cd, f"HTTP {resp.status_code} quota/rate-limit")
+                                if hasattr(mgr, "mark_cooling"):
+                                    mgr.mark_cooling(CODEX_PROVIDER_ID, cooldown_seconds=cd, failed_token=current_token)
+                                raise ValueError(f"Codex web search rate-limited (HTTP {resp.status_code}): {raw_err[:200]}")
+                            if resp.status_code == 403 or any(
+                                kw in low_err for kw in ("account_deactivated", "tos_violation", "suspended", "banned")
+                            ):
+                                _trip_codex_search_breaker(43200, f"HTTP {resp.status_code} security/account block")
+                                if any(kw in low_err for kw in ("account_deactivated", "tos_violation", "suspended", "banned")) and hasattr(mgr, "disable_account_by_token"):
+                                    mgr.disable_account_by_token(CODEX_PROVIDER_ID, current_token, reason="TOS_VIOLATION")
+                                raise ValueError(f"Codex web search blocked (HTTP {resp.status_code}): {raw_err[:200]}")
+                            if resp.status_code in (400, 404) and (
+                                "model_not_found" in low_err or "not supported" in low_err or "not_in_accessible_catalog" in low_err
+                            ):
+                                last_err = ValueError(f"Codex model {cand_model} unavailable: {raw_err[:200]}")
+                                break
+                            raise ValueError(f"Codex web search HTTP {resp.status_code}: {raw_err[:240]}")
+
+                        output_items: List[Dict[str, Any]] = []
+                        text_parts: List[str] = []
+                        async for line in resp.aiter_lines():
+                            if not line or line.startswith(":") or not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw or raw == "[DONE]":
+                                continue
+                            try:
+                                ev = json.loads(raw)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(ev, dict):
+                                continue
+                            et = str(ev.get("type") or "")
+                            if et == "response.output_text.delta":
+                                delta = ev.get("delta")
+                                if isinstance(delta, str) and delta:
+                                    text_parts.append(delta)
+                            elif et == "response.output_item.done":
+                                it = ev.get("item")
+                                if isinstance(it, dict):
+                                    output_items.append(it)
+                            elif et in ("response.failed", "error"):
+                                raise ValueError(f"Codex web search stream error: {json.dumps(ev, ensure_ascii=False)[:240]}")
+
+                        answer_text = "".join(text_parts).strip()
+                        hits = _extract_codex_search_citations(output_items, answer_text, lim)
+                        if not hits and not answer_text:
+                            raise ValueError("Codex web search returned empty response")
+                        logger.info(
+                            "[web_search] codex (%s) '%s' returned %d citation(s)",
+                            cand_model, query[:50], len(hits),
+                        )
+                        return {
+                            "success": True,
+                            "backend": "codex",
+                            "model": cand_model,
+                            "answer": answer_text,
+                            "data": {"web": hits},
+                        }
+            except Exception as exc:
+                last_err = exc
+                logger.warning("[web_search] Codex search via %s failed: %s", cand_model, format_transport_error(exc))
+                # 仅在模型不可用时尝试下一候选；网络/配额/认证错误直接冒泡让上层降级到下一搜索引擎
+                if "unavailable" not in str(exc).lower():
+                    raise
+
+    raise last_err or ValueError("Codex web search failed for all candidate models")

@@ -19,7 +19,13 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from .base import BaseAccountAdapter
+from .base import (
+    BaseAccountAdapter,
+    TRANSIENT_TRANSPORT_RETRY_DELAYS,
+    format_transport_error,
+    is_timeout_transport_error,
+    is_transient_transport_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -463,6 +469,22 @@ def _b64url(raw: bytes) -> str:
 
 
 _IMAGE_DROPPED_PLACEHOLDER = "[图片附件未能加载]"
+_VIDEO_DROPPED_PLACEHOLDER = "[视频附件未能加载]"
+_AUDIO_DROPPED_PLACEHOLDER = "[音频附件未能加载]"
+
+# Gemini CloudCode 单请求 inlineData 限制约 20MB（base64 膨胀约 1.33x → 原始文件上限 15MB）
+GEMINI_VIDEO_INLINE_MAX_BYTES = 15 * 1024 * 1024
+GEMINI_NATIVE_VIDEO_MIMES = frozenset({
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "video/mpeg",
+    "video/x-msvideo",
+    "video/x-matroska",
+    "video/x-flv",
+    "video/x-ms-wmv",
+    "video/3gpp",
+})
 
 
 def _inline_data(mime: str, data: str) -> Dict[str, Any]:
@@ -471,12 +493,25 @@ def _inline_data(mime: str, data: str) -> Dict[str, Any]:
 
 
 def _is_image_block(block: Any) -> bool:
-    """判断消息块是否承载图片/文档负载（含各协议形态）。"""
+    """判断消息块是否承载图片/文档/音视频负载（含各协议形态）。"""
     if not isinstance(block, dict):
         return False
-    if block.get("type") in ("image", "image_url", "document", "image_ref"):
+    if block.get("type") in (
+        "image", "image_url", "document", "image_ref",
+        "video", "video_ref", "audio", "audio_ref", "input_audio",
+    ):
         return True
     return "inlineData" in block or "inline_data" in block
+
+
+def _placeholder_for_media_block(block: Any) -> str:
+    if isinstance(block, dict):
+        btype = block.get("type")
+        if btype in ("video", "video_ref"):
+            return _VIDEO_DROPPED_PLACEHOLDER
+        if btype in ("audio", "audio_ref", "input_audio"):
+            return _AUDIO_DROPPED_PLACEHOLDER
+    return _IMAGE_DROPPED_PLACEHOLDER
 
 
 def _extract_inline_data_from_block(block: Any) -> Optional[Dict[str, Any]]:
@@ -485,22 +520,14 @@ def _extract_inline_data_from_block(block: Any) -> Optional[Dict[str, Any]]:
     兼容以下多种上游格式：
     1. Gemini 原生格式:
        - {"type": "inlineData", "inlineData": {"mimeType": "image/png", "data": "..."}}
-       - {"inlineData": {"mimeType": "image/png", "data": "..."}}
+       - {"inlineData": {"mimeType": "video/mp4", "data": "..."}}
        - {"inline_data": {"mime_type": "image/png", "data": "..."}}
-    2. Anthropic 格式:
-       - {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "..."}}
-       - {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "..."}}
-       - {"type": "image", "data": "...", "media_type": "image/png"}
-    3. OpenAI vision 格式（柳如烟主路径——agent 层把图片统一转成 data URL）:
+    2. Anthropic / 柳如烟标准多模态块:
+       - {"type": "image"|"document"|"audio"|"video", "source": {"type": "base64", "media_type": "...", "data": "..."}}
+       - {"type": "video_ref", ...}（按需从本地附件/源路径读盘，受 15MB inline 上限保护）
+    3. OpenAI vision / audio data URL 格式:
        - {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
-       - {"type": "image_url", "image_url": "data:image/png;base64,..."}
-
-    不可解析 → None，由调用方 `_image_parts_from_block` 决定降级形态：
-    - http(s) 网络图 URL：不支持下载（本地应用不主动拉外部资源），降级占位符
-    - 非 base64 data URL：载荷是 URL 编码而非 base64，直接塞 inlineData 是错的
-    - image_ref：agent 层已带真实 agent_id 做 reinflate，能活到这里的都是读盘
-      失败的坏引用（attachments.py 对空 agent_id 直接返 None，此层无 agent_id
-      无从读盘），降级占位符
+       - {"type": "input_audio", "audio_url": "data:audio/mp4;base64,..."}
     """
     if not isinstance(block, dict):
         return None
@@ -517,20 +544,48 @@ def _extract_inline_data_from_block(block: Any) -> Optional[Dict[str, Any]]:
         if idat.get("data"):
             return _inline_data(idat.get("mime_type") or idat.get("mimeType") or "image/png", idat["data"])
 
-    # 2. Anthropic image / document block
-    if btype in ("image", "document"):
+    # 2. Anthropic / 柳如烟标准 image / document / audio / video block
+    if btype in ("image", "document", "audio", "video"):
+        default_mime = {
+            "document": "application/pdf",
+            "audio": "audio/mp4",
+            "video": "video/mp4",
+        }.get(btype, "image/png")
         src = block.get("source")
         if isinstance(src, dict) and src.get("type") == "base64" and src.get("data"):
-            default_mime = "application/pdf" if btype == "document" else "image/png"
             return _inline_data(src.get("media_type") or default_mime, src["data"])
         if block.get("data"):
-            default_mime = "application/pdf" if btype == "document" else "image/png"
             return _inline_data(
                 block.get("media_type") or block.get("mime_type") or default_mime,
                 block["data"],
             )
 
-    # 3. OpenAI image_url block（仅 data URL 可解析）
+    # 2b. 轻量 video_ref → 按需从本地读盘直传 Gemini 原生 inlineData（<= 15MB）
+    if btype == "video_ref":
+        mime = str(block.get("media_type") or "video/mp4").lower()
+        if mime not in GEMINI_NATIVE_VIDEO_MIMES:
+            logger.debug("[GEMINI-VIDEO] unsupported video mime dropped: %s", mime)
+            return None
+        try:
+            from backend.attachments import resolve_video_ref_path
+            vpath = resolve_video_ref_path(block)
+            if vpath is None or not vpath.is_file():
+                logger.warning("[GEMINI-VIDEO] video_ref path unavailable: %s", block.get("video_id"))
+                return None
+            size = vpath.stat().st_size
+            if size <= 0 or size > GEMINI_VIDEO_INLINE_MAX_BYTES:
+                logger.info(
+                    "[GEMINI-VIDEO] video_ref exceeds inline cap (%d > %d), skipped",
+                    size, GEMINI_VIDEO_INLINE_MAX_BYTES,
+                )
+                return None
+            raw = vpath.read_bytes()
+            return _inline_data(mime, base64.b64encode(raw).decode("ascii"))
+        except Exception as exc:
+            logger.warning("[GEMINI-VIDEO] failed to read video_ref: %s", exc)
+            return None
+
+    # 3. OpenAI image_url / input_audio block（仅 data URL 可解析）
     if btype == "image_url":
         img_info = block.get("image_url")
         url = img_info.get("url", "") if isinstance(img_info, dict) else str(img_info or "")
@@ -547,32 +602,41 @@ def _extract_inline_data_from_block(block: Any) -> Optional[Dict[str, Any]]:
             logger.debug("[GEMINI-IMAGE] http(s) image URL not supported, dropped: %s", url[:120])
         return None
 
+    if btype == "input_audio":
+        url = str(block.get("audio_url") or "")
+        if url.startswith("data:"):
+            header, _, data = url.partition(",")
+            if ";base64" in header.lower() and data:
+                mime = header[5:].split(";", 1)[0] or "audio/mp4"
+                return _inline_data(mime, data)
+        return None
+
     return None
 
 
 def _image_parts_from_block(block: Any) -> List[Dict[str, Any]]:
     """消息块 → Gemini parts。
 
-    图片块可解析则产出 inlineData；解析失败但确为图片块时降级为文字占位符
-    （模型知道"这里曾有一张图"，而不是静默失明）；非图片块返回空。
+    媒体块可解析则产出 inlineData；解析失败但确为媒体块时降级为文字占位符
+    （模型知道"这里曾有附件"，而不是静默失明）；非媒体块返回空。
     """
     part = _extract_inline_data_from_block(block)
     if part:
         return [part]
     if _is_image_block(block):
         logger.debug(
-            "[GEMINI-IMAGE] image block unresolvable, degraded to placeholder: type=%s",
+            "[GEMINI-MEDIA] media block unresolvable, degraded to placeholder: type=%s",
             block.get("type") if isinstance(block, dict) else type(block).__name__,
         )
-        return [{"text": _IMAGE_DROPPED_PLACEHOLDER}]
+        return [{"text": _placeholder_for_media_block(block)}]
     return []
 
 
 def _stringify_tool_content(content: Any) -> str:
     """functionResponse.result 的文本化。
 
-    list 形态 content 里的图片块绝不能跟着 json.dumps 进 result——否则 base64
-    以"文本拷贝 + inlineData"双份进入请求体，请求暴涨且白烧 token。图片块
+    list 形态 content 里的媒体块绝不能跟着 json.dumps 进 result——否则 base64
+    以"文本拷贝 + inlineData"双份进入请求体，请求暴涨且白烧 token。媒体块
     替换为占位符（真身由调用方另以 inlineData 附加），文本块直接拼接，其余
     结构原样 JSON 化。
     """
@@ -582,7 +646,7 @@ def _stringify_tool_content(content: Any) -> str:
         out: List[str] = []
         for b in content:
             if isinstance(b, dict) and _is_image_block(b):
-                out.append(_IMAGE_DROPPED_PLACEHOLDER)
+                out.append(_placeholder_for_media_block(b))
             elif isinstance(b, dict) and b.get("type") == "text":
                 out.append(str(b.get("text") or ""))
             elif b is not None:
@@ -1418,8 +1482,11 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                 pass
         project_id = project_id or "aicode-consumers"
 
-        # 转换 OpenAI/柳如烟标准 messages 格式到 Gemini 协议 (含多模态 inlineData)
-        system_instruction_text, contents = self._convert_messages_to_contents(messages, target_model)
+        # 转换 OpenAI/柳如烟标准 messages 格式到 Gemini 协议 (含多模态 inlineData；
+        # video_ref 可能触发本地读盘，放进工作线程保持事件循环零阻塞)
+        system_instruction_text, contents = await asyncio.to_thread(
+            self._convert_messages_to_contents, messages, target_model
+        )
 
         temperature = kwargs.get("temperature", 0.7)
         max_tokens = kwargs.get("max_tokens") or 8192
@@ -1545,6 +1612,8 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         has_effective_output = False
         last_status_code = None
         last_error_msg = ""
+        last_error_transient = False
+        last_error_timeout = False
         last_finish_reason = ""
         had_429 = False
         last_429_msg = ""
@@ -1553,19 +1622,25 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
         if proxy:
             logger.info("[GoogleAntigravity] 检测到可用代理，已自动接入: %s", proxy)
 
-        client_timeout = httpx.Timeout(connect=15.0, read=60.0, write=20.0, pool=15.0)
-        async with httpx.AsyncClient(timeout=client_timeout, proxy=proxy, trust_env=True, http2=False) as client:
-            for ep_idx, ep in enumerate(cloudcode_endpoints):
-                url = f"{ep}/v1internal:streamGenerateContent?alt=sse"
-                max_attempts = 2
-                for attempt in range(max_attempts):
-                    # 仅暂存紧邻 functionCall 之前、挂在非 functionCall part（如 thought/text）上的未消费签名；
-                    # 一旦被首个 functionCall 消费即刻清零，绝不向同批或跨 chunk 后续工具复制扩散。
-                    pending_thought_sig: Optional[str] = None
-                    attempt_had_thinking = False
-                    attempt_finish_reason = ""
-                    pending_whitespace_deltas: List[str] = []
-                    try:
+        client_timeout = httpx.Timeout(connect=15.0, read=60.0, write=60.0, pool=15.0)
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
+        max_empty_retries = 1
+        for ep_idx, ep in enumerate(cloudcode_endpoints):
+            url = f"{ep}/v1internal:streamGenerateContent?alt=sse"
+            transient_retries = 0
+            empty_retries = 0
+            attempt = 0
+            while True:
+                attempt += 1
+                # 仅暂存紧邻 functionCall 之前、挂在非 functionCall part（如 thought/text）上的未消费签名；
+                # 一旦被首个 functionCall 消费即刻清零，绝不向同批或跨 chunk 后续工具复制扩散。
+                pending_thought_sig: Optional[str] = None
+                attempt_had_thinking = False
+                attempt_finish_reason = ""
+                pending_whitespace_deltas: List[str] = []
+                try:
+                    # 每次尝试独立建立 AsyncClient，避免复用可能已损坏的 TLS/代理连接
+                    async with httpx.AsyncClient(timeout=client_timeout, proxy=proxy, trust_env=True, http2=False) as client:
                         async with client.stream("POST", url, headers=cloudcode_headers, json=cloudcode_payload) as response:
                             if response.status_code == 200:
                                 if ep in _ENDPOINT_COOLDOWNS:
@@ -1667,8 +1742,8 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                 logger.warning(
                                     "[GoogleAntigravity] 端点 %s 返回 200 但未产出有效正文或工具调用 (attempt=%d/%d, had_thinking=%s, finishReason=%s)",
                                     ep,
-                                    attempt + 1,
-                                    max_attempts,
+                                    empty_retries + 1,
+                                    max_empty_retries + 1,
                                     attempt_had_thinking,
                                     attempt_finish_reason or last_finish_reason or "NONE",
                                 )
@@ -1676,7 +1751,8 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                     last_error_msg = (
                                         f"上游返回空响应 (finishReason={attempt_finish_reason or last_finish_reason or 'NONE'})"
                                     )
-                                if attempt < max_attempts - 1:
+                                if empty_retries < max_empty_retries:
+                                    empty_retries += 1
                                     if attempt_had_thinking:
                                         yield {"type": "thinking", "content": "\n\n"}
                                     await asyncio.sleep(0.5)
@@ -1760,20 +1836,33 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                     if ep_idx < len(cloudcode_endpoints) - 1:
                                         logger.info("[GoogleAntigravity] 端点 %s 繁忙 (%s)，尝试备用端点: %s", ep, response.status_code, cloudcode_endpoints[ep_idx + 1])
                                     break
-                    except Exception as e:
-                        err_str = str(e).lower()
-                        is_transient = any(k in err_str for k in ("bad record mac", "forcibly closed", "connection reset", "remoteprotocolerror", "broken pipe", "readtimeout", "readerror", "incomplete chunked read"))
-                        if is_transient and attempt < max_attempts - 1 and not has_effective_output:
-                            logger.info("[GoogleAntigravity] 端点 %s 遭遇瞬时网络/TLS连接抖动 (%s)，1秒后自动就地重试 (第 %d/%d 次)...", ep, e, attempt + 2, max_attempts)
-                            await asyncio.sleep(1.0)
-                            continue
-                        logger.debug("[GoogleAntigravity] 端点 %s 连接失败: %s", ep, e)
-                        last_error_msg = str(e)
-                        _ENDPOINT_COOLDOWNS[ep] = time.time() + _DEFAULT_COOLDOWN_SECONDS
-                        if ep_idx < len(cloudcode_endpoints) - 1:
-                            next_ep = cloudcode_endpoints[ep_idx + 1]
-                            logger.info("[GoogleAntigravity] 端点 %s 连接异常 (%s)，临时避让并切换至下一端点: %s", ep, e, next_ep)
-                        break
+                except Exception as e:
+                    err_desc = format_transport_error(e)
+                    is_transient = is_transient_transport_error(e)
+                    if is_transient and transient_retries < max_transient_retries and not has_effective_output:
+                        delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                        transient_retries += 1
+                        logger.warning(
+                            "[GoogleAntigravity] 端点 %s 遭遇瞬时网络/TLS连接抖动 (%s)，%.1fs 后重建连接自动重试 (第 %d/%d 次)...",
+                            ep,
+                            err_desc,
+                            delay,
+                            transient_retries + 1,
+                            max_transient_retries + 1,
+                        )
+                        if attempt_had_thinking:
+                            yield {"type": "thinking", "content": "\n\n"}
+                        await asyncio.sleep(delay)
+                        continue
+                    logger.warning("[GoogleAntigravity] 端点 %s 连接失败: %s", ep, err_desc)
+                    last_error_msg = err_desc
+                    last_error_transient = is_transient
+                    last_error_timeout = is_timeout_transport_error(e)
+                    _ENDPOINT_COOLDOWNS[ep] = time.time() + _DEFAULT_COOLDOWN_SECONDS
+                    if ep_idx < len(cloudcode_endpoints) - 1:
+                        next_ep = cloudcode_endpoints[ep_idx + 1]
+                        logger.info("[GoogleAntigravity] 端点 %s 连接异常 (%s)，临时避让并切换至下一端点: %s", ep, err_desc, next_ep)
+                    break
 
         if not has_effective_output:
             if last_status_code in (500, 502, 503, 504) or "capacity" in (last_error_msg or "").lower():
@@ -1799,7 +1888,12 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                     ),
                 }
                 return
-            yield {
+            err_ev: Dict[str, Any] = {
                 "type": "error",
                 "error": f"【Google 算力账号】请求上游失败: {last_error_msg or '无法连接至 Google Antigravity 服务'}",
             }
+            if last_error_transient:
+                err_ev["status_code"] = 504 if last_error_timeout else 502
+                err_ev["error_code"] = "TRANSPORT_TIMEOUT" if last_error_timeout else "TRANSPORT_ERROR"
+                err_ev["transient"] = True
+            yield err_ev

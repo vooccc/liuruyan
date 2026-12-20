@@ -1163,6 +1163,11 @@ def estimate_message_tokens(msg: Any) -> int:
                 total += estimate_tokens(block.get("text") or "")
             elif btype in ("image", "image_url", "image_ref", "document"):
                 total += 333
+            elif btype in ("video", "video_ref", "input_video_reference"):
+                total += 256
+            elif btype in ("audio", "audio_ref", "input_audio"):
+                dur = block.get("duration_seconds")
+                total += max(128, int(float(dur) * 25)) if isinstance(dur, (int, float)) and dur > 0 else 256
             elif btype == "tool_use":
                 total += 8 + estimate_tokens(str(block.get("name") or ""))
                 total += _estimate_json_value_tokens(block.get("input"))
@@ -1179,6 +1184,10 @@ def estimate_message_tokens(msg: Any) -> int:
                                 total += estimate_tokens(inner.get("text") or "")
                             elif itype in ("image", "image_url", "image_ref", "document"):
                                 total += 333
+                            elif itype in ("video", "video_ref", "input_video_reference"):
+                                total += 256
+                            elif itype in ("audio", "audio_ref", "input_audio"):
+                                total += 256
                             else:
                                 total += _estimate_json_value_tokens(inner)
                         elif isinstance(inner, str):

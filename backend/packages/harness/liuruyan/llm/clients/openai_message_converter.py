@@ -28,11 +28,18 @@ from typing import Any, Dict, List
 logger = logging.getLogger(__name__)
 
 
-def to_openai_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def to_openai_messages(
+    messages: List[Dict[str, Any]],
+    *,
+    preserve_native_media: bool = False,
+) -> List[Dict[str, Any]]:
     """OpenAI std messages → OpenAI std messages（净化版）。
 
     输入：history_entry_to_openai_std 输出，可能含轻微脏字段
-    输出：可以直接喂给 openai SDK / 讯飞 OpenAI 兼容 endpoint 的纯净版本
+    输出：可以直接喂给 openai SDK / 讯飞 OpenAI 兼容 endpoint 的纯净版本。
+    ``preserve_native_media=True`` 仅用于 ``agent.build_messages`` 在下游目标为
+    OpenAI Responses / Codex / Gemini 原生适配器时透传 ``video_ref`` / ``audio`` 块；
+    直接发往 Chat Completions 时默认 False，保证严格降级永不 400。
     """
     cleaned: List[Dict[str, Any]] = []
 
@@ -55,11 +62,12 @@ def to_openai_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             # 提示话术 + 一坨 base64 文本，误以为自己看到了图，反而自信瞎编。
             # 解法：含 image block 的 list 整体降级为明确的文字 placeholder。
             if isinstance(content, list):
-                has_image = any(
-                    isinstance(b, dict) and b.get("type") in ("image", "image_ref")
+                has_media = any(
+                    isinstance(b, dict)
+                    and b.get("type") in ("image", "image_ref", "video", "video_ref", "audio", "audio_ref")
                     for b in content
                 )
-                if has_image:
+                if has_media:
                     text_parts = [
                         b.get("text", "") for b in content
                         if isinstance(b, dict) and b.get("type") == "text"
@@ -67,7 +75,7 @@ def to_openai_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     text_summary = "\n".join(t for t in text_parts if t)
                     content = (
                         (text_summary + "\n" if text_summary else "")
-                        + "[image attachment present in result, but vision is unsupported on this provider; pixels not available]"
+                        + "[media attachment present in result, not directly inlined on this provider]"
                     )
                 else:
                     # 清一色 text block 才走拍字符串路径
@@ -155,7 +163,8 @@ def to_openai_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         # backend/llm_client.py:_split_text_and_image_blocks docstring。
         # 注意 system 不走这条路径（OpenAI system content 必须是字符串）。
         if role == "user" and isinstance(content, list) and any(
-            isinstance(b, dict) and b.get("type") in ("image", "image_ref")
+            isinstance(b, dict)
+            and b.get("type") in ("image", "image_ref", "image_url", "video", "video_ref", "audio", "audio_ref", "input_audio")
             for b in content
         ):
             new_content: List[Dict[str, Any]] = []
@@ -204,8 +213,32 @@ def to_openai_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                         "type": "text",
                         "text": f"[image attachment: sha256={sha}... reinflate missed]",
                     })
+                elif btype in ("video", "video_ref"):
+                    if preserve_native_media:
+                        new_content.append(b)
+                    else:
+                        vid = str(b.get("video_id") or b.get("sha256") or "?")[:16]
+                        dur = b.get("duration_seconds")
+                        dur_s = f", {float(dur):.1f}s" if isinstance(dur, (int, float)) else ""
+                        new_content.append({
+                            "type": "text",
+                            "text": f"[video attachment: id={vid}{dur_s} (native video unsupported on Chat Completions; use read_file frame sampling)]",
+                        })
+                elif btype in ("audio", "audio_ref", "input_audio"):
+                    if preserve_native_media:
+                        new_content.append(b)
+                    else:
+                        mt = (
+                            (b.get("source") or {}).get("media_type")
+                            if isinstance(b.get("source"), dict)
+                            else b.get("media_type")
+                        ) or "audio"
+                        new_content.append({
+                            "type": "text",
+                            "text": f"[audio attachment: {mt} (native audio unsupported on this Chat Completions provider)]",
+                        })
             if not new_content:
-                new_content = [{"type": "text", "text": "(empty image message)"}]
+                new_content = [{"type": "text", "text": "(empty media message)"}]
             cleaned.append({"role": "user", "content": new_content})
             continue
 
@@ -430,6 +463,22 @@ def _strip_orphan_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str
     ]
 
 
+def _merge_content_values(prev: Any, curr: Any) -> Any:
+    """合并相邻同角色消息的 content（兼容 str + str / list + str / list + list）。"""
+    if isinstance(prev, list) or isinstance(curr, list):
+        blocks: List[Any] = []
+        if isinstance(prev, list):
+            blocks.extend(prev)
+        elif prev:
+            blocks.append({"type": "text", "text": str(prev)})
+        if isinstance(curr, list):
+            blocks.extend(curr)
+        elif curr:
+            blocks.append({"type": "text", "text": str(curr)})
+        return blocks
+    return (prev + "\n" + curr) if prev and curr else (prev or curr)
+
+
 def _enforce_role_alternation(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """连续 user / 连续 assistant（无 tool_calls）合并。tool 消息保持独立。"""
     fixed: List[Dict[str, Any]] = []
@@ -441,7 +490,7 @@ def _enforce_role_alternation(messages: List[Dict[str, Any]]) -> List[Dict[str, 
         ):
             prev = fixed[-1].get("content", "")
             curr = m.get("content", "")
-            fixed[-1]["content"] = (prev + "\n" + curr) if prev and curr else (prev or curr)
+            fixed[-1]["content"] = _merge_content_values(prev, curr)
         else:
             fixed.append(m)
     return fixed

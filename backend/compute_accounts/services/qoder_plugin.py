@@ -44,7 +44,13 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .base import BaseAccountAdapter
+from .base import (
+    BaseAccountAdapter,
+    TRANSIENT_TRANSPORT_RETRY_DELAYS,
+    build_transport_error_chunk,
+    format_transport_error,
+    is_transient_transport_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -3855,14 +3861,15 @@ class QoderAdapter(BaseAccountAdapter):
         renamed_retry = False
         reclamped = False
         waited = 0
+        transient_retries = 0
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
         deadline = time.monotonic() + QUEUE_BUDGET_S
         task["inflight"] = int(task.get("inflight") or 0) + 1
 
+        stream_timeout = httpx.Timeout(connect=20.0, read=QUEUE_FIRST_EVENT_TIMEOUT_S, write=60.0, pool=10.0)
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(connect=20.0, read=QUEUE_FIRST_EVENT_TIMEOUT_S, write=30.0, pool=10.0)
-            ) as client:
-                for sent in range(QUEUE_MAX_RECOVERIES + 4):
+            async with httpx.AsyncClient(timeout=stream_timeout, http2=False) as client:
+                for sent in range(QUEUE_MAX_RECOVERIES + max_transient_retries + 4):
                     if sent > 0:
                         new_req_id = str(uuid.uuid4())
                         body["request_id"] = new_req_id
@@ -3882,190 +3889,224 @@ class QoderAdapter(BaseAccountAdapter):
                     if paid_confirmed:
                         headers["Cosy-Paid-Confirmed"] = "true"
 
+                    has_effective_output = False
+                    attempt_had_thinking = False
                     try:
-                        async with client.stream("POST", chat_url, headers=headers, content=wire.encode("utf-8")) as resp:
-                            if resp.status_code != 200:
-                                raw_err = (await resp.aread()).decode("utf-8", errors="ignore")[: 1 << 20]
-                                f = classify_failure(resp.status_code, raw_err)
-                            else:
-                                f = None
-                                splitter = QoderTextToolSplitter(valid_tools_for_parser)
-                                native_by_idx: Dict[int, Dict[str, Any]] = {}
-                                begun_native: List[Dict[str, Any]] = []
-                                emitted_any = False
-                                last_usage: Optional[Dict[str, Any]] = None
-                                pending_stream_error: Optional[Dict[str, Any]] = None
+                        # 每次流式尝试建立独立 AsyncClient（禁用 h2），避免复用可能已损坏的 TLS 连接
+                        async with httpx.AsyncClient(timeout=stream_timeout, http2=False) as stream_client:
+                            async with stream_client.stream("POST", chat_url, headers=headers, content=wire.encode("utf-8")) as resp:
+                                if resp.status_code != 200:
+                                    raw_err = (await resp.aread()).decode("utf-8", errors="ignore")[: 1 << 20]
+                                    f = classify_failure(resp.status_code, raw_err)
+                                else:
+                                    f = None
+                                    splitter = QoderTextToolSplitter(valid_tools_for_parser)
+                                    native_by_idx: Dict[int, Dict[str, Any]] = {}
+                                    begun_native: List[Dict[str, Any]] = []
+                                    emitted_any = False
+                                    last_usage: Optional[Dict[str, Any]] = None
+                                    pending_stream_error: Optional[Dict[str, Any]] = None
 
-                                async for raw_line in resp.aiter_lines():
-                                    line = raw_line.strip()
-                                    if not line.startswith("data:"):
-                                        continue
-                                    payload_str = line[5:].strip()
-                                    env = _safe_json(payload_str)
-                                    if not env:
-                                        continue
-                                    inner = env.get("body") if isinstance(env.get("body"), str) else ""
-                                    sc = env.get("statusCodeValue")
-                                    if sc is not None and int(sc) != 200:
-                                        pending_stream_error = classify_failure(int(sc), inner or payload_str)
-                                        break
-                                    if inner.strip() == "[DONE]":
-                                        break
-                                    chunk = _safe_json(inner.strip())
-                                    if not chunk:
-                                        continue
-                                    if not isinstance(chunk.get("choices"), list) and (
-                                        chunk.get("error") or (chunk.get("code") is not None and chunk.get("message"))
-                                    ):
-                                        pending_stream_error = classify_failure(502, inner)
-                                        break
+                                    async for raw_line in resp.aiter_lines():
+                                        line = raw_line.strip()
+                                        if not line.startswith("data:"):
+                                            continue
+                                        payload_str = line[5:].strip()
+                                        env = _safe_json(payload_str)
+                                        if not env:
+                                            continue
+                                        inner = env.get("body") if isinstance(env.get("body"), str) else ""
+                                        sc = env.get("statusCodeValue")
+                                        if sc is not None and int(sc) != 200:
+                                            pending_stream_error = classify_failure(int(sc), inner or payload_str)
+                                            break
+                                        if inner.strip() == "[DONE]":
+                                            break
+                                        chunk = _safe_json(inner.strip())
+                                        if not chunk:
+                                            continue
+                                        if not isinstance(chunk.get("choices"), list) and (
+                                            chunk.get("error") or (chunk.get("code") is not None and chunk.get("message"))
+                                        ):
+                                            pending_stream_error = classify_failure(502, inner)
+                                            break
 
-                                    choices = chunk.get("choices") if isinstance(chunk.get("choices"), list) else []
-                                    delta = choices[0].get("delta") if (choices and isinstance(choices[0], dict) and isinstance(choices[0].get("delta"), dict)) else {}
+                                        choices = chunk.get("choices") if isinstance(chunk.get("choices"), list) else []
+                                        delta = choices[0].get("delta") if (choices and isinstance(choices[0], dict) and isinstance(choices[0].get("delta"), dict)) else {}
 
-                                    rc = delta.get("reasoning_content")
-                                    if isinstance(rc, str) and rc:
-                                        emitted_any = True
-                                        yield {"type": "thinking", "content": rc}
+                                        rc = delta.get("reasoning_content")
+                                        if isinstance(rc, str) and rc:
+                                            emitted_any = True
+                                            attempt_had_thinking = True
+                                            yield {"type": "thinking", "content": rc}
 
-                                    content_piece = delta.get("content")
-                                    if isinstance(content_piece, str) and content_piece:
-                                        for piece in splitter.feed(content_piece):
-                                            if piece.get("error"):
-                                                pending_stream_error = {"status": 502, "error_code": "QODER_BAD_TOOL", "message": piece["error"]}
+                                        content_piece = delta.get("content")
+                                        if isinstance(content_piece, str) and content_piece:
+                                            for piece in splitter.feed(content_piece):
+                                                if piece.get("error"):
+                                                    pending_stream_error = {"status": 502, "error_code": "QODER_BAD_TOOL", "message": piece["error"]}
+                                                    break
+                                                if piece.get("text"):
+                                                    emitted_any = True
+                                                    has_effective_output = True
+                                                    yield {"type": "delta", "content": piece["text"]}
+                                                elif piece.get("call"):
+                                                    emitted_any = True
+                                                    has_effective_output = True
+                                                    yield {
+                                                        "type": "tool_call",
+                                                        "id": "call_" + _hex_id(),
+                                                        "name": piece["call"]["name"],
+                                                        "arguments": piece["call"]["args"],
+                                                    }
+                                            if pending_stream_error:
                                                 break
+
+                                        raw_tcs = delta.get("tool_calls")
+                                        if isinstance(raw_tcs, list):
+                                            for tc in raw_tcs:
+                                                if not isinstance(tc, dict):
+                                                    continue
+                                                idx_i = int(tc.get("index") or 0)
+                                                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                                                t_name = str(fn.get("name") or "").strip()
+                                                t_args = fn.get("arguments") if isinstance(fn.get("arguments"), str) else ""
+                                                t_id = str(tc.get("id") or "").strip()
+                                                if not t_id and not t_name and not t_args:
+                                                    continue
+                                                cur_call = native_by_idx.get(idx_i)
+                                                if cur_call is None or (t_id and cur_call["id"] and t_id != cur_call["id"]):
+                                                    cur_call = {"id": "", "name": "", "args": ""}
+                                                    native_by_idx[idx_i] = cur_call
+                                                    begun_native.append(cur_call)
+                                                if t_id:
+                                                    cur_call["id"] = t_id
+                                                if t_name and not cur_call["name"]:
+                                                    cur_call["name"] = t_name
+                                                if t_args:
+                                                    cur_call["args"] += t_args
+
+                                        u = chunk.get("usage")
+                                        if isinstance(u, dict):
+                                            prompt_t = int(u.get("prompt_tokens") or 0)
+                                            comp_t = int(u.get("completion_tokens") or 0)
+                                            u_out: Dict[str, Any] = {
+                                                "prompt_tokens": prompt_t,
+                                                "completion_tokens": comp_t,
+                                                "total_tokens": prompt_t + comp_t,
+                                            }
+                                            ptd = u.get("prompt_tokens_details")
+                                            if isinstance(ptd, dict) and ptd.get("cached_tokens"):
+                                                u_out["prompt_tokens_details"] = {"cached_tokens": int(ptd["cached_tokens"])}
+                                            ctd = u.get("completion_tokens_details")
+                                            if isinstance(ctd, dict) and ctd.get("reasoning_tokens"):
+                                                u_out["completion_tokens_details"] = {"reasoning_tokens": int(ctd["reasoning_tokens"])}
+                                            cr = _to_float_or_none(u.get("credits"))
+                                            if cr is not None and cr >= 0:
+                                                u_out["credits"] = round(cr, 4)
+                                            elif last_usage and "credits" in last_usage:
+                                                u_out["credits"] = last_usage["credits"]
+                                            last_usage = u_out
+
+                                    if pending_stream_error is not None:
+                                        if emitted_any:
+                                            yield {
+                                                "type": "error",
+                                                "status_code": pending_stream_error.get("status", 502),
+                                                "error_code": pending_stream_error.get("error_code", "QODER_STREAM_ERR"),
+                                                "error": pending_stream_error.get("message", "流式响应异常"),
+                                            }
+                                            return
+                                        f = pending_stream_error
+                                    else:
+                                        # 冲刷残留正文/文本工具调用
+                                        for piece in splitter.flush():
+                                            if piece.get("error"):
+                                                yield {"type": "error", "status_code": 502, "error": piece["error"]}
+                                                return
                                             if piece.get("text"):
                                                 emitted_any = True
+                                                has_effective_output = True
                                                 yield {"type": "delta", "content": piece["text"]}
                                             elif piece.get("call"):
                                                 emitted_any = True
+                                                has_effective_output = True
                                                 yield {
                                                     "type": "tool_call",
                                                     "id": "call_" + _hex_id(),
                                                     "name": piece["call"]["name"],
                                                     "arguments": piece["call"]["args"],
                                                 }
-                                        if pending_stream_error:
-                                            break
 
-                                    raw_tcs = delta.get("tool_calls")
-                                    if isinstance(raw_tcs, list):
-                                        for tc in raw_tcs:
-                                            if not isinstance(tc, dict):
+                                        # 输出聚合后的原生工具调用（丢弃从未收到 name 的幽灵调用，plugins#579）
+                                        named_calls = [c for c in begun_native if c.get("name")]
+                                        nameless_count = len(begun_native) - len(named_calls)
+                                        if nameless_count > 0 and not emitted_any and not named_calls:
+                                            if not renamed_retry:
+                                                renamed_retry = True
                                                 continue
-                                            idx_i = int(tc.get("index") or 0)
-                                            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                                            t_name = str(fn.get("name") or "").strip()
-                                            t_args = fn.get("arguments") if isinstance(fn.get("arguments"), str) else ""
-                                            t_id = str(tc.get("id") or "").strip()
-                                            if not t_id and not t_name and not t_args:
-                                                continue
-                                            cur_call = native_by_idx.get(idx_i)
-                                            if cur_call is None or (t_id and cur_call["id"] and t_id != cur_call["id"]):
-                                                cur_call = {"id": "", "name": "", "args": ""}
-                                                native_by_idx[idx_i] = cur_call
-                                                begun_native.append(cur_call)
-                                            if t_id:
-                                                cur_call["id"] = t_id
-                                            if t_name and not cur_call["name"]:
-                                                cur_call["name"] = t_name
-                                            if t_args:
-                                                cur_call["args"] += t_args
-
-                                    u = chunk.get("usage")
-                                    if isinstance(u, dict):
-                                        prompt_t = int(u.get("prompt_tokens") or 0)
-                                        comp_t = int(u.get("completion_tokens") or 0)
-                                        u_out: Dict[str, Any] = {
-                                            "prompt_tokens": prompt_t,
-                                            "completion_tokens": comp_t,
-                                            "total_tokens": prompt_t + comp_t,
-                                        }
-                                        ptd = u.get("prompt_tokens_details")
-                                        if isinstance(ptd, dict) and ptd.get("cached_tokens"):
-                                            u_out["prompt_tokens_details"] = {"cached_tokens": int(ptd["cached_tokens"])}
-                                        ctd = u.get("completion_tokens_details")
-                                        if isinstance(ctd, dict) and ctd.get("reasoning_tokens"):
-                                            u_out["completion_tokens_details"] = {"reasoning_tokens": int(ctd["reasoning_tokens"])}
-                                        cr = _to_float_or_none(u.get("credits"))
-                                        if cr is not None and cr >= 0:
-                                            u_out["credits"] = round(cr, 4)
-                                        elif last_usage and "credits" in last_usage:
-                                            u_out["credits"] = last_usage["credits"]
-                                        last_usage = u_out
-
-                                if pending_stream_error is not None:
-                                    if emitted_any:
-                                        yield {
-                                            "type": "error",
-                                            "status_code": pending_stream_error.get("status", 502),
-                                            "error_code": pending_stream_error.get("error_code", "QODER_STREAM_ERR"),
-                                            "error": pending_stream_error.get("message", "流式响应异常"),
-                                        }
-                                        return
-                                    f = pending_stream_error
-                                else:
-                                    # 冲刷残留正文/文本工具调用
-                                    for piece in splitter.flush():
-                                        if piece.get("error"):
-                                            yield {"type": "error", "status_code": 502, "error": piece["error"]}
+                                            yield {
+                                                "type": "error",
+                                                "status_code": 502,
+                                                "error": f"{site.display_name} 模型返回了无名称的原生工具调用，请重试。",
+                                            }
                                             return
-                                        if piece.get("text"):
+                                        for c in named_calls:
                                             emitted_any = True
-                                            yield {"type": "delta", "content": piece["text"]}
-                                        elif piece.get("call"):
-                                            emitted_any = True
+                                            has_effective_output = True
                                             yield {
                                                 "type": "tool_call",
-                                                "id": "call_" + _hex_id(),
-                                                "name": piece["call"]["name"],
-                                                "arguments": piece["call"]["args"],
+                                                "id": c["id"] or ("call_" + _hex_id()),
+                                                "name": c["name"],
+                                                "arguments": c["args"] or "{}",
                                             }
-
-                                    # 输出聚合后的原生工具调用（丢弃从未收到 name 的幽灵调用，plugins#579）
-                                    named_calls = [c for c in begun_native if c.get("name")]
-                                    nameless_count = len(begun_native) - len(named_calls)
-                                    if nameless_count > 0 and not emitted_any and not named_calls:
-                                        if not renamed_retry:
-                                            renamed_retry = True
-                                            continue
-                                        yield {
-                                            "type": "error",
-                                            "status_code": 502,
-                                            "error": f"{site.display_name} 模型返回了无名称的原生工具调用，请重试。",
-                                        }
+                                        if not emitted_any and not last_usage:
+                                            yield {
+                                                "type": "error",
+                                                "status_code": 502,
+                                                "error": f"{site.display_name} 返回了空响应（未收到模型输出）。",
+                                            }
+                                            return
+                                        task["answered"] = True
+                                        if last_usage:
+                                            yield {"type": "usage", "usage": last_usage}
                                         return
-                                    for c in named_calls:
-                                        emitted_any = True
-                                        yield {
-                                            "type": "tool_call",
-                                            "id": c["id"] or ("call_" + _hex_id()),
-                                            "name": c["name"],
-                                            "arguments": c["args"] or "{}",
-                                        }
-                                    if not emitted_any and not last_usage:
-                                        yield {
-                                            "type": "error",
-                                            "status_code": 502,
-                                            "error": f"{site.display_name} 返回了空响应（未收到模型输出）。",
-                                        }
-                                        return
-                                    task["answered"] = True
-                                    if last_usage:
-                                        yield {"type": "usage", "usage": last_usage}
-                                    return
 
                     except httpx.ReadTimeout as exc:
+                        err_desc = format_transport_error(exc)
+                        logger.warning("[%s] stream_chat 响应超时: %s", site.display_name, err_desc)
                         yield {
                             "type": "error",
                             "status_code": 504,
                             "error_code": "QODER_TIMEOUT",
                             "no_retry": True,
-                            "error": f"{site.display_name} 响应超时（{int(QUEUE_FIRST_EVENT_TIMEOUT_S)}s 无首包输出）: {exc}",
+                            "transient": True,
+                            "error": f"{site.display_name} 响应超时（{int(QUEUE_FIRST_EVENT_TIMEOUT_S)}s 无首包输出）: {err_desc}",
                         }
                         return
-                    except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
-                        yield {"type": "error", "status_code": 502, "error": f"{site.display_name} 网络传输异常: {exc}"}
+                    except Exception as exc:
+                        err_desc = format_transport_error(exc)
+                        if (
+                            is_transient_transport_error(exc)
+                            and not has_effective_output
+                            and transient_retries < max_transient_retries
+                        ):
+                            delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                            transient_retries += 1
+                            logger.warning(
+                                "[%s] stream_chat 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/%d)",
+                                site.display_name,
+                                err_desc,
+                                delay,
+                                transient_retries,
+                                max_transient_retries,
+                            )
+                            if attempt_had_thinking:
+                                yield {"type": "thinking", "content": "\n\n"}
+                            await asyncio.sleep(delay)
+                            continue
+                        logger.warning("[%s] stream_chat 网络/传输异常: %s", site.display_name, err_desc, exc_info=True)
+                        yield build_transport_error_chunk(f"{site.display_name} 网络传输异常", exc)
                         return
 
                     # ── 统一处理首包/HTTP 错误 ──
@@ -4187,109 +4228,144 @@ class QoderAdapter(BaseAccountAdapter):
         chat_url = site.api.rstrip("/") + CHAT_PATH
         relogged = False
         idx = 0
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=10.0)) as client:
-            while idx < len(model_order):
-                m_meta = model_order[idx]
-                body, task = build_qoder_body(
-                    messages=messages,
-                    model_meta=m_meta,
-                    site=site,
-                    tools=kwargs.get("tools") if isinstance(kwargs.get("tools"), list) else None,
-                    reasoning_effort=kwargs.get("reasoning_effort"),
-                    max_tokens=kwargs.get("max_tokens"),
-                    tool_choice=kwargs.get("tool_choice"),
-                    session_id=str(kwargs.get("session_id") or ""),
-                )
-                wire = encode_body(json.dumps(body, ensure_ascii=False, separators=(",", ":")))
-                headers = lingma_headers(chat_url, acc, wire, site)
-                async with client.stream("POST", chat_url, headers=headers, content=wire.encode("utf-8")) as resp:
-                    if resp.status_code != 200:
-                        raw_err = (await resp.aread()).decode("utf-8", errors="ignore")[: 1 << 20]
-                        f = classify_failure(resp.status_code, raw_err)
-                    else:
-                        f = None
-                        splitter = QoderTextToolSplitter(valid_tools_for_parser)
-                        emitted = False
-                        last_usage: Optional[Dict[str, Any]] = None
-                        async for raw_line in resp.aiter_lines():
-                            line = raw_line.strip()
-                            if not line.startswith("data:"):
-                                continue
-                            env = _safe_json(line[5:].strip())
-                            inner = env.get("body") if isinstance(env.get("body"), str) else ""
-                            if env.get("statusCodeValue") is not None and int(env["statusCodeValue"]) != 200:
-                                f = classify_failure(int(env["statusCodeValue"]), inner or line[5:])
-                                break
-                            if inner.strip() == "[DONE]":
-                                break
-                            chunk = _safe_json(inner.strip())
-                            if not chunk:
-                                continue
-                            if not isinstance(chunk.get("choices"), list) and (chunk.get("error") or chunk.get("message")):
-                                f = classify_failure(502, inner)
-                                break
-                            delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
-                            if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
-                                emitted = True
-                                yield {"type": "thinking", "content": delta["reasoning_content"]}
-                            if isinstance(delta.get("content"), str) and delta["content"]:
-                                for piece in splitter.feed(delta["content"]):
+        transient_retries = 0
+        max_transient_retries = len(TRANSIENT_TRANSPORT_RETRY_DELAYS)
+        stream_timeout = httpx.Timeout(connect=20.0, read=120.0, write=60.0, pool=10.0)
+        while idx < len(model_order):
+            m_meta = model_order[idx]
+            body, task = build_qoder_body(
+                messages=messages,
+                model_meta=m_meta,
+                site=site,
+                tools=kwargs.get("tools") if isinstance(kwargs.get("tools"), list) else None,
+                reasoning_effort=kwargs.get("reasoning_effort"),
+                max_tokens=kwargs.get("max_tokens"),
+                tool_choice=kwargs.get("tool_choice"),
+                session_id=str(kwargs.get("session_id") or ""),
+            )
+            wire = encode_body(json.dumps(body, ensure_ascii=False, separators=(",", ":")))
+            headers = lingma_headers(chat_url, acc, wire, site)
+            has_effective_output = False
+            attempt_had_thinking = False
+            try:
+                async with httpx.AsyncClient(timeout=stream_timeout, http2=False) as client:
+                    async with client.stream("POST", chat_url, headers=headers, content=wire.encode("utf-8")) as resp:
+                        if resp.status_code != 200:
+                            raw_err = (await resp.aread()).decode("utf-8", errors="ignore")[: 1 << 20]
+                            f = classify_failure(resp.status_code, raw_err)
+                        else:
+                            f = None
+                            splitter = QoderTextToolSplitter(valid_tools_for_parser)
+                            emitted = False
+                            last_usage: Optional[Dict[str, Any]] = None
+                            async for raw_line in resp.aiter_lines():
+                                line = raw_line.strip()
+                                if not line.startswith("data:"):
+                                    continue
+                                env = _safe_json(line[5:].strip())
+                                inner = env.get("body") if isinstance(env.get("body"), str) else ""
+                                if env.get("statusCodeValue") is not None and int(env["statusCodeValue"]) != 200:
+                                    f = classify_failure(int(env["statusCodeValue"]), inner or line[5:])
+                                    break
+                                if inner.strip() == "[DONE]":
+                                    break
+                                chunk = _safe_json(inner.strip())
+                                if not chunk:
+                                    continue
+                                if not isinstance(chunk.get("choices"), list) and (chunk.get("error") or chunk.get("message")):
+                                    f = classify_failure(502, inner)
+                                    break
+                                delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                                if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
+                                    emitted = True
+                                    attempt_had_thinking = True
+                                    yield {"type": "thinking", "content": delta["reasoning_content"]}
+                                if isinstance(delta.get("content"), str) and delta["content"]:
+                                    for piece in splitter.feed(delta["content"]):
+                                        if piece.get("text"):
+                                            emitted = True
+                                            has_effective_output = True
+                                            yield {"type": "delta", "content": piece["text"]}
+                                        elif piece.get("call"):
+                                            emitted = True
+                                            has_effective_output = True
+                                            yield {
+                                                "type": "tool_call",
+                                                "id": "call_" + _hex_id(),
+                                                "name": piece["call"]["name"],
+                                                "arguments": piece["call"]["args"],
+                                            }
+                                if isinstance(chunk.get("usage"), dict):
+                                    u = chunk["usage"]
+                                    last_usage = {
+                                        "prompt_tokens": int(u.get("prompt_tokens") or 0),
+                                        "completion_tokens": int(u.get("completion_tokens") or 0),
+                                        "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
+                                    }
+                            if f is None:
+                                for piece in splitter.flush():
                                     if piece.get("text"):
                                         emitted = True
+                                        has_effective_output = True
                                         yield {"type": "delta", "content": piece["text"]}
                                     elif piece.get("call"):
                                         emitted = True
+                                        has_effective_output = True
                                         yield {
                                             "type": "tool_call",
                                             "id": "call_" + _hex_id(),
                                             "name": piece["call"]["name"],
                                             "arguments": piece["call"]["args"],
                                         }
-                            if isinstance(chunk.get("usage"), dict):
-                                u = chunk["usage"]
-                                last_usage = {
-                                    "prompt_tokens": int(u.get("prompt_tokens") or 0),
-                                    "completion_tokens": int(u.get("completion_tokens") or 0),
-                                    "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
-                                }
-                        if f is None:
-                            for piece in splitter.flush():
-                                if piece.get("text"):
-                                    emitted = True
-                                    yield {"type": "delta", "content": piece["text"]}
-                                elif piece.get("call"):
-                                    emitted = True
-                                    yield {
-                                        "type": "tool_call",
-                                        "id": "call_" + _hex_id(),
-                                        "name": piece["call"]["name"],
-                                        "arguments": piece["call"]["args"],
-                                    }
-                            if emitted or last_usage:
-                                task["answered"] = True
-                                if last_usage:
-                                    yield {"type": "usage", "usage": last_usage}
-                                return
-                            f = {"status": 502, "message": "Lingma 1.0 返回空响应"}
-
-                if f and (f.get("lapsed") or _LINGMA_LAPSED_RE.search(f.get("message", ""))) and not relogged:
-                    relogged = True
-                    try:
-                        renewed = await self._try_relogin_once(acc, str(acc.get("access_token") or ""))
-                        if renewed:
-                            continue
-                    except Exception as exc:
-                        yield {"type": "error", "status_code": 401, "error_code": "AT_EXPIRED", "error": str(exc)}
-                        return
-                if f and _LINGMA_NOT_HERE_RE.search(f.get("message", "")) and idx + 1 < len(model_order):
-                    idx += 1
+                                if emitted or last_usage:
+                                    task["answered"] = True
+                                    if last_usage:
+                                        yield {"type": "usage", "usage": last_usage}
+                                    return
+                                f = {"status": 502, "message": "Lingma 1.0 返回空响应"}
+            except Exception as exc:
+                err_desc = format_transport_error(exc)
+                if (
+                    is_transient_transport_error(exc)
+                    and not has_effective_output
+                    and transient_retries < max_transient_retries
+                ):
+                    delay = TRANSIENT_TRANSPORT_RETRY_DELAYS[transient_retries]
+                    transient_retries += 1
+                    logger.warning(
+                        "[Lingma] stream_chat 遭遇瞬时网络/TLS 抖动 (%s)，%.1fs 后重建连接自动重试 (%d/%d)",
+                        err_desc,
+                        delay,
+                        transient_retries,
+                        max_transient_retries,
+                    )
+                    if attempt_had_thinking:
+                        yield {"type": "thinking", "content": "\n\n"}
+                    await asyncio.sleep(delay)
                     continue
-                yield {
-                    "type": "error",
-                    "status_code": (f or {}).get("status", 502),
-                    "error": (f or {}).get("message", "Lingma 1.0 调用失败"),
-                }
+                logger.warning("[Lingma] stream_chat 网络/传输异常: %s", err_desc, exc_info=True)
+                yield build_transport_error_chunk("Lingma 1.0 网络传输异常", exc)
                 return
+
+            if f and (f.get("lapsed") or _LINGMA_LAPSED_RE.search(f.get("message", ""))) and not relogged:
+                relogged = True
+                try:
+                    renewed = await self._try_relogin_once(acc, str(acc.get("access_token") or ""))
+                    if renewed:
+                        continue
+                except Exception as exc:
+                    yield {"type": "error", "status_code": 401, "error_code": "AT_EXPIRED", "error": str(exc)}
+                    return
+            if f and _LINGMA_NOT_HERE_RE.search(f.get("message", "")) and idx + 1 < len(model_order):
+                idx += 1
+                transient_retries = 0
+                continue
+            yield {
+                "type": "error",
+                "status_code": (f or {}).get("status", 502),
+                "error": (f or {}).get("message", "Lingma 1.0 调用失败"),
+            }
+            return
 
 
 # ---------------------------------------------------------------------------

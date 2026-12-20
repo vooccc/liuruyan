@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { FileAudio, FileText } from 'lucide-react'
+import { FileAudio, FileText, Play } from 'lucide-react'
 import ImageLightbox from './ImageLightbox'
+import VideoLightbox from './VideoLightbox'
 import { getUploadedFileUrl, type UserMessageAttachment } from './userAttachmentFooter'
 
 interface UserMessageAttachmentsProps {
@@ -10,7 +11,8 @@ interface UserMessageAttachmentsProps {
 /**
  * 用户消息气泡里的"已发送附件"展示带（粘在文本上方，跟微信/Cascade 习惯一致）：
  *  - 图片：72×72 圆角缩略图，点击开 ImageLightbox 看大图
- *  - 非图片：暂时显示一行带文件名 + 图标的 chip（fallback，避免完全丢失视觉信号）
+ *  - 视频：72×72 首帧缩略图 + 播放徽章，点击开 VideoLightbox 播放
+ *  - 其他文件：一行带文件名 + 图标的 chip
  *
  * thumb URL 走 backend GET /chat/upload/file?path= 端点，后端校验路径必须在 uploads_dir 内。
  */
@@ -35,6 +37,24 @@ export default function UserMessageAttachments({ attachments }: UserMessageAttac
             </button>
           )
         }
+        if (att.isVideo) {
+          const url = getUploadedFileUrl(att.path)
+          return (
+            <button
+              type="button"
+              key={`${att.path}-${i}`}
+              className="user-msg-attachment-thumb user-msg-attachment-thumb--video"
+              onClick={() => setPreviewing(att)}
+              aria-label={`播放 ${att.name}`}
+              title={`${att.name}（点击播放）`}
+            >
+              <video src={url} muted playsInline preload="metadata" />
+              <span className="user-msg-attachment-video-badge" aria-hidden="true">
+                <Play size={16} fill="currentColor" />
+              </span>
+            </button>
+          )
+        }
         return (
           <div
             key={`${att.path}-${i}`}
@@ -47,12 +67,20 @@ export default function UserMessageAttachments({ attachments }: UserMessageAttac
         )
       })}
       {previewing && (
-        <ImageLightbox
-          src={getUploadedFileUrl(previewing.path)}
-          alt={previewing.name}
-          caption={previewing.name}
-          onClose={() => setPreviewing(null)}
-        />
+        previewing.isVideo ? (
+          <VideoLightbox
+            src={getUploadedFileUrl(previewing.path)}
+            caption={previewing.name}
+            onClose={() => setPreviewing(null)}
+          />
+        ) : (
+          <ImageLightbox
+            src={getUploadedFileUrl(previewing.path)}
+            alt={previewing.name}
+            caption={previewing.name}
+            onClose={() => setPreviewing(null)}
+          />
+        )
       )}
     </div>
   )

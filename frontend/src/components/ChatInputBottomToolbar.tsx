@@ -23,6 +23,7 @@ interface ChatInputBottomToolbarProps {
   selectedInputMode: ExecutionPermissionMode
   currentModelMeta: Model | null
   customModels: Model[]
+  loadingModels?: boolean
   selectedModel: string
   selectedProvider: string
   showModelPicker: boolean
@@ -65,6 +66,7 @@ export default function ChatInputBottomToolbar({
   selectedInputMode,
   currentModelMeta,
   customModels,
+  loadingModels,
   selectedModel,
   selectedProvider,
   showModelPicker,
@@ -132,6 +134,7 @@ export default function ChatInputBottomToolbar({
         <ChatModelPicker
           currentModelMeta={currentModelMeta}
           customModels={customModels}
+          loadingModels={loadingModels}
           selectedModel={selectedModel}
           selectedProvider={selectedProvider}
           showModelPicker={showModelPicker}

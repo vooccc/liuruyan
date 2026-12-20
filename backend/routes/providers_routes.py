@@ -491,6 +491,11 @@ async def create_provider(body: ProviderCreateRequest):
     if not body.id.strip():
         raise HTTPException(status_code=400, detail="id 不能为空")
 
+    if body.transport not in ("openai_chat", "openai_responses", "anthropic_messages"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"transport 只能是 'openai_chat'、'openai_responses' 或 'anthropic_messages'，收到 '{body.transport}'",
+        )
     pc = ProviderConfig(
         id=body.id,
         name=body.name,
@@ -556,10 +561,10 @@ async def update_provider(provider_id: str, body: ProviderUpdateRequest):
                 status_code=400,
                 detail=f"provider '{provider_id}' 是内置，不允许修改 transport",
             )
-        if body.transport not in ("openai_chat", "anthropic_messages"):
+        if body.transport not in ("openai_chat", "openai_responses", "anthropic_messages"):
             raise HTTPException(
                 status_code=400,
-                detail=f"transport 只能是 'openai_chat' 或 'anthropic_messages'，收到 '{body.transport}'",
+                detail=f"transport 只能是 'openai_chat'、'openai_responses' 或 'anthropic_messages'，收到 '{body.transport}'",
             )
         pc.transport = body.transport
     if body.enabled is not None:

@@ -30,8 +30,8 @@ ENV_KEYS = {
     "devin": "DEVIN_API_KEY",
 }
 
-SUPPORTED_AI_ENGINES = ["devin", "exa", "tavily"]
-DEFAULT_PRIORITY_ORDER = ["devin", "exa", "tavily"]
+SUPPORTED_AI_ENGINES = ["devin", "codex", "exa", "tavily"]
+DEFAULT_PRIORITY_ORDER = ["devin", "codex", "exa", "tavily"]
 
 # 默认免 Key 兜底底座
 FALLBACK_ENGINES_CJK = ["searxng", "baidu", "bing", "ddg", "firecrawl"]
@@ -350,7 +350,7 @@ class SearchConfig(BaseModel):
     """Devin 个人 sessionToken（形如 devin-session-token$xxxx）。"""
 
     enabled_engines: Dict[str, bool] = Field(
-        default_factory=lambda: {"devin": True, "exa": True, "tavily": True}
+        default_factory=lambda: {"devin": True, "codex": True, "exa": True, "tavily": True}
     )
     """各 AI 引擎的启用状态开关。"""
 
@@ -371,12 +371,15 @@ def load_search_config() -> SearchConfig:
         return SearchConfig()
     try:
         cfg = SearchConfig.model_validate(raw)
-        # 补齐未包含的引擎
+        # 补齐未包含的引擎（新增 codex 默认插在 devin 之后，保持既有用户排序习惯）
         for eng in SUPPORTED_AI_ENGINES:
             if eng not in cfg.enabled_engines:
                 cfg.enabled_engines[eng] = True
             if eng not in cfg.priority_order:
-                cfg.priority_order.append(eng)
+                if eng == "codex" and "devin" in cfg.priority_order:
+                    cfg.priority_order.insert(cfg.priority_order.index("devin") + 1, eng)
+                else:
+                    cfg.priority_order.append(eng)
         return cfg
     except Exception:
         return SearchConfig()

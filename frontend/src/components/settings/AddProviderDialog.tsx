@@ -31,7 +31,7 @@ export default function AddProviderDialog({
   const [name, setName] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
-  const [transport, setTransport] = useState<'openai_chat' | 'anthropic_messages'>('openai_chat')
+  const [transport, setTransport] = useState<'openai_chat' | 'openai_responses' | 'anthropic_messages'>('openai_chat')
   const [description, setDescription] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -105,10 +105,11 @@ export default function AddProviderDialog({
           <Field label="协议" required hint="选择服务商 API 协议">
             <select
               value={transport}
-              onChange={(e) => setTransport(e.target.value as 'openai_chat' | 'anthropic_messages')}
+              onChange={(e) => setTransport(e.target.value as 'openai_chat' | 'openai_responses' | 'anthropic_messages')}
               className="lr-addform__select"
             >
               <option value="openai_chat">OpenAI 兼容（大多数 /v1/chat/completions）</option>
+              <option value="openai_responses">OpenAI Responses（/v1/responses，支持 GPT-6.3 原生视频/音频）</option>
               <option value="anthropic_messages">Anthropic Messages（Claude /v1/messages）</option>
             </select>
           </Field>
@@ -118,7 +119,9 @@ export default function AddProviderDialog({
             required
             hint={transport === 'anthropic_messages'
               ? 'Anthropic 兼容端点，如 https://xxx.com/anthropic'
-              : 'OpenAI 兼容 /v1 端点'}
+              : transport === 'openai_responses'
+                ? 'OpenAI Responses /v1 端点（如 https://api.openai.com/v1）'
+                : 'OpenAI 兼容 /v1 端点'}
           >
             <input
               type="text"

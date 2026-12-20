@@ -20,9 +20,11 @@ export interface ChatAttachment {
   error?: string
   /** 是否为图片（含粘贴截图）。决定 chip 渲染为缩略图卡片还是文本 chip。 */
   isImage?: boolean
+  /** 是否为视频文件（用于缩略图卡片与弹窗播放器预览）。 */
+  isVideo?: boolean
   /** 是否为音频文件（用于芯片区分显示音频图标）。 */
   isAudio?: boolean
-  /** 本地预览 URL（URL.createObjectURL），仅 isImage=true 时存在。remove/clear 时 revoke。 */
+  /** 本地预览 URL（URL.createObjectURL），仅 isImage=true 或 isVideo=true 时存在。remove/clear 时 revoke。 */
   thumbUrl?: string
 }
 
@@ -31,8 +33,17 @@ function looksLikeImage(file: File): boolean {
   return /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|heic|heif)$/i.test(file.name)
 }
 
+function looksLikeVideo(file: File): boolean {
+  if (file.type) {
+    if (/^video\//i.test(file.type)) return true
+    if (/^audio\//i.test(file.type)) return false
+  }
+  return /\.(mp4|mov|avi|mkv|wmv|flv|m4v|mpeg|mpg)$/i.test(file.name)
+}
+
 function looksLikeAudio(file: File): boolean {
   if (file.type && /^audio\//i.test(file.type)) return true
+  if (file.type && /^video\//i.test(file.type)) return false
   return /\.(mp3|wav|m4a|ogg|flac|aac|opus|wma|aiff|mpga|amr|webm)$/i.test(file.name)
 }
 
@@ -81,10 +92,10 @@ export function useChatAttachments(opts?: UseChatAttachmentsOptions) {
       const err = validateFileRef.current?.(f)
       const baseId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       const isImg = looksLikeImage(f)
-      const isAud = !isImg && looksLikeAudio(f)
-      // 即使后续 validateFile 拒收，也生成缩略图，让用户看到自己粘的是哪张
-      // （比如非 vision 模型拒图时，用户能立即看到"哦这张图发不了"而非看到一行文字 chip 不知所云）
-      const thumbUrl = isImg ? URL.createObjectURL(f) : undefined
+      const isVid = !isImg && looksLikeVideo(f)
+      const isAud = !isImg && !isVid && looksLikeAudio(f)
+      // 即使后续 validateFile 拒收，也生成预览 URL，让用户看到自己选的是哪张图/视频
+      const thumbUrl = (isImg || isVid) ? URL.createObjectURL(f) : undefined
       if (err) {
         newChips.push({
           id: baseId,
@@ -94,6 +105,7 @@ export function useChatAttachments(opts?: UseChatAttachmentsOptions) {
           status: 'failed' as const,
           error: err,
           isImage: isImg,
+          isVideo: isVid,
           isAudio: isAud,
           thumbUrl,
         })
@@ -106,6 +118,7 @@ export function useChatAttachments(opts?: UseChatAttachmentsOptions) {
           mime: f.type || undefined,
           status: 'uploading' as const,
           isImage: isImg,
+          isVideo: isVid,
           isAudio: isAud,
           thumbUrl,
         })

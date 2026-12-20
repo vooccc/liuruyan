@@ -83,6 +83,24 @@ def _display_text_for_blocks(blocks: List[Dict[str, Any]], result: Any) -> str:
                 src = b.get("source") or {}
                 mt = src.get("media_type") or "application/pdf"
                 parts.append(f"[document attachment: {mt}]")
+            elif b.get("type") in ("video", "video_ref"):
+                mt = (
+                    (b.get("source") or {}).get("media_type")
+                    if isinstance(b.get("source"), dict)
+                    else b.get("media_type")
+                ) or "video/mp4"
+                dur = b.get("duration_seconds")
+                dur_s = f", {float(dur):.1f}s" if isinstance(dur, (int, float)) else ""
+                parts.append(f"[video attachment: {mt}{dur_s}]")
+            elif b.get("type") in ("audio", "audio_ref"):
+                mt = (
+                    (b.get("source") or {}).get("media_type")
+                    if isinstance(b.get("source"), dict)
+                    else b.get("media_type")
+                ) or "audio/mp4"
+                dur = b.get("duration_seconds")
+                dur_s = f", {float(dur):.1f}s" if isinstance(dur, (int, float)) else ""
+                parts.append(f"[audio attachment: {mt}{dur_s}]")
     meta_str = ""
     try:
         if isinstance(result, str) and "_meta" in result:
@@ -129,40 +147,48 @@ def _split_text_and_image_blocks(
             txt = b.get("text", "")
             if txt:
                 text_parts.append(txt)
-        elif btype in ("image", "image_ref", "document"):
-            # 2026-05-12 P3: "document" 是 Anthropic 原生 PDF block 类型。
-            # 复用 image_blocks 变量名和下游 deferred user message 路径，
-            # 避免改名引发其他 6 处调用点联动修改。语义上这是
-            # “attachment blocks”不是严格“image blocks”。
+        elif btype in ("image", "image_ref", "document", "video", "video_ref", "audio", "audio_ref"):
+            # 2026-05-12 P3 + 视频/音频多模态扩展：统一复用 deferred user message 路径，
+            # 让图像、PDF、原生视频引用与原生音轨都落在合法的 user message.content 位置。
             image_blocks.append(b)
     return ("\n".join(text_parts) if text_parts else ""), image_blocks
+
+
+def _active_call_supports_native_audio(cfg: Any) -> bool:
+    """判定当前调用配置是否支持原生音频块（Codex GPT-6.3+ / OpenAI Responses / Gemini Antigravity）。"""
+    if cfg is None:
+        return False
+    pid = (getattr(cfg, "provider_id", "") or "").lower()
+    transport = (getattr(cfg, "transport", "") or "").lower()
+    model_id = (getattr(cfg, "model", "") or "").lower()
+    base_url = (getattr(cfg, "base_url", "") or "").lower()
+    if pid in ("google", "google-antigravity") and "gemini" in model_id:
+        return True
+    if pid == "codex":
+        try:
+            from backend.compute_accounts.services.codex_plugin import codex_model_supports_audio
+            return codex_model_supports_audio(model_id)
+        except Exception:
+            return "gpt-6.3" in model_id
+    if transport == "openai_responses" or pid == "openai" or "api.openai.com" in base_url:
+        try:
+            from liuruyan.llm.clients.openai_responses import model_supports_responses_audio
+            return model_supports_responses_audio(model_id)
+        except Exception:
+            return "gpt-6.3" in model_id
+    return False
 
 
 def _maybe_downgrade_images_for_non_vision_model(
     text_str: str,
     image_blocks: List[Dict[str, Any]],
 ) -> Tuple[str, List[Dict[str, Any]]]:
-    """非 vision 模型：把 image/document block 降级为文字占位并入 text_str，image_blocks 置空。
-
-    事故背景（2026-05-13 DeepSeek V3/R1 400 根因）：
-    `read_file` 读图后 `_split_text_and_image_blocks` 拆出 image block，下游
-    `openai_message_converter` 把 image → OpenAI vision 格式 {type:image_url, ...}。
-    DeepSeek chat/reasoner（以及其他纯文本 OpenAI 兼容 provider）反序列化 content
-    array 时 variant 只认 `text`，直接 400 "unknown variant image_url, expected text"。
-
-    防线策略：
-    - 上游（本 helper，llm_client 层）：非 vision 模型本轮的 image blocks 立刻降级
-      为文字占位。converter 只看到纯 text，永远不会 emit image_url。
-    - vision 模型：原值透传。
-
-    判断依据：优先读取 `_active_call_config_var` 里 `cc.tags` 权威能力标签（`"vision" in cc.tags`），
-    仅当 `cc.tags` 缺失时回落 `backend.providers.capabilities.infer_capabilities(cc.model)`。
-
-    失败模式：拿不到 cc / model / import 出错 → fail-open（返原值，让下游按老路径走，
-    非 vision provider 依然会 400，但至少不会静默把 vision 模型的图片误降级）。
-    """
+    """按当前模型能力过滤多模态块：非 vision 降级图/视频/文档，非原生音频模型降级音频块。"""
     if not image_blocks:
         return text_str, image_blocks
+    has_vision = True
+    has_audio = True
+    model_id = ""
     try:
         cfg = _active_call_config_var.get()
         if cfg is None:
@@ -172,21 +198,38 @@ def _maybe_downgrade_images_for_non_vision_model(
             return text_str, image_blocks  # fail-open: 无 model
         cfg_tags = getattr(cfg, "tags", None)
         if cfg_tags:
-            if "vision" in cfg_tags:
-                return text_str, image_blocks  # 权威 tags 声明支持 vision，透传
+            has_vision = "vision" in cfg_tags
         else:
             from backend.providers.capabilities import infer_capabilities
-            caps = infer_capabilities(model_id)
-            if "vision" in caps:
-                return text_str, image_blocks  # 兼容未携带 tags 的 CallModelConfig
+            has_vision = "vision" in infer_capabilities(model_id)
+        has_audio = _active_call_supports_native_audio(cfg)
     except Exception:
         return text_str, image_blocks  # fail-open: 判断失败不误杀
 
+    kept: List[Dict[str, Any]] = []
     placeholders: List[str] = []
     for b in image_blocks:
         if not isinstance(b, dict):
             continue
         btype = b.get("type")
+        if btype in ("audio", "audio_ref"):
+            if has_audio:
+                kept.append(b)
+            else:
+                mt = (
+                    (b.get("source") or {}).get("media_type")
+                    if isinstance(b.get("source"), dict)
+                    else b.get("media_type")
+                ) or "audio"
+                placeholders.append(
+                    f"[audio attachment: {mt} (native audio unsupported on current model)]"
+                )
+            continue
+
+        if has_vision:
+            kept.append(b)
+            continue
+
         if btype == "image":
             src = b.get("source") or {}
             media = src.get("media_type") or "image/unknown"
@@ -204,17 +247,25 @@ def _maybe_downgrade_images_for_non_vision_model(
             placeholders.append(
                 f"[image attachment: sha256={sha}... (pixels unavailable; current model has no vision capability)]"
             )
-    combined = "\n".join(placeholders) if placeholders else "[image attachment: pixels unavailable]"
+        elif btype in ("video", "video_ref"):
+            vid = str(b.get("video_id") or b.get("sha256") or "?")[:16]
+            placeholders.append(
+                f"[video attachment: id={vid} (video unavailable; current model has no vision capability)]"
+            )
+
+    if not placeholders:
+        return text_str, kept
+
+    combined = "\n".join(placeholders)
     new_text = (text_str + "\n" + combined) if text_str else combined
     try:
         logger.warning(
-            "[VISION-DOWNGRADE] model=%r 不支持 vision，本轮 %s 个 "
-            "image/document block 降级为文字占位",
-            model_id, len(image_blocks),
+            "[VISION-DOWNGRADE] model=%r 降级 %s 个不兼容媒体块（vision=%s, audio=%s）",
+            model_id, len(placeholders), has_vision, has_audio,
         )
     except Exception:
         pass
-    return new_text, []
+    return new_text, kept
 
 
 def _build_tool_image_user_message(
@@ -247,8 +298,21 @@ def _build_tool_image_user_message(
         isinstance(b, dict) and b.get("type") == "document"
         for b in image_blocks
     )
-    if has_image and has_document:
-        kind_word = "file(s)"
+    has_video = any(
+        isinstance(b, dict) and b.get("type") in ("video", "video_ref")
+        for b in image_blocks
+    )
+    has_audio = any(
+        isinstance(b, dict) and b.get("type") in ("audio", "audio_ref")
+        for b in image_blocks
+    )
+    kinds = sum(bool(x) for x in (has_image, has_document, has_video, has_audio))
+    if kinds > 1:
+        kind_word = "media" if (has_video or has_audio) and not has_document else "file(s)"
+    elif has_video:
+        kind_word = "video(s)"
+    elif has_audio:
+        kind_word = "audio"
     elif has_document:
         kind_word = "document(s)"
     else:
@@ -536,8 +600,42 @@ def _classify_llm_exception(err_type: str, err_str: str) -> tuple[str, str]:
         return "llm_provider_error", _provider_msg
     if "rate_limit" in lowered or err_type == "RateLimitError":
         return "llm_rate_limited", "请求过于频繁，模型服务商限流。请稍等几秒后重试。"
-    if err_type in ("APITimeoutError", "ReadTimeout", "TimeoutError"):
-        return "llm_timeout", "模型请求超时。可能是网络波动或上下文过长，请重试。"
+    if (
+        err_type in ("APITimeoutError", "ReadTimeout", "WriteTimeout", "ConnectTimeout", "PoolTimeout", "TimeoutError")
+        or any(
+            k in lowered
+            for k in (
+                "readtimeout",
+                "writetimeout",
+                "connecttimeout",
+                "pooltimeout",
+                "stream idle timeout",
+                "响应超时",
+                "timed out",
+            )
+        )
+    ):
+        return "llm_timeout", "模型请求超时。可能是网络/代理波动、推理耗时较长或上下文过长，请重试。"
+    if any(
+        k in lowered
+        for k in (
+            "bad record mac",
+            "decryption_failed",
+            "ssl:",
+            "readerror",
+            "writeerror",
+            "connecterror",
+            "remoteprotocolerror",
+            "connection reset",
+            "broken pipe",
+            "forcibly closed",
+            "中途断流",
+            "意外掐断",
+            "网络传输异常",
+            "网络通信异常",
+        )
+    ):
+        return "llm_network_error", "模型连接中途断开（网络/TLS 或代理抖动），自动重试后仍未恢复。请检查代理节点或稍后重试。"
     if "context_length_exceeded" in lowered or "maximum context length" in lowered:
         return "llm_context_overflow", "对话上下文过长，超出模型窗口。可以新建会话或清理一下历史。"
 
@@ -813,6 +911,7 @@ class LLMClient:
         if cc is not None:
             provider = cc.provider_kind
             provider_id = getattr(cc, "provider_id", "")
+            transport = getattr(cc, "transport", "")
             model = cc.model
             api_key = cc.api_key
             base_url = cc.base_url
@@ -820,6 +919,7 @@ class LLMClient:
         else:
             provider = self.provider
             provider_id = getattr(self, "provider", "")
+            transport = ""
             model = self.model
             api_key = self.api_key
             base_url = self.base_url
@@ -834,9 +934,38 @@ class LLMClient:
         except ImportError:
             pass
 
+        # 官方 OpenAI API + GPT-6.3+（或显式选 openai_responses 协议）走原生 Responses API
+        # 以解锁 agentic video_read（client execution）与原生 input_audio。
+        use_responses = (
+            transport == "openai_responses"
+            or provider == "openai_responses"
+        )
+        if not use_responses:
+            try:
+                from liuruyan.llm.clients.openai_responses import model_supports_responses_video_read
+                norm_url = (base_url or "").strip().lower()
+                is_official_openai = (
+                    (provider_id or "").lower() == "openai"
+                    or (not norm_url and (provider or "").lower() == "openai")
+                    or "api.openai.com" in norm_url
+                )
+                if is_official_openai and model_supports_responses_video_read(model):
+                    use_responses = True
+            except ImportError:
+                pass
+
+        effective_registry_provider = "openai_responses" if use_responses else provider
+        extra_factory_kwargs: Dict[str, Any] = {}
+        if use_responses:
+            try:
+                from backend.media.video_resolver import get_local_video_resolver
+                extra_factory_kwargs["video_resolver"] = get_local_video_resolver()
+            except Exception:
+                pass
+
         try:
             return get_default_registry().get_client(
-                provider,
+                effective_registry_provider,
                 model,
                 api_key=api_key,
                 base_url_override=base_url,
@@ -848,6 +977,7 @@ class LLMClient:
                 if hasattr(self, "tool_registry") and self.tool_registry is not None
                 else set(),
                 default_headers=default_headers,
+                **extra_factory_kwargs,
             )
         except ProviderNotFoundError as exc:
             raise LLMError(
@@ -1185,8 +1315,14 @@ class LLMClient:
             cached = 0
             if details is not None:
                 cached = int(_get(details, "cached_tokens", 0) or 0)
-                if cached < 0:
-                    cached = 0
+            if not cached:
+                input_details = _get(usage_obj, "input_tokens_details", None)
+                if input_details is not None:
+                    cached = int(_get(input_details, "cached_tokens", 0) or 0)
+            if not cached:
+                cached = int(_get(usage_obj, "cached_tokens", 0) or 0)
+            if cached < 0:
+                cached = 0
             # cached 不能超过 prompt_total（防协议返脏数据）
             cached = min(cached, prompt_total)
             return {
@@ -2268,12 +2404,16 @@ class LLMClient:
         本方法据情设 ctl["action"]="return"（终止整个工具循环）或 "continue"（续轮），并原地更新 retry_count。
         """
         content = message["content"] or ""
+        reasoning_content = message.get("reasoning_content") or ""
         if message.get("tool_calls"):
-            messages.append({
+            assistant_msg: Dict[str, Any] = {
                 "role": "assistant",
                 "content": content,
                 "tool_calls": message["tool_calls"],
-            })
+            }
+            if reasoning_content:
+                assistant_msg["reasoning_content"] = reasoning_content
+            messages.append(assistant_msg)
             parsed_tool_calls = []
             invalid_tool_calls = []
             for tc in message["tool_calls"]:
@@ -2324,6 +2464,10 @@ class LLMClient:
                 ctl["action"] = "continue"
                 return
             if stream:
+                if reasoning_content:
+                    yield {"type": "thinking", "text": reasoning_content}
+                if content:
+                    yield {"type": "content", "text": content}
                 for tc in parsed_tool_calls:
                     tc_event = {
                         "type": "tool_call",
@@ -2396,6 +2540,7 @@ class LLMClient:
                         "has_invalid_tool_calls": False,
                         "executed_tool_calls": executed_tool_calls,
                         "executed_tool_results": executed_tool_results,
+                        "token_usage": self._extract_openai_round_token_usage(message.get("usage")),
                     })
                 except Exception:
                     import traceback
@@ -2438,6 +2583,8 @@ class LLMClient:
                     "text": f"⚠️ {notice_text}",
                 }
             elif stream:
+                if reasoning_content:
+                    yield {"type": "thinking", "text": reasoning_content}
                 for i in range(0, len(content), 10):
                     yield {"type": "content", "text": content[i:i+10]}
             else:
@@ -2613,12 +2760,13 @@ class LLMClient:
                     LLMErrorCode.AUTHENTICATION,
                     LLMErrorCode.CONTEXT_TOO_LONG,
                     LLMErrorCode.OVERLOADED,
+                    LLMErrorCode.NETWORK_ERROR,
                 )
                 or isinstance(exc, (asyncio.TimeoutError, TimeoutError))
                 or any(k in err_cls.lower() for k in ("ratelimit", "timeout", "authentication", "permission"))
                 or any(k in err_low for k in ("429", "rate limit", "freeusagelimit", "quota", "insufficient_quota", "context_length_exceeded", "maximum context length", "prompt is too long", "invalid_api_key"))
             ):
-                logger.warning("[LLMClient] 不可回退异常跳过 send_completion fallback (类型=%s, status=%s)", err_cls, status)
+                logger.warning("[LLMClient] 不可回退异常跳过 send_completion fallback (类型=%s, status=%s, code=%s)", err_cls, status, llm_code)
                 raise exc
             has_tool_msgs = any(m.get("role") == "tool" for m in messages)
             has_native_tcs = any(m.get("role") == "assistant" and m.get("tool_calls") for m in messages)
@@ -2634,8 +2782,16 @@ class LLMClient:
                 invalid_retry[0] = ctl["retry_count"]
                 yield loop_control("return" if ctl["action"] == "return" else "continue")
             except Exception as fb_exc:
-                logger.error("[LLMClient] 工具循环异常: %s: %s\n%s", type(fb_exc).__name__, fb_exc, traceback.format_exc())
-                err_str, err_type = str(fb_exc), type(fb_exc).__name__
+                logger.error(
+                    "[LLMClient] 工具循环异常 (首错=%s: %s; fallback=%s: %s)\n%s",
+                    err_cls,
+                    exc,
+                    type(fb_exc).__name__,
+                    fb_exc,
+                    traceback.format_exc(),
+                )
+                err_type = type(fb_exc).__name__
+                err_str = str(fb_exc).strip() or f"{err_type} (原异常: {err_cls}: {exc})"
                 kind, friendly = _classify_llm_exception(err_type, err_str)
                 yield {"type": "system_notice", "kind": kind, "content": friendly, "payload": {"error_type": err_type, "error_message": err_str}}
                 yield {"type": "content", "text": f"⚠️ {friendly}\n\n**原始错误**：`{err_type}`\n\n```\n{err_str}\n```"}

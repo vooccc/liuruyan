@@ -6,6 +6,7 @@ import ChatInputComposer, { extractDraggedFiles, hasDraggedFiles } from './ChatI
 import {
   buildUserMessageWithAttachments,
   isAudioAttachmentPath,
+  isVideoAttachmentPath,
   parseUserMessageAttachments,
 } from './userAttachmentFooter'
 
@@ -135,6 +136,19 @@ describe('ChatInputComposer drag-and-drop & audio attachments', () => {
     expect(parsedMixed.attachments).toEqual([
       { path: 'D:/a.wav', name: 'a.wav', isImage: false, isAudio: true },
       { path: 'D:/b.png', name: 'b.png', isImage: true, isAudio: false },
+    ])
+
+    expect(isVideoAttachmentPath('C:\\uploads\\123_clip.mp4')).toBe(true)
+    expect(isVideoAttachmentPath('C:\\uploads\\123_demo.MOV')).toBe(true)
+    expect(isVideoAttachmentPath('C:\\uploads\\123_audio.mp3')).toBe(false)
+
+    const videoMsg =
+      '看下这个视频\n\n[附件 / 用户上传，请用 read_file 工具读取]\n- D:/demo.mp4\n- D:/clip.mov'
+    const parsedVideo = parseUserMessageAttachments(videoMsg)
+    expect(parsedVideo.cleanedText).toBe('看下这个视频')
+    expect(parsedVideo.attachments).toEqual([
+      { path: 'D:/demo.mp4', name: 'demo.mp4', isImage: false, isVideo: true, isAudio: false },
+      { path: 'D:/clip.mov', name: 'clip.mov', isImage: false, isVideo: true, isAudio: false },
     ])
   })
 })

@@ -202,6 +202,7 @@ export interface ModelTuningPatch {
 interface ChatModelPickerProps {
   currentModelMeta: Model | null
   customModels: Model[]
+  loadingModels?: boolean
   selectedModel: string
   selectedProvider: string
   showModelPicker: boolean
@@ -371,7 +372,7 @@ const ModelRow = memo(function ModelRow({
 
 export default function ChatModelPicker(props: ChatModelPickerProps) {
   const {
-    currentModelMeta, customModels, selectedModel, selectedProvider,
+    currentModelMeta, customModels, loadingModels = false, selectedModel, selectedProvider,
     showModelPicker, modelBtnRef, pickerPanelRef,
     getModelProvider, onTogglePicker, onSelectCustomModel, onOpenModelSettings,
     reasoningEffort, contextWindow, onSelectModelTuning,
@@ -998,7 +999,9 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           {orderedFiltered.length === 0 && (
             <div className="lr-model-panel__empty">
               {customModels.length === 0
-                ? '尚未配置任何模型，点下方进入模型设置开始添加'
+                ? (loadingModels
+                  ? '正在加载模型列表…'
+                  : '尚未配置任何模型，点下方进入模型设置开始添加')
                 : '没有匹配的模型'}
             </div>
           )}
