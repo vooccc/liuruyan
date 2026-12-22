@@ -135,6 +135,7 @@ class TranscriptWriter:
         credits_used: Optional[float] = None,
         model: Optional[str] = None,
         duration_ms: Optional[int] = None,
+        tool_exec_meta: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
         """追加一条 Anthropic content blocks 格式的 assistant 消息（v3，唯一写盘 API）。
 
@@ -176,6 +177,8 @@ class TranscriptWriter:
             entry["model"] = str(model)
         if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
             entry["duration_ms"] = duration_ms
+        if isinstance(tool_exec_meta, dict) and tool_exec_meta:
+            entry["tool_exec_meta"] = tool_exec_meta
         await self.append(entry)
 
     async def append_tool_results_user_message(
@@ -902,6 +905,9 @@ class TranscriptReader:
             duration_ms = m.get("duration_ms")
             if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
                 entry["duration_ms"] = duration_ms
+            tool_exec_meta = m.get("tool_exec_meta")
+            if isinstance(tool_exec_meta, dict) and tool_exec_meta:
+                entry["tool_exec_meta"] = tool_exec_meta
             rebuilt.append(entry)
         return rebuilt
 

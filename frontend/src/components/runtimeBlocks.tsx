@@ -56,7 +56,20 @@ import {
   findLiveChunksForFastContext,
 } from './FastContextCard'
 import { getToolDisplaySummary } from './toolDisplayLabel'
-import { buildToolStages, type ToolStage } from './toolConcurrency'
+import {
+  buildExecutionStagesFromMetadata,
+  computeGroupWallDurationMs,
+  computeStageWallDurationMs,
+  extractToolResultMetric,
+  formatToolDuration,
+  getStageCaption,
+  isToolResultError,
+  resolveSegmentToolName,
+  resolveToolDurationMs,
+  summarizeToolGroupAction,
+  type ExecutionStage,
+  type ToolExecStatus,
+} from './toolBatchPresentation'
 
 // 后端 ToolResultBudget（backend/tools/defense/budget.py）超 50000 字符会截断 +
 // 追加这段中文 note 到末尾，导致前端看到的不再是合法 JSON。识别出来后剥离掉，
@@ -410,27 +423,15 @@ function tryPrettyJSON(text: string): string {
   return text
 }
 
-// ── 工具卡视觉时长锁（2026-05-17 第三版，"真实节奏"原则）─────────────
-// 设计原则演变：
-//   v1：calling 锁 350ms——本意"防止本地工具几十 ms 完成 calling 一闪而过"
-//   v2：v1 + collapse 锁 600ms——同样为防止瞬间折叠
-//   v3（current）：发现 v1/v2 把后端 gather 的"真实并发节奏"掩盖了：
-//     • LLM 流式 emit tool_call_started 间隔 50-200ms → firstSeenAt 错峰
-//     • 后端 dispatch_batch gather → 所有 result 几乎同帧到达
-//     • 但 calling 锁让每个 tool 按 firstSeenAt+350ms 错峰切 done
-//     • 视觉：第一个先绿、后面 N 个差不多一起绿 → "假"，不是真实并发
-//
-//   v3 改回"按真实结果到达"：
-//   ┌─ T+0     tool_call 入场，badge=calling
-//   ├─ T+X     result 到达（X 由后端实际执行决定：本地几十 ms / 网络几百 ms / 慢工具几秒）
-//   ├─ T+max(X, firstSeenAt+100ms) badge 切 done（仅 100ms 防御一帧闪过）
-//   └─ 整组所有成员 done 后 → collapse 锁过期 → 整组一起平滑折叠
-//
-// gather 的天然语义保证了"几乎同帧 done"——不需要人为同步；慢的工具就是慢，真实节奏。
-//
-// 历史回放路径：缓存消息无 firstSeenAt → 两个锁都不触发 → 直接 done 终态。
-const TOOL_CALL_MIN_CALLING_DISPLAY_MS = 100    // 仅防一帧（16ms）闪过，约 6 帧人眼可感知
-const TOOL_CALL_AUTO_COLLAPSE_DELAY_MS = 500    // 整组所有成员 done 后再多停留 ~150ms 才折叠
+// ── 工具卡视觉时长锁（真流式 + 视觉残留版）─────────────────────────────
+//   • TOOL_CALL_MIN_CALLING_DISPLAY_MS (140ms)：防极快工具瞬闪，基准为真正开跑
+//     时刻 execStartedAt ?? firstSeenAt。
+//   • TOOL_CALL_AUTO_COLLAPSE_DELAY_MS (700ms)：基准为 tool_result 实际到达时刻
+//     completedAt——整批最后一个工具变绿后，全组保持清晰完成态停顿 ~0.7s（视觉残留），
+//     再齐刷刷用 CSS Grid 1fr→0fr 利落收起。
+// 历史回放路径：持久化消息无 firstSeenAt / completedAt → 两个锁都不触发 → 直接终态。
+const TOOL_CALL_MIN_CALLING_DISPLAY_MS = 140
+const TOOL_CALL_AUTO_COLLAPSE_DELAY_MS = 700
 
 function formatThinkingDuration(durationMs?: number): string | null {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) return null
@@ -449,97 +450,87 @@ function isToolCallInDisplayLock(
   nowMs: number,
 ): boolean {
   if (!hasResult) return true
-  const firstSeenAt = segment.firstSeenAt
-  if (typeof firstSeenAt !== 'number') return false
-  return nowMs < firstSeenAt + TOOL_CALL_MIN_CALLING_DISPLAY_MS
+  const startAnchor = typeof segment.execStartedAt === 'number'
+    ? segment.execStartedAt
+    : segment.firstSeenAt
+  if (typeof startAnchor !== 'number') return false
+  return nowMs < startAnchor + TOOL_CALL_MIN_CALLING_DISPLAY_MS
 }
 
 // 是否仍阻止自动折叠（用于 group / 单 tool 的 naturalExpanded 决策）。
-// 比 calling 锁更长 → done 状态有 ~400ms 停留期再收起，避免"绿勾闪一下就走"。
-// 组级用法：groupBlocksCollapse = members.some(...) 自动取最晚 firstSeenAt 语义，
-//   保证整组所有成员都过 collapse 锁后才一起折叠（用户期望的"全部一起平滑消失"）。
+// 以 completedAt（tool_result 真实到达时间）为准，确保不论工具跑了 20ms 还是 20s，
+// 完成后都能稳稳停留 ~450ms 再平滑折叠；历史消息无时间戳 → 立即返回 false。
 export function isToolCallBlockingAutoCollapse(
   segment: ContentSegment,
   hasResult: boolean,
   nowMs: number,
 ): boolean {
   if (!hasResult) return true
-  const firstSeenAt = segment.firstSeenAt
-  if (typeof firstSeenAt !== 'number') return false
-  return nowMs < firstSeenAt + TOOL_CALL_AUTO_COLLAPSE_DELAY_MS
+  const anchor = typeof segment.completedAt === 'number'
+    ? segment.completedAt
+    : segment.firstSeenAt
+  if (typeof anchor !== 'number') return false
+  return nowMs < anchor + TOOL_CALL_AUTO_COLLAPSE_DELAY_MS
 }
 
-// 锁过期后强制重渲染：扫描两段锁的所有 expiry 取最早未过期者排定时器。
-//
-// ⚠️ 关键：useEffect 的 deps 必须是"firstSeenAt 集合"而非整个 segments。
-//
-// 历史 bug（2026-05-17 修）：原本 deps=[segments]，但思考字符流入会频繁修改
-// segments[lastIdx].content（每次 P4 buffer flush 都改一次，间隔 50-250ms），
-// 导致 segments 引用频繁变化 → useEffect 反复 cleanup + 重排 timer →
-// 定时器永远在被推迟，永远到不了 firstSeenAt+500ms 触发点。
-//
-// 用户视觉感受：工具完成对勾后 collapse 锁本应 500ms 后过期触发折叠，但实际
-// 要等到思考流安静下来（思考字符出现并 flush 后 250ms 静默）timer 才有机会
-// 触发——看上去就是"工具卡在等思考出字才折叠"。
-//
-// 修复：deps 用 firstSeenAt 数组的 join 字符串，tool_call 入队后值不变，思考
-// 流入不会触发 timer 重排，定时器按预期在 firstSeenAt+500ms 准时触发。
+// 锁过期后强制重渲染：扫描 calling 锁与 collapse 锁的所有 expiry，取最早未过期者排定时器。
+// deps 仅追踪 tool_call 的时间戳指纹，思考字符流式 flush 不会反复重排定时器。
 export function useToolCallDisplayLockTick(segments: ContentSegment[]): void {
   const [, forceTick] = useReducer((x: number) => x + 1, 0)
-  // 锁的"身份"= 所有 tool_call 的 firstSeenAt 列表（稳定值，入队后不变）。
-  // 用 useMemo 算出字符串 key，segments 内容变化时只要 firstSeenAt 集合不变，
-  // key 就相同，下面的 useEffect 不会重跑。
   const lockKey = useMemo(() => {
     const keys: string[] = []
     for (const seg of segments) {
       if (seg.type !== 'tool_call') continue
-      const firstSeenAt = seg.firstSeenAt
-      if (typeof firstSeenAt !== 'number') continue
-      keys.push(String(firstSeenAt))
+      const f = typeof seg.firstSeenAt === 'number' ? seg.firstSeenAt : ''
+      const e = typeof seg.execStartedAt === 'number' ? seg.execStartedAt : ''
+      const c = typeof seg.completedAt === 'number' ? seg.completedAt : ''
+      if (f === '' && e === '' && c === '') continue
+      keys.push(`${f}:${e}:${c}`)
     }
     return keys.join(',')
   }, [segments])
-  // 用 ref 让 scheduleNext 闭包始终读到最新 segments（思考字符 flush 时 segments
-  // 引用变化但 lockKey 不变，useEffect 不重跑——闭包仍要能访问新 firstSeenAt 集合，
-  // 但其实 firstSeenAt 集合稳定，旧引用读出来的值跟新引用一样，不用 ref 也行；
-  // 这里直接闭包捕获 segments 即可。
   useEffect(() => {
     let cancelled = false
-    // 递归排下一个 expiry：timer 触发后立刻 forceTick 并排下一个，
-    // 不依赖 useEffect 重跑（lockKey 不变 → useEffect 不会重跑）。
-    // 之前的 bug：useEffect 只设一次 timer 到最早 expiry，触发后状态僵住，
-    //   下一个 expiry（如 collapse 锁 500ms）永远没人排，要靠"思考字符 flush
-    //   触发 segments 变 → React 重渲染"才间接看到状态切换 → 用户感受是
-    //   "工具折叠在等思考字符"。
+    let timerId: ReturnType<typeof setTimeout> | null = null
     const scheduleNext = () => {
       if (cancelled) return
       const now = Date.now()
       let earliestExpiry = Infinity
       for (const seg of segments) {
         if (seg.type !== 'tool_call') continue
-        const firstSeenAt = seg.firstSeenAt
-        if (typeof firstSeenAt !== 'number') continue
-        // 两个锁都要 tick：calling 锁过期 → badge 切 done；collapse 锁过期 → 折叠
-        for (const expiry of [
-          firstSeenAt + TOOL_CALL_MIN_CALLING_DISPLAY_MS,
-          firstSeenAt + TOOL_CALL_AUTO_COLLAPSE_DELAY_MS,
-        ]) {
-          if (expiry > now && expiry < earliestExpiry) earliestExpiry = expiry
+        const startAnchor = typeof seg.execStartedAt === 'number'
+          ? seg.execStartedAt
+          : seg.firstSeenAt
+        if (typeof startAnchor === 'number') {
+          const callingExpiry = startAnchor + TOOL_CALL_MIN_CALLING_DISPLAY_MS
+          if (callingExpiry > now && callingExpiry < earliestExpiry) {
+            earliestExpiry = callingExpiry
+          }
+        }
+        const collapseAnchor = typeof seg.completedAt === 'number'
+          ? seg.completedAt
+          : seg.firstSeenAt
+        if (typeof collapseAnchor === 'number') {
+          const collapseExpiry = collapseAnchor + TOOL_CALL_AUTO_COLLAPSE_DELAY_MS
+          if (collapseExpiry > now && collapseExpiry < earliestExpiry) {
+            earliestExpiry = collapseExpiry
+          }
         }
       }
       if (earliestExpiry === Infinity) return
       const delay = Math.max(0, earliestExpiry - now) + 16
-      setTimeout(() => {
+      timerId = setTimeout(() => {
         if (cancelled) return
         forceTick()
-        scheduleNext()  // 关键：递归排下一个 expiry 的 timer
+        scheduleNext()
       }, delay)
     }
     scheduleNext()
-    return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- segments 通过闭包
-    // 捕获，firstSeenAt 集合是稳定值（lockKey 不变即代表此集合不变），
-    // 故依赖 lockKey 而非 segments 避免思考流入重排定时器。
+    return () => {
+      cancelled = true
+      if (timerId !== null) clearTimeout(timerId)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖稳定的时间戳指纹 lockKey，避免文本/思考流式更新频繁打断定时器。
   }, [lockKey])
 }
 
@@ -974,6 +965,7 @@ export function RuntimeToolBlock({
   customResult,
   renderCustomResult,
   suppressArgsWhenCustom = false,
+  compactInGroup = false,
 }: {
   blockKey: string | number
   segment: ContentSegment
@@ -990,6 +982,8 @@ export function RuntimeToolBlock({
   renderCustomResult?: () => ReactNode
   /** 当 customResult 自身已内聚路径与按需入参抽屉（如 ReadFileCard）时，隐藏外层冗余参数块。 */
   suppressArgsWhenCustom?: boolean
+  /** 是否处于本轮调用组内：组内隐藏多余的「执行中/排队中」文字标签，仅留干净状态图标防水平跳动。 */
+  compactInGroup?: boolean
 }) {
   // 懒渲染优化：钩子必须置于 variant === 'collab' 提前 return 之前。
   // 历史默认折叠的工具卡在首次展开前跳过 JSON.stringify / tryPrettyJSON / JSON.parse 与大节点挂载。
@@ -1009,9 +1003,21 @@ export function RuntimeToolBlock({
     | Record<string, any>
     | undefined
   const toolSummary = getToolDisplaySummary(toolName, rawArgs)
-  // calling 最小展示时长锁：缓存路径无 firstSeenAt → 立即 done；live 路径
-  // result 到达但 elapsed<350ms 时仍显示 calling，确保 calling 视觉态可见。
-  const status = isToolCallInDisplayLock(segment, hasResult, Date.now()) ? 'calling' : 'done'
+  // 真实四态：queued（后置阶段排队中） / calling（正在执行） / error（执行失败） / done（已完成）
+  const isError = hasResult && isToolResultError(segment, resultSegment)
+  const status: ToolExecStatus = !hasResult
+    ? (segment.toolCall?.status === 'queued' ? 'queued' : 'calling')
+    : isToolCallInDisplayLock(segment, true, Date.now())
+      ? 'calling'
+      : isError
+        ? 'error'
+        : 'done'
+  const durationText = (status === 'done' || status === 'error')
+    ? formatToolDuration(resolveToolDurationMs(segment, resultSegment))
+    : null
+  const resultMetric = status === 'done'
+    ? extractToolResultMetric(toolName, resultSegment, false)
+    : null
   const hasArgs =
     segment.input !== undefined ||
     segment.arguments !== undefined ||
@@ -1072,7 +1078,13 @@ export function RuntimeToolBlock({
           </span>
           <span className="collab-chain-head-right">
             <span className={`collab-chain-status ${status}`}>
-              {status === 'done' ? '已完成' : '调用中'}
+              {status === 'done'
+                ? '已完成'
+                : status === 'error'
+                  ? '失败'
+                  : status === 'queued'
+                    ? '排队中'
+                    : '调用中'}
             </span>
             {onToggle && (
               <ChevronDown
@@ -1146,11 +1158,20 @@ export function RuntimeToolBlock({
     : undefined
   const showArgsBlock = hasArgs && !(suppressArgsWhenCustom && resolvedCustom !== undefined)
 
+  const statusAriaText = status === 'done'
+    ? '已完成'
+    : status === 'error'
+      ? '失败'
+      : status === 'queued'
+        ? '排队中'
+        : '执行中'
+  const metaJoined = [resultMetric, durationText].filter(Boolean).join(' · ')
+
   return (
     <div
       key={blockKey}
       ref={rootRef}
-      className={`chain-segment chain-tool${status === 'calling' ? ' is-calling' : ''}${expanded ? ' is-expanded' : ''}`}
+      className={`chain-segment chain-tool${status === 'calling' ? ' is-calling' : ''}${status === 'queued' ? ' is-queued' : ''}${status === 'error' ? ' is-error' : ''}${expanded ? ' is-expanded' : ''}`}
     >
       <button
         type="button"
@@ -1172,11 +1193,25 @@ export function RuntimeToolBlock({
             </>
           )}
         </span>
-        {status === 'calling' && (
+        {!compactInGroup && status === 'queued' && (
+          <span className="chain-tool-queued-label" aria-hidden>排队中</span>
+        )}
+        {!compactInGroup && status === 'calling' && (
           <span className="chain-tool-calling-label" aria-hidden>执行中</span>
         )}
-        <span className={`chain-tool-status-badge ${status}`}>
-          {status === 'done' ? '已完成' : '调用中'}
+        {status === 'error' && (
+          <>
+            {durationText && (
+              <span className="chain-tool-meta" aria-hidden>{durationText}</span>
+            )}
+            <span className="chain-tool-error-label" aria-hidden>失败</span>
+          </>
+        )}
+        {status === 'done' && metaJoined && (
+          <span className="chain-tool-meta" aria-hidden>{metaJoined}</span>
+        )}
+        <span className={`chain-tool-status-badge ${status}`} title={statusAriaText}>
+          {statusAriaText}
         </span>
         {onToggle && (
           <span className="chain-tool-toggle" aria-hidden>
@@ -1189,40 +1224,40 @@ export function RuntimeToolBlock({
         )}
       </button>
 
-      {/* 2026-05-16：从条件渲染改成始终 mount + className 切换，让折叠走 CSS
-          max-height transition（对齐 .chain-thinking .chain-segment-body 的渐进折叠）。
-          原 `{expanded && ...}` 是 unmount/remount，瞬间消失没有过渡动画。 */}
+      {/* CSS Grid 1fr→0fr 平滑折收，避免 max-height: 4000px 尾部骤缩 */}
       <div className={`chain-tool-body${expanded ? '' : ' collapsed'}`} aria-hidden={!expanded}>
-        {everExpanded && (
-          <>
-            {showArgsBlock && (argsObj ? (
-              <StructuredKV data={argsObj} className="chain-tool-args" sectionLabel="输入参数" />
-            ) : (
-              argsText && argsText !== '{}' ? (
-                <div className="chain-tool-section">
-                  <div className="chain-tool-section-head">
-                    <span className="chain-tool-section-label">输入参数</span>
-                  </div>
-                  <pre className="chain-tool-args">{argsText}</pre>
-                </div>
-              ) : null
-            ))}
-            {resolvedCustom !== undefined ? (
-              <div className="chain-tool-custom-result">{resolvedCustom}</div>
-            ) : hasResult ? (
-              resultObj ? (
-                <StructuredKV data={resultObj} className="chain-tool-result" sectionLabel="返回结果" />
+        <div className="chain-tool-body-inner">
+          {everExpanded && (
+            <>
+              {showArgsBlock && (argsObj ? (
+                <StructuredKV data={argsObj} className="chain-tool-args" sectionLabel="输入参数" />
               ) : (
-                <div className="chain-tool-section">
-                  <div className="chain-tool-section-head">
-                    <span className="chain-tool-section-label">返回结果</span>
+                argsText && argsText !== '{}' ? (
+                  <div className="chain-tool-section">
+                    <div className="chain-tool-section-head">
+                      <span className="chain-tool-section-label">输入参数</span>
+                    </div>
+                    <pre className="chain-tool-args">{argsText}</pre>
                   </div>
-                  <pre className="chain-tool-result">{resultText}</pre>
-                </div>
-              )
-            ) : null}
-          </>
-        )}
+                ) : null
+              ))}
+              {resolvedCustom !== undefined ? (
+                <div className="chain-tool-custom-result">{resolvedCustom}</div>
+              ) : hasResult ? (
+                resultObj ? (
+                  <StructuredKV data={resultObj} className="chain-tool-result" sectionLabel="返回结果" />
+                ) : (
+                  <div className="chain-tool-section">
+                    <div className="chain-tool-section-head">
+                      <span className="chain-tool-section-label">返回结果</span>
+                    </div>
+                    <pre className="chain-tool-result">{resultText}</pre>
+                  </div>
+                )
+              ) : null}
+            </>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -1231,12 +1266,24 @@ export function RuntimeToolBlock({
 function RuntimeToolGroupCard({
   groupKey,
   memberCount,
+  completedCount,
+  activeCount,
+  errorCount,
+  summary,
+  modeBadge,
+  durationText,
   expanded,
   onToggle,
   renderBody,
 }: {
   groupKey: string
   memberCount: number
+  completedCount: number
+  activeCount: number
+  errorCount: number
+  summary?: string | null
+  modeBadge?: 'parallel' | null
+  durationText?: string | null
   expanded: boolean
   onToggle?: () => void
   renderBody: () => ReactNode
@@ -1248,10 +1295,12 @@ function RuntimeToolGroupCard({
     setEverExpanded(true)
   }
 
+  const isRunning = activeCount > 0
+
   return (
     <div
       data-group-key={groupKey}
-      className={`chain-tool-group${expanded ? '' : ' collapsed'}`}
+      className={`chain-tool-group${expanded ? '' : ' collapsed'}${isRunning ? ' is-running' : ''}${errorCount > 0 ? ' has-error' : ''}`}
     >
       <button
         type="button"
@@ -1259,22 +1308,48 @@ function RuntimeToolGroupCard({
         onClick={onToggle}
         aria-expanded={expanded}
       >
-        <Layers size={14} strokeWidth={1.85} className="chain-tool-group-icon" />
+        <Layers size={13.5} strokeWidth={1.85} className="chain-tool-group-icon" />
         <span className="chain-tool-group-label">本轮调用</span>
-        <span className="chain-tool-group-count">{memberCount} 个工具</span>
-        <span className="chain-tool-group-chevron" aria-hidden>
-          <ChevronRight
-            size={14}
-            strokeWidth={1.9}
-            className={`chain-tool-chevron${expanded ? ' is-open' : ''}`}
-          />
+        {modeBadge === 'parallel' && (
+          <span className="chain-tool-group-mode is-parallel">并行</span>
+        )}
+        {isRunning ? (
+          <span className="chain-tool-group-subtitle is-live">
+            {completedCount}/{memberCount}
+          </span>
+        ) : !expanded && summary ? (
+          <>
+            <span className="chain-tool-summary-sep" aria-hidden />
+            <span className="chain-tool-group-subtitle" title={summary}>
+              {summary}
+            </span>
+          </>
+        ) : null}
+        <span className="chain-tool-group-trailing">
+          {errorCount > 0 && (
+            <span className="chain-tool-group-error-pill">
+              {errorCount} 项失败
+            </span>
+          )}
+          <span className="chain-tool-group-count">
+            {memberCount} 个工具{durationText ? ` · ${durationText}` : ''}
+          </span>
+          <span className="chain-tool-group-chevron" aria-hidden>
+            <ChevronRight
+              size={14}
+              strokeWidth={1.9}
+              className={`chain-tool-chevron${expanded ? ' is-open' : ''}`}
+            />
+          </span>
         </span>
       </button>
       <div
         className={`chain-tool-group-body${expanded ? '' : ' collapsed'}`}
         aria-hidden={!expanded}
       >
-        {everExpanded ? renderBody() : null}
+        <div className="chain-tool-group-body-inner">
+          {everExpanded ? renderBody() : null}
+        </div>
       </div>
     </div>
   )
@@ -1317,15 +1392,9 @@ export function RuntimeChainSegments({
   // 让 RuntimeToolBlock 的 status 从 calling 切到 done。详见文件头部 helper。
   useToolCallDisplayLockTick(segments)
 
-  // 2026-04-29：检测连续 tool_call 段，标记为"本轮调用组"。
-  // 推理依据：LLM 在一次响应里 yield 多个 tool_calls 时，segments 里它们会连续出现，
-  // 后端再统一执行并把 results 一并塞回；而跨轮调用的形态是 tool_call → tool_result → tool_call → tool_result，
-  // tool_call 不连续。所以"段层 adjacency"= "同一轮 LLM 响应里的工具批"。
-  //
-  // 2026-05-17：增加 `stages`——按后端 dispatch_batch 同款算法把组内成员切成
-  // "并行段（连续 read）/ 串行段（write/exclusive）"，UI 渲染时段间插分隔条标签，
-  // 让用户看出"哪批工具同时跑、哪个工具卡着等前面"。算法对齐
-  // `backend/tools/builtin/clean_registry.py:_DEFAULT_CONCURRENCY_CLASSES` + `dispatch_batch`。
+  // 检测连续 tool_call 段，归为"本轮调用组"。
+  // 阶段划分严格消费后端 dispatch_batch 下发的权威元数据（stage_index / stage_mode /
+  // concurrency_class），彻底移除前端会漂移的镜像表猜测。
   const toolGroupMap = useMemo(() => {
     const isRenderableToolCall = (seg: ContentSegment | undefined) =>
       seg?.type === 'tool_call'
@@ -1333,9 +1402,8 @@ export function RuntimeChainSegments({
     interface GroupInfo {
       isStart: boolean
       members: number[]
-      // stages 里的 indices 是 members 数组的下标（0-based 组内序号）；
-      // 渲染时 members[stage.indices[k]] 才是真正的 segment 下标。
-      stages: ToolStage[]
+      stages: ExecutionStage[]
+      summary: string | null
     }
     const map = new Map<number, GroupInfo>()
     let i = 0
@@ -1347,10 +1415,13 @@ export function RuntimeChainSegments({
           members.push(j)
           j += 1
         }
-        const memberToolNames = members.map((idx) => segments[idx]?.tool_name)
-        const stages = buildToolStages(memberToolNames)
+        const memberSegs = members.map((idx) => segments[idx])
+        const stages = buildExecutionStagesFromMetadata(memberSegs)
+        const summary = summarizeToolGroupAction(
+          memberSegs.map((seg) => resolveSegmentToolName(seg)),
+        )
         members.forEach((idx, k) => {
-          map.set(idx, { isStart: k === 0, members, stages })
+          map.set(idx, { isStart: k === 0, members, stages, summary })
         })
         i = j
       } else {
@@ -1622,6 +1693,7 @@ export function RuntimeChainSegments({
                   expanded={readFileExpanded}
                   onToggle={readFileOnToggle}
                   suppressArgsWhenCustom={isChat}
+                  compactInGroup={isInGroup}
                   renderCustomResult={() => {
                     const parsed = tryParseReadFilePayload(rawResultStr, memberSeg.tool_name)
                     return parsed ? <ReadFileCard payload={parsed} toolArgs={isChat ? readArgsObj : undefined} /> : undefined
@@ -1643,6 +1715,7 @@ export function RuntimeChainSegments({
                   variant={variant}
                   expanded={cmdExpanded}
                   onToggle={cmdOnToggle}
+                  compactInGroup={isInGroup}
                   renderCustomResult={() => {
                     const liveChunks = findLiveChunksForToolCall(segments, memberSeg)
                     const chunks = liveChunks.length > 0
@@ -1702,21 +1775,20 @@ export function RuntimeChainSegments({
             //     个成员的 toggle 才展开看细节，跟 Cascade UX 一致。
             const memberHasResult = Boolean(memberResult)
             const memberHasContentAfter = memberIdx < segments.length - 1
+            // todo_write / task_* 已有底部 InlineTasksPanel 与归档胶囊承载进度，
+            // 默认保持单行紧凑（用户点击仍可展开看原始 JSON），避免 350px JSON 展开把
+            // 下方 ArchivedTasksBadge 顶出视口、打断底部托盘飞入归位的 FLIP 交接动画。
+            const isCompactHousekeeping =
+              memberToolName === 'todo_write'
+              || memberToolName === 'task_create'
+              || memberToolName === 'task_update'
             let memberNaturalExpanded: boolean
-            if (isInGroup) {
+            if (isInGroup || isCompactHousekeeping) {
               memberNaturalExpanded = false
             } else {
-              // 用 collapse 锁（500ms）：result 到达后再停留 ~400ms 才自动折叠，
-              // 避免跟 done 同帧消失让用户看不到完成态。注 calling 锁仅 100ms
-              // （v3 真实节奏原则），所以这里 500-100=400ms 是真正的"done 停留期"。
               const memberBlocksCollapse = isToolCallBlockingAutoCollapse(
                 memberSeg, memberHasResult, Date.now(),
               )
-              // 流式中：collapse 锁过期 → 直接折叠（不再等"后面有别的段"）。
-              //   因 P4 smooth streaming 把后续思考/正文缓冲在 buffer 里（凑齐
-              //   句号 / 60字 / 250ms 静默才 flush），等"看到下一段"会让工具卡
-              //   完成对勾后停留半秒到一秒才收，用户感受是"等好一会儿才收"。
-              // 流式结束：保留原逻辑——工具是最后一段时展开看 result。
               memberNaturalExpanded = memberBlocksCollapse
                 || (!memberHasContentAfter && !streaming)
             }
@@ -1732,6 +1804,7 @@ export function RuntimeChainSegments({
                 resultSegment={memberResult}
                 variant={variant}
                 expanded={memberExpanded}
+                compactInGroup={isInGroup}
                 onToggle={onToggleToolCall ? () => onToggleToolCall(memberKey) : undefined}
               />
             )
@@ -1754,19 +1827,45 @@ export function RuntimeChainSegments({
               // 走 calling 锁（仅 100ms），按真实 result 到达节奏切换，不强行同步。
               const groupBlocksCollapse = groupInfo.members.some((idx) => {
                 const m = segments[idx]
-                if (!m || m.type !== 'tool_call' || typeof m.firstSeenAt !== 'number') return false
+                if (!m || m.type !== 'tool_call') return false
                 const r = matchedResultByCallIndex.get(idx)
-                return isToolCallBlockingAutoCollapse(m, Boolean(r), nowMsForGroup)
+                const isLiveTracked = typeof m.firstSeenAt === 'number' || typeof m.completedAt === 'number' || typeof r?.completedAt === 'number'
+                if (!isLiveTracked) return false
+                const anchored = typeof m.completedAt === 'number'
+                  ? m
+                  : typeof r?.completedAt === 'number'
+                    ? { ...m, completedAt: r.completedAt }
+                    : m
+                return isToolCallBlockingAutoCollapse(anchored, Boolean(r), nowMsForGroup)
               })
-              // 与单工具同款逻辑：流式中 collapse 锁过期就直接折叠，避免被 P4 smooth
-              // streaming 思考 buffer 节流卡着等"后面出现新段"。流式结束时保留原
-              // 逻辑——组是最后一段时展开看 result。
+              // 与单工具同款逻辑：流式中 collapse 锁过期就直接折叠；流式结束时若组是最后一段保持展开。
               const groupNaturalExpanded = groupBlocksCollapse
                 || (!groupHasContentAfter && !streaming)
               const groupUserToggled = expandedToolCalls?.has(groupKey)
               const groupExpanded = groupUserToggled ? !groupNaturalExpanded : groupNaturalExpanded
 
               const handleGroupToggle = onToggleToolCall ? () => onToggleToolCall(groupKey) : undefined
+
+              let completedCount = 0
+              let activeCount = 0
+              let errorCount = 0
+              for (const memberIdx of groupInfo.members) {
+                const m = segments[memberIdx]
+                const r = matchedResultByCallIndex.get(memberIdx)
+                if (r) {
+                  completedCount += 1
+                  if (isToolResultError(m, r)) errorCount += 1
+                } else {
+                  activeCount += 1
+                }
+              }
+
+              const stages = groupInfo.stages
+              const isPureParallelGroup = stages.length === 1 && stages[0].mode === 'parallel'
+              const wallDurationMs = activeCount === 0
+                ? computeGroupWallDurationMs(stages, groupInfo.members, segments, matchedResultByCallIndex)
+                : null
+              const durationText = formatToolDuration(wallDurationMs)
 
               const groupArchivedBatches: ArchivedTaskBatch[] = []
               for (const memberIdx of groupInfo.members) {
@@ -1779,40 +1878,90 @@ export function RuntimeChainSegments({
                   key={groupKey}
                   groupKey={groupKey}
                   memberCount={groupInfo.members.length}
+                  completedCount={completedCount}
+                  activeCount={activeCount}
+                  errorCount={errorCount}
+                  summary={groupInfo.summary}
+                  modeBadge={isPureParallelGroup ? 'parallel' : null}
+                  durationText={durationText}
                   expanded={groupExpanded}
                   onToggle={handleGroupToggle}
                   renderBody={() => {
-                    const stages = groupInfo.stages
-                    const hasRealConcurrency = stages.some(
-                      (s) => s.type === 'parallel' && s.indices.length >= 2,
-                    )
-                    const showStageLabels = stages.length >= 2 && hasRealConcurrency
-                    return stages.flatMap((stage, stageIdx) => {
-                      const stageNodes = stage.indices.map((memberIdxInGroup) => {
-                        const memberIdx = groupInfo.members[memberIdxInGroup]
-                        const memberSeg = segments[memberIdx]
-                        const memberResult = matchedResultByCallIndex.get(memberIdx)
-                        return renderUniversalToolBlock(memberSeg, memberIdx, memberResult, true)
-                      })
-                      if (!showStageLabels) return stageNodes
-                      const labelKey = `${groupKey}-stage-${stageIdx}`
-                      const stageLabel = stage.type === 'parallel'
-                        ? (stage.indices.length >= 2
-                            ? `并行执行 · ${stage.indices.length} 个`
-                            : '读取')
-                        : stage.klass === 'write'
-                          ? '串行写入'
-                          : '独占执行'
-                      return [
+                    const renderMemberNode = (memberIdxInGroup: number) => {
+                      const memberIdx = groupInfo.members[memberIdxInGroup]
+                      const memberSeg = segments[memberIdx]
+                      const memberResult = matchedResultByCallIndex.get(memberIdx)
+                      return renderUniversalToolBlock(memberSeg, memberIdx, memberResult, true)
+                    }
+
+                    // 无后端调度元数据（极早期缓存或纯合成测试数据）→ 平铺，绝不猜测标签
+                    if (stages.length === 0) {
+                      return groupInfo.members.map((_, idxInGroup) => renderMemberNode(idxInGroup))
+                    }
+
+                    // 纯并行单段：顶栏已展示「并行」微胶囊，体内直接上极细左侧并行轨道，不浪费额外横条
+                    if (isPureParallelGroup) {
+                      return (
                         <div
-                          key={labelKey}
-                          className={`chain-tool-stage-label chain-tool-stage-${stage.type}`}
+                          className={`chain-tool-stage-block is-parallel is-single-stage${activeCount > 0 ? ' is-running' : ''}`}
                         >
-                          <span className="chain-tool-stage-dot" aria-hidden />
-                          <span className="chain-tool-stage-text">{stageLabel}</span>
-                        </div>,
-                        ...stageNodes,
-                      ]
+                          <div className="chain-tool-stage-rows">
+                            {stages[0].indices.map((idxInGroup) => renderMemberNode(idxInGroup))}
+                          </div>
+                        </div>
+                      )
+                    }
+
+                    // 纯串行单段（例如连续 2 个 edit）：直接按序排布，不再重复刷屏“串行写入”
+                    if (stages.length === 1) {
+                      return stages[0].indices.map((idxInGroup) => renderMemberNode(idxInGroup))
+                    }
+
+                    // 混合多阶段（如 前置步骤 → 并行执行 3 项，或 并行读取 → 顺序写入）：
+                    // 用轻透明微标 + 并行左侧竖轨呈现真实执行节拍，告别厚重灰色大横幅。
+                    return stages.map((stage, stagePos) => {
+                      let stageDone = 0
+                      let stageRunning = 0
+                      let stageQueued = 0
+                      for (const idxInGroup of stage.indices) {
+                        const segIdx = groupInfo.members[idxInGroup]
+                        const seg = segments[segIdx]
+                        const res = matchedResultByCallIndex.get(segIdx)
+                        if (res) stageDone += 1
+                        else if (seg?.toolCall?.status === 'queued') stageQueued += 1
+                        else stageRunning += 1
+                      }
+                      const stageAllQueued = stageDone === 0 && stageRunning === 0 && stageQueued > 0
+                      const stageIsRunning = stageRunning > 0
+                      const caption = getStageCaption(stage, stagePos)
+                      // 阶段副标保持克制：执行过程中不高频跳字（0/3→1/3→2/3），
+                      // 仅在并行阶段完成后静静浮现真实并发墙钟耗时。
+                      const stageWallText = !stageIsRunning && !stageAllQueued && stage.mode === 'parallel'
+                        ? formatToolDuration(
+                            computeStageWallDurationMs(stage, groupInfo.members, segments, matchedResultByCallIndex),
+                          )
+                        : null
+
+                      return (
+                        <div
+                          key={`${groupKey}-stage-${stagePos}`}
+                          className={`chain-tool-stage-block is-${stage.mode} is-tone-${caption.tone}${stageIsRunning ? ' is-running' : ''}${stageAllQueued ? ' is-queued' : ''}`}
+                        >
+                          <div className="chain-tool-stage-eyebrow">
+                            <span className="chain-tool-stage-dot" aria-hidden />
+                            <span className="chain-tool-stage-text">{caption.label}</span>
+                            {caption.countText && (
+                              <span className="chain-tool-stage-count">{caption.countText}</span>
+                            )}
+                            {stageWallText && (
+                              <span className="chain-tool-stage-meta">{stageWallText}</span>
+                            )}
+                          </div>
+                          <div className="chain-tool-stage-rows">
+                            {stage.indices.map((idxInGroup) => renderMemberNode(idxInGroup))}
+                          </div>
+                        </div>
+                      )
                     })
                   }}
                 />

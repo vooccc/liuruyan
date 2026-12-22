@@ -562,6 +562,17 @@ class AnthropicClient:
         if not usage:
             return
         try:
+            from backend.collab_runtime.tools import record_collab_turn_usage
+            record_collab_turn_usage(
+                uncached_input_tokens=getattr(usage, "input_tokens", 0) or 0,
+                cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+                cache_create_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+                output_tokens=getattr(usage, "output_tokens", 0) or 0,
+                model=getattr(final_message, "model", None),
+            )
+        except Exception:
+            pass
+        try:
             from .session import get_session_manager
             await get_session_manager().record_token_usage(
                 session_id,
@@ -757,12 +768,17 @@ class AnthropicClient:
                             # tool_call_started 让前端先渲染 calling 卡。后续
                             # 完整 tool_call（line ~830）按 tool_use_id 覆盖更新。
                             if stream and ev.name:
-                                yield {
+                                from backend.llm_client import _safe_registry_concurrency_class
+                                started_ev: Dict[str, Any] = {
                                     "type": "tool_call_started",
                                     "name": ev.name,
                                     "tool_use_id": current_tool_calls[idx]["id"],
                                     "id": current_tool_calls[idx]["id"],
                                 }
+                                cls_val = _safe_registry_concurrency_class(self.tool_registry, ev.name)
+                                if cls_val:
+                                    started_ev["concurrency_class"] = cls_val
+                                yield started_ev
                             round_yielded_useful = True
                         else:
                             if ev.id:
@@ -917,14 +933,35 @@ class AnthropicClient:
 
         assistant_msg = {"role": "assistant", "content": assistant_content}
 
-        # ── 体感优化（2026-05-16）：tool_call 事件必须先于 dispatch_batch yield ──
-        # 与 OpenAI 路径（llm_client.py:1786-1801）对齐，避免"先静默并发执行 N 秒、
-        # 再 tool_call 和 tool_result 同时 flash"的死气沉沉体感。前端拿到 tool_call
-        # 立刻插入 status=calling 的卡片，菊花在 dispatch_batch 真正并发执行的那
-        # 1-3 秒可见——这是"爽感"的核心填充时间。subagent 路径的同款修复见
-        # llm_client.py 配套 memory（55ab151a-...）。
+        from backend.tools.builtin.registry_core import (
+            build_tool_call_meta_list,
+            stream_dispatch_batch,
+        )
+        from backend.llm_client import (
+            _extract_content_blocks_from_tool_result,
+            _split_text_and_image_blocks,
+            _build_tool_image_user_message,
+            _build_tool_result_stream_event,
+            _TOOL_RESULT_IMAGE_ANCHOR,
+        )
+
+        # ── 工具 dispatch 计划与真流式推送 ────────────────────────────────────
+        # 所有 tool_call 事件先于 dispatch_batch yield，并携带后端权威的并发类与分段元数据；
+        # dispatch_batch 执行期间，每个工具真正开跑推 tool_exec_started，跑完瞬间立即推
+        # tool_result（并行段谁先完谁先推，不再憋到整批结束）。
+        _batch_view = [
+            {"id": tc["id"], "name": tc["name"], "arguments": tc["input"]}
+            for tc in finalized_tool_calls
+        ]
+        batch_meta_list = build_tool_call_meta_list(self.tool_registry, _batch_view)
+        meta_by_id = {
+            tc["id"]: batch_meta_list[idx]
+            for idx, tc in enumerate(finalized_tool_calls)
+            if tc.get("id")
+        }
+
         if stream:
-            for tc in finalized_tool_calls:
+            for idx, tc in enumerate(finalized_tool_calls):
                 yield {
                     "type": "tool_call",
                     "name": tc["name"],
@@ -932,19 +969,37 @@ class AnthropicClient:
                     "tool_use_id": tc["id"],
                     "id": tc["id"],
                     "trace_id": tc["id"],
+                    **batch_meta_list[idx],
                 }
 
-        # ── 工具 dispatch（v2 C1' hook 已挂在 dispatch_batch 内，mw 11/12/13 真生效）
-        _batch_view = [
-            {"id": tc["id"], "name": tc["name"], "arguments": tc["input"]}
-            for tc in finalized_tool_calls
-        ]
-        results_by_id = await self.tool_registry.dispatch_batch(
+        results_by_id: Dict[str, Dict[str, Any]] = {}
+        streamed_result_ids: set[str] = set()
+        async for batch_ev in stream_dispatch_batch(
+            self.tool_registry,
             _batch_view,
+            stream=stream,
             agent_id=agent_id,
             session_id=session_id,
             llm_client=self,
-        )
+        ):
+            btype = batch_ev.get("type")
+            if btype == "_batch_results":
+                results_by_id = batch_ev.get("results_by_id") or {}
+            elif btype == "tool_exec_started" and stream:
+                yield batch_ev
+            elif btype == "tool_exec_finished" and stream:
+                tid = batch_ev.get("tool_use_id")
+                entry = batch_ev.get("entry") or {}
+                yield _build_tool_result_stream_event(
+                    batch_ev.get("name") or "",
+                    tid,
+                    entry,
+                    fallback_meta=meta_by_id.get(tid),
+                    include_trace_id=True,
+                )
+                if tid:
+                    streamed_result_ids.add(tid)
+
         tool_results: List[Dict[str, Any]] = []
         executed_tool_calls: List[Dict[str, Any]] = []
         executed_tool_results: List[str] = []
@@ -956,7 +1011,7 @@ class AnthropicClient:
         deferred_image_tool_names: List[str] = []
         deferred_image_tool_use_ids: List[str] = []
 
-        for tc in finalized_tool_calls:
+        for idx, tc in enumerate(finalized_tool_calls):
             fn_name = tc["name"]
             fn_args = tc["input"]
             tool_use_id = tc["id"]
@@ -968,20 +1023,11 @@ class AnthropicClient:
                 result = f"Error: {type(tool_exc).__name__}: {tool_exc}"
             else:
                 result = res_entry.get("result", "")
-            from backend.tools.builtin.clean_registry import format_tool_result_for_display
             # vision: read_file 图片返 _content_blocks 标记位（list[block]）。
             # 多模态延迟图像分块投递机制
             # 只放 text + anchor 字符串（避免反代 tool_result 路径吃图）。
-            from backend.llm_client import (
-                _extract_content_blocks_from_tool_result,
-                _display_text_for_blocks,
-                _split_text_and_image_blocks,
-                _build_tool_image_user_message,
-                _TOOL_RESULT_IMAGE_ANCHOR,
-            )
             content_blocks = _extract_content_blocks_from_tool_result(result)
             if content_blocks is not None:
-                display_result = _display_text_for_blocks(content_blocks, result)
                 text_str, this_round_images = _split_text_and_image_blocks(content_blocks)
                 if this_round_images:
                     tool_result_content: Any = (
@@ -995,18 +1041,16 @@ class AnthropicClient:
                     # 防御：标记位存在但拆完没图（罕见）
                     tool_result_content = text_str or result
             else:
-                display_result = format_tool_result_for_display(fn_name, result)
                 tool_result_content = result
 
-            if stream:
-                _ev: Dict[str, Any] = {
-                    "type": "tool_result",
-                    "name": fn_name,
-                    "result": display_result,
-                    "tool_use_id": tool_use_id,
-                    "trace_id": tool_use_id,
-                }
-                yield _ev
+            if stream and (not tool_use_id or tool_use_id not in streamed_result_ids):
+                yield _build_tool_result_stream_event(
+                    fn_name,
+                    tool_use_id,
+                    res_entry,
+                    fallback_meta=batch_meta_list[idx],
+                    include_trace_id=True,
+                )
 
             tool_results.append({
                 "type": "tool_result",

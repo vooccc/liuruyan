@@ -9,18 +9,22 @@
 
 // tool_call_started：P1 体感优化（2026-05-16）。解析层在 tool name 一就位时
 // 立即发，args 还在累积；前端按 tool_use_id 配对，先渲染 calling 卡占位，
-// 收到完整 tool_call（args 就位）时覆盖更新。详见 chatStreamMessage.ts 分支。
+// 收到完整 tool_call（args + 权威调度元数据就位）时覆盖更新。详见 chatStreamMessage.ts 分支。
+// tool_exec_started：dispatch_batch 真正开跑某个工具时发出的实时信号（用于把后置阶段
+// 工具从「排队中」准确切换为「执行中」，避免排队工具提前假转圈）。
 // tool_result_update：ask_user_question 阻塞等待的终态回写（2026-09-29）。
 // 用户在卡片提交答案后，后端把该 tool_call 的 tool_result 就地从 awaiting
 // 载荷替换成 answered 终态；前端按 tool_use_id 配对刷新对应 segment。
-export const STREAM_EVENT_TYPES = ['content', 'thinking', 'tool_call_started', 'tool_call', 'tool_result', 'tool_result_update', 'system_notice', 'error'] as const
+export const STREAM_EVENT_TYPES = ['content', 'thinking', 'tool_call_started', 'tool_call', 'tool_exec_started', 'tool_result', 'tool_result_update', 'system_notice', 'error'] as const
 export type StreamEventType = typeof STREAM_EVENT_TYPES[number]
 
 export const CONSULT_STREAM_EVENT_TYPES = [
   'consult_start',
   'content',
   'thinking',
+  'tool_call_started',
   'tool_call',
+  'tool_exec_started',
   'tool_result',
   'system_notice',
   'consult_end',

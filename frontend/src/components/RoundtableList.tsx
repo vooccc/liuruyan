@@ -43,6 +43,7 @@ interface RoundtableListProps {
 interface CollabItem {
   session: Session
   sceneType?: string
+  gameType?: string
   playbookId?: string
   playbookLabel?: string
   participants: string[]
@@ -122,6 +123,7 @@ export default function RoundtableList({
         return {
           session,
           sceneType: typeof meta.scene_type === 'string' ? (meta.scene_type as string) : undefined,
+          gameType: typeof meta.game_type === 'string' ? (meta.game_type as string) : undefined,
           playbookId: typeof meta.playbook_id === 'string' ? (meta.playbook_id as string) : undefined,
           playbookLabel: typeof meta.playbook_label === 'string' ? (meta.playbook_label as string) : undefined,
           participants,
@@ -383,10 +385,13 @@ function CollabCard({
   onOpen,
   onDelete,
 }: CollabCardProps) {
-  const { session, sceneType, playbookId, playbookLabel, participants, isRunning } = item
+  const { session, sceneType, gameType, playbookId, playbookLabel, participants, isRunning } = item
   const sceneCfg = sceneType ? COLLAB_SCENE_CONFIGS[sceneType] : null
   const playbookDef = playbookId ? getCollabPlaybook(playbookId) : null
-  const typeLabel = playbookLabel || playbookDef?.shortLabel || sceneCfg?.label || '协作'
+  const gameLabel = sceneType === 'game'
+    ? (gameType === 'werewolf' ? '狼人杀' : gameType === 'undercover' ? '谁是卧底' : '游戏局')
+    : null
+  const typeLabel = gameLabel || playbookLabel || playbookDef?.shortLabel || sceneCfg?.label || '协作'
   const typeColor = playbookDef?.accent || sceneCfg?.color || 'var(--scene-free)'
   const cleanTitle = stripLegacySceneTitle(session.title)
   const maxAvatars = calcMaxAvatars(panelWidth, participants.length)

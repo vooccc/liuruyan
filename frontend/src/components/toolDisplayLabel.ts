@@ -42,6 +42,40 @@ function shortPath(path: string, maxLen = 36): string {
   return m ? m[0] : path
 }
 
+/**
+ * 搜索目录短化：剥离本机盘符 / 绝对根路径，最多保留末尾 2 层有意义的目录名
+ * （如 `./_docs\Collab` → `docs/Collab`），避免 header
+ * 露出盘符并在窄行里被硬截断成 `_docs\C...`。
+ */
+function shortDirHint(path: string): string {
+  const cleaned = path.trim().replace(/[\\/]+$/, '')
+  if (!cleaned) return ''
+  const isAbs = /^[A-Za-z]:[\\/]/.test(cleaned) || cleaned.startsWith('/') || cleaned.startsWith('\\\\')
+  const parts = cleaned.split(/[\\/]+/).filter(Boolean)
+  if (!isAbs) {
+    if (parts.length <= 2) return parts.join('/')
+    return parts.slice(-2).join('/')
+  }
+  // 去掉 Windows 盘符段（如 "D:"）
+  const meaningful = parts[0]?.endsWith(':') ? parts.slice(1) : parts
+  if (meaningful.length === 0) return cleaned
+  if (meaningful.length <= 2) return meaningful.join('/')
+  return meaningful.slice(-2).join('/')
+}
+
+function formatDeferredToolName(rawName: string): string {
+  const trimmed = rawName.trim()
+  if (!trimmed) return ''
+  // mcp__server__tool → server/tool（对人类更可读，仍保留归属识别）
+  if (trimmed.startsWith('mcp__')) {
+    const rest = trimmed.slice(5)
+    const parts = rest.split('__').filter(Boolean)
+    if (parts.length >= 2) return `${parts[0]}/${parts.slice(1).join('_')}`
+    return rest
+  }
+  return trimmed
+}
+
 export function getToolDisplaySummary(
   toolName: string | undefined,
   args: Record<string, any> | undefined | null,
@@ -88,12 +122,27 @@ export function getToolDisplaySummary(
       const q = asString(args.query || args.pattern)
       return q ? trim(`"${q}"`) : undefined
     }
+    case 'tool_search': {
+      const q = asString(args.query).trim()
+      if (!q) return undefined
+      if (q.toLowerCase().startsWith('select:')) {
+        const names = q
+          .slice('select:'.length)
+          .split(',')
+          .map((item) => formatDeferredToolName(item))
+          .filter(Boolean)
+        if (names.length === 0) return undefined
+        if (names.length <= 2) return trim(`加载 ${names.join(', ')}`)
+        return trim(`加载 ${names.slice(0, 2).join(', ')} 等 ${names.length} 个`)
+      }
+      return trim(`"${q}"`)
+    }
     case 'grep':
     case 'glob_search': {
       const pattern = asString(args.pattern || args.query || args.regex)
       const path = asString(args.path || args.directory)
-      const short = path ? shortPath(path) : ''
-      if (pattern && short) return trim(`"${pattern}" in ${short}`)
+      const short = path ? shortDirHint(path) : ''
+      if (pattern && short) return trim(`"${pattern}" · ${short}`)
       if (pattern) return trim(`"${pattern}"`)
       if (short) return trim(short)
       return undefined

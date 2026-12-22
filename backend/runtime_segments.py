@@ -85,6 +85,10 @@ def append_stream_event_segment(
         segments.append(segment)
         return
 
+    if etype in ("tool_call_started", "tool_exec_started"):
+        # 纯实时进度信号：不落盘为独立 segment（完整 tool_call / tool_result 才是持久化真源）
+        return
+
     if etype == "tool_call":
         # P0 契约：tool_use_id 入盘前保证非空。上游（anthropic_client / openai_client）
         # 理应已 ensure_tool_id；此处再兜一层防御，漏传时 synthesize + 打日志。
@@ -99,6 +103,10 @@ def append_stream_event_segment(
             "tool_use_id": ensure_tool_id(raw_tool_id, origin="runtime_segment_tool_call"),
             "agent_id": agent_id,
         }
+        for meta_key in ("concurrency_class", "stage_index", "stage_mode", "stage_size"):
+            meta_val = event.get(meta_key)
+            if meta_val is not None:
+                seg[meta_key] = meta_val
         thought_sig = event.get("thought_signature") or event.get("thoughtSignature")
         if thought_sig:
             seg["thought_signature"] = thought_sig
@@ -117,6 +125,10 @@ def append_stream_event_segment(
             "result": result,
             "agent_id": agent_id,
         }
+        for meta_key in ("concurrency_class", "stage_index", "stage_mode", "stage_size", "duration_ms", "is_error"):
+            meta_val = event.get(meta_key)
+            if meta_val is not None:
+                seg[meta_key] = meta_val
         segments.append(seg)
         return
 

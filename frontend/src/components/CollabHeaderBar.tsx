@@ -3,17 +3,12 @@ import { BookmarkPlus, Columns, PanelLeftClose, PanelLeftOpen, SlidersHorizontal
 import type { Agent } from '../api/chat'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
-import { COLLAB_PHASE_STEPS } from './collabUiText'
 
 interface CollabHeaderBarProps {
   embedded: boolean
   themeStyle: CSSProperties
-  /** 场景类型短标签（如 自由 / 协力 / 邂逅），以克制矿物色印章呈现，取代卡通 Emoji */
+  /** 场景类型短标签（如 自由 / 架构盲审 / 谁是卧底），以克制矿物色印章呈现 */
   sceneLabel: string
-  currentPhaseLabel: string
-  /** 当前阶段在 COLLAB_PHASE_STEPS 里的 index；-1 或 undefined 表示非场景模式，不显示阶段轨 */
-  phaseIndex?: number
-  /** quick 模式下传 undefined。非 undefined 时启用阶段轨 UI */
   title: string
   subtitle: string
   activeParticipants: string[]
@@ -50,8 +45,6 @@ export default function CollabHeaderBar({
   embedded,
   themeStyle,
   sceneLabel,
-  currentPhaseLabel,
-  phaseIndex,
   title,
   subtitle,
   activeParticipants,
@@ -73,7 +66,6 @@ export default function CollabHeaderBar({
   sidebarOpen,
   onToggleSidebar,
 }: CollabHeaderBarProps) {
-  const showPhaseTrack = typeof phaseIndex === 'number' && phaseIndex >= 0
   const showSidebarToggle = embedded && typeof onToggleSidebar === 'function'
   // embedded 议事厅主视图里，左侧 RoundtableList 卡片已自带「重命名 + 删除（带二次确认）」，
   // 右上角头像旁不再重复放无遮挡的删除垃圾桶，避免冗余与误点；仅独立弹窗模式保留。
@@ -130,33 +122,6 @@ export default function CollabHeaderBar({
           )}
         </div>
       </div>
-
-      {/* 中：沉静细线阶段刻度（仅叙事场景模式显示；去悬浮药丸与脉冲荧光） */}
-      {showPhaseTrack && (
-        <div
-          className="collab-phase-track"
-          role="progressbar"
-          aria-valuemin={1}
-          aria-valuemax={COLLAB_PHASE_STEPS.length}
-          aria-valuenow={(phaseIndex as number) + 1}
-          aria-label={`当前阶段：${currentPhaseLabel}`}
-        >
-          {COLLAB_PHASE_STEPS.map((step, idx) => {
-            const state = idx < (phaseIndex as number)
-              ? 'past'
-              : idx === phaseIndex
-              ? 'current'
-              : 'future'
-            return (
-              <span key={step.key} className={`collab-phase-step is-${state}`}>
-                {idx > 0 && <span className={`collab-phase-line is-${state}`} aria-hidden="true" />}
-                <span className={`collab-phase-dot is-${state}`} aria-hidden="true" />
-                <span className="collab-phase-step-label">{step.label}</span>
-              </span>
-            )
-          })}
-        </div>
-      )}
 
       {/* 右：参与者头像堆 + 会中加人 + 决议归档 + 操作按钮 */}
       <div className="collab-header-right">

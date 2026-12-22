@@ -22,6 +22,7 @@ import {
   Paperclip,
   Shield,
   ShieldOff,
+  Sparkles,
   Square,
   X,
 } from 'lucide-react'
@@ -48,6 +49,7 @@ import {
 import { SendGlyph } from './conversationUi'
 import type { ChatAttachment } from './useChatAttachments'
 import WorkspaceBar from './WorkspaceBar'
+import { syncTextareaAutoHeight } from '../utils/textareaAutoResize'
 
 interface CollabInputComposerProps {
   input: string
@@ -75,6 +77,9 @@ interface CollabInputComposerProps {
   speakers: string[]
   /** 当前底部主输入框发言模式：sequential=依次轮答 | parallel=并行盲答多视角 */
   collabMode: CollabComposerMode
+  /** 可选自主协作模式（后台事件驱动自主分工、互助、等待与交付） */
+  autonomousMode?: boolean
+  onAutonomousModeChange?: (next: boolean) => void
   /** 纯净盲审开关：开启后屏蔽角色历史长期记忆（MEMORY.md）与跨会话感知 */
   cleanBlind?: boolean
   onCleanBlindChange?: (next: boolean) => void
@@ -216,6 +221,8 @@ export default function CollabInputComposer({
   onChangeAgentModel,
   speakers,
   collabMode,
+  autonomousMode = false,
+  onAutonomousModeChange,
   cleanBlind = false,
   onCleanBlindChange,
   permissionMode = 'auto',
@@ -501,11 +508,7 @@ export default function CollabInputComposer({
 
   // ── textarea 自适应高度（最高 ~150px 后启用滚动） ──
   useLayoutEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const next = Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT)
-    el.style.height = `${next}px`
+    syncTextareaAutoHeight(textareaRef.current, { maxHeight: TEXTAREA_MAX_HEIGHT })
   }, [input])
 
   // 流式回复结束后回弹焦点到输入框（不打扰用户主动 blur 的场景：仅 isChatting 由 true → false 时触发）
@@ -621,7 +624,13 @@ export default function CollabInputComposer({
 
   const handleModeClick = (nextMode: CollabComposerMode) => {
     if (followUpAgent) onClearFollowUp?.()
+    onAutonomousModeChange?.(false)
     onCollabModeChange(nextMode)
+  }
+
+  const handleAutonomousClick = () => {
+    if (followUpAgent) onClearFollowUp?.()
+    onAutonomousModeChange?.(true)
   }
 
   const showTray = Boolean(sessionId || (onChangeAgentModel && participants.length > 0))
@@ -819,16 +828,16 @@ export default function CollabInputComposer({
               </>
             )}
             <div
-              className={`collab-mode-switch${collabMode === 'parallel' ? ' is-parallel' : ''}${followUpAgent ? ' is-muted' : ''}`}
+              className={`collab-mode-switch${!autonomousMode && collabMode === 'parallel' ? ' is-parallel' : ''}${followUpAgent ? ' is-muted' : ''}`}
               data-toolbar-item="true"
               role="group"
               aria-label="发言协作模式"
             >
               <button
                 type="button"
-                className={`collab-mode-option${collabMode === 'sequential' ? ' is-active' : ''}`}
+                className={`collab-mode-option${!autonomousMode && collabMode === 'sequential' ? ' is-active' : ''}`}
                 disabled={isChatting || disabled}
-                aria-pressed={collabMode === 'sequential'}
+                aria-pressed={!autonomousMode && collabMode === 'sequential'}
                 onClick={() => handleModeClick('sequential')}
                 title="依次轮答：角色按顺序发言，后发言者能看到前面角色的回复"
               >
@@ -837,9 +846,9 @@ export default function CollabInputComposer({
               </button>
               <button
                 type="button"
-                className={`collab-mode-option${collabMode === 'parallel' ? ' is-active' : ''}`}
+                className={`collab-mode-option${!autonomousMode && collabMode === 'parallel' ? ' is-active' : ''}`}
                 disabled={isChatting || disabled || !canParallel}
-                aria-pressed={collabMode === 'parallel'}
+                aria-pressed={!autonomousMode && collabMode === 'parallel'}
                 onClick={() => handleModeClick('parallel')}
                 title={
                   canParallel
@@ -850,6 +859,23 @@ export default function CollabInputComposer({
                 <Columns size={12.5} />
                 <span>并行盲答</span>
               </button>
+              {onAutonomousModeChange && (
+                <button
+                  type="button"
+                  className={`collab-mode-option${autonomousMode ? ' is-active' : ''}`}
+                  disabled={isChatting || disabled || !canParallel}
+                  aria-pressed={autonomousMode}
+                  onClick={handleAutonomousClick}
+                  title={
+                    canParallel
+                      ? '自主协作：交待目标后由团队后台自主拆解、互助、等待交接与验收，随时查看「你离开后」进展'
+                      : '至少需要 2 位参与者才能开启自主协作'
+                  }
+                >
+                  <Sparkles size={12.5} />
+                  <span>自主协作</span>
+                </button>
+              )}
             </div>
             <CollabSpeakerTrigger
               value={speakers}

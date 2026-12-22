@@ -16,7 +16,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Optional, Tuple
 
 try:
     from dotenv import load_dotenv as _load_dotenv
@@ -178,38 +178,64 @@ class CleanToolRegistry:
             return CONCURRENCY_EXCLUSIVE
         return tool.get("concurrency_class", CONCURRENCY_EXCLUSIVE)
 
+    def build_batch_plan(
+        self,
+        parsed_tool_calls: List[Dict[str, Any]],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """为一批 tool_calls 生成权威调度计划与逐项元数据（与 parsed_tool_calls 同序）。"""
+        stages = plan_tool_stages(parsed_tool_calls, self.get_concurrency_class)
+        meta_list: List[Dict[str, Any]] = []
+        for stage in stages:
+            stage_meta = {
+                "concurrency_class": stage["concurrency_class"],
+                "stage_index": stage["stage_index"],
+                "stage_mode": stage["stage_mode"],
+                "stage_size": len(stage["calls"]),
+            }
+            for _ in stage["calls"]:
+                meta_list.append(dict(stage_meta))
+        return stages, meta_list
+
     async def dispatch_batch(
         self,
         parsed_tool_calls: List[Dict[str, Any]],
+        *,
+        on_event: Optional[Callable[[Dict[str, Any]], Any]] = None,
         **execute_kwargs,
     ) -> Dict[str, Dict[str, Any]]:
-        """批量执行一组 tool_calls，对连续 read 段做并发 gather。
+        """批量执行一组 tool_calls：连续 read 段并发 gather，write/exclusive 严格串行。
 
         Args:
             parsed_tool_calls: 形如 [{"id": str, "name": str, "arguments": dict,
                                       "_json_repair_layers": list?}, ...]
+            on_event: 可选实时事件回调（同步非阻塞，如 asyncio.Queue.put_nowait）。
+                      每个工具真正开跑时触发 tool_exec_started，跑完瞬间立刻触发
+                      tool_exec_finished（并行段中谁先完成谁先发出，不憋到整批结束）。
             **execute_kwargs: 透传给 self.execute()（agent_id / session_id /
                               llm_client 等）
 
         Returns:
-            {tc_id: {"result": str}} —— execute() 已吞异常为 "Error: ..." 字符串，
-            所以正常路径不会有 exception 字段；保留 dict 形态便于未来扩展（比如
-            想区分 raw exception 时直接加 {"exception": e}）。
-
-        排序保证：返回 dict 包含所有 tc_id；调用方按原 parsed_tool_calls 顺序
-        for 遍历查表即可，事件、messages 配对、spawn_dispatched 判定均不变。
-
-        关键设计：
-        - 连续 read：一次 asyncio.gather 并发执行
-        - write：单独 await，flush 当前并发段
-        - exclusive：单独 await（同 write，但语义上更强：它们通常会改变后续工具
-          能看到的世界状态——execute_command 可能动磁盘）
+            {tc_id: {"result": str, "trace_id": str, "duration_ms": int,
+                     "is_error": bool, "concurrency_class": str,
+                     "stage_index": int, "stage_mode": str, "stage_size": int}}
+            （若底层抛出未捕获异常，含 "exception": exc 替代 "result"）。
         """
         if not parsed_tool_calls:
             return {}
 
         results: Dict[str, Dict[str, Any]] = {}
-        pending_reads: List[Dict[str, Any]] = []
+        stages, _ = self.build_batch_plan(parsed_tool_calls)
+
+        def _emit(ev: Dict[str, Any]) -> None:
+            if on_event is None:
+                return
+            try:
+                on_event(ev)
+            except Exception:
+                logger.exception(
+                    "dispatch_batch on_event callback failed (type=%s)",
+                    ev.get("type"),
+                )
 
         # v2 chain hook 接入点（C1'）：from_context 拿当前 run 的 pre/post hook。
         # 没有 hook 时（v1 主路径 / chain shim flag OFF）行为完全不变。
@@ -232,12 +258,21 @@ class CleanToolRegistry:
             _pre_hook = None
             _post_hook = None
 
-        async def _run_one(tc: Dict[str, Any]):
+        async def _run_one(tc: Dict[str, Any], stage_meta: Dict[str, Any]):
             tc_id = tc.get("id") or ""
             # trace_id 优先用 LLM 给的 tool_call.id（Anthropic native: tool_use_id；
             # OpenAI compat: tool_calls[].id），缺失才让 execute() 内部生成 uuid 兜底。
             # 这样 SSE 事件里 yield 出去的 trace_id 跟 stats 行里的能对得上。
             trace_id = tc_id or None
+            t0 = time.perf_counter()
+
+            _emit({
+                "type": "tool_exec_started",
+                "tool_use_id": tc_id,
+                "id": tc_id,
+                "name": tc["name"],
+                **stage_meta,
+            })
 
             # ── pre hook（v2 chain 注入点）─────────────────────────────────
             effective_args = tc["arguments"]
@@ -291,9 +326,9 @@ class CleanToolRegistry:
             if _post_hook is not None and tool_exception is None:
                 # 异常路径不调 post hook（让上层兜底逻辑保持原样）
                 try:
-                    is_error = isinstance(r, str) and r.startswith("Error:")
+                    is_error_pre = is_tool_result_error(r)
                     post_ret = await _post_hook(
-                        tc["name"], effective_args, tc_id or "", r, is_error
+                        tc["name"], effective_args, tc_id or "", r, is_error_pre
                     )
                 except Exception:
                     logger.exception(
@@ -305,41 +340,48 @@ class CleanToolRegistry:
                     # mw 13 ToolErrorRecovery 归一化等场景
                     r = post_ret["replaced_result"]
 
+            duration_ms = max(0, int(round((time.perf_counter() - t0) * 1000)))
+            is_err = (tool_exception is not None) or is_tool_result_error(r)
+            entry: Dict[str, Any] = {
+                "trace_id": trace_id or tc_id,
+                "duration_ms": duration_ms,
+                "is_error": is_err,
+                **stage_meta,
+            }
             if tool_exception is not None:
-                return tc_id, {
-                    "exception": tool_exception,
-                    "trace_id": trace_id or tc_id,
-                }
-            return tc_id, {"result": r, "trace_id": trace_id or tc_id}
-
-        async def _flush_reads():
-            nonlocal pending_reads
-            if not pending_reads:
-                return
-            if len(pending_reads) == 1:
-                # 单个 read 不必 gather，直接 await（避免 task 调度开销）
-                tc_id, res = await _run_one(pending_reads[0])
-                results[tc_id] = res
+                entry["exception"] = tool_exception
             else:
+                entry["result"] = r
+
+            _emit({
+                "type": "tool_exec_finished",
+                "tool_use_id": tc_id,
+                "id": tc_id,
+                "name": tc["name"],
+                "entry": entry,
+            })
+            return tc_id, entry
+
+        for stage in stages:
+            stage_calls = stage["calls"]
+            stage_meta = {
+                "concurrency_class": stage["concurrency_class"],
+                "stage_index": stage["stage_index"],
+                "stage_mode": stage["stage_mode"],
+                "stage_size": len(stage_calls),
+            }
+            if stage["stage_mode"] == "parallel" and len(stage_calls) >= 2:
                 gathered = await asyncio.gather(
-                    *[_run_one(tc) for tc in pending_reads],
+                    *[_run_one(tc, stage_meta) for tc in stage_calls],
                     return_exceptions=False,  # _run_one 已 try/except 内部化
                 )
                 for tc_id, res in gathered:
                     results[tc_id] = res
-            pending_reads = []
-
-        for tc in parsed_tool_calls:
-            cls = self.get_concurrency_class(tc["name"])
-            if cls == CONCURRENCY_READ:
-                pending_reads.append(tc)
             else:
-                # write / exclusive：先把前面的 read 段并发执行掉，再串行跑当前
-                await _flush_reads()
-                tc_id, res = await _run_one(tc)
-                results[tc_id] = res
+                for tc in stage_calls:
+                    tc_id, res = await _run_one(tc, stage_meta)
+                    results[tc_id] = res
 
-        await _flush_reads()
         return results
 
     def get_tool_definitions(
@@ -362,9 +404,21 @@ class CleanToolRegistry:
         else:
             allowed_set = None
 
+        try:
+            from backend.collab_runtime.tools import (
+                COLLAB_SCOPED_DOMAIN as _COLLAB_DOMAIN,
+                is_collab_tool_visible as _is_collab_tool_visible,
+            )
+        except Exception:
+            _COLLAB_DOMAIN = "collab_autonomous"
+            _is_collab_tool_visible = lambda _name: False  # noqa: E731
+
         definitions = []
         for tool in self.tools.values():
-            if allowed_set is not None and tool["name"] not in allowed_set:
+            if tool.get("scoped_domain") == _COLLAB_DOMAIN:
+                if not _is_collab_tool_visible(tool["name"]):
+                    continue
+            elif allowed_set is not None and tool["name"] not in allowed_set:
                 continue
             if format == "openai":
                 # OpenAI 格式：需要 type 和 function 字段
@@ -423,8 +477,22 @@ class CleanToolRegistry:
 
         allowed_set = {str(name) for name in allowed_tools} if allowed_tools is not None else None
 
+        try:
+            from backend.collab_runtime.tools import (
+                COLLAB_SCOPED_DOMAIN as _COLLAB_DOMAIN,
+                is_collab_tool_visible as _is_collab_tool_visible,
+            )
+        except Exception:
+            _COLLAB_DOMAIN = "collab_autonomous"
+            _is_collab_tool_visible = lambda _name: False  # noqa: E731
+
         candidates: List[Dict[str, Any]] = []
+        active_scoped_collab: List[Dict[str, Any]] = []
         for tool in self.tools.values():
+            if tool.get("scoped_domain") == _COLLAB_DOMAIN:
+                if _is_collab_tool_visible(tool["name"]):
+                    active_scoped_collab.append(tool)
+                continue
             if allowed_set is not None and tool["name"] not in allowed_set:
                 continue
             candidates.append(tool)
@@ -450,11 +518,14 @@ class CleanToolRegistry:
 
         # 未启用 deferred，或自动模式下候选集合未超过阈值：全量发送（且无延迟工具时省掉 tool_search 自身）
         if not use_deferred or (not force_deferred and len(candidates) <= threshold):
-            return [
+            result_defs = [
                 _format_one(t)
                 for t in candidates
                 if t["name"] != TOOL_SEARCH_NAME or not use_deferred
             ]
+            if active_scoped_collab:
+                result_defs.extend(_format_one(t) for t in active_scoped_collab)
+            return result_defs
 
         core_list: List[Dict[str, Any]] = []
         deferred_by_name: Dict[str, Dict[str, Any]] = {}
@@ -471,10 +542,10 @@ class CleanToolRegistry:
 
         # 如果实际没有可延迟的工具，直接返回核心列表
         if not deferred_by_name:
-            return [_format_one(t) for t in core_list]
+            return [_format_one(t) for t in (*core_list, *active_scoped_collab)]
 
-        # 1. 核心工具（固定注册顺序）
-        definitions: List[Dict[str, Any]] = [_format_one(t) for t in core_list]
+        # 1. 核心工具（固定注册顺序）+ 本轮活跃的自主协作原语（永不延迟、顺序固定保缓存）
+        definitions: List[Dict[str, Any]] = [_format_one(t) for t in (*core_list, *active_scoped_collab)]
 
         # 2. tool_search（描述尾部附带静态有序目录，跨轮永不变更以保持前缀缓存）
         # 关键兜底：用户旧保存的自定义白名单里不会显式勾选 tool_search，
@@ -511,8 +582,9 @@ class CleanToolRegistry:
 
         allowed_set = {str(n) for n in allowed_tools} if allowed_tools is not None else None
         candidate_names = [
-            name for name in self.tools.keys()
-            if allowed_set is None or name in allowed_set
+            name for name, meta in self.tools.items()
+            if meta.get("scoped_domain") != "collab_autonomous"
+            and (allowed_set is None or name in allowed_set)
         ]
         initial_defs = self.get_tool_definitions_for_session(
             format="anthropic",
@@ -939,6 +1011,7 @@ _BUDGET = _ToolResultBudget.from_env()
 _BUDGET_EXEMPT_TOOLS = frozenset({
     "ask_user_question",  # awaiting_user_choice JSON 必须完整，前端据此渲染选项卡片
     "fast_context_search",  # 完整 JSON 结构（rounds, results, _meta）用于前端 FastContextCard 回放
+    "todo_write",  # 结构化 todos JSON 需完整透传给前端 ArchivedTasksBadge 实时落锁与耗时展示
     # file_diff sentinel（_runtime_block: file_diff）—— FileDiffCard 依赖完整 hunks JSON
     "edit",
     "edit_file",
@@ -1034,3 +1107,158 @@ def format_tool_result_for_display(name: str, result: str) -> str:
     if name in _BUDGET_EXEMPT_TOOLS:
         return result
     return result[:500] + ("..." if len(result) > 500 else "")
+
+
+def is_tool_result_error(result: Any) -> bool:
+    """权威判定工具返回文本是否代表执行失败。"""
+    if not isinstance(result, str):
+        return False
+    stripped = result.lstrip()
+    if not stripped:
+        return False
+    if stripped.startswith(("Error:", "Tool execution failed:")):
+        return True
+    if stripped.startswith("{") and len(stripped) <= 32768:
+        try:
+            parsed = json.loads(stripped)
+        except Exception:
+            return False
+        if isinstance(parsed, dict) and (
+            parsed.get("success") is False or parsed.get("ok") is False
+        ):
+            return True
+    return False
+
+
+def plan_tool_stages(
+    parsed_tool_calls: List[Dict[str, Any]],
+    get_concurrency_class: Callable[[str], str],
+) -> List[Dict[str, Any]]:
+    """按后端真实并发类把同一轮 tool_calls 切分成权威执行阶段。
+
+    - 连续 read → 一段；≥2 个时 stage_mode='parallel'（gather 并发），单个为 'sequential'
+    - 连续 write → 一段 sequential（执行层逐条 await）
+    - 连续 exclusive → 一段 sequential（执行层逐条 await）
+    """
+    if not parsed_tool_calls:
+        return []
+
+    stages: List[Dict[str, Any]] = []
+    current_cls: Optional[str] = None
+    current_calls: List[Dict[str, Any]] = []
+
+    def _flush() -> None:
+        nonlocal current_cls, current_calls
+        if not current_calls or current_cls is None:
+            return
+        mode = (
+            "parallel"
+            if current_cls == CONCURRENCY_READ and len(current_calls) >= 2
+            else "sequential"
+        )
+        stages.append({
+            "stage_index": len(stages),
+            "concurrency_class": current_cls,
+            "stage_mode": mode,
+            "calls": current_calls,
+        })
+        current_cls = None
+        current_calls = []
+
+    for tc in parsed_tool_calls:
+        name = str(tc.get("name") or tc.get("tool_name") or "")
+        cls = get_concurrency_class(name)
+        if cls not in (CONCURRENCY_READ, CONCURRENCY_WRITE, CONCURRENCY_EXCLUSIVE):
+            cls = CONCURRENCY_EXCLUSIVE
+        if cls == current_cls:
+            current_calls.append(tc)
+        else:
+            _flush()
+            current_cls = cls
+            current_calls = [tc]
+    _flush()
+    return stages
+
+
+def build_tool_call_meta_list(
+    tool_registry: Any,
+    parsed_tool_calls: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """按 parsed_tool_calls 顺序返回每条工具的权威调度元数据；对无规划方法的 mock 替身安全退化。"""
+    if not parsed_tool_calls:
+        return []
+    build_plan = getattr(tool_registry, "build_batch_plan", None)
+    if callable(build_plan):
+        try:
+            _, meta_list = build_plan(parsed_tool_calls)
+            if isinstance(meta_list, list) and len(meta_list) == len(parsed_tool_calls):
+                return meta_list
+        except Exception:
+            pass
+    return [{} for _ in parsed_tool_calls]
+
+
+def _dispatch_accepts_on_event(dispatch_fn: Any) -> bool:
+    target = dispatch_fn
+    try:
+        from unittest.mock import Mock
+        if isinstance(dispatch_fn, Mock) and callable(dispatch_fn.side_effect):
+            target = dispatch_fn.side_effect
+    except Exception:
+        pass
+    try:
+        sig = inspect.signature(target)
+    except (TypeError, ValueError):
+        return True
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "on_event":
+            return True
+    return False
+
+
+async def stream_dispatch_batch(
+    tool_registry: Any,
+    parsed_tool_calls: List[Dict[str, Any]],
+    *,
+    stream: bool = True,
+    **execute_kwargs,
+) -> AsyncIterator[Dict[str, Any]]:
+    """以真流式方式驱动 tool_registry.dispatch_batch。
+
+    - stream=True 且 dispatch_batch 接受 on_event 时，通过 asyncio.Queue 实时 yield
+      每条 tool_exec_started / tool_exec_finished 事件（并行段中先完成的立即推给前端）。
+    - 结束时固定 yield 一条 {"type": "_batch_results", "results_by_id": dict}，
+      兼容不触发 on_event 的测试替身（AsyncMock）。
+    """
+    if not parsed_tool_calls:
+        yield {"type": "_batch_results", "results_by_id": {}}
+        return
+
+    dispatch_fn = tool_registry.dispatch_batch
+    if not stream or not _dispatch_accepts_on_event(dispatch_fn):
+        results_by_id = await dispatch_fn(parsed_tool_calls, **execute_kwargs)
+        yield {"type": "_batch_results", "results_by_id": results_by_id or {}}
+        return
+
+    queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue()
+
+    def _enqueue(ev: Dict[str, Any]) -> None:
+        queue.put_nowait(ev)
+
+    task = asyncio.create_task(
+        dispatch_fn(parsed_tool_calls, on_event=_enqueue, **execute_kwargs)
+    )
+    task.add_done_callback(lambda _t: queue.put_nowait(None))
+    try:
+        while True:
+            ev = await queue.get()
+            if ev is None:
+                break
+            yield ev
+        results_by_id = await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    yield {"type": "_batch_results", "results_by_id": results_by_id or {}}

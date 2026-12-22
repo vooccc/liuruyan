@@ -70,11 +70,19 @@ export interface ContentSegment {
   tool_use_id?: string       // 用于匹配对应的 tool_result
   result?: any               // 工具执行结果
   toolCall?: ToolCallItem    // 向后兼容的旧格式
+  // 后端 dispatch_batch 下发的权威调度与执行元数据（单一真相，杜绝前端镜像表漂移）
+  concurrency_class?: 'read' | 'write' | 'exclusive'
+  stage_index?: number
+  stage_mode?: 'parallel' | 'sequential'
+  stage_size?: number
+  duration_ms?: number
+  is_error?: boolean
   // tool_call / thinking 段首次到达前端的时间戳（Date.now() 毫秒）。
   // 仅由 SSE live 事件路径注入；缓存/历史回放路径不设，确保历史消息不触发展示锁/耗时。
-  // tool_call：用于 runtimeBlocks 的"calling 最小展示时长锁"。
+  // tool_call：firstSeenAt=入场时间，execStartedAt=真正开跑时间，completedAt=收到结果时间。
   // thinking：用于完成后展示本轮思考耗时。
   firstSeenAt?: number
+  execStartedAt?: number
   completedAt?: number
   /** v4 (2026-05-22) L2 edit：该 segment 在原 assistant content[] 中的下标。
    *  仅由 GET /sessions/{id} 在 assistant message segments 上注入；live SSE 事件
@@ -87,7 +95,7 @@ export interface ToolCallItem {
   name: string
   input?: any
   result?: string
-  status: 'calling' | 'done'
+  status: 'queued' | 'calling' | 'done' | 'error'
 }
 
 export interface Session {
@@ -555,6 +563,12 @@ export interface StreamEvent {
   id?: string
   session_id?: string
   tool_use_id?: string
+  concurrency_class?: 'read' | 'write' | 'exclusive'
+  stage_index?: number
+  stage_mode?: 'parallel' | 'sequential'
+  stage_size?: number
+  duration_ms?: number
+  is_error?: boolean
 }
 
 export interface ConsultStreamEvent {
@@ -575,6 +589,12 @@ export interface ConsultStreamEvent {
   error?: string
   id?: string
   tool_use_id?: string
+  concurrency_class?: 'read' | 'write' | 'exclusive'
+  stage_index?: number
+  stage_mode?: 'parallel' | 'sequential'
+  stage_size?: number
+  duration_ms?: number
+  is_error?: boolean
 }
 
 // ====== 聊天附件上传 ======
@@ -2523,6 +2543,8 @@ export async function createScene(params: {
   playbook_label?: string | null
   playbook_instruction?: string | null
   role_assignments?: Record<string, CollabRoleAssignment> | null
+  game_type?: string | null
+  game_config?: Record<string, unknown> | null
 }): Promise<{ scene: SceneInfo; session_id?: string }> {
   const res = await fetch(`${API_BASE}/social/scenes`, {
     method: 'POST',
@@ -2645,6 +2667,11 @@ export interface CollabChatEvent {
   result?: any
   id?: string
   tool_use_id?: string
+  concurrency_class?: 'read' | 'write' | 'exclusive'
+  stage_index?: number
+  stage_mode?: 'parallel' | 'sequential'
+  stage_size?: number
+  is_error?: boolean
   /** agent_start：本回合内的第几个发言（1-based，非场景轮次） */
   turn?: number
   total_turns?: number

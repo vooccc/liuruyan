@@ -775,7 +775,7 @@ async def _stream_collab_agent_turn(
                     raise item
                 if kind == "agent":
                     if isinstance(item, dict):
-                        if item.get("type") in ("tool_call", "tool_call_started"):
+                        if item.get("type") in ("tool_call", "tool_call_started", "tool_exec_started"):
                             tid = item.get("tool_use_id") or item.get("id")
                             if tid:
                                 owned_tool_use_ids.add(str(tid))

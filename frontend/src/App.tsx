@@ -516,11 +516,30 @@ function AppInner() {
             if (savedCollabId) {
               const collabSess = sessions.find(s => s.id === savedCollabId)
               if (collabSess && collabSess.metadata?.collab_type === 'scene') {
-                const sceneId = collabSess.metadata.scene_id as string | undefined
-                const matchedScene: SceneInfo | null =
+                const meta = collabSess.metadata as Record<string, unknown>
+                const sceneId = meta.scene_id as string | undefined
+                let matchedScene: SceneInfo | null =
                   sceneId && activeScenesResp
                     ? (activeScenesResp.scenes.find(s => s.id === sceneId) || null)
                     : null
+                if (!matchedScene && meta.scene_type === 'game') {
+                  matchedScene = {
+                    id: sceneId || savedCollabId,
+                    scene_type: 'game',
+                    title: collabSess.title,
+                    participants: Array.isArray(meta.participants)
+                      ? meta.participants.filter((p): p is string => typeof p === 'string')
+                      : [],
+                    phase: 'opening',
+                    current_turn: 0,
+                    created_at: collabSess.createdAt || '',
+                    updated_at: collabSess.updatedAt || '',
+                    shared_context: {
+                      game_type: typeof meta.game_type === 'string' ? meta.game_type : 'undercover',
+                      game_config: (meta.game_config && typeof meta.game_config === 'object') ? meta.game_config : undefined,
+                    },
+                  }
+                }
                 setExistingCollabSessionId(savedCollabId)
                 setActiveCollabTitle(collabSess.title)
                 setActiveScene(matchedScene)
@@ -802,7 +821,7 @@ function AppInner() {
       return
     }
 
-    if (event.type === 'content' || event.type === 'thinking' || event.type === 'tool_call' || event.type === 'tool_result' || event.type === 'system_notice') {
+    if (event.type === 'content' || event.type === 'thinking' || event.type === 'tool_call_started' || event.type === 'tool_call' || event.type === 'tool_exec_started' || event.type === 'tool_result' || event.type === 'system_notice') {
       // 如果还没有启动流式消息，先启动一个（兼容没有 consult_start 的场景）
       if (!knownSessionId) {
         chatRef.current?.startExternalStream({
@@ -819,7 +838,7 @@ function AppInner() {
         sessionId,
         streamId,
         event: {
-          type: event.type,
+          type: event.type as any,
           content: event.content,
           kind: event.kind,
           name: event.name,
@@ -829,6 +848,12 @@ function AppInner() {
           id: event.id,
           tool_use_id: event.tool_use_id,
           agent_id: event.agent_id,
+          concurrency_class: event.concurrency_class,
+          stage_index: event.stage_index,
+          stage_mode: event.stage_mode,
+          stage_size: event.stage_size,
+          duration_ms: event.duration_ms,
+          is_error: event.is_error,
         },
       })
       return
@@ -940,17 +965,34 @@ function AppInner() {
   /** 从侧栏/议事厅/主聊重新打开协作会话 */
   const handleOpenCollabSession = async (sessionId: string, metadata: Record<string, unknown>, title?: string) => {
     const sceneId = metadata.scene_id as string | undefined
+    let matchedScene: SceneInfo | null = null
     if (sceneId) {
       try {
         const { scenes } = await getActiveScenes()
-        const matchedScene = scenes.find((item) => item.id === sceneId) || null
-        setActiveScene(matchedScene)
+        matchedScene = scenes.find((item) => item.id === sceneId) || null
       } catch {
-        setActiveScene(null)
+        matchedScene = null
       }
-    } else {
-      setActiveScene(null)
     }
+    if (!matchedScene && metadata.scene_type === 'game') {
+      matchedScene = {
+        id: sceneId || sessionId,
+        scene_type: 'game',
+        title,
+        participants: Array.isArray(metadata.participants)
+          ? metadata.participants.filter((p): p is string => typeof p === 'string')
+          : [],
+        phase: 'opening',
+        current_turn: 0,
+        created_at: '',
+        updated_at: '',
+        shared_context: {
+          game_type: typeof metadata.game_type === 'string' ? metadata.game_type : 'undercover',
+          game_config: (metadata.game_config && typeof metadata.game_config === 'object') ? metadata.game_config : undefined,
+        },
+      }
+    }
+    setActiveScene(matchedScene)
     setExistingCollabSessionId(sessionId)
     setActiveCollabTitle(title)
     setShowCollabChat(true)

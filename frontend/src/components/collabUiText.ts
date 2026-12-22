@@ -5,27 +5,10 @@ export interface CollabSceneConfig {
   arc: string
 }
 
-export interface CollabPhaseStep {
-  key: string
-  label: string
-  icon: string
-}
-
 export const COLLAB_SCENE_CONFIGS: Record<string, CollabSceneConfig> = {
   free: { color: 'var(--scene-free)', emoji: '', label: '自由', arc: '无预设剧本，纯多人协作讨论' },
-  encounter: { color: 'var(--scene-encounter)', emoji: '', label: '邂逅', arc: '偶然相遇 -> 关系微变 -> 各自离开' },
-  conflict: { color: 'var(--scene-conflict)', emoji: '', label: '对峙', arc: '立场碰撞 -> 张力升高 -> 决裂或和解' },
-  cooperation: { color: 'var(--scene-cooperation)', emoji: '', label: '协力', arc: '明确分工 -> 遇到障碍 -> 协作突破' },
-  gathering: { color: 'var(--scene-gathering)', emoji: '', label: '群聚', arc: '众人齐聚 -> 化学反应 -> 意外收获' },
-  crisis: { color: 'var(--scene-crisis)', emoji: '', label: '危机', arc: '危机降临 -> 考验关系 -> 转机或崩裂' },
+  game: { color: 'var(--scene-encounter)', emoji: '', label: '游戏局', arc: '确定性裁判驱动 · 多角色趣味博弈' },
 }
-
-export const COLLAB_PHASE_STEPS: CollabPhaseStep[] = [
-  { key: 'opening', label: '开场', icon: '' },
-  { key: 'rising', label: '升温', icon: '' },
-  { key: 'climax', label: '高潮', icon: '' },
-  { key: 'resolution', label: '收束', icon: '' },
-]
 
 export const COLLAB_UI_TEXT = {
   userName: '我',
@@ -93,16 +76,6 @@ export function formatCollabFollowUpPlaceholder(agentName: string) {
 
 export function formatCollabEmptyDescription(agentNames: string[]) {
   return `输入消息后，${agentNames.join('、')} 会依次回应。`
-}
-
-/** scene_update 阶段推进时的时间线系统行文案 */
-export function formatCollabPhaseChangeNotice(phaseKey: string) {
-  const step = COLLAB_PHASE_STEPS.find((item) => item.key === phaseKey)
-  return step ? `阶段推进 · ${step.label}` : `阶段推进 · ${phaseKey}`
-}
-
-export function formatCollabInputPlaceholder(phaseLabel: string) {
-  return `对 ${phaseLabel} 阶段说点什么...`
 }
 
 export function formatCollabRequestErrorMessage(error?: string) {

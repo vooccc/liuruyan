@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 import type { Agent, EditMessagePayload, Message as MessageType } from '../api/chat'
 import { deriveArchivedTaskBatches } from './ArchivedTasksBadge'
@@ -119,10 +119,14 @@ function ChatTimeline({
   sessionId,
   userTitle,
 }: ChatTimelineProps) {
-  // 记上一次 onScroll 的 scrollTop，用于判定滚动方向（到底 → 不是用户上滑）。
-  // 本质上用 scrollTop 单调性替代了程序滚动锁：我们程序滚动总是向下推
-  // （scrollTop 增加），用户上滑总是 scrollTop 减少，方向完美区分两者。
+  // 记上一次 onScroll 的 scrollTop，并配合真实用户手势时间戳判定主动上滑：
+  // 输入区收缩（发送多行消息/删行）或思考块/工具卡折叠会导致浏览器自动向下 clamp scrollTop，
+  // 仅当存在真实滚轮/悬浮滚动条/指针拖拽/触控/键盘手势时才锁定 userScrolledUpRef。
   const lastScrollTopRef = useRef(0)
+  const pointerActiveRef = useRef(false)
+  const touchActiveRef = useRef(false)
+  const userScrollInputAtRef = useRef(0)
+  const pointerReleaseCleanupRef = useRef<(() => void) | null>(null)
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const pendingJumpMsgIdRef = useRef<number | null>(null)
   const jumpFlashTimerRef = useRef<number | null>(null)
@@ -314,18 +318,62 @@ function ChatTimeline({
   const handleScrollToBottom = useCallback(() => {
     const container = messagesContainerRef.current
     if (container) {
-      container.scrollTo({
-        top: container.scrollHeight,
-        behavior: 'smooth',
-      })
+      if (typeof container.scrollTo === 'function') {
+        container.scrollTo({
+          top: container.scrollHeight,
+          behavior: 'smooth',
+        })
+      } else {
+        container.scrollTop = container.scrollHeight
+      }
     }
+    userScrollInputAtRef.current = 0
     userScrolledUpRef.current = false
     setShowScrollBottom(false)
   }, [messagesContainerRef, userScrolledUpRef, setShowScrollBottom])
 
   const handleOverlayScrollUp = useCallback(() => {
+    userScrollInputAtRef.current = Date.now()
     userScrolledUpRef.current = true
   }, [userScrolledUpRef])
+
+  const handleContainerPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    // 点击消息内按钮/链接（例如折叠思考块、复制、编辑）不属于滚动拖拽手势
+    if (
+      event.target instanceof Element
+      && event.target.closest('button, a, input, textarea, select, [role="button"]')
+    ) {
+      return
+    }
+    pointerActiveRef.current = true
+    userScrollInputAtRef.current = Date.now()
+    if (pointerReleaseCleanupRef.current) {
+      pointerReleaseCleanupRef.current()
+      pointerReleaseCleanupRef.current = null
+    }
+    if (typeof window !== 'undefined') {
+      const release = () => {
+        pointerActiveRef.current = false
+        userScrollInputAtRef.current = Date.now()
+        window.removeEventListener('pointerup', release)
+        window.removeEventListener('pointercancel', release)
+        window.removeEventListener('mouseup', release)
+        if (pointerReleaseCleanupRef.current === cleanup) {
+          pointerReleaseCleanupRef.current = null
+        }
+      }
+      const cleanup = () => {
+        pointerActiveRef.current = false
+        window.removeEventListener('pointerup', release)
+        window.removeEventListener('pointercancel', release)
+        window.removeEventListener('mouseup', release)
+      }
+      pointerReleaseCleanupRef.current = cleanup
+      window.addEventListener('pointerup', release, { once: true })
+      window.addEventListener('pointercancel', release, { once: true })
+      window.addEventListener('mouseup', release, { once: true })
+    }
+  }, [])
 
   const scrollToTurnElement = useCallback((messageId: number): boolean => {
     const container = messagesContainerRef.current
@@ -365,15 +413,23 @@ function ChatTimeline({
     return true
   }, [messagesContainerRef])
 
-  // 切会话时清空未完成的跳转任务，组件卸载时清理高亮定时器
+  // 切会话时清空未完成的跳转任务并重置上一次 scrollTop，组件卸载时清理定时器与监听
   useEffect(() => {
     pendingJumpMsgIdRef.current = null
+    lastScrollTopRef.current = 0
+    pointerActiveRef.current = false
+    touchActiveRef.current = false
+    userScrollInputAtRef.current = 0
   }, [sessionId])
 
   useEffect(() => () => {
     if (jumpFlashTimerRef.current !== null) {
       window.clearTimeout(jumpFlashTimerRef.current)
       jumpFlashTimerRef.current = null
+    }
+    if (pointerReleaseCleanupRef.current) {
+      pointerReleaseCleanupRef.current()
+      pointerReleaseCleanupRef.current = null
     }
   }, [])
 
@@ -435,12 +491,39 @@ function ChatTimeline({
       <div
         className={`messages-container${isSoftSwitching ? ' messages-container--switching' : ''}`}
         ref={messagesContainerRef}
+        onPointerDown={handleContainerPointerDown}
+        onTouchStart={() => {
+          touchActiveRef.current = true
+          userScrollInputAtRef.current = Date.now()
+        }}
+        onTouchMove={() => {
+          userScrollInputAtRef.current = Date.now()
+        }}
+        onTouchEnd={() => {
+          touchActiveRef.current = false
+          userScrollInputAtRef.current = Date.now()
+        }}
+        onTouchCancel={() => {
+          touchActiveRef.current = false
+          userScrollInputAtRef.current = Date.now()
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.key === 'ArrowUp'
+            || event.key === 'PageUp'
+            || event.key === 'Home'
+            || (event.key === ' ' && event.shiftKey)
+          ) {
+            userScrollInputAtRef.current = Date.now()
+          }
+        }}
         onWheel={(event) => {
           // 用户主动上滑 = 强意图信号。阈值放到 -5 容忍触控板细微；
           // **不查 distanceFromBottom**——onWheel 触发时浏览器还没更新 scrollTop
           // （默认滚动行为后置），scrollTop 是滚动前的值，distance 不可信。
           // 十几 px 后 onScroll 近底判定会自动 reset（用户手抖反悔不会被锁死）。
           if (event.deltaY < -5) {
+            userScrollInputAtRef.current = Date.now()
             userScrolledUpRef.current = true
           }
         }}
@@ -460,20 +543,33 @@ function ChatTimeline({
             return
           }
 
-          // 离底超过阈值时展示回到底部按钮
-          if (distanceFromBottom > 120) {
-            setShowScrollBottom(true)
-          }
+          const now = Date.now()
+          const userInitiatedScroll = (
+            pointerActiveRef.current
+            || touchActiveRef.current
+            || (now - userScrollInputAtRef.current < 600)
+          )
 
-          // 2. 离底远 + scrollTop **减少**（反向滑动）= 用户拖滚动条/独立拖拽上滑。
-          // 我们的程序滚动总是 scrollTop 单调增加（推向 scrollHeight），
-          // 不可能进这个分支——本质上用方向替代了程序锁，更简洁。
-          if (scrollTop < lastTop - 2 && distanceFromBottom > 120) {
+          // 2. 离底远 + scrollTop **减少** + 存在真实用户滚动手势 = 拖拽/触控/键控上滑。
+          // 必须校验 userInitiatedScroll：输入框清空收缩或思考块/工具卡折叠会让浏览器
+          // 自动向下 clamp scrollTop，若同帧又追加新消息导致 distanceFromBottom > 120，
+          // 无手势保护会把非用户行为误判为“用户主动上滑”，直接锁死后续流式回复贴底。
+          if (userInitiatedScroll && scrollTop < lastTop - 2 && distanceFromBottom > 120) {
             userScrolledUpRef.current = true
           }
 
+          // 离底超过阈值且确为用户上滑状态时展示回到底部按钮
+          if (distanceFromBottom > 120 && (userScrolledUpRef.current || userInitiatedScroll)) {
+            setShowScrollBottom(true)
+          }
+
           // 3. 用户上滑靠近顶部 (scrollTop < 120) 且还有更早历史时，自动静默加载更早一批
-          if (hasMoreHistory && scrollTop < 120 && scrollTop < lastTop) {
+          if (
+            hasMoreHistory
+            && scrollTop < 120
+            && scrollTop < lastTop
+            && (userScrolledUpRef.current || userInitiatedScroll)
+          ) {
             handleLoadMoreHistory()
           }
         }}

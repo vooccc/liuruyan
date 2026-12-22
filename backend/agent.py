@@ -1653,7 +1653,8 @@ class Agent:
                    system_extra: str = None,
                    recall_context: str = None,
                    defer_refine: bool = False,
-                   user_message_already_in_history: bool = False) -> AsyncIterator[Dict]:
+                   user_message_already_in_history: bool = False,
+                   use_tools: bool = True) -> AsyncIterator[Dict]:
         """聊天（返回结构化事件流）
 
         v3 改造：
@@ -1738,7 +1739,7 @@ class Agent:
                 import time as _time
                 _turn_start_ts = _time.time()
 
-                if self._should_use_v2_chain():
+                if self._should_use_v2_chain() and use_tools:
                     ctx = self._build_run_context(session_id=session_id)
                     event_iter = self._ensure_v2_lead().run_streaming(
                         messages, ctx,
@@ -1747,7 +1748,7 @@ class Agent:
                     )
                 else:
                     event_iter = self.llm_client.chat(
-                        messages, stream=True, use_tools=True,
+                        messages, stream=True, use_tools=use_tools,
                         agent_id=self.agent_id, session_id=session_id,
                         prompt_cache_info=prompt_cache_info,
                     )

@@ -58,6 +58,7 @@ import { GoalBar } from './GoalBar'
 import MentionDropdown, { useMentionController } from './MentionDropdown'
 import { createSession, deleteSessionMessage, editSessionMessage, truncateSession, getSessionGoal, type GoalState, type EditMessagePayload, type ScopeItem } from '../api/chat'
 import { cancelAcpSession, steerAcpSession } from '../api/acp'
+import { syncTextareaAutoHeight } from '../utils/textareaAutoResize'
 export type {
   ChatHandle,
   ChatExternalMessageInput,
@@ -172,8 +173,8 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   const isSendingRef = useRef<Record<string, boolean>>({})
   const previousSessionIdRef = useRef<string | null>(null)
   const forceScrollToBottomRef = useRef(false)
-  // 注：不需要程序滚动锁——ChatTimeline 用 scrollTop 单调性判定用户上滑，
-  // 我们程序滚动总是向下推（scrollTop 增加），天然不会被误认为上滑。
+  // 注：ChatTimeline 结合真实用户滚动手势（滚轮/悬浮滚动条/拖拽/触控/键盘）与 scrollTop 单调性
+  // 判定用户上滑，防止输入区收缩或思考块折叠触发的浏览器 scrollTop clamp 误锁自动贴底。
   // 流式语音草稿：partial 实时写进输入框末尾（替换式渲染），final 落框前先撤掉。
   // voiceDraftRef 记录当前草稿文本；撤草稿用 endsWith 校验，用户手动改动过则不误删。
   const voiceDraftRef = useRef('')
@@ -566,24 +567,34 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
 
     previousTimelineSignatureRef.current = nextSignature
 
-    requestAnimationFrame(() => {
+    const rafId = requestAnimationFrame(() => {
       const container = messagesContainerRef.current
       if (!container) return
-
-      const distanceFromBottom = container.scrollHeight - container.clientHeight - container.scrollTop
-
-      if (userScrolledUpRef.current && !isCountGrew) return
-      if (userScrolledUpRef.current && distanceFromBottom > 200) return
 
       const shouldForceScroll = forceScrollToBottomRef.current
       if (shouldForceScroll) {
         forceScrollToBottomRef.current = false
+        userScrolledUpRef.current = false
       }
+
+      const distanceFromBottom = container.scrollHeight - container.clientHeight - container.scrollTop
+
+      if (!shouldForceScroll) {
+        if (userScrolledUpRef.current && !isCountGrew) return
+        if (userScrolledUpRef.current && distanceFromBottom > 200) return
+        if (distanceFromBottom < 2) return
+      }
+
       const hasStreaming = messages.some(m => m.isStreaming)
-      messagesEndRef.current?.scrollIntoView({
-        behavior: shouldForceScroll || hasStreaming ? 'instant' : 'smooth',
-      })
+      if (shouldForceScroll || hasStreaming) {
+        container.scrollTop = container.scrollHeight
+      } else if (typeof container.scrollTo === 'function') {
+        container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
+      } else {
+        container.scrollTop = container.scrollHeight
+      }
     })
+    return () => cancelAnimationFrame(rafId)
   }, [timelineItems])
 
   // 工具卡 expand 入视野改由 RuntimeToolBlock 自己用 scrollIntoView({block:'nearest'})
@@ -593,7 +604,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   // 现象：流式结束后，react-syntax-highlighter 异步注入 spans / 图片加载 /
   //   表格 reflow / KaTeX 排版 → DOM 高度继续增长，但 React 不会重渲染，
   //   主 effect (#3) 不会再触发贴底，用户看到"差几十像素没贴底"。
-  // 方案：MutationObserver 监听容器子树 DOM 变化，rAF 合并风暴，距底 ≤ 200px
+  // 方案：MutationObserver 监听容器子树 DOM 变化，rAF 合并风暴，距底 ≥ 2px
   //   就 instant 跟进。完全脱离 React 时机，只看 DOM 真实状态。
   // 安全：与主 effect 同时贴底也无冲突——两边都把 scrollTop 推到 scrollHeight，
   //   幂等；用户主动上滑 (userScrolledUpRef.current) 时本机制不打扰。
@@ -602,17 +613,20 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     if (!container) return
     let rafId = 0
 
-    const reflowCheck = () => {
-      rafId = 0
+    const pinIfAtBottom = () => {
       // 用户主动上滑（onWheel/onScroll 已标记）→ 立即停手，不打扰阅读历史。
       // 这是唯一保护机制：不再叠加 distance 阈值——流式生成长 markdown 时
       // 单次 mutation 可能把距底从 0 撑到 300-500px，叠 200 阈值会直接锁死。
-      // 跟主 effect (#3) 的 `userScrolledUp && > 200` 判定保持一致：
       // 没上滑就无脑跟到底，幂等贴底无副作用。
       if (userScrolledUpRef.current) return
       const distance = container.scrollHeight - container.clientHeight - container.scrollTop
       if (distance < 2) return
       container.scrollTop = container.scrollHeight
+    }
+
+    const reflowCheck = () => {
+      rafId = 0
+      pinIfAtBottom()
     }
 
     const schedule = () => {
@@ -633,7 +647,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     const ro = typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver(() => {
           if (!userScrolledUpRef.current) {
-            reflowCheck()
+            pinIfAtBottom()
           }
         })
       : null
@@ -649,12 +663,11 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     }
   }, [])
 
-  useEffect(() => {
-    if (inputRef.current) {
-      inputRef.current.style.height = 'auto'
-      inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 150)}px`
-    }
-  }, [input])
+  // 在绘制前同步计算输入框高度，并在测量期间锁定父容器 minHeight，
+  // 杜绝 textarea 瞬间塌回单行导致上方 .messages-container.scrollTop 被 clamp 跳动。
+  useLayoutEffect(() => {
+    syncTextareaAutoHeight(inputRef.current, { maxHeight: 150 })
+  }, [input, isEmptyStage])
 
   // 输入框 📎 附件：用户选文件 → 前置 validate → 并发上传 → chip 状态机。
   // attachmentsRef 只含已上传成功的路径数组，传给 useChatSubmitFlow 在 sendMessage 时透传。
@@ -759,6 +772,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     submitProvider: currentAgent?.runtime?.type === 'acp' ? '' : submitProvider,
     inputRef,
     userScrolledUpRef,
+    forceScrollToBottomRef,
     sessionIdRef,
     isSendingRef,
     setInput,

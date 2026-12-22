@@ -187,6 +187,12 @@ async def run_tool_loop(
                 append_round_messages(round_done)
                 if on_valid_tool_round is not None:
                     on_valid_tool_round()
+                try:
+                    from backend.collab_runtime.tools import should_yield_collab_turn
+                    if should_yield_collab_turn():
+                        return
+                except Exception:
+                    pass
                 stop = guard.observe_round(
                     round_done["executed_tool_calls"],
                     round_done["executed_tool_results"],

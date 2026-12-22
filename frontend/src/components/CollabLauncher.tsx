@@ -3,18 +3,19 @@ import { createPortal } from 'react-dom'
 import {
   Bookmark,
   BookmarkCheck,
-  Compass,
   Cpu,
-  Flame,
-  HeartHandshake,
+  Eye,
+  Gamepad2,
   Lightbulb,
   MessageCircle,
+  Moon,
   Plus,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Swords,
   Trash2,
-  Users,
+  UserCheck,
   UsersRound,
   X,
   type LucideIcon,
@@ -25,6 +26,11 @@ import {
   SceneInfo,
   type CollabRoleAssignment,
 } from '../api/chat'
+import {
+  createUndercoverGame,
+  createWerewolfGame,
+  type UndercoverHumanMode,
+} from '../api/collabGames'
 import { useCollabStreamStore } from '../stores/collabStreamStore'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
@@ -40,12 +46,13 @@ import {
 } from './collabPlaybooks'
 
 /**
- * CollabLauncher —— 协作发起器
+ * CollabLauncher —— 协作与趣味游戏局发起器
  *
- * 升级为「生产力剧本 + 常用班组预设 + 差异化视角分工」与「剧情场景」双轨入口：
- * - 默认打开生产力剧本（架构盲审团 / 红蓝对抗 / 多模型擂台 / 方案脑暴 / 自由协作），
- *   自动为选中角色分配差异化审查视角并允许就地微调或存为常用班组；
- * - 切至「剧情场景」可继续使用原有 5 种叙事弧线场景（邂逅/对峙/协力/群聚/危机）。
+ * 双轨入口：
+ * - 「生产力剧本」：架构盲审团 / 红蓝对抗 / 多模型擂台 / 方案脑暴 / 自由协作，
+ *   支持常用班组预设与差异化视角分工；
+ * - 「趣味游戏局」：由确定性裁判引擎驱动的多角色互动游戏（首发「谁是卧底」，
+ *   支持上帝观战与亲自下场双模式、内置 5 大主题词库与自定义出题）。
  */
 
 interface CollabLauncherProps {
@@ -66,13 +73,24 @@ const PLAYBOOK_ICONS: Record<CollabPlaybookId, LucideIcon> = {
   free: MessageCircle,
 }
 
-/** 叙事剧情场景配置（保留原有 5 种弧线场景，亮暗双主题沉稳矿物专色） */
-const NARRATIVE_SCENE_CONFIG: Record<string, { color: string; Icon: LucideIcon; label: string; desc: string }> = {
-  cooperation: { color: 'var(--scene-cooperation)', Icon: HeartHandshake, label: '协力', desc: '明确分工 → 遇到障碍 → 协作突破' },
-  conflict:    { color: 'var(--scene-conflict)',    Icon: Swords,         label: '对峙', desc: '立场碰撞 → 张力升高 → 决裂或和解' },
-  encounter:   { color: 'var(--scene-encounter)',   Icon: Compass,        label: '邂逅', desc: '偶然相遇 → 关系微变 → 各自离开' },
-  gathering:   { color: 'var(--scene-gathering)',   Icon: Users,          label: '群聚', desc: '众人齐聚 → 化学反应 → 意外收获' },
-  crisis:      { color: 'var(--scene-crisis)',      Icon: Flame,          label: '危机', desc: '危机降临 → 考验关系 → 转机或崩裂' },
+const WORDBANK_CATEGORIES = [
+  { id: 'random', label: '全题库随机（70 组）' },
+  { id: '美食饮品', label: '美食饮品' },
+  { id: '生活日常', label: '生活日常' },
+  { id: '职场科技', label: '职场科技' },
+  { id: '文娱角色', label: '文娱角色' },
+  { id: '自然动物', label: '自然动物' },
+  { id: 'custom', label: '自定义出题...' },
+] as const
+
+const WEREWOLF_BOARD_PREVIEW: Record<number, string> = {
+  6: '6人经典预女：2 狼 · 2 民 · 预言家 · 女巫（屠边）',
+  7: '7人预女猎：2 狼 · 2 民 · 预言家 · 女巫 · 猎人（屠边）',
+  8: '8人预女猎：3 狼 · 2 民 · 预言家 · 女巫 · 猎人（屠边）',
+  9: '9人标准预女猎：3 狼 · 3 民 · 预言家 · 女巫 · 猎人（屠边）',
+  10: '10人预女猎守：3 狼 · 3 民 · 预言家 · 女巫 · 猎人 · 守卫（屠边）',
+  11: '11人预女猎守：3 狼 · 4 民 · 预言家 · 女巫 · 猎人 · 守卫（屠边）',
+  12: '12人标准预女猎守：4 狼 · 4 民 · 预言家 · 女巫 · 猎人 · 守卫（屠边）',
 }
 
 export function CollabLauncher({
@@ -82,15 +100,26 @@ export function CollabLauncher({
   onCreated,
 }: CollabLauncherProps) {
   const [showPanel, setShowPanel] = useState(false)
-  const [launcherTab, setLauncherTab] = useState<'playbook' | 'narrative'>('playbook')
+  const [launcherTab, setLauncherTab] = useState<'playbook' | 'game'>('playbook')
   const [selectedPlaybook, setSelectedPlaybook] = useState<CollabPlaybookId>('arch_review')
-  const [selectedNarrativeType, setSelectedNarrativeType] = useState<string>('cooperation')
   const [customTitle, setCustomTitle] = useState('')
   const [selectedAgents, setSelectedAgents] = useState<string[]>([])
   const [roleAssignments, setRoleAssignments] = useState<Record<string, CollabRoleAssignment>>({})
   const [squadPresets, setSquadPresets] = useState<CollabSquadPreset[]>([])
   const [savingSquad, setSavingSquad] = useState(false)
   const [squadNameDraft, setSquadNameDraft] = useState('')
+
+  // 游戏局配置状态（谁是卧底 / 狼人杀）
+  const [selectedGame, setSelectedGame] = useState<'undercover' | 'werewolf'>('undercover')
+  const [humanMode, setHumanMode] = useState<UndercoverHumanMode>('spectator')
+  const [undercoverCount, setUndercoverCount] = useState<1 | 2>(1)
+  const [includeBlank, setIncludeBlank] = useState(false)
+  const [wordCategory, setWordCategory] = useState<string>('random')
+  const [customCivWord, setCustomCivWord] = useState('')
+  const [customUcWord, setCustomUcWord] = useState('')
+  const [wolfDiscussion, setWolfDiscussion] = useState(true)
+  const [allowWitchSelfSave, setAllowWitchSelfSave] = useState(false)
+
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
   const btnRef = useRef<HTMLButtonElement>(null)
@@ -120,18 +149,33 @@ export function CollabLauncher({
   const openModal = () => {
     setLauncherTab('playbook')
     setSelectedPlaybook('arch_review')
-    setSelectedNarrativeType('cooperation')
     setCustomTitle('')
     setSelectedAgents([])
     setRoleAssignments({})
     setSquadPresets(loadCollabSquadPresets())
     setSavingSquad(false)
     setSquadNameDraft('')
+    setSelectedGame('undercover')
+    setHumanMode('spectator')
+    setUndercoverCount(1)
+    setIncludeBlank(false)
+    setWordCategory('random')
+    setCustomCivWord('')
+    setCustomUcWord('')
+    setWolfDiscussion(true)
+    setAllowWitchSelfSave(false)
     setError('')
     setShowPanel(true)
   }
 
   const activePlaybookDef = getCollabPlaybook(selectedPlaybook)
+  const isGameTab = launcherTab === 'game'
+  const isWerewolf = isGameTab && selectedGame === 'werewolf'
+  const totalGamePlayers = selectedAgents.length + (humanMode === 'player' ? 1 : 0)
+  const minTotalForGame = isWerewolf ? 6 : 3
+  const maxTotalForGame = isWerewolf ? 12 : 8
+  const minAiForGame = humanMode === 'player' ? minTotalForGame - 1 : minTotalForGame
+  const maxAiForGame = humanMode === 'player' ? maxTotalForGame - 1 : maxTotalForGame
 
   const syncDefaultRolesFor = (playbookId: CollabPlaybookId, nextAgentIds: string[]) => {
     const defaults = buildDefaultRoleAssignments(playbookId, nextAgentIds)
@@ -217,55 +261,152 @@ export function CollabLauncher({
   }
 
   const handleCreate = async () => {
-    if (selectedAgents.length < 2) {
+    if (isGameTab) {
+      if (selectedAgents.length < minAiForGame) {
+        setError(
+          isWerewolf
+            ? (humanMode === 'player'
+                ? '「狼人杀」亲自下场模式至少需要再选 5 位 AI 玩家（共 6 人成局）'
+                : '「狼人杀」上帝观战模式至少需要选 6 位 AI 玩家')
+            : (humanMode === 'player'
+                ? '亲自下场模式至少需要再选 2 位 AI 玩家（共 3 人成局）'
+                : '上帝观战模式至少需要选 3 位 AI 玩家'),
+        )
+        return
+      }
+      if (totalGamePlayers > maxTotalForGame) {
+        setError(
+          isWerewolf
+            ? '「狼人杀」最多支持 12 位玩家（含亲自下场时的你自己）'
+            : '「谁是卧底」最多支持 8 位玩家（含亲自下场时的你自己）',
+        )
+        return
+      }
+      if (!isWerewolf && wordCategory === 'custom') {
+        const c = customCivWord.trim()
+        const u = customUcWord.trim()
+        if (!c || !u) {
+          setError('自定义出题请同时填写平民词和卧底词')
+          return
+        }
+        if (c === u) {
+          setError('平民词与卧底词不能相同')
+          return
+        }
+      }
+    } else if (selectedAgents.length < 2) {
       setError('至少选 2 个参与者')
       return
     }
+
     setCreating(true)
     setError('')
     try {
       const cleanTitle = customTitle.trim() || undefined
-      const isPlaybook = launcherTab === 'playbook'
-      const sceneType = isPlaybook ? 'free' : selectedNarrativeType
+
+      if (isGameTab) {
+        if (isWerewolf) {
+          const gameConfig = {
+            human_mode: humanMode,
+            wolf_discussion: wolfDiscussion,
+            allow_witch_self_save: allowWitchSelfSave,
+          }
+          const roomTitle = cleanTitle || (humanMode === 'player' ? '狼人杀 · 亲自参战' : '狼人杀 · AI 观战局')
+          const result = await createScene({
+            scene_type: 'game',
+            participants: selectedAgents,
+            title: roomTitle,
+            trigger: '狼人杀趣味游戏局',
+            game_type: 'werewolf',
+            game_config: gameConfig,
+            force: true,
+          })
+          await createWerewolfGame({
+            scene_id: result.scene.id,
+            session_id: result.session_id,
+            participants: selectedAgents,
+            human_mode: humanMode,
+            wolf_discussion: wolfDiscussion,
+            allow_witch_self_save: allowWitchSelfSave,
+          })
+          closeModal()
+          onCreated?.(result.scene, result.session_id, roomTitle)
+          return
+        }
+
+        const resolvedCat =
+          wordCategory === 'random' || wordCategory === 'custom' ? null : wordCategory
+        const effectiveUcCount = totalGamePlayers >= 5 ? undercoverCount : 1
+        const effectiveBlank = totalGamePlayers >= 4 ? includeBlank : false
+        const gameConfig = {
+          human_mode: humanMode,
+          undercover_count: effectiveUcCount,
+          include_blank: effectiveBlank,
+          category: resolvedCat,
+        }
+        const roomTitle = cleanTitle || (humanMode === 'player' ? '谁是卧底 · 亲自参战' : '谁是卧底 · AI 观战局')
+
+        const result = await createScene({
+          scene_type: 'game',
+          participants: selectedAgents,
+          title: roomTitle,
+          trigger: '谁是卧底趣味游戏局',
+          game_type: 'undercover',
+          game_config: gameConfig,
+          force: true,
+        })
+
+        await createUndercoverGame({
+          scene_id: result.scene.id,
+          session_id: result.session_id,
+          participants: selectedAgents,
+          human_mode: humanMode,
+          undercover_count: effectiveUcCount,
+          include_blank: effectiveBlank,
+          category: resolvedCat,
+          custom_civilian_word: wordCategory === 'custom' ? customCivWord.trim() : null,
+          custom_undercover_word: wordCategory === 'custom' ? customUcWord.trim() : null,
+        })
+
+        closeModal()
+        onCreated?.(result.scene, result.session_id, roomTitle)
+        return
+      }
 
       const cleanedRoles: Record<string, CollabRoleAssignment> = {}
-      if (isPlaybook) {
-        for (const aid of selectedAgents) {
-          const spec = roleAssignments[aid]
-          if (spec && (spec.role.trim() || spec.instruction.trim())) {
-            cleanedRoles[aid] = {
-              role: spec.role.trim(),
-              instruction: spec.instruction.trim(),
-            }
+      for (const aid of selectedAgents) {
+        const spec = roleAssignments[aid]
+        if (spec && (spec.role.trim() || spec.instruction.trim())) {
+          cleanedRoles[aid] = {
+            role: spec.role.trim(),
+            instruction: spec.instruction.trim(),
           }
         }
       }
 
       const result = await createScene({
-        scene_type: sceneType,
+        scene_type: 'free',
         participants: selectedAgents,
         title: cleanTitle,
-        trigger: cleanTitle || (isPlaybook && selectedPlaybook !== 'free' ? `${activePlaybookDef.label}专项讨论` : undefined),
-        playbook_id: isPlaybook && selectedPlaybook !== 'free' ? activePlaybookDef.id : null,
-        playbook_label: isPlaybook && selectedPlaybook !== 'free' ? activePlaybookDef.label : null,
-        playbook_instruction: isPlaybook && activePlaybookDef.instruction ? activePlaybookDef.instruction : null,
-        role_assignments: isPlaybook && Object.keys(cleanedRoles).length > 0 ? cleanedRoles : null,
+        trigger: cleanTitle || (selectedPlaybook !== 'free' ? `${activePlaybookDef.label}专项讨论` : undefined),
+        playbook_id: selectedPlaybook !== 'free' ? activePlaybookDef.id : null,
+        playbook_label: selectedPlaybook !== 'free' ? activePlaybookDef.label : null,
+        playbook_instruction: activePlaybookDef.instruction ? activePlaybookDef.instruction : null,
+        role_assignments: Object.keys(cleanedRoles).length > 0 ? cleanedRoles : null,
         force: true,
       })
 
-      if (isPlaybook) {
-        const targetKey = result.session_id || `scene::${result.scene.id}`
-        const store = useCollabStreamStore.getState()
-        store.ensureBucket(targetKey)
-        store.setCollabMode(targetKey, activePlaybookDef.defaultMode)
-        store.setCleanBlind(targetKey, activePlaybookDef.defaultCleanBlind)
-        store.setBlindReadOnlyGuard(targetKey, activePlaybookDef.defaultReadOnlyGuard)
-      }
+      const targetKey = result.session_id || `scene::${result.scene.id}`
+      const store = useCollabStreamStore.getState()
+      store.ensureBucket(targetKey)
+      store.setCollabMode(targetKey, activePlaybookDef.defaultMode)
+      store.setCleanBlind(targetKey, activePlaybookDef.defaultCleanBlind)
+      store.setBlindReadOnlyGuard(targetKey, activePlaybookDef.defaultReadOnlyGuard)
 
       closeModal()
       onCreated?.(result.scene, result.session_id, cleanTitle || result.scene.title)
-    } catch (e: any) {
-      setError(e.message || '创建失败')
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : '创建失败')
     } finally {
       setCreating(false)
     }
@@ -318,6 +459,33 @@ export function CollabLauncher({
   border:1px solid transparent; background:var(--bg-secondary); font-family:inherit;
 }
 .cl-type-card:hover{ background:var(--bg-tertiary); }
+.cl-game-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px; }
+.cl-game-card { display:flex; flex-direction:column; align-items:flex-start; gap:4px; padding:10px 12px; border-radius:10px;
+  border:1px solid var(--border-light); background:var(--bg-secondary); text-align:left; font-family:inherit; cursor:pointer;
+  transition:all 150ms ease; }
+.cl-game-card.is-active {
+  background:color-mix(in srgb, var(--scene-encounter) 10%, var(--bg-card));
+  border-color:color-mix(in srgb, var(--scene-encounter) 45%, transparent);
+}
+.cl-game-card.is-disabled { opacity:0.55; cursor:not-allowed; }
+.cl-game-card-head { display:flex; align-items:center; justify-content:space-between; width:100%; gap:6px; }
+.cl-game-card-title { display:inline-flex; align-items:center; gap:5px; font-size:12.5px; font-weight:600; color:var(--text-color); }
+.cl-game-badge { font-size:10px; padding:1px 6px; border-radius:999px; font-weight:600;
+  background:color-mix(in srgb, var(--scene-encounter) 16%, transparent); color:var(--scene-encounter); }
+.cl-game-badge.is-soon { background:var(--bg-tertiary); color:var(--text-muted); font-weight:500; }
+.cl-game-card-desc { font-size:11px; color:var(--text-secondary); line-height:1.4; }
+.cl-game-cfg { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border-radius:10px; margin-bottom:12px;
+  background:var(--bg-secondary); border:1px solid var(--border-light); }
+.cl-game-cfg-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; justify-content:space-between; }
+.cl-seg { display:inline-flex; padding:2px; border-radius:8px; background:var(--bg-tertiary); gap:2px; }
+.cl-seg-btn { display:inline-flex; align-items:center; gap:4px; border:none; background:transparent; color:var(--text-secondary);
+  font-family:inherit; font-size:11px; font-weight:500; padding:4px 9px; border-radius:6px; cursor:pointer; transition:all 130ms ease; }
+.cl-seg-btn.is-active { background:var(--bg-card); color:var(--text-color); font-weight:600; box-shadow:0 1px 2px rgba(15,23,42,0.08); }
+.cl-seg-btn:disabled { opacity:0.45; cursor:not-allowed; }
+.cl-game-select { padding:4px 8px; border-radius:7px; border:1px solid var(--border-color); background:var(--bg-card);
+  color:var(--text-color); font-family:inherit; font-size:11.5px; outline:none; }
+.cl-game-check { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--text-secondary); cursor:pointer; user-select:none; }
+.cl-game-custom-words { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 .cl-title-input { width:100%; box-sizing:border-box; padding:7px 11px; border-radius:9px; border:1px solid var(--border-color);
   background:var(--input-bg, var(--bg-primary)); color:var(--text-color); font-family:inherit; font-size:12.5px; outline:none; margin-bottom:12px; }
 .cl-title-input:focus { border-color:color-mix(in srgb, var(--primary-color) 60%, var(--border-color)); }
@@ -404,7 +572,7 @@ export function CollabLauncher({
       onMouseDown={(e) => { if (e.target === e.currentTarget && !creating) closeModal() }}
       role="dialog"
       aria-modal="true"
-      aria-label="发起协作"
+      aria-label={isGameTab ? '发起游戏局' : '发起协作'}
     >
       <style>{portalCSS}</style>
 
@@ -416,17 +584,27 @@ export function CollabLauncher({
               <div style={{
                 width: 30, height: 30, borderRadius: 9,
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
-                background: 'color-mix(in srgb, var(--primary-color) 11%, var(--bg-secondary))',
-                border: '1px solid color-mix(in srgb, var(--primary-color) 20%, transparent)',
+                background: isGameTab
+                  ? 'color-mix(in srgb, var(--scene-encounter) 14%, var(--bg-secondary))'
+                  : 'color-mix(in srgb, var(--primary-color) 11%, var(--bg-secondary))',
+                border: isGameTab
+                  ? '1px solid color-mix(in srgb, var(--scene-encounter) 26%, transparent)'
+                  : '1px solid color-mix(in srgb, var(--primary-color) 20%, transparent)',
               }}>
-                <UsersRound size={15} strokeWidth={1.7} style={{ color: 'var(--primary-color)' }} />
+                {isGameTab ? (
+                  <Gamepad2 size={15} strokeWidth={1.7} style={{ color: 'var(--scene-encounter)' }} />
+                ) : (
+                  <UsersRound size={15} strokeWidth={1.7} style={{ color: 'var(--primary-color)' }} />
+                )}
               </div>
               <div>
                 <h3 style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-color)', lineHeight: 1.2, margin: 0 }}>
-                  发起一场议事
+                  {isGameTab ? '发起一场游戏局' : '发起一场议事'}
                 </h3>
                 <p style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2, marginBottom: 0 }}>
-                  选剧本与班底，角色自动按分工视角独立查证
+                  {isGameTab
+                    ? '裁判自动发词计票，AI 角色按性格同台飙戏'
+                    : '选剧本与班底，角色自动按分工视角独立查证'}
                 </p>
               </div>
             </div>
@@ -438,18 +616,18 @@ export function CollabLauncher({
                   role="tab"
                   aria-selected={launcherTab === 'playbook'}
                   className={`cl-tab${launcherTab === 'playbook' ? ' is-active' : ''}`}
-                  onClick={() => setLauncherTab('playbook')}
+                  onClick={() => { setLauncherTab('playbook'); setError('') }}
                 >
                   生产力剧本
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={launcherTab === 'narrative'}
-                  className={`cl-tab${launcherTab === 'narrative' ? ' is-active' : ''}`}
-                  onClick={() => setLauncherTab('narrative')}
+                  aria-selected={launcherTab === 'game'}
+                  className={`cl-tab${launcherTab === 'game' ? ' is-active' : ''}`}
+                  onClick={() => { setLauncherTab('game'); setError('') }}
                 >
-                  剧情场景
+                  趣味游戏局
                 </button>
               </div>
               <button onClick={closeModal} className="cl-close-btn" aria-label="关闭">
@@ -461,7 +639,7 @@ export function CollabLauncher({
 
         {/* 创建表单 */}
         <div style={{ padding: 16, overflowY: 'auto' }}>
-          {launcherTab === 'playbook' && squadPresets.length > 0 && (
+          {!isGameTab && squadPresets.length > 0 && (
             <div className="cl-squads-bar" aria-label="常用班组预设">
               <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontWeight: 600 }}>常用班组：</span>
               {squadPresets.map((preset) => (
@@ -486,7 +664,7 @@ export function CollabLauncher({
             </div>
           )}
 
-          {launcherTab === 'playbook' ? (
+          {!isGameTab ? (
             <>
               <div className="cl-type-grid">
                 {COLLAB_PLAYBOOKS.map((pb) => {
@@ -527,38 +705,158 @@ export function CollabLauncher({
             </>
           ) : (
             <>
-              <div className="cl-type-grid">
-                {Object.entries(NARRATIVE_SCENE_CONFIG).map(([type, cfg]) => {
-                  const active = selectedNarrativeType === type
-                  const Icon = cfg.Icon
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      className="cl-type-card"
-                      onClick={() => setSelectedNarrativeType(type)}
-                      style={active ? {
-                        background: `color-mix(in srgb, ${cfg.color} 10%, transparent)`,
-                        borderColor: `color-mix(in srgb, ${cfg.color} 35%, transparent)`,
-                      } : {}}
-                    >
-                      <Icon size={15.5} strokeWidth={1.65}
-                        style={{ color: active ? cfg.color : 'var(--text-muted)', transition: 'color 160ms ease' }} />
-                      <span style={{
-                        fontSize: 10.5, fontWeight: active ? 600 : 500,
-                        color: active ? cfg.color : 'var(--text-muted)',
-                      }}>{cfg.label}</span>
-                    </button>
-                  )
-                })}
+              <div className="cl-game-grid">
+                <button
+                  type="button"
+                  className={`cl-game-card${selectedGame === 'undercover' ? ' is-active' : ''}`}
+                  onClick={() => { setSelectedGame('undercover'); setError('') }}
+                >
+                  <div className="cl-game-card-head">
+                    <span className="cl-game-card-title">
+                      <Sparkles size={13.5} style={{ color: selectedGame === 'undercover' ? 'var(--scene-encounter)' : 'var(--text-muted)' }} />
+                      谁是卧底
+                    </span>
+                    <span className="cl-game-badge">3–8 人</span>
+                  </div>
+                  <span className="cl-game-card-desc">
+                    藏词描述 · 互相拆台 · 平票 PK · 轻快欢乐
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={`cl-game-card${selectedGame === 'werewolf' ? ' is-active' : ''}`}
+                  onClick={() => { setSelectedGame('werewolf'); setError('') }}
+                >
+                  <div className="cl-game-card-head">
+                    <span className="cl-game-card-title">
+                      <Moon size={13.5} style={{ color: selectedGame === 'werewolf' ? 'var(--scene-encounter)' : 'var(--text-muted)' }} />
+                      狼人杀
+                    </span>
+                    <span className="cl-game-badge">6–12 人</span>
+                  </div>
+                  <span className="cl-game-card-desc">
+                    预女猎守 · 狼队密谋 · 同守同救 · 深度推理
+                  </span>
+                </button>
               </div>
 
-              <div style={{
-                marginBottom: 12, padding: '8px 11px', borderRadius: 8, textAlign: 'center',
-                background: `color-mix(in srgb, ${NARRATIVE_SCENE_CONFIG[selectedNarrativeType].color} 6%, transparent)`,
-                fontSize: 11.5, color: 'var(--text-secondary)',
-              }}>
-                {NARRATIVE_SCENE_CONFIG[selectedNarrativeType].desc}
+              <div className="cl-game-cfg">
+                <div className="cl-game-cfg-row">
+                  <div className="cl-seg" role="group" aria-label="参与方式">
+                    <button
+                      type="button"
+                      className={`cl-seg-btn${humanMode === 'spectator' ? ' is-active' : ''}`}
+                      onClick={() => { setHumanMode('spectator'); setError('') }}
+                    >
+                      <Eye size={12} />
+                      <span>上帝观战</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`cl-seg-btn${humanMode === 'player' ? ' is-active' : ''}`}
+                      onClick={() => { setHumanMode('player'); setError('') }}
+                    >
+                      <UserCheck size={12} />
+                      <span>亲自下场</span>
+                    </button>
+                  </div>
+
+                  {!isWerewolf ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div className="cl-seg" role="group" aria-label="卧底人数">
+                        <button
+                          type="button"
+                          className={`cl-seg-btn${undercoverCount === 1 ? ' is-active' : ''}`}
+                          onClick={() => setUndercoverCount(1)}
+                        >
+                          1 卧底
+                        </button>
+                        <button
+                          type="button"
+                          className={`cl-seg-btn${undercoverCount === 2 ? ' is-active' : ''}`}
+                          disabled={totalGamePlayers > 0 && totalGamePlayers < 5}
+                          title="至少 5 位玩家才可启用双卧底"
+                          onClick={() => setUndercoverCount(2)}
+                        >
+                          2 卧底
+                        </button>
+                      </div>
+                      <label className="cl-game-check" title="至少 4 位玩家时可加入 1 名无词白板">
+                        <input
+                          type="checkbox"
+                          checked={includeBlank}
+                          disabled={totalGamePlayers > 0 && totalGamePlayers < 4}
+                          onChange={(e) => setIncludeBlank(e.target.checked)}
+                        />
+                        <span>含白板</span>
+                      </label>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <label className="cl-game-check" title="夜间狼人先在私密频道简短商量刀口与分工">
+                        <input
+                          type="checkbox"
+                          checked={wolfDiscussion}
+                          onChange={(e) => setWolfDiscussion(e.target.checked)}
+                        />
+                        <span>狼队密谋</span>
+                      </label>
+                      <label className="cl-game-check" title="默认遵循标准规则女巫全程不可自救">
+                        <input
+                          type="checkbox"
+                          checked={allowWitchSelfSave}
+                          onChange={(e) => setAllowWitchSelfSave(e.target.checked)}
+                        />
+                        <span>女巫可自救</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {!isWerewolf ? (
+                  <>
+                    <div className="cl-game-cfg-row">
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>词库主题</span>
+                      <select
+                        className="cl-game-select"
+                        value={wordCategory}
+                        onChange={(e) => { setWordCategory(e.target.value); setError('') }}
+                        aria-label="词库主题"
+                      >
+                        {WORDBANK_CATEGORIES.map((c) => (
+                          <option key={c.id} value={c.id}>{c.label}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {wordCategory === 'custom' && (
+                      <div className="cl-game-custom-words">
+                        <input
+                          type="text"
+                          className="cl-title-input"
+                          style={{ marginBottom: 0 }}
+                          value={customCivWord}
+                          onChange={(e) => setCustomCivWord(e.target.value)}
+                          placeholder="平民词（多数人，如：奶茶）"
+                        />
+                        <input
+                          type="text"
+                          className="cl-title-input"
+                          style={{ marginBottom: 0 }}
+                          value={customUcWord}
+                          onChange={(e) => setCustomUcWord(e.target.value)}
+                          placeholder="卧底词（少数人，如：咖啡）"
+                        />
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    {WEREWOLF_BOARD_PREVIEW[totalGamePlayers]
+                      ? <>当前板子：<strong style={{ color: 'var(--text-color)' }}>{WEREWOLF_BOARD_PREVIEW[totalGamePlayers]}</strong></>
+                      : <>请凑齐 <strong style={{ color: 'var(--text-color)' }}>6–12 位</strong>玩家，自动匹配经典预女 / 预女猎 / 预女猎守板子。</>}
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -568,7 +866,11 @@ export function CollabLauncher({
             className="cl-title-input"
             value={customTitle}
             onChange={(e) => setCustomTitle(e.target.value)}
-            placeholder="议题标题（可选，如：缓存层重构盲审 / 新版本交互评审）"
+            placeholder={
+              isGameTab
+                ? (isWerewolf ? '房间名称（可选，如：午夜狼人杀局）' : '房间名称（可选，如：周五卧底欢乐局）')
+                : '议题标题（可选，如：缓存层重构盲审 / 新版本交互评审）'
+            }
           />
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
@@ -576,9 +878,13 @@ export function CollabLauncher({
               fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)',
               letterSpacing: '0.04em', margin: 0,
             }}>
-              参与者与视角分工（已选 {selectedAgents.length} 位，至少 2 位）
+              {isGameTab
+                ? (humanMode === 'player'
+                    ? `选择 AI 对手（已选 ${selectedAgents.length} 位 + 你 = ${totalGamePlayers} 人，需 ${minTotalForGame}–${maxTotalForGame} 人）`
+                    : `选择参赛 AI 玩家（已选 ${selectedAgents.length} 位，需 ${minAiForGame}–${maxAiForGame} 位）`)
+                : `参与者与视角分工（已选 ${selectedAgents.length} 位，至少 2 位）`}
             </h4>
-            {launcherTab === 'playbook' && selectedAgents.length >= 2 && (
+            {!isGameTab && selectedAgents.length >= 2 && (
               <div style={{ display: 'flex', gap: 5 }}>
                 {activePlaybookDef.defaultAngles.length > 0 && (
                   <button
@@ -607,7 +913,7 @@ export function CollabLauncher({
             )}
           </div>
 
-          {savingSquad && (
+          {!isGameTab && savingSquad && (
             <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
               <input
                 type="text"
@@ -629,7 +935,7 @@ export function CollabLauncher({
             </div>
           )}
 
-          <div style={{ maxHeight: 215, overflowY: 'auto', marginBottom: 12, scrollbarWidth: 'thin' }}>
+          <div style={{ maxHeight: 205, overflowY: 'auto', marginBottom: 12, scrollbarWidth: 'thin' }}>
             {agents.map((agent) => {
               const isSelected = selectedAgents.includes(agent.id)
               const assigned = roleAssignments[agent.id]
@@ -657,7 +963,7 @@ export function CollabLauncher({
                       )}
                     </span>
                   </button>
-                  {isSelected && launcherTab === 'playbook' && (
+                  {isSelected && !isGameTab && (
                     <input
                       type="text"
                       className="cl-role-input"
@@ -690,7 +996,9 @@ export function CollabLauncher({
               cursor: 'pointer', fontFamily: 'inherit',
             }}>取消</button>
             <button onClick={() => { void handleCreate() }} disabled={creating} className="cl-submit-btn">
-              {creating ? '创建中...' : (launcherTab === 'playbook' ? `以「${activePlaybookDef.shortLabel}」开厅` : '开始协作')}
+              {creating
+                ? (isGameTab ? '发牌开局中...' : '创建中...')
+                : (isGameTab ? (isWerewolf ? '开始「狼人杀」' : '开始「谁是卧底」') : `以「${activePlaybookDef.shortLabel}」开厅`)}
             </button>
           </div>
         </div>

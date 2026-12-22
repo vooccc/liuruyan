@@ -62,13 +62,14 @@ describe('isCollabRuntimeEventType', () => {
 describe('事件类型常量基线（防止误删/误改成员）', () => {
   it('STREAM_EVENT_TYPES 成员稳定', () => {
     expect([...STREAM_EVENT_TYPES]).toEqual([
-      'content', 'thinking', 'tool_call_started', 'tool_call', 'tool_result', 'tool_result_update', 'system_notice', 'error',
+      'content', 'thinking', 'tool_call_started', 'tool_call', 'tool_exec_started', 'tool_result', 'tool_result_update', 'system_notice', 'error',
     ])
   })
 
   it('CONSULT_STREAM_EVENT_TYPES 含 consult_start/consult_end 边界事件', () => {
     expect(CONSULT_STREAM_EVENT_TYPES).toContain('consult_start')
     expect(CONSULT_STREAM_EVENT_TYPES).toContain('consult_end')
+    expect(CONSULT_STREAM_EVENT_TYPES).toContain('tool_exec_started')
   })
 
   it('COLLAB_RUNTIME_EVENT_TYPES 用 agent_content 而非 content', () => {
@@ -86,6 +87,7 @@ describe('事件类型常量基线（防止误删/误改成员）', () => {
     }
     expect(COLLAB_RUNTIME_EVENT_TYPES).toContain('tool_result_update')
     expect(COLLAB_RUNTIME_EVENT_TYPES).toContain('tool_call_started')
+    expect(COLLAB_RUNTIME_EVENT_TYPES).toContain('tool_exec_started')
     expect(COLLAB_RUNTIME_EVENT_TYPES).toContain('error')
   })
 })

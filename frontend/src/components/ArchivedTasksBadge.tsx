@@ -282,7 +282,7 @@ export function deriveArchivedTaskBatches(
       const resSeg = matchedResults.get(segIdx)
       // 流式执行中（或尚未拿到 tool_result 的调用中状态）先等待真实结果到达再结算，
       // 防止 tool_call 刚发出尚未执行成功时就提前归档。
-      if (!resSeg && (item.isStreaming || seg.toolCall?.status === 'calling')) {
+      if (!resSeg && (item.isStreaming || seg.toolCall?.status === 'calling' || seg.toolCall?.status === 'queued')) {
         return
       }
 

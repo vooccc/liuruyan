@@ -37,16 +37,37 @@ function mergeRuntimeOnlySegments(
   reusedSegments?: MessageType['segments'],
 ) {
   const reusedThinkingSegments = (reusedSegments || []).filter((segment) => segment.type === 'thinking')
+  const reusedToolById = new Map<string, NonNullable<MessageType['segments']>[number]>()
+  for (const seg of reusedSegments || []) {
+    if ((seg.type === 'tool_call' || seg.type === 'tool_result') && seg.tool_use_id) {
+      reusedToolById.set(`${seg.type}:${seg.tool_use_id}`, seg)
+    }
+  }
   let thinkingMatchIndex = 0
   const mergedSegments = normalizedSegments?.map((segment) => {
-    if (segment.type !== 'thinking') return segment
-    const reusedThinking = reusedThinkingSegments[thinkingMatchIndex++]
-    if (!reusedThinking) return segment
-    return {
-      ...segment,
-      firstSeenAt: segment.firstSeenAt ?? reusedThinking.firstSeenAt,
-      completedAt: segment.completedAt ?? reusedThinking.completedAt,
+    if (segment.type === 'thinking') {
+      const reusedThinking = reusedThinkingSegments[thinkingMatchIndex++]
+      if (!reusedThinking) return segment
+      return {
+        ...segment,
+        firstSeenAt: segment.firstSeenAt ?? reusedThinking.firstSeenAt,
+        completedAt: segment.completedAt ?? reusedThinking.completedAt,
+      }
     }
+    if ((segment.type === 'tool_call' || segment.type === 'tool_result') && segment.tool_use_id) {
+      const reusedTool = reusedToolById.get(`${segment.type}:${segment.tool_use_id}`)
+      if (!reusedTool) return segment
+      return {
+        ...segment,
+        concurrency_class: segment.concurrency_class ?? reusedTool.concurrency_class,
+        stage_index: segment.stage_index ?? reusedTool.stage_index,
+        stage_mode: segment.stage_mode ?? reusedTool.stage_mode,
+        stage_size: segment.stage_size ?? reusedTool.stage_size,
+        duration_ms: segment.duration_ms ?? reusedTool.duration_ms,
+        is_error: segment.is_error ?? reusedTool.is_error,
+      }
+    }
+    return segment
   }) ?? normalizedSegments
 
   // 纯运行期 segment：subagent_started —— backend 不持久化，需要从前一帧 reused 续回来。

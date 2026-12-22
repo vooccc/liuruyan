@@ -77,6 +77,7 @@ interface UseChatSubmitFlowParams {
   submitProvider?: string | null
   inputRef: MutableRefObject<HTMLTextAreaElement | null>
   userScrolledUpRef: MutableRefObject<boolean>
+  forceScrollToBottomRef?: MutableRefObject<boolean>
   sessionIdRef: MutableRefObject<string>
   /**
    * P1.3（架构重构 2026-05-23）：sessionAbortMapRef 已退场，迁到 module-level
@@ -144,6 +145,7 @@ export function useChatSubmitFlow({
   submitProvider,
   inputRef,
   userScrolledUpRef,
+  forceScrollToBottomRef,
   sessionIdRef,
   isSendingRef,
   setInput,
@@ -380,6 +382,9 @@ export function useChatSubmitFlow({
     }
     setShowCommands(false)
     userScrolledUpRef.current = false
+    if (forceScrollToBottomRef) {
+      forceScrollToBottomRef.current = true
+    }
     // 输入框已经清空，后面任何一条防重复/建会话失败分支提前 return 都必须把文字
     // 送回去 —— 否则用户的输入既没发出去也没了（override 文本不属于输入框，不回填）。
     const restoreInput = () => {
@@ -505,6 +510,12 @@ export function useChatSubmitFlow({
     // segments 保持 undefined，由 applyStreamEventToMessage 在第一个 chunk 到达时构造；
     // 空 thinking 段本来就被 runtimeBlocks 过滤掉（mergedContent.trim() 为空 return null），
     // 所以删除占位 0 UX 退化。Plan 模式 nextMessages 里已带真实 thinking 段，自然保留。
+    // 乐观插入新消息前再次重置上滑锁并置强贴底标记，避免 setInput('') 收缩输入区
+    // 或 await createSession / onBeforeSend 期间的布局变化影响发送后贴底。
+    userScrolledUpRef.current = false
+    if (forceScrollToBottomRef) {
+      forceScrollToBottomRef.current = true
+    }
     useAppStore.getState().setSessionChatMessages(sid, nextMessages)
     syncTimelineItems(sid)
     setIsLoading(true)
@@ -873,6 +884,7 @@ export function useChatSubmitFlow({
     setShowCommands,
     syncTimelineItems,
     userScrolledUpRef,
+    forceScrollToBottomRef,
     onRefreshGoal,
     onPermissionRequest,
     onClearPermissions,

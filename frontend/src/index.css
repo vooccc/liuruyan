@@ -18259,6 +18259,10 @@ input[type="password"]::-ms-clear {
 .chain-tool-group .chain-tool {
   animation: none;
 }
+/* 组内关闭每行独立扫光，避免 3~5 行同时错峰闪光造成视觉眼花 */
+.chain-tool-group .chain-tool.is-calling > .chain-tool-header-unified::after {
+  display: none;
+}
 
 /* 执行中状态：微暖金边框呼吸与头栏轻柔扫光 */
 @keyframes chainToolSweep {
@@ -18329,13 +18333,59 @@ input[type="password"]::-ms-clear {
   color: var(--primary-color);
   flex-shrink: 0;
 }
+.chain-tool-group-icon.is-spinning {
+  animation: chain-status-spin 0.9s linear infinite;
+}
 .chain-tool-group-label {
   font-weight: 550;
   color: var(--text-color);
   font-size: 12.5px;
+  flex-shrink: 0;
+}
+.chain-tool-group-mode {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+.chain-tool-group-mode.is-parallel {
+  color: var(--accent-green);
+  background: color-mix(in srgb, var(--accent-green) 11%, transparent);
+}
+.chain-tool-group-subtitle {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.chain-tool-group-subtitle.is-live {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.chain-tool-group-trailing {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.chain-tool-group-error-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--accent-red, #d9534f);
+  background: color-mix(in srgb, var(--accent-red, #d9534f) 11%, transparent);
 }
 .chain-tool-group-count {
-  margin-left: auto;
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-muted);
@@ -18365,20 +18415,31 @@ input[type="password"]::-ms-clear {
   opacity: 1;
 }
 
-/* 组内子工具项：纯白/卡片底与组头形成干净层次，之间用极淡发丝线分隔 */
+/* 组内子工具项：CSS Grid 1fr→0fr 真正按实际像素高度齐刷刷平滑收拢，
+   彻底告别 max-height: 8000px 先透明发白再末尾骤缩的断层感 */
 .chain-tool-group-body {
+  display: grid;
+  grid-template-rows: 1fr;
   padding-left: 0;
   border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
-  max-height: 8000px;
   opacity: 1;
+  transition:
+    grid-template-rows 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease 0.05s,
+    border-top-color 0.22s ease;
+}
+.chain-tool-group-body > .chain-tool-group-body-inner {
   overflow: hidden;
-  transition: max-height 0.32s cubic-bezier(0.22, 0.61, 0.36, 1),
-              opacity 0.22s ease;
+  min-height: 0;
 }
 .chain-tool-group-body.collapsed {
-  max-height: 0;
+  grid-template-rows: 0fr;
   opacity: 0;
   border-top-color: transparent;
+  transition:
+    grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease 0.04s,
+    border-top-color 0.2s ease;
 }
 .chain-tool-group-body .chain-tool {
   margin: 0 !important;
@@ -18389,7 +18450,26 @@ input[type="password"]::-ms-clear {
 }
 .chain-tool-group-body .chain-tool + .chain-tool {
   margin-top: 0 !important;
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 55%, transparent);
+}
+.chain-tool-group-body .fast-context-card,
+.chain-tool-group-body .browser-preview-card,
+.chain-tool-group-body .ask-user-card,
+.chain-tool-group-body .gen-image-card {
+  margin: 0;
+  border: 0;
   border-top: 1px solid color-mix(in srgb, var(--hairline) 65%, transparent);
+  border-radius: 0;
+}
+.chain-tool-group-body-inner > :first-child.fast-context-card,
+.chain-tool-group-body-inner > :first-child.browser-preview-card,
+.chain-tool-group-body-inner > :first-child.ask-user-card,
+.chain-tool-group-body-inner > :first-child.gen-image-card,
+.chain-tool-stage-rows > :first-child.fast-context-card,
+.chain-tool-stage-rows > :first-child.browser-preview-card,
+.chain-tool-stage-rows > :first-child.ask-user-card,
+.chain-tool-stage-rows > :first-child.gen-image-card {
+  border-top: none;
 }
 .chain-tool-group-body .chain-tool .chain-tool-header-unified {
   background: transparent;
@@ -18480,9 +18560,36 @@ input[type="password"]::-ms-clear {
   font-family: var(--font-mono);
 }
 .chain-tool-calling-label {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--primary-color);
   flex-shrink: 0;
+}
+.chain-tool-queued-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+.chain-tool-error-label {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--accent-red, #d9534f);
+  flex-shrink: 0;
+}
+.chain-tool-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.82;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.chain-tool.is-queued > .chain-tool-header-unified {
+  opacity: 0.86;
+}
+.chain-tool.is-error {
+  border-color: color-mix(in srgb, var(--accent-red, #d9534f) 32%, var(--hairline));
 }
 
 .chain-tool-status-badge {
@@ -18498,6 +18605,16 @@ input[type="password"]::-ms-clear {
   font-size: 0;
   color: transparent;
   overflow: hidden;
+}
+.chain-tool-status-badge.queued {
+  background: transparent;
+}
+.chain-tool-status-badge.queued::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid color-mix(in srgb, var(--text-muted) 55%, transparent);
+  border-radius: 50%;
 }
 .chain-tool-status-badge.calling {
   background: transparent;
@@ -18525,6 +18642,17 @@ input[type="password"]::-ms-clear {
   -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>") center/contain no-repeat;
   mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>") center/contain no-repeat;
 }
+.chain-tool-status-badge.error {
+  background: transparent;
+}
+.chain-tool-status-badge.error::before {
+  content: '';
+  width: 12px;
+  height: 12px;
+  background-color: var(--accent-red, #d9534f);
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='10'/><line x1='12' y1='8' x2='12' y2='12'/><line x1='12' y1='16' x2='12.01' y2='16'/></svg>") center/contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='10'/><line x1='12' y1='8' x2='12' y2='12'/><line x1='12' y1='16' x2='12.01' y2='16'/></svg>") center/contain no-repeat;
+}
 .chain-tool-toggle {
   display: inline-flex;
   align-items: center;
@@ -18545,18 +18673,23 @@ input[type="password"]::-ms-clear {
   border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
 }
 .chain-tool > .chain-tool-body {
+  display: grid;
+  grid-template-rows: 1fr;
   padding: 0;
   background: var(--code-bg);
   border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
-  max-height: 4000px;
   opacity: 1;
+  transition:
+    grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease 0.04s,
+    border-top-color 0.2s ease;
+}
+.chain-tool > .chain-tool-body > .chain-tool-body-inner {
   overflow: hidden;
-  transition: max-height 0.32s cubic-bezier(0.22, 0.61, 0.36, 1),
-              opacity 0.22s ease,
-              border-top-color 0.22s ease;
+  min-height: 0;
 }
 .chain-tool > .chain-tool-body.collapsed {
-  max-height: 0;
+  grid-template-rows: 0fr;
   padding-top: 0;
   padding-bottom: 0;
   opacity: 0;
@@ -18570,40 +18703,98 @@ input[type="password"]::-ms-clear {
   border-top: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
 }
 
-/* 并行/串行段间微标签 */
-.chain-tool-stage-label {
+/* 阶段容器：轻透明微标 + 并行左侧极细轨道（告别厚重灰色大横幅） */
+.chain-tool-stage-block {
+  position: relative;
+  background: var(--bg-card);
+}
+.chain-tool-stage-block + .chain-tool-stage-block {
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 75%, transparent);
+}
+.chain-tool-stage-block.is-parallel::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-green) 42%, transparent);
+  transition: background-color 0.2s ease, opacity 0.2s ease;
+  pointer-events: none;
+}
+.chain-tool-stage-block.is-parallel.is-running::before {
+  background: color-mix(in srgb, var(--accent-green) 72%, transparent);
+}
+.chain-tool-stage-block.is-parallel.is-queued::before {
+  background: color-mix(in srgb, var(--text-muted) 26%, transparent);
+}
+.chain-tool-stage-block.is-parallel .chain-tool-stage-eyebrow,
+.chain-tool-stage-block.is-parallel .chain-tool-header-unified {
+  padding-left: 15px;
+}
+.chain-tool-stage-eyebrow {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  background: var(--bg-secondary);
-  border-top: 1px solid color-mix(in srgb, var(--hairline) 65%, transparent);
+  gap: 5px;
+  padding: 5px 12px 1px;
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
   color: var(--text-muted);
+  background: transparent;
+  user-select: none;
 }
-.chain-tool-stage-label:first-child {
-  border-top: none;
+.chain-tool-stage-block.is-queued .chain-tool-stage-eyebrow {
+  opacity: 0.68;
 }
 .chain-tool-stage-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   flex-shrink: 0;
+  background: color-mix(in srgb, var(--text-muted) 55%, transparent);
 }
-.chain-tool-stage-parallel .chain-tool-stage-dot {
-  background: rgba(100, 180, 80, 0.65);
-  box-shadow: 0 0 0 2px rgba(100, 180, 80, 0.14);
+.chain-tool-stage-block.is-tone-parallel .chain-tool-stage-dot {
+  background: color-mix(in srgb, var(--accent-green) 78%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-green) 14%, transparent);
 }
-.chain-tool-stage-sequential .chain-tool-stage-dot {
-  background: rgba(224, 148, 34, 0.7);
-  box-shadow: 0 0 0 2px rgba(224, 148, 34, 0.14);
+.chain-tool-stage-block.is-tone-write .chain-tool-stage-dot,
+.chain-tool-stage-block.is-tone-exclusive .chain-tool-stage-dot {
+  background: rgba(217, 146, 36, 0.78);
+  box-shadow: 0 0 0 2px rgba(217, 146, 36, 0.14);
+}
+.chain-tool-stage-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-color) 5.5%, transparent);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.chain-tool-stage-block.is-tone-parallel .chain-tool-stage-count {
+  background: color-mix(in srgb, var(--accent-green) 10%, transparent);
+  color: var(--accent-green);
+}
+.chain-tool-stage-meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 450;
+  color: var(--text-muted);
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+.chain-tool-stage-rows .chain-tool + .chain-tool {
+  border-top: 1px solid color-mix(in srgb, var(--hairline) 48%, transparent);
 }
 
 /* 展开体内分区头与无套娃 KV / 文本区 */
 .chain-tool-section,
-.chain-tool-body > .tool-kv {
+.chain-tool-body > .tool-kv,
+.chain-tool-body-inner > .tool-kv {
   padding: 8px 14px 10px;
   margin: 0;
   border: none;
@@ -18615,7 +18806,11 @@ input[type="password"]::-ms-clear {
 .chain-tool-body > .tool-kv + .tool-kv,
 .chain-tool-body > .tool-kv + .chain-tool-section,
 .chain-tool-body > .chain-tool-section + .tool-kv,
-.chain-tool-body > .chain-tool-section + .chain-tool-section {
+.chain-tool-body > .chain-tool-section + .chain-tool-section,
+.chain-tool-body-inner > .tool-kv + .tool-kv,
+.chain-tool-body-inner > .tool-kv + .chain-tool-section,
+.chain-tool-body-inner > .chain-tool-section + .tool-kv,
+.chain-tool-body-inner > .chain-tool-section + .chain-tool-section {
   border-top: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
 }
 

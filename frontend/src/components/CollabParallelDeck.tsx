@@ -38,6 +38,7 @@ import {
   Table2,
   Wrench,
 } from 'lucide-react'
+import { syncTextareaAutoHeight } from '../utils/textareaAutoResize'
 import {
   uploadChatFile,
   type Agent,
@@ -558,10 +559,7 @@ function CollabParallelDeck({
   }, [observedLaneIdsKey, isStageLocked, schedulePinLane])
 
   const syncLaneTextareaHeight = (el: HTMLTextAreaElement | null) => {
-    if (!el) return
-    el.style.height = 'auto'
-    const next = Math.min(el.scrollHeight, 96)
-    el.style.height = `${Math.max(24, next)}px`
+    syncTextareaAutoHeight(el, { maxHeight: 96, minHeight: 24 })
   }
 
   const handleDraftChange = (agentId: string, value: string, el?: HTMLTextAreaElement | null) => {
@@ -655,7 +653,10 @@ function CollabParallelDeck({
     if (!text && readyPaths.length === 0) return
     setDrafts((prev) => ({ ...prev, [agentId]: '' }))
     const ta = laneTextareasRef.current[agentId]
-    if (ta) ta.style.height = 'auto'
+    if (ta) {
+      ta.style.height = ''
+      ta.style.overflowY = 'hidden'
+    }
     // 用户在列内发出新追问时，主动解除该列上滑锁以追踪最新回复
     laneScrolledUpRefs.current[agentId] = false
     if (currentAtts.length > 0) clearLaneAttachments(agentId)

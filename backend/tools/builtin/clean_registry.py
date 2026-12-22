@@ -67,8 +67,12 @@ from .registry_core import (
     _GATED_WRITE_TOOLS,
     _check_read_before_edit_gate,
     _update_read_cache_after_success,
+    build_tool_call_meta_list,
     format_tool_result_for_display,
+    is_tool_result_error,
+    plan_tool_stages,
     run_sync_in_io_pool,
+    stream_dispatch_batch,
 )
 # 全局注册表实例
 registry = CleanToolRegistry()
@@ -2312,6 +2316,13 @@ registry.register(
 
 
 logger.info(f"Clean tool registry initialized with {len(registry.tools)} tools")
+
+# Scoped Autonomous Collaboration tools (invisible outside active autonomous runs)
+try:
+    from backend.collab_runtime.tools import register_collab_tools as _register_collab_tools
+    _register_collab_tools(registry)
+except Exception as _collab_reg_exc:  # noqa: BLE001
+    logger.warning("Failed to register autonomous collab tools: %s", _collab_reg_exc)
 
 
 def get_tool_registry():

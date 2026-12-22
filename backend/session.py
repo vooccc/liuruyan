@@ -592,6 +592,7 @@ class Session:
         from .main import _segments_to_anthropic_blocks
         split = _segments_to_anthropic_blocks(segments)
         assistant_blocks: List[Dict[str, Any]] = list(split["assistant_blocks"])
+        tool_exec_meta: Optional[Dict[str, Dict[str, Any]]] = split.get("tool_exec_meta") or None
 
         # 兼容：如果 segments 里没出现任何 text block 但调用方传了 text（最终回复）
         # —— 说明 LLM 只产出了 tool_use 没产 text，但我们想至少保留一个文本占位让
@@ -618,6 +619,7 @@ class Session:
             credits_used=credits_used,
             model=model,
             duration_ms=duration_ms,
+            tool_exec_meta=tool_exec_meta,
         )
         # 同步更新内存历史
         mem_entry: Dict[str, Any] = {
@@ -641,6 +643,8 @@ class Session:
             mem_entry["model"] = str(model)
         if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
             mem_entry["duration_ms"] = duration_ms
+        if tool_exec_meta:
+            mem_entry["tool_exec_meta"] = tool_exec_meta
         self.conversation_history.append(mem_entry)
         self.message_count += 1
         self.history_revision = history_revision

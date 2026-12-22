@@ -60,6 +60,12 @@ _ALWAYS_READ_SAFE_TOOLS = frozenset({
     "get_project_workflow",
     "recall_project_memory",
     "ide_get_diagnostics",
+    # 自主协作室内部通信/任务板/等待/请示/收口工具：不碰宿主机文件系统，免弹窗审批
+    "collab_send",
+    "collab_board",
+    "collab_wait",
+    "collab_ask_user",
+    "collab_finish",
 })
 
 _DEFAULT_APPROVAL_TIMEOUT_SECONDS = 300.0

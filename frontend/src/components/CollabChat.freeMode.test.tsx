@@ -48,6 +48,18 @@ vi.mock('./ConfirmDialog', () => ({
   useConfirmDialog: () => ({ confirm: (...args: unknown[]) => mockConfirm(...args), dialog: null }),
 }))
 
+vi.mock('./UndercoverGamePanel', () => ({
+  default: ({ sceneId }: { sceneId?: string }) => (
+    <div data-testid="mock-undercover-panel">谁是卧底牌桌:{sceneId}</div>
+  ),
+}))
+
+vi.mock('./WerewolfGamePanel', () => ({
+  default: ({ sceneId }: { sceneId?: string }) => (
+    <div data-testid="mock-werewolf-panel">狼人杀牌桌:{sceneId}</div>
+  ),
+}))
+
 const AGENTS: Agent[] = [
   { id: 'ruyan', name: '如烟大帝', avatar: '' },
   { id: 'fenglang', name: '风浪', avatar: '' },
@@ -106,8 +118,8 @@ function renderCollab(
   return container
 }
 
-describe('CollabChat free mode vs narrative scene UI', () => {
-  it('hides the 4-stage phase progress track and uses free placeholder in free mode', () => {
+describe('CollabChat free mode vs game scene UI', () => {
+  it('hides the obsolete 4-stage phase progress track and uses free placeholder in free mode', () => {
     const container = renderCollab(makeScene('free'))
 
     expect(container.querySelector('.collab-phase-track')).toBeNull()
@@ -116,20 +128,35 @@ describe('CollabChat free mode vs narrative scene UI', () => {
     expect(textarea?.placeholder).toBe(COLLAB_UI_TEXT.freeInputPlaceholder)
   })
 
-  it('keeps the 4-stage phase progress track and phase placeholder in narrative scenes', () => {
-    const container = renderCollab(makeScene('cooperation'), {
-      sessionTitle: '内容平台改进空间',
+  it('mounts UndercoverGamePanel and hides chat composer in undercover game scenes', () => {
+    const gameScene: SceneInfo = {
+      ...makeScene('game'),
+      shared_context: { game_type: 'undercover' },
+    }
+    const container = renderCollab(gameScene, {
+      sessionTitle: '周五卧底局',
     })
 
-    expect(container.querySelector('.collab-header-emoji')).toBeNull()
-    expect(container.querySelector('.collab-header-title')?.textContent).toBe('内容平台改进空间')
-    expect(container.querySelector('.collab-header-scene-seal')?.textContent).toBe('协力')
-    const track = container.querySelector('.collab-phase-track')
-    expect(track).not.toBeNull()
-    expect(track?.textContent).toContain('开场')
-    expect(track?.querySelector('.collab-phase-step.is-current')?.textContent).toContain('开场')
-    const textarea = container.querySelector('.collab-input-textarea') as HTMLTextAreaElement | null
-    expect(textarea?.placeholder).toBe('对 开场 阶段说点什么...')
+    expect(container.querySelector('.collab-phase-track')).toBeNull()
+    expect(container.querySelector('.collab-header-title')?.textContent).toBe('周五卧底局')
+    expect(container.querySelector('.collab-header-scene-seal')?.textContent).toBe('谁是卧底')
+    expect(container.querySelector('[data-testid="mock-undercover-panel"]')?.textContent).toContain('scene-game')
+    expect(container.querySelector('.collab-input-textarea')).toBeNull()
+  })
+
+  it('mounts WerewolfGamePanel and displays 狼人杀 seal in werewolf game scenes', () => {
+    const wwScene: SceneInfo = {
+      ...makeScene('game'),
+      shared_context: { game_type: 'werewolf' },
+    }
+    const container = renderCollab(wwScene, {
+      sessionTitle: '午夜狼人杀局',
+    })
+
+    expect(container.querySelector('.collab-header-title')?.textContent).toBe('午夜狼人杀局')
+    expect(container.querySelector('.collab-header-scene-seal')?.textContent).toBe('狼人杀')
+    expect(container.querySelector('[data-testid="mock-werewolf-panel"]')?.textContent).toContain('scene-game')
+    expect(container.querySelector('.collab-input-textarea')).toBeNull()
   })
 
   it('hides duplicate header dismiss trash button in embedded roundtable mode', () => {

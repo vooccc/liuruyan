@@ -44,6 +44,7 @@ import type { AskStateEntry, AskStatesByAskId } from './runtimeBlocks'
 import { useConfirmDialog } from './ConfirmDialog'
 import { useToast } from './ToastSystem'
 import { useCopyFeedback } from './useCopyFeedback'
+import CollabAutonomousPanel from './CollabAutonomousPanel'
 import CollabEmptyState from './CollabEmptyState'
 import CollabHeaderBar from './CollabHeaderBar'
 import CollabInputComposer from './CollabInputComposer'
@@ -51,6 +52,8 @@ import CollabMessageItem, { type CollabBubble } from './CollabMessageItem'
 import CollabParallelDeck from './CollabParallelDeck'
 import CouncilArchiveModal from './CouncilArchiveModal'
 import CouncilHandoffModal, { type CouncilHandoffPayload } from './CouncilHandoffModal'
+import UndercoverGamePanel from './UndercoverGamePanel'
+import WerewolfGamePanel from './WerewolfGamePanel'
 import CouncilRolesModal from './CouncilRolesModal'
 import CouncilWorktreeModal from './CouncilWorktreeModal'
 import ToolPermissionCard from './ToolPermissionCard'
@@ -71,13 +74,10 @@ import {
   normalizeCollabSegments,
 } from './collabRuntime'
 import {
-  COLLAB_PHASE_STEPS,
   COLLAB_SCENE_CONFIGS,
   COLLAB_UI_TEXT,
   formatCollabEmptyDescription,
   formatCollabFollowUpPlaceholder,
-  formatCollabInputPlaceholder,
-  formatCollabPhaseChangeNotice,
 } from './collabUiText'
 import { useCollabChainAutoCollapse } from './useCollabChainAutoCollapse'
 import { useCollabHistoryLoader } from './useCollabHistoryLoader'
@@ -90,6 +90,7 @@ import {
   clearAllCollapseTimers,
   rekeyResources,
 } from '../stores/collabStreamStore'
+import { useCollabAutonomousStore } from '../stores/collabAutonomousStore'
 
 interface CollabChatProps {
   scene?: SceneInfo
@@ -245,6 +246,38 @@ export function CollabChat({
   const [speakers, setSpeakers] = useState<string[]>([])
   // 定向追问（一次性覆盖）：点击卡片「追问」后填入，下一条消息仅让该角色串行独立回应，发完自动清空。
   const [followUpAgentId, setFollowUpAgentId] = useState<string | null>(null)
+  const [autonomousMode, setAutonomousMode] = useState(false)
+  const autoScopeKey = scene?.id || effectiveSessionId || ''
+  const autoBucket = useCollabAutonomousStore((state) => (autoScopeKey ? state.scopes[autoScopeKey] : undefined))
+  const syncAutonomousRuns = useCollabAutonomousStore((state) => state.syncScopeRuns)
+  const startAutonomousRun = useCollabAutonomousStore((state) => state.startRun)
+  const setAutonomousExpanded = useCollabAutonomousStore((state) => state.setExpanded)
+  const pauseAutonomousRun = useCollabAutonomousStore((state) => state.pauseRun)
+  const resumeAutonomousRun = useCollabAutonomousStore((state) => state.resumeRun)
+  const stopAutonomousRun = useCollabAutonomousStore((state) => state.stopRun)
+  const toggleAutonomousMemberPause = useCollabAutonomousStore((state) => state.toggleMemberPause)
+  const sendAutonomousInterjection = useCollabAutonomousStore((state) => state.sendInterjection)
+  const submitAutonomousDecision = useCollabAutonomousStore((state) => state.submitDecision)
+  const markAutonomousSeen = useCollabAutonomousStore((state) => state.markSeen)
+  const loadAutonomousMemberTrace = useCollabAutonomousStore((state) => state.loadMemberTrace)
+
+  useEffect(() => {
+    if (!autoScopeKey) return
+    void syncAutonomousRuns(autoScopeKey, {
+      scene_id: scene?.id,
+      session_id: effectiveSessionId,
+    })
+  }, [autoScopeKey, effectiveSessionId, scene?.id, syncAutonomousRuns])
+
+  const activeAutoRun = autoBucket?.run || null
+  const showAutoWorkbench = Boolean(activeAutoRun && autoBucket?.expanded)
+  const handleLoadAutonomousMemberTrace = useCallback(
+    async (agentId: string) => {
+      if (!autoScopeKey || !activeAutoRun?.run_id) return
+      await loadAutonomousMemberTrace(autoScopeKey, activeAutoRun.run_id, agentId)
+    },
+    [autoScopeKey, activeAutoRun?.run_id, loadAutonomousMemberTrace],
+  )
   const [focusSignal, setFocusSignal] = useState(0)
   // 议事厅内角色大模型列表与实时生效模型（支持顶栏托盘一键调配 & 泳道输入栏原地即换）
   const [availableModels, setAvailableModels] = useState<Model[]>([])
@@ -403,7 +436,15 @@ export function CollabChat({
     [liveRoleAssignments, scene],
   )
   const hasRoleAssignments = Object.keys(sceneRoleAssignments).length > 0
-  const hasNarrativePhases = Boolean(scene && scene.scene_type !== 'free')
+  const isGameScene = scene?.scene_type === 'game'
+  const gameType = typeof scene?.shared_context?.game_type === 'string'
+    ? scene.shared_context.game_type
+    : 'undercover'
+  const gameConfig = (
+    scene?.shared_context?.game_config && typeof scene.shared_context.game_config === 'object'
+      ? (scene.shared_context.game_config as Record<string, unknown>)
+      : undefined
+  )
   const canDismissSession = hasSession && Boolean(scene)
   const activeParticipants = liveParticipants ?? (scene?.participants || [])
   const participantsKey = activeParticipants.join(',')
@@ -586,13 +627,8 @@ export function CollabChat({
     }
   }, [addToast, agents])
   // 阶段/轮次以 scene_update 流内回写优先，App 快照兜底（快照只在打开会话时取一次）
-  const activePhaseKey = liveScene?.phase ?? (scene?.phase || '')
   const activeTurn = liveScene?.currentTurn ?? scene?.current_turn ?? 0
   const sceneEnded = liveScene !== undefined && !liveScene.isActive
-  const phaseIdx = hasNarrativePhases
-    ? COLLAB_PHASE_STEPS.findIndex((step) => step.key === activePhaseKey)
-    : -1
-  const currentPhase = COLLAB_PHASE_STEPS[Math.max(0, phaseIdx)]
   const participantNames = activeParticipants.map((agentId) => (
     agents.find((agent) => agent.id === agentId)?.name || agentId
   ))
@@ -735,8 +771,6 @@ export function CollabChat({
         : COLLAB_UI_TEXT.parallelMergePlaceholder)
     : collabMode === 'parallel'
     ? COLLAB_UI_TEXT.parallelInputPlaceholder
-    : hasNarrativePhases
-    ? formatCollabInputPlaceholder(currentPhase.label)
     : COLLAB_UI_TEXT.freeInputPlaceholder
   const collabThemeStyle = useMemo<CSSProperties>(() => ({
     ['--collab-accent' as string]: cfg.color,
@@ -1097,12 +1131,7 @@ export function CollabChat({
       liveSceneRef.current = next
       setLiveScene(next)
 
-      // 阶段推进 / 散会：时间线插一条系统行，让"会开到哪了"在场内可见
-      // 自由模式无叙事阶段，不插阶段推进系统行。
-      const prevPhaseKey = prev?.phase ?? scene?.phase
-      if (hasNarrativePhases && nextIsActive && next.phase && next.phase !== prevPhaseKey) {
-        appendSystemNoticeBubble(formatCollabPhaseChangeNotice(next.phase))
-      }
+      // 散会：时间线插一条系统行
       if (!nextIsActive) {
         appendSystemNoticeBubble(COLLAB_UI_TEXT.sceneEndedMessage)
       }
@@ -1136,7 +1165,6 @@ export function CollabChat({
     appendSystemNoticeBubble,
     createBubbleId,
     effectiveSessionId,
-    hasNarrativePhases,
     rekeyBucket,
     scene?.phase,
     sessionKey,
@@ -1464,6 +1492,45 @@ export function CollabChat({
       return
     }
 
+    if (autonomousMode && !followUpAgentId) {
+      if (!message) return
+      const runParticipants = speakers.length > 0 ? speakers : activeParticipants
+      if (runParticipants.length < 2) {
+        addToast({
+          type: 'info',
+          title: '至少需要 2 位成员',
+          desc: '请先拉入至少 2 位参与者再开启自主协作',
+          icon: 'ⓘ',
+          urgency: 'low',
+          color: '#6b7280',
+        })
+        return
+      }
+      const targetScope = autoScopeKey || activeSessionKeyRef.current
+      setInput('')
+      if (readyAttachments.length > 0) clearAttachments()
+      setAutonomousMode(false)
+      void startAutonomousRun(targetScope, {
+        goal: message,
+        scene_id: scene?.id || null,
+        session_id: effectiveSessionId || null,
+        participants: runParticipants,
+        lead_id: runParticipants[0],
+        clean_blind: cleanBlind,
+        permission_mode: permissionMode,
+      }).catch((err: unknown) => {
+        addToast({
+          type: 'info',
+          title: '启动自主协作失败',
+          desc: err instanceof Error ? err.message : String(err || '未知错误'),
+          icon: '⚠️',
+          urgency: 'medium',
+          color: '#ef4444',
+        })
+      })
+      return
+    }
+
     if (collabMode === 'parallel') {
       // 开启新一波并行独立泳道后，底部主输入框自动切回「依次轮答（合流）」默认态，
       // 避免用户随后在底部大框输入总结指令时意外再分叉出第二波盲答。
@@ -1506,17 +1573,26 @@ export function CollabChat({
     void handleSend()
   }, [
     activeParticipants,
+    addToast,
     agents,
     attachmentsRef,
+    autoScopeKey,
+    autonomousMode,
+    cleanBlind,
     clearAttachments,
     collabMode,
+    effectiveSessionId,
     followUpAgentId,
     handleSend,
     hasUploadingRef,
     input,
     isChatting,
+    permissionMode,
+    scene?.id,
     sendWithText,
     setCollabMode,
+    speakers,
+    startAutonomousRun,
   ])
 
   const handleCopyBubble = useCallback((bubble: CollabBubble) => {
@@ -1798,22 +1874,20 @@ export function CollabChat({
       <CollabHeaderBar
         embedded={embedded}
         themeStyle={collabThemeStyle}
-        sceneLabel={scenePlaybook.label || cfg.label}
-        currentPhaseLabel={currentPhase.label}
-        phaseIndex={phaseIdx}
+        sceneLabel={isGameScene ? (gameType === 'werewolf' ? '狼人杀' : gameType === 'undercover' ? '谁是卧底' : cfg.label) : (scenePlaybook.label || cfg.label)}
         title={title}
-        subtitle={subtitle}
+        subtitle={isGameScene ? '趣味游戏局' : subtitle}
         activeParticipants={activeParticipants}
         agents={agents}
-        canSummonParticipant={Boolean(scene?.id) && !sceneEnded && !isChatting}
+        canSummonParticipant={!isGameScene && Boolean(scene?.id) && !sceneEnded && !isChatting}
         summoningAgentId={summoningAgentId}
         hasActiveParallelWave={hasActiveParallelWave}
         onSummonParticipant={(aid, backfill) => { void handleSummonParticipant(aid, backfill) }}
-        canEditRoles={Boolean(scene?.id) && !sceneEnded && !isChatting && activeParticipants.length > 0}
+        canEditRoles={!isGameScene && Boolean(scene?.id) && !sceneEnded && !isChatting && activeParticipants.length > 0}
         hasRoleAssignments={hasRoleAssignments}
-        onOpenRoles={() => setRolesModalOpen(true)}
-        canArchiveDecision={bubbles.some((b) => b.agentId !== '__system__' && !b.isStreaming && Boolean((b.content || '').trim()))}
-        onOpenArchive={() => handleOpenArchiveModal(null)}
+        onOpenRoles={!isGameScene ? () => setRolesModalOpen(true) : undefined}
+        canArchiveDecision={!isGameScene && bubbles.some((b) => b.agentId !== '__system__' && !b.isStreaming && Boolean((b.content || '').trim()))}
+        onOpenArchive={!isGameScene ? () => handleOpenArchiveModal(null) : undefined}
         canDismissSession={canDismissSession}
         dismissTitle={COLLAB_UI_TEXT.dismissTitle}
         closeTitle={COLLAB_UI_TEXT.closeTitle}
@@ -1823,7 +1897,64 @@ export function CollabChat({
         onToggleSidebar={onToggleSidebar}
       />
 
-      <div className="collab-timeline-wrapper">
+      {isGameScene ? (
+        gameType === 'werewolf' ? (
+          <WerewolfGamePanel
+            sceneId={scene?.id}
+            sessionId={effectiveSessionId}
+            participants={activeParticipants}
+            agents={agents}
+            initialConfig={gameConfig}
+          />
+        ) : (
+          <UndercoverGamePanel
+            sceneId={scene?.id}
+            sessionId={effectiveSessionId}
+            participants={activeParticipants}
+            agents={agents}
+            initialConfig={gameConfig}
+          />
+        )
+      ) : (
+        <>
+      {activeAutoRun && autoScopeKey && (
+        <CollabAutonomousPanel
+          run={activeAutoRun}
+          expanded={showAutoWorkbench}
+          agents={agents}
+          memberLive={autoBucket?.memberLive || {}}
+          memberTraces={autoBucket?.memberTraces || {}}
+          permissionDialog={showAutoWorkbench && activePermissionRequest ? (
+            <ToolPermissionCard
+              request={activePermissionRequest}
+              agentName={
+                activePermissionRequest.agent_id
+                  ? (agents.find((a) => a.id === activePermissionRequest.agent_id)?.name || activePermissionRequest.agent_id)
+                  : undefined
+              }
+              pendingCount={pendingPermissions.length}
+              submitting={permissionSubmitting}
+              onDecision={(decision) => { void handlePermissionDecision(decision) }}
+            />
+          ) : null}
+          onToggleExpanded={(next) => setAutonomousExpanded(autoScopeKey, next)}
+          onStartNewRun={() => {
+            setAutonomousExpanded(autoScopeKey, false)
+            setAutonomousMode(true)
+            setFocusSignal((n) => n + 1)
+          }}
+          onLoadMemberTrace={handleLoadAutonomousMemberTrace}
+          onPauseRun={() => pauseAutonomousRun(autoScopeKey)}
+          onResumeRun={(opts) => resumeAutonomousRun(autoScopeKey, opts)}
+          onStopRun={() => stopAutonomousRun(autoScopeKey)}
+          onToggleMemberPause={(aid, paused) => toggleAutonomousMemberPause(autoScopeKey, aid, paused)}
+          onSendInterjection={(text, targetId) => sendAutonomousInterjection(autoScopeKey, text, targetId)}
+          onSubmitDecision={(ans, decId) => submitAutonomousDecision(autoScopeKey, ans, decId)}
+          onMarkSeen={() => markAutonomousSeen(autoScopeKey)}
+        />
+      )}
+
+      <div className="collab-timeline-wrapper" style={showAutoWorkbench ? { display: 'none' } : undefined}>
         <div
           ref={scrollRef}
           className="collab-messages-container"
@@ -1935,60 +2066,66 @@ export function CollabChat({
         </div>
       </div>
 
-      <CollabInputComposer
-        input={input}
-        isChatting={isChatting}
-        disabled={sceneEnded}
-        placeholder={inputPlaceholder}
-        sendLabel={COLLAB_UI_TEXT.sendLabel}
-        stopLabel={COLLAB_UI_TEXT.stopLabel}
-        sessionId={effectiveSessionId || null}
-        participants={activeParticipants}
-        agents={agents}
-        availableModels={availableModels}
-        loadingModels={loadingModels}
-        modelCatalogError={modelCatalogError}
-        onRefreshModels={refreshModelCatalog}
-        agentModels={agentModels}
-        savingModelAgentId={savingModelAgentId}
-        onChangeAgentModel={handleChangeAgentModel}
-        speakers={speakers}
-        collabMode={collabMode}
-        cleanBlind={cleanBlind}
-        onCleanBlindChange={(next) => setCleanBlind(activeSessionKeyRef.current, next)}
-        permissionMode={permissionMode}
-        onPermissionModeChange={handlePermissionModeChange}
-        blindReadOnlyGuard={blindReadOnlyGuard}
-        onBlindReadOnlyGuardChange={(next) => setBlindReadOnlyGuard(activeSessionKeyRef.current, next)}
-        worktreeSandbox={worktreeSandbox}
-        onWorktreeSandboxChange={(next) => setWorktreeSandbox(activeSessionKeyRef.current, next)}
-        permissionDialog={activePermissionRequest ? (
-          <ToolPermissionCard
-            request={activePermissionRequest}
-            agentName={
-              activePermissionRequest.agent_id
-                ? (agents.find((a) => a.id === activePermissionRequest.agent_id)?.name || activePermissionRequest.agent_id)
-                : undefined
-            }
-            pendingCount={pendingPermissions.length}
-            submitting={permissionSubmitting}
-            onDecision={(decision) => { void handlePermissionDecision(decision) }}
-          />
-        ) : null}
-        attachments={attachments}
-        hasUploadingAttachments={hasUploadingAttachments}
-        onChooseFiles={handleChooseFiles}
-        onRemoveAttachment={removeAttachment}
-        hasActiveParallelWave={hasActiveParallelWave}
-        followUpAgent={followUpAgent}
-        onClearFollowUp={handleClearFollowUp}
-        focusSignal={focusSignal}
-        onCollabModeChange={(nextMode) => setCollabMode(activeSessionKeyRef.current, nextMode)}
-        onSpeakersChange={setSpeakers}
-        onInputChange={setInput}
-        onSend={handleComposerSend}
-        onStop={handleStop}
-      />
+      {!showAutoWorkbench && (
+        <CollabInputComposer
+          input={input}
+          isChatting={isChatting}
+          disabled={sceneEnded}
+          placeholder={inputPlaceholder}
+          sendLabel={COLLAB_UI_TEXT.sendLabel}
+          stopLabel={COLLAB_UI_TEXT.stopLabel}
+          sessionId={effectiveSessionId || null}
+          participants={activeParticipants}
+          agents={agents}
+          availableModels={availableModels}
+          loadingModels={loadingModels}
+          modelCatalogError={modelCatalogError}
+          onRefreshModels={refreshModelCatalog}
+          agentModels={agentModels}
+          savingModelAgentId={savingModelAgentId}
+          onChangeAgentModel={handleChangeAgentModel}
+          speakers={speakers}
+          collabMode={collabMode}
+          autonomousMode={autonomousMode}
+          onAutonomousModeChange={setAutonomousMode}
+          cleanBlind={cleanBlind}
+          onCleanBlindChange={(next) => setCleanBlind(activeSessionKeyRef.current, next)}
+          permissionMode={permissionMode}
+          onPermissionModeChange={handlePermissionModeChange}
+          blindReadOnlyGuard={blindReadOnlyGuard}
+          onBlindReadOnlyGuardChange={(next) => setBlindReadOnlyGuard(activeSessionKeyRef.current, next)}
+          worktreeSandbox={worktreeSandbox}
+          onWorktreeSandboxChange={(next) => setWorktreeSandbox(activeSessionKeyRef.current, next)}
+          permissionDialog={activePermissionRequest ? (
+            <ToolPermissionCard
+              request={activePermissionRequest}
+              agentName={
+                activePermissionRequest.agent_id
+                  ? (agents.find((a) => a.id === activePermissionRequest.agent_id)?.name || activePermissionRequest.agent_id)
+                  : undefined
+              }
+              pendingCount={pendingPermissions.length}
+              submitting={permissionSubmitting}
+              onDecision={(decision) => { void handlePermissionDecision(decision) }}
+            />
+          ) : null}
+          attachments={attachments}
+          hasUploadingAttachments={hasUploadingAttachments}
+          onChooseFiles={handleChooseFiles}
+          onRemoveAttachment={removeAttachment}
+          hasActiveParallelWave={hasActiveParallelWave}
+          followUpAgent={followUpAgent}
+          onClearFollowUp={handleClearFollowUp}
+          focusSignal={focusSignal}
+          onCollabModeChange={(nextMode) => setCollabMode(activeSessionKeyRef.current, nextMode)}
+          onSpeakersChange={setSpeakers}
+          onInputChange={setInput}
+          onSend={handleComposerSend}
+          onStop={handleStop}
+        />
+      )}
+        </>
+      )}
 
       {/* 删除确认弹窗（useConfirmDialog 的节点必须渲染） */}
       {confirmDialog}

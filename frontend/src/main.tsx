@@ -60,11 +60,6 @@ installSmartScrollbar()
 // 设计文档：docs/REMOTE_SPEC.md ；隔离契约：远程安全隔离规范
 void registerPWA()
 
-// [DEV ONLY] hash-based routing for new EventBus demo page.
-// Visit http://localhost:1420/#dev-eventbus to render this instead of the main App.
-// This is purely additive — main App is untouched.
-const EventBusDemo = lazy(() => import('./components/_dev/EventBusDemo'))
-
 function StandaloneMemoryBrowser({ agentId, sessionId, onClose }: { agentId?: string; sessionId?: string; onClose: () => void }) {
   const [agents, setAgents] = useState<Agent[]>([])
 
@@ -89,7 +84,6 @@ function StandaloneMemoryBrowser({ agentId, sessionId, onClose }: { agentId?: st
 
 function Root() {
   const hash = typeof window !== 'undefined' ? window.location.hash : ''
-  const isDevDemo = hash.startsWith('#dev-eventbus')
   const isWorkshopWindow = hash.startsWith('#character-workshop')
   const isMemoryWindow = hash.startsWith('#memory-browser')
 
@@ -136,13 +130,6 @@ function Root() {
     return <StandaloneMemoryBrowser agentId={agentId} sessionId={sessionId} onClose={() => { void closeStandaloneWindow() }} />
   }
 
-  if (isDevDemo) {
-    return (
-      <Suspense fallback={<div style={{ padding: 24 }}>Loading dev demo...</div>}>
-        <EventBusDemo />
-      </Suspense>
-    )
-  }
   return <App />
 }
 

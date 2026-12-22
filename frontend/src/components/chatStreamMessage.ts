@@ -166,9 +166,9 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
     updated.thinkingContent = (updated.thinkingContent || '') + thinkingChunk
   } else if (event.type === 'tool_call_started') {
     // P1 体感优化（2026-05-16）：解析层 tool name 一就位就发本事件，args 还在累积。
-    // 立刻 push 一张 calling 占位卡（input 为空对象），让 UI 在模型还在流 args 的
+    // 立刻 push 一张占位卡（input 为空对象），让 UI 在模型还在流 args 的
     // 1-3 秒里就有视觉反馈——不必等 args 流完才"flash"出现。后续完整 `tool_call`
-    // 事件到达时按 tool_use_id 配对、就地覆盖 input/name（见下方 tool_call 分支）。
+    // 事件到达时按 tool_use_id 配对、就地覆盖 input/name 与权威调度元数据。
     const toolName = event.name || 'execute_command'
     stripToolCallEchoFromTextSegments(segments, toolName)
     const lastSegment = segments[segments.length - 1]
@@ -181,7 +181,10 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
     const existed = segments.some((s) => s.type === 'tool_call' && s.tool_use_id === toolUseId)
     if (existed) return updated
 
-    const toolCallItem: ToolCallItem = { name: event.name || '', input: {}, status: 'calling' }
+    // 参数仍在流式吐出、尚未真正开跑：先以冷静的 queued 占位（不抢跑转圈扫光），
+    // 待后端 tool_call(stage 0) 或 tool_exec_started 到达再单调切入 calling，
+    // 彻底消除「执行中 → 排队中 → 执行中」的反复闪烁。
+    const toolCallItem: ToolCallItem = { name: event.name || '', input: {}, status: 'queued' }
     segments.push({
       id: segments.length,
       type: 'tool_call',
@@ -191,6 +194,7 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
       input: {},
       tool_use_id: toolUseId,
       toolCall: toolCallItem,
+      ...(event.concurrency_class ? { concurrency_class: event.concurrency_class } : {}),
       firstSeenAt: Date.now(),
     })
     const calls = [...(updated.toolCalls || [])]
@@ -205,56 +209,125 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
     }
 
     const toolUseId = event.id || event.tool_use_id || `tcu_${segments.length}`
+    // 后端已按 stage_index 排好阶段：stage_index > 0 的工具须等前置串行段完成才开跑，
+    // 入场先标 queued（排队中），待真实 tool_exec_started 到达再亮起执行态。
+    const initialStatus: ToolCallItem['status'] =
+      typeof event.stage_index === 'number' && event.stage_index > 0 ? 'queued' : 'calling'
+
+    const metaPatch: Partial<ContentSegment> = {
+      ...(event.concurrency_class ? { concurrency_class: event.concurrency_class } : {}),
+      ...(typeof event.stage_index === 'number' ? { stage_index: event.stage_index } : {}),
+      ...(event.stage_mode ? { stage_mode: event.stage_mode } : {}),
+      ...(typeof event.stage_size === 'number' ? { stage_size: event.stage_size } : {}),
+    }
 
     // P1：如果之前已收到 tool_call_started 创建过 segment（同 tool_use_id），
-    // 就地覆盖 input/name（不重置 firstSeenAt，让 calling 锁继续按 started 时机走）。
+    // 就地覆盖 input/name 与后端权威调度元数据（不重置 firstSeenAt）。
+    // ⚠️ 绝不能在此提前 return updated：segments 是浅拷贝副本，必须落到底部
+    // `updated.segments = segments` 才能把 arguments / stage 元数据写回消息！
     const existedIndex = segments.findIndex(
       (s) => s.type === 'tool_call' && s.tool_use_id === toolUseId,
     )
+    const now = Date.now()
     if (existedIndex >= 0) {
       const existed = segments[existedIndex]
+      const preservedStatus: ToolCallItem['status'] =
+        existed.toolCall?.status === 'done' || existed.toolCall?.status === 'error'
+          ? existed.toolCall.status
+          : typeof existed.execStartedAt === 'number'
+            ? 'calling'
+            : initialStatus
       const updatedToolCall: ToolCallItem = {
-        ...(existed.toolCall || { name: '', status: 'calling' }),
+        ...(existed.toolCall || { name: '', status: preservedStatus }),
         name: event.name || existed.toolCall?.name || '',
         input: event.input,
+        status: preservedStatus,
       }
       segments[existedIndex] = {
         ...existed,
+        ...metaPatch,
         tool_name: event.name || existed.tool_name || '',
         arguments: event.input || {},
         input: event.input || {},
+        ...(preservedStatus === 'calling' && typeof existed.execStartedAt !== 'number'
+          ? { execStartedAt: now }
+          : {}),
         toolCall: updatedToolCall,
       }
-      // toolCalls 数组同步：找到引用的旧 item 替换（按 name+引用都不可靠时跳过）
       const calls = [...(updated.toolCalls || [])]
       const callIdx = calls.findIndex((c) => c === existed.toolCall)
       if (callIdx >= 0) calls[callIdx] = updatedToolCall
       updated.toolCalls = calls
-      return updated
+    } else {
+      // 兼容老后端 / 未发 started 的路径：直接 push 一张新卡。
+      const toolCallItem: ToolCallItem = { name: event.name || '', input: event.input, status: initialStatus }
+
+      segments.push({
+        id: segments.length,
+        type: 'tool_call',
+        agent_id: agentId,
+        tool_name: event.name || '',
+        arguments: event.input || {},
+        input: event.input || {},
+        tool_use_id: toolUseId,
+        toolCall: toolCallItem,
+        ...metaPatch,
+        firstSeenAt: now,
+        ...(initialStatus === 'calling' ? { execStartedAt: now } : {}),
+      })
+
+      const calls = [...(updated.toolCalls || [])]
+      calls.push(toolCallItem)
+      updated.toolCalls = calls
     }
-
-    // 兼容老后端 / 未发 started 的路径：直接 push 一张新卡（原行为）。
-    const toolCallItem: ToolCallItem = { name: event.name || '', input: event.input, status: 'calling' }
-
-    segments.push({
-      id: segments.length,
-      type: 'tool_call',
-      agent_id: agentId,
-      tool_name: event.name || '',
-      arguments: event.input || {},
-      input: event.input || {},
-      tool_use_id: toolUseId,
-      toolCall: toolCallItem,
-      // 仅 live SSE 路径注入：runtimeBlocks 的 calling 最小展示时长锁靠它驱动。
-      // 缓存/历史路径走 ensureMessageSegments 不经过本 reducer，不会设此字段 →
-      // 历史消息回放时锁不触发，直接显示 done 终态。
-      firstSeenAt: Date.now(),
-    })
-
-    const calls = [...(updated.toolCalls || [])]
-    calls.push(toolCallItem)
-    updated.toolCalls = calls
+  } else if (event.type === 'tool_exec_started') {
+    // 后端 dispatch_batch 真正启动某个工具时发出：把排队态（queued）准确切为执行中（calling），
+    // 并记录真实开跑时间戳 execStartedAt。
+    const targetId = event.tool_use_id || event.id || ''
+    const now = Date.now()
+    let matchedIndex = -1
+    if (targetId) {
+      matchedIndex = segments.findIndex(
+        (s) => s.type === 'tool_call' && s.tool_use_id === targetId,
+      )
+    }
+    if (matchedIndex < 0 && event.name) {
+      matchedIndex = segments.findIndex(
+        (s) =>
+          s.type === 'tool_call'
+          && (s.toolCall?.status === 'queued' || s.toolCall?.status === 'calling')
+          && (s.tool_name === event.name || s.toolCall?.name === event.name),
+      )
+    }
+    if (matchedIndex >= 0) {
+      const target = segments[matchedIndex]
+      const alreadyFinished = target.toolCall?.status === 'done' || target.toolCall?.status === 'error'
+      const nextStatus: ToolCallItem['status'] = alreadyFinished ? target.toolCall!.status : 'calling'
+      const updatedToolCall: ToolCallItem = {
+        ...(target.toolCall || { name: target.tool_name || event.name || '', status: nextStatus }),
+        status: nextStatus,
+      }
+      segments[matchedIndex] = {
+        ...target,
+        ...(event.concurrency_class ? { concurrency_class: event.concurrency_class } : {}),
+        ...(typeof event.stage_index === 'number' ? { stage_index: event.stage_index } : {}),
+        ...(event.stage_mode ? { stage_mode: event.stage_mode } : {}),
+        ...(typeof event.stage_size === 'number' ? { stage_size: event.stage_size } : {}),
+        execStartedAt: target.execStartedAt ?? now,
+        toolCall: updatedToolCall,
+      }
+      const calls = [...(updated.toolCalls || [])]
+      const callIdx = calls.findIndex((c) => c === target.toolCall)
+      if (callIdx >= 0) calls[callIdx] = updatedToolCall
+      updated.toolCalls = calls
+    }
   } else if (event.type === 'tool_result') {
+    const now = Date.now()
+    const resultStr = typeof event.result === 'string' ? event.result : JSON.stringify(event.result)
+    const isErr = typeof event.is_error === 'boolean'
+      ? event.is_error
+      : (typeof resultStr === 'string' && /^(?:Error:|Tool execution failed:)/.test(resultStr.trimStart()))
+
     segments.push({
       id: segments.length,
       type: 'tool_result',
@@ -263,22 +336,27 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
       // buildMessageSignature 漂移，触发 in-flight 累积。
       name: event.name || '',
       tool_use_id: event.tool_use_id || '',
-      content: typeof event.result === 'string' ? event.result : JSON.stringify(event.result),
+      content: resultStr,
       result: event.result,
+      ...(typeof event.duration_ms === 'number' ? { duration_ms: event.duration_ms } : {}),
+      ...(typeof event.is_error === 'boolean' ? { is_error: event.is_error } : isErr ? { is_error: true } : {}),
+      ...(event.concurrency_class ? { concurrency_class: event.concurrency_class } : {}),
+      ...(typeof event.stage_index === 'number' ? { stage_index: event.stage_index } : {}),
+      ...(event.stage_mode ? { stage_mode: event.stage_mode } : {}),
+      ...(typeof event.stage_size === 'number' ? { stage_size: event.stage_size } : {}),
+      completedAt: now,
     })
 
-    // tool_call ↔ tool_result 配对（2026-05-03 修：原版倒序 + OR 太松，
-    // 同一工具并发调用 N 次时会错配 → 真主人永远没 result → 永久"调用中"）。
-    //
-    // 策略：优先 tool_use_id 严格匹配；缺 id 时退化到 FIFO + name 匹配
-    // （LLM 一般按调用顺序返回 result，FIFO 比 LIFO 更接近真相）。
+    // tool_call ↔ tool_result 配对：优先 tool_use_id 严格匹配；缺 id 时退化到 FIFO + name 匹配。
+    // 同时兼容 queued 与 calling 两种未终态（防止快速工具或测试替身跳过 tool_exec_started）。
+    const isPendingStatus = (st?: ToolCallItem['status']) => st === 'calling' || st === 'queued'
     let matchedSegIndex = -1
     if (event.tool_use_id) {
       for (let i = 0; i < segments.length - 1; i += 1) {
         const s = segments[i]
         if (
           s.type === 'tool_call'
-          && s.toolCall?.status === 'calling'
+          && isPendingStatus(s.toolCall?.status)
           && s.tool_use_id === event.tool_use_id
         ) {
           matchedSegIndex = i
@@ -289,34 +367,56 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
     if (matchedSegIndex < 0) {
       for (let i = 0; i < segments.length - 1; i += 1) {
         const s = segments[i]
-        if (s.type === 'tool_call' && s.toolCall?.status === 'calling') {
-          if (!event.name || s.toolCall.name === event.name) {
+        if (s.type === 'tool_call' && isPendingStatus(s.toolCall?.status)) {
+          if (!event.name || s.toolCall?.name === event.name) {
             matchedSegIndex = i
             break
           }
         }
       }
     }
+    const finalStatus: ToolCallItem['status'] = isErr ? 'error' : 'done'
     if (matchedSegIndex >= 0) {
+      const matched = segments[matchedSegIndex]
+      const updatedToolCall: ToolCallItem = {
+        ...matched.toolCall!,
+        result: event.result,
+        status: finalStatus,
+      }
       segments[matchedSegIndex] = {
-        ...segments[matchedSegIndex],
-        toolCall: {
-          ...segments[matchedSegIndex].toolCall!,
-          result: event.result,
-          status: 'done',
-        },
+        ...matched,
+        ...(typeof event.duration_ms === 'number' ? { duration_ms: event.duration_ms } : {}),
+        ...(typeof event.is_error === 'boolean' ? { is_error: event.is_error } : isErr ? { is_error: true } : {}),
+        ...(event.concurrency_class ? { concurrency_class: event.concurrency_class } : {}),
+        ...(typeof event.stage_index === 'number' ? { stage_index: event.stage_index } : {}),
+        ...(event.stage_mode ? { stage_mode: event.stage_mode } : {}),
+        ...(typeof event.stage_size === 'number' ? { stage_size: event.stage_size } : {}),
+        completedAt: now,
+        toolCall: updatedToolCall,
       }
-    }
-
-    // updated.toolCalls 的并行配对（同样改 FIFO，保持一致）
-    const calls = [...(updated.toolCalls || [])]
-    for (let i = 0; i < calls.length; i += 1) {
-      if (calls[i].status === 'calling' && (!event.name || calls[i].name === event.name)) {
-        calls[i] = { ...calls[i], result: event.result, status: 'done' as const }
-        break
+      const calls = [...(updated.toolCalls || [])]
+      const byRef = calls.findIndex((c) => c === matched.toolCall)
+      if (byRef >= 0) {
+        calls[byRef] = updatedToolCall
+      } else {
+        for (let i = 0; i < calls.length; i += 1) {
+          if (isPendingStatus(calls[i].status) && (!event.name || calls[i].name === event.name)) {
+            calls[i] = { ...calls[i], result: event.result, status: finalStatus }
+            break
+          }
+        }
       }
+      updated.toolCalls = calls
+    } else {
+      const calls = [...(updated.toolCalls || [])]
+      for (let i = 0; i < calls.length; i += 1) {
+        if (isPendingStatus(calls[i].status) && (!event.name || calls[i].name === event.name)) {
+          calls[i] = { ...calls[i], result: event.result, status: finalStatus }
+          break
+        }
+      }
+      updated.toolCalls = calls
     }
-    updated.toolCalls = calls
   } else if (event.type === 'tool_result_update') {
     // ask_user_question 阻塞等待的终态回写（2026-09-29）：按 tool_use_id 找到
     // 先前的 tool_result segment（awaiting 载荷）就地替换成 answered/timeout

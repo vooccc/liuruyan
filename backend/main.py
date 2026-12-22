@@ -66,7 +66,7 @@ from backend.mask_system import get_mask_system
 from backend.session import get_session_manager, DEFAULT_EMOTION, DEFAULT_SESSION_BASE_DIR
 from backend.orchestrator import (
     get_orchestrator, VALID_SCENE_TYPES, SCENE_TYPE_LABELS,
-    BOND_MILESTONES, EXCLUSIVE_EVENTS, WORK_ACHIEVEMENTS,
+    BOND_MILESTONES,
     END_RESOLVED, END_CANCELLED, END_TTL_EXPIRED, END_USER_INTERRUPT,
 )
 from backend.runtime_protocol import (
@@ -175,13 +175,6 @@ async def lifespan(app: FastAPI):
         start_autodream_loop()
     except Exception as e:  # noqa: BLE001
         logger.warning("[AutoDream] startup loop skipped (non-fatal): %s", e)
-
-    # Phase 1B-1: AgentActor 心跳骨架（默认 OFF；LIURUYAN_AGENT_TICK=1 启用）
-    from backend.core.runtime_bootstrap import (
-        bootstrap_agent_actors,
-        shutdown_agent_actors,
-    )
-    await bootstrap_agent_actors()
 
     # Cron scheduler（默认 OFF；FEATURE_CRON_TOOL=1 启用）
     # 工具不注册时 scheduler 也不起，已存在的 cron_jobs.json 保留不删
@@ -376,7 +369,16 @@ async def lifespan(app: FastAPI):
             logger.info("[ACP] host pool shutdown done")
         except Exception as e:  # noqa: BLE001
             logger.warning("[ACP] host pool shutdown failed (non-fatal): %s", e)
-        await shutdown_agent_actors()
+        try:
+            from backend.collab_runtime.manager import get_collab_run_manager as _get_collab_mgr_sd
+            await _get_collab_mgr_sd().shutdown_all()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[CollabRuntime] shutdown failed (non-fatal): %s", e)
+        try:
+            from backend.game_runtime.manager import get_game_run_manager as _get_game_mgr_sd
+            await _get_game_mgr_sd().shutdown_all()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[GameRuntime] shutdown failed (non-fatal): %s", e)
 
         # v2 E-3.5: 拆 channels 系统（先停未完成的后台建连 task，再停已建好的 channels）
         try:
@@ -2328,6 +2330,7 @@ def _build_session_response_messages(history: List[Dict], updated_at: str) -> Li
                             ts["id"] = len(segments)
                             segments.append(ts)
                     i += 1  # 把这条 user(tool_result) 折叠掉
+            _hydrate_segments_tool_exec_meta(segments, msg.get("tool_exec_meta"))
             message_dict = {
                 "role": "assistant",
                 "content": "",  # v3 前端不再读 content 字段；segments 才是渲染依据
@@ -3017,11 +3020,6 @@ from backend.routes import user_profile_router as _user_profile_router
 app.include_router(_user_profile_router)
 
 
-# ----- 叙事编排引擎 API：/social/orchestrator/* ----
-from backend.routes import social_orchestrator_router as _social_orchestrator_router
-app.include_router(_social_orchestrator_router)
-
-
 # ----- 场景编排 API：/social/scenes* ----
 from backend.routes import social_scenes_router as _social_scenes_router
 app.include_router(_social_scenes_router)
@@ -3030,6 +3028,14 @@ app.include_router(_social_scenes_router)
 # ----- 协作社交 API：/social/consult + /social/collab-chat ----
 from backend.routes import social_collab_router as _social_collab_router
 app.include_router(_social_collab_router)
+
+# ----- 自主协作运行时 API：/social/collab-runs/* ----
+from backend.routes.collab_autonomous_routes import router as _collab_autonomous_router
+app.include_router(_collab_autonomous_router)
+
+# ----- 趣味游戏局运行时 API：/social/games/* ----
+from backend.routes.collab_game_routes import router as _collab_game_router
+app.include_router(_collab_game_router)
 
 
 # ----- 技能管理 API：/skills/* · /skill-packs/* · /agents/{id}/skills* → 已拆分到 backend/routes/skills_routes.py -----
@@ -3458,6 +3464,7 @@ def _segments_to_anthropic_blocks(segments: List[Dict]) -> Dict[str, Any]:
     assistant_blocks: List[Dict[str, Any]] = []
     tool_results: List[Dict[str, Any]] = []
     image_user_messages: List[Dict[str, Any]] = []
+    tool_exec_meta: Dict[str, Dict[str, Any]] = {}
 
     for seg in segments or []:
         if not isinstance(seg, dict):
@@ -3490,9 +3497,10 @@ def _segments_to_anthropic_blocks(segments: List[Dict]) -> Dict[str, Any]:
                     args = {}
             elif not isinstance(args, dict):
                 args = {}
+            tc_id = seg.get("tool_use_id") or seg.get("id") or ""
             tool_block: Dict[str, Any] = {
                 "type": "tool_use",
-                "id": seg.get("tool_use_id") or seg.get("id") or "",
+                "id": tc_id,
                 "name": seg.get("tool_name") or seg.get("name") or "",
                 "input": args,
             }
@@ -3500,16 +3508,23 @@ def _segments_to_anthropic_blocks(segments: List[Dict]) -> Dict[str, Any]:
             if thought_sig:
                 tool_block["thought_signature"] = thought_sig
             assistant_blocks.append(tool_block)
+            if tc_id:
+                meta_bucket = tool_exec_meta.setdefault(str(tc_id), {})
+                for mk in ("concurrency_class", "stage_index", "stage_mode", "stage_size"):
+                    mv = seg.get(mk)
+                    if mv is not None:
+                        meta_bucket[mk] = mv
         elif stype == "tool_result":
             # 多模态延迟图像分块投递机制
             # （image 已被 llm_client 拆走当 deferred user message）。
             # 兼容老 transcript：seg["content_blocks"] 历史上可能存 list[block]
             # （Stage 1b 写盘格式），照旧透传以免破坏老对话回放。
+            tc_id = seg.get("tool_use_id") or ""
             cb = seg.get("content_blocks")
             if isinstance(cb, list) and cb:
                 tool_results.append({
                     "type": "tool_result",
-                    "tool_use_id": seg.get("tool_use_id") or "",
+                    "tool_use_id": tc_id,
                     "content": cb,
                 })
             else:
@@ -3520,9 +3535,15 @@ def _segments_to_anthropic_blocks(segments: List[Dict]) -> Dict[str, Any]:
                     result = json.dumps(result, ensure_ascii=False)
                 tool_results.append({
                     "type": "tool_result",
-                    "tool_use_id": seg.get("tool_use_id") or "",
+                    "tool_use_id": tc_id,
                     "content": result,
                 })
+            if tc_id:
+                meta_bucket = tool_exec_meta.setdefault(str(tc_id), {})
+                for mk in ("concurrency_class", "stage_index", "stage_mode", "stage_size", "duration_ms", "is_error"):
+                    mv = seg.get(mk)
+                    if mv is not None:
+                        meta_bucket[mk] = mv
         elif stype == "tool_image_attachment":
             # 多模态延迟图像分块投递机制
             # 让模型在合法位置（user message.content 里）看到真图，避免反代
@@ -3537,11 +3558,82 @@ def _segments_to_anthropic_blocks(segments: List[Dict]) -> Dict[str, Any]:
         # system_notice / 其它柳如烟自有类型：不映射到 LLM 协议层
         # 仍走前端 SSE / segments 链路，跟旧逻辑一致
 
+    cleaned_meta = {tid: m for tid, m in tool_exec_meta.items() if m}
     return {
         "assistant_blocks": assistant_blocks,
         "tool_results": tool_results,
         "image_user_messages": image_user_messages,
+        "tool_exec_meta": cleaned_meta,
     }
+
+
+def _hydrate_segments_tool_exec_meta(
+    segments: List[Dict[str, Any]],
+    tool_exec_meta: Any,
+) -> None:
+    """把持久化在消息外层的 tool_exec_meta 回填到 segments；旧历史无此字段时由后端注册表权威兜底。"""
+    if not segments:
+        return
+    meta_map = tool_exec_meta if isinstance(tool_exec_meta, dict) else {}
+
+    from backend.tools.builtin.clean_registry import (
+        is_tool_result_error,
+        plan_tool_stages,
+        registry as _global_tool_registry,
+    )
+
+    # 1. 先回填已持久化的精确元数据（含历史当时真实耗时、失败态、调度阶段）
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        stype = seg.get("type")
+        tid = seg.get("tool_use_id")
+        if stype == "tool_call" and tid:
+            entry = meta_map.get(str(tid))
+            if isinstance(entry, dict):
+                for mk in ("concurrency_class", "stage_index", "stage_mode", "stage_size", "duration_ms", "is_error"):
+                    if entry.get(mk) is not None:
+                        seg[mk] = entry[mk]
+        elif stype == "tool_result":
+            entry = meta_map.get(str(tid)) if tid else None
+            if isinstance(entry, dict):
+                for mk in ("duration_ms", "is_error", "concurrency_class", "stage_index", "stage_mode", "stage_size"):
+                    if entry.get(mk) is not None:
+                        seg[mk] = entry[mk]
+            if seg.get("is_error") is None and is_tool_result_error(seg.get("content")):
+                seg["is_error"] = True
+
+    # 2. 对缺少调度元数据的连续 tool_call 段（老历史消息），用后端真实注册表权威补齐
+    idx = 0
+    n = len(segments)
+    while idx < n:
+        if isinstance(segments[idx], dict) and segments[idx].get("type") == "tool_call":
+            run_end = idx
+            while run_end < n and isinstance(segments[run_end], dict) and segments[run_end].get("type") == "tool_call":
+                run_end += 1
+            run = segments[idx:run_end]
+            needs_plan = any(
+                seg.get("stage_mode") is None or seg.get("concurrency_class") is None
+                for seg in run
+            )
+            if needs_plan:
+                stages = plan_tool_stages(
+                    [{"name": seg.get("tool_name") or seg.get("name") or ""} for seg in run],
+                    _global_tool_registry.get_concurrency_class,
+                )
+                cursor = 0
+                for stage in stages:
+                    stage_size = len(stage["calls"])
+                    for _ in stage["calls"]:
+                        seg = run[cursor]
+                        seg.setdefault("concurrency_class", stage["concurrency_class"])
+                        seg.setdefault("stage_index", stage["stage_index"])
+                        seg.setdefault("stage_mode", stage["stage_mode"])
+                        seg.setdefault("stage_size", stage_size)
+                        cursor += 1
+            idx = run_end
+        else:
+            idx += 1
 
 
 def _anthropic_blocks_to_segments(
@@ -3776,8 +3868,6 @@ async def _finalize_chat_turn(
 
 # /social/collab-chat → 已拆分到 backend/routes/social_collab_routes.py
 # /social/collab-chat/{scene_id} (DELETE) → 已拆分到 backend/routes/social_collab_routes.py
-# /social/orchestrator/* → 已拆分到 backend/routes/social_orchestrator_routes.py
-# （路径与行为不变；见上方 include_router(_social_orchestrator_router)）
 
 
 @app.post("/agents/{agent_id}/open-folder")
@@ -3949,62 +4039,19 @@ async def readyz():
 
 
 # ======================================================================
-# ====== 自进化系统地基 Phase 1A（WS 多路复用 + EventBus）==============
+# ====== 统一多路复用事件 WebSocket（/ws/events）=======================
 # ======================================================================
-# 与现有 SSE 路径并行存在；下窗口完成 Chat.tsx 切换后合并 sse_manager。
-# 详见 backend/core/__init__.py 与 docs/architecture_spec.md
+# 唯一前端实时事件通道：global（领域事件）· session:<sid>（会话副流）· collab:<run_id>（自主协作）
 from fastapi import WebSocket as _WebSocket
-from backend.core.adapters.ws import serve_websocket as _serve_ws
-from backend.core.event_bus import get_default_bus as _get_default_bus
-from backend.core.inbox_message import BusEvent as _BusEvent
-
-
-@app.websocket("/ws")
-async def ws_endpoint(ws: _WebSocket):
-    """新架构 WebSocket 多路复用入口
-
-    协议（前后端约定，详见 backend/core/adapters/ws.py 文件头）：
-      C→S: subscribe / unsubscribe / ping / pong
-      S→C: subscribed / unsubscribed / event / ping / pong / error
-    """
-    await ws.accept()
-    await _serve_ws(ws)
 
 
 @app.websocket("/ws/events")
 async def ws_events_endpoint(ws: _WebSocket):
-    """前端全局与会话事件多路复用 WebSocket 入口（替代多条长连接 EventSource）。"""
+    """前端统一多路复用 WebSocket 入口（替代多条长连接 EventSource 与历史重复 /ws）。"""
     from backend.ws_events import serve_events_websocket
 
     await ws.accept()
     await serve_events_websocket(ws, global_allowed_types=_GLOBAL_SSE_ALLOWED_TYPES)
-
-
-@app.post("/_dev/publish")
-async def _dev_publish(payload: Dict[str, Any] = Body(...)):
-    """[DEV] 往 EventBus 推一条事件 — 仅供前端 demo 页验证用
-
-    Body：{"channel": "session:demo", "type": "message", "payload": {"text": "hi"}}
-    """
-    channel = payload.get("channel")
-    if not isinstance(channel, str) or not channel:
-        raise HTTPException(status_code=400, detail="channel required")
-    event_type = str(payload.get("type") or "message")
-    event_payload = payload.get("payload") or {}
-    if not isinstance(event_payload, dict):
-        raise HTTPException(status_code=400, detail="payload must be object")
-    bus = _get_default_bus()
-    eid = await bus.publish(
-        channel,
-        _BusEvent(type=event_type, payload=event_payload),
-    )
-    return {"ok": True, "channel": channel, "event_id": eid}
-
-
-@app.get("/_dev/bus_stats")
-async def _dev_bus_stats():
-    """[DEV] EventBus 状态统计 — 排障用"""
-    return _get_default_bus().stats()
 
 
 # 启动入口

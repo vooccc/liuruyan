@@ -3,10 +3,12 @@
 复用一条 WS 连接同时订阅：
 - `global`：跨会话全局事件（cron_fired / cron_completed / cron_failed / cron_jobs_changed / tasks_changed）
 - `session:<sid>`：单会话 sse_manager 增量事件流（含 last_event_id 断线续传与 replay_control）
+- `collab:<run_id>`：自主协作运行事件流（含 last_event_id 内存/磁盘续传与实时流式增量）
+- `game:<game_id>`：趣味游戏局实时事件流（含 last_event_id 续传与发言流式增量）
 
-协议与 `/ws` 对齐：
+协议：
   C→S:
-    {"action": "subscribe",   "channel": "global" | "session:<sid>", "last_event_id": 12}
+    {"action": "subscribe",   "channel": "global" | "session:<sid>" | "collab:<run_id>" | "game:<game_id>", "last_event_id": 12}
     {"action": "unsubscribe", "channel": "..."}
     {"action": "ping"} / {"action": "pong"}
   S→C:
@@ -50,11 +52,15 @@ class EventsWSConnection:
         *,
         get_global_bus: Optional[Callable[[], Any]] = None,
         get_sse_manager: Optional[Callable[[], Any]] = None,
+        get_collab_manager: Optional[Callable[[], Any]] = None,
+        get_game_manager: Optional[Callable[[], Any]] = None,
         global_allowed_types: Iterable[str] = DEFAULT_GLOBAL_ALLOWED_TYPES,
     ) -> None:
         self.ws = ws
         self._get_global_bus = get_global_bus or _default_get_global_bus
         self._get_sse_manager = get_sse_manager or _default_get_sse_manager
+        self._get_collab_manager = get_collab_manager or _default_get_collab_manager
+        self._get_game_manager = get_game_manager or _default_get_game_manager
         self._global_allowed_types = tuple(global_allowed_types)
 
         EventsWSConnection._next_client_id += 1
@@ -243,6 +249,82 @@ class EventsWSConnection:
             await self._enqueue({"action": "subscribed", "channel": channel})
             return
 
+        if channel.startswith("collab:"):
+            run_id = channel[len("collab:"):].strip()
+            if not run_id:
+                await self._enqueue({"action": "error", "message": "collab channel requires run id"})
+                return
+
+            leid_c: Optional[int] = None
+            if isinstance(last_event_id, (int, float)) and not isinstance(last_event_id, bool):
+                leid_c = int(last_event_id)
+
+            collab_mgr = self._get_collab_manager()
+            runtime = collab_mgr.get_run(run_id) if collab_mgr is not None else None
+            if runtime is None:
+                await self._enqueue({"action": "error", "message": f"collab run not found: {run_id}"})
+                return
+
+            async def _pump_collab() -> None:
+                try:
+                    async for event in runtime.subscribe_events(last_event_id=leid_c):
+                        await self._enqueue({
+                            "action": "event",
+                            "channel": channel,
+                            "event": event,
+                        })
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    logger.exception("WS-events[%s]: collab pump crashed channel=%s", self.client_id, channel)
+                finally:
+                    if self._sub_tasks.get(channel) is asyncio.current_task():
+                        self._sub_tasks.pop(channel, None)
+
+            self._sub_tasks[channel] = asyncio.create_task(
+                _pump_collab(), name=f"{self.client_id}:sub:{channel}"
+            )
+            await self._enqueue({"action": "subscribed", "channel": channel})
+            return
+
+        if channel.startswith("game:"):
+            game_id = channel[len("game:"):].strip()
+            if not game_id:
+                await self._enqueue({"action": "error", "message": "game channel requires game id"})
+                return
+
+            leid_g: Optional[int] = None
+            if isinstance(last_event_id, (int, float)) and not isinstance(last_event_id, bool):
+                leid_g = int(last_event_id)
+
+            game_mgr = self._get_game_manager()
+            game_rt = game_mgr.get_game(game_id) if game_mgr is not None else None
+            if game_rt is None:
+                await self._enqueue({"action": "error", "message": f"game not found: {game_id}"})
+                return
+
+            async def _pump_game() -> None:
+                try:
+                    async for event in game_rt.subscribe_events(last_event_id=leid_g):
+                        await self._enqueue({
+                            "action": "event",
+                            "channel": channel,
+                            "event": event,
+                        })
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    logger.exception("WS-events[%s]: game pump crashed channel=%s", self.client_id, channel)
+                finally:
+                    if self._sub_tasks.get(channel) is asyncio.current_task():
+                        self._sub_tasks.pop(channel, None)
+
+            self._sub_tasks[channel] = asyncio.create_task(
+                _pump_game(), name=f"{self.client_id}:sub:{channel}"
+            )
+            await self._enqueue({"action": "subscribed", "channel": channel})
+            return
+
         await self._enqueue({"action": "error", "message": f"unsupported channel: {channel}"})
 
     async def _unsubscribe(self, channel: str) -> None:
@@ -295,17 +377,31 @@ def _default_get_sse_manager() -> Any:
     return get_sse_manager()
 
 
+def _default_get_collab_manager() -> Any:
+    from backend.collab_runtime.manager import get_collab_run_manager
+    return get_collab_run_manager()
+
+
+def _default_get_game_manager() -> Any:
+    from backend.game_runtime.manager import get_game_run_manager
+    return get_game_run_manager()
+
+
 async def serve_events_websocket(
     ws: Any,
     *,
     get_global_bus: Optional[Callable[[], Any]] = None,
     get_sse_manager: Optional[Callable[[], Any]] = None,
+    get_collab_manager: Optional[Callable[[], Any]] = None,
+    get_game_manager: Optional[Callable[[], Any]] = None,
     global_allowed_types: Iterable[str] = DEFAULT_GLOBAL_ALLOWED_TYPES,
 ) -> None:
     conn = EventsWSConnection(
         ws,
         get_global_bus=get_global_bus,
         get_sse_manager=get_sse_manager,
+        get_collab_manager=get_collab_manager,
+        get_game_manager=get_game_manager,
         global_allowed_types=global_allowed_types,
     )
     await conn.run()

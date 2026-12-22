@@ -22,7 +22,84 @@ load_dotenv()
 
 from .anthropic_client import LLMError, LLMErrorCode
 from .tools import get_tool_registry
-from .tools.builtin.registry_core import format_tool_result_for_display
+from .tools.builtin.registry_core import (
+    CONCURRENCY_EXCLUSIVE,
+    CONCURRENCY_READ,
+    CONCURRENCY_WRITE,
+    build_tool_call_meta_list,
+    format_tool_result_for_display,
+    is_tool_result_error,
+    stream_dispatch_batch,
+)
+
+
+def _safe_registry_concurrency_class(tool_registry: Any, tool_name: Optional[str]) -> Optional[str]:
+    if not tool_name:
+        return None
+    getter = getattr(tool_registry, "get_concurrency_class", None)
+    if not callable(getter):
+        return None
+    try:
+        val = getter(tool_name)
+    except Exception:
+        return None
+    if isinstance(val, str) and val in (CONCURRENCY_READ, CONCURRENCY_WRITE, CONCURRENCY_EXCLUSIVE):
+        return val
+    return None
+
+
+def _build_tool_result_stream_event(
+    fn_name: str,
+    tool_use_id: Optional[str],
+    res_entry: Dict[str, Any],
+    *,
+    fallback_meta: Optional[Dict[str, Any]] = None,
+    include_trace_id: bool = False,
+) -> Dict[str, Any]:
+    """把 dispatch_batch 单条结果组装成前端消费的 tool_result SSE 事件（带耗时/错误/调度元数据）。"""
+    if "exception" in res_entry:
+        tool_exc = res_entry["exception"]
+        raw_result = f"Tool execution failed: {type(tool_exc).__name__}: {tool_exc}"
+        display_result = format_tool_result_for_display(fn_name, raw_result)
+        is_err = True
+    else:
+        raw_result = res_entry.get("result", "")
+        content_blocks = _extract_content_blocks_from_tool_result(raw_result)
+        if content_blocks is not None:
+            display_result = _display_text_for_blocks(content_blocks, raw_result)
+        else:
+            display_result = format_tool_result_for_display(
+                fn_name,
+                raw_result if isinstance(raw_result, str) else str(raw_result),
+            )
+        if "is_error" in res_entry:
+            is_err = bool(res_entry["is_error"])
+        else:
+            is_err = is_tool_result_error(raw_result)
+
+    ev: Dict[str, Any] = {
+        "type": "tool_result",
+        "name": fn_name,
+        "result": display_result,
+        "tool_use_id": tool_use_id,
+    }
+    if include_trace_id and tool_use_id:
+        ev["trace_id"] = tool_use_id
+    if is_err:
+        ev["is_error"] = True
+    elif "is_error" in res_entry:
+        ev["is_error"] = False
+    duration_ms = res_entry.get("duration_ms")
+    if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
+        ev["duration_ms"] = duration_ms
+    meta_src = fallback_meta or {}
+    for k in ("concurrency_class", "stage_index", "stage_mode", "stage_size"):
+        val = res_entry.get(k)
+        if val is None:
+            val = meta_src.get(k)
+        if val is not None:
+            ev[k] = val
+    return ev
 from .tool_loop_guard import (
     ToolLoopGuard,
     ToolLoopStop,
@@ -1374,6 +1451,17 @@ class LLMClient:
         if not normalized:
             return
         try:
+            from backend.collab_runtime.tools import record_collab_turn_usage
+            record_collab_turn_usage(
+                uncached_input_tokens=normalized["input_tokens"],
+                cache_read_tokens=normalized["cache_read"],
+                cache_create_tokens=normalized["cache_create"],
+                output_tokens=normalized["output_tokens"],
+                model=self._resolve_active_model(),
+            )
+        except Exception:
+            pass
+        try:
             from .session import get_session_manager
             await get_session_manager().record_token_usage(
                 _sid,
@@ -2117,12 +2205,16 @@ class LLMClient:
                 # 才一次性 flash 出 N 张卡。前端按 tool_use_id 配对、收到完整
                 # tool_call 时覆盖更新即可（chatStreamMessage.ts）。
                 if stream:
-                    yield {
+                    started_ev: Dict[str, Any] = {
                         "type": "tool_call_started",
                         "name": ev.name,
                         "tool_use_id": ev.id,
                         "id": ev.id,
                     }
+                    cls_val = _safe_registry_concurrency_class(self.tool_registry, ev.name)
+                    if cls_val:
+                        started_ev["concurrency_class"] = cls_val
+                    yield started_ev
             elif ev_type == "tool_call_complete":
                 # Slice 3+ 主路径：plugin 累积完成，按 toolCallId 索引（修按
                 # array index 累积可能在同名 tool_call 跨 chunk 时不稳定的 bug）
@@ -2235,25 +2327,54 @@ class LLMClient:
                 }
                 return
 
+            batch_meta_list = build_tool_call_meta_list(self.tool_registry, parsed_tool_calls)
+            meta_by_id = {
+                tc.get("id"): batch_meta_list[idx]
+                for idx, tc in enumerate(parsed_tool_calls)
+                if tc.get("id")
+            }
+
             if stream:
-                for tc in parsed_tool_calls:
+                for idx, tc in enumerate(parsed_tool_calls):
                     tc_event: Dict[str, Any] = {
                         "type": "tool_call",
                         "name": tc["name"],
                         "input": tc["arguments"],
                         "tool_use_id": tc.get("id"),
+                        **batch_meta_list[idx],
                     }
                     if tc.get("thought_signature"):
                         tc_event["thought_signature"] = tc["thought_signature"]
                     yield tc_event
 
-            # valid → dispatch_batch 并发预取（read 类并发 gather，写类/独占串行）
-            results_by_id = await self.tool_registry.dispatch_batch(
+            # valid → dispatch_batch 真流式执行（连续 read 并发 gather，写/独占串行；
+            # 每个工具真正开跑推 tool_exec_started，跑完瞬间立即推 tool_result）
+            results_by_id: Dict[str, Dict[str, Any]] = {}
+            streamed_result_ids: set[str] = set()
+            async for batch_ev in stream_dispatch_batch(
+                self.tool_registry,
                 parsed_tool_calls,
+                stream=stream,
                 agent_id=_current_agent_id_var.get(),
                 session_id=_current_session_id_var.get(),
                 llm_client=self,
-            )
+            ):
+                btype = batch_ev.get("type")
+                if btype == "_batch_results":
+                    results_by_id = batch_ev.get("results_by_id") or {}
+                elif btype == "tool_exec_started" and stream:
+                    yield batch_ev
+                elif btype == "tool_exec_finished" and stream:
+                    tid = batch_ev.get("tool_use_id")
+                    entry = batch_ev.get("entry") or {}
+                    yield _build_tool_result_stream_event(
+                        batch_ev.get("name") or "",
+                        tid,
+                        entry,
+                        fallback_meta=meta_by_id.get(tid),
+                    )
+                    if tid:
+                        streamed_result_ids.add(tid)
             executed_tool_calls = []
             executed_tool_results = []
             tool_result_msgs: List[Dict[str, Any]] = []
@@ -2264,9 +2385,10 @@ class LLMClient:
             deferred_image_blocks: List[Dict[str, Any]] = []
             deferred_image_tool_names: List[str] = []
             deferred_image_tool_use_ids: List[str] = []
-            for tc in parsed_tool_calls:
+            for idx, tc in enumerate(parsed_tool_calls):
                 function_name = tc["name"]
                 function_args = tc["arguments"]
+                tc_id = tc.get("id")
                 executed_tool_calls.append({
                     "name": function_name,
                     "arguments": function_args
@@ -2275,7 +2397,7 @@ class LLMClient:
                 # tool 执行 + 结果处理整段包 try/except：任何异常都要补对应 tool message，
                 # 否则 messages 配对漏，下一轮 / 外层 fallback 会被 gpt-5 严格校验拒（400）
                 try:
-                    res_entry = results_by_id.get(tc["id"]) or {}
+                    res_entry = results_by_id.get(tc_id) or {}
                     if "exception" in res_entry:
                         raise res_entry["exception"]
                     result = res_entry.get("result", "")
@@ -2285,7 +2407,6 @@ class LLMClient:
                     # 只放 text + anchor。display_result 用脱敏文本（不含 base64）。
                     content_blocks = _extract_content_blocks_from_tool_result(result)
                     if content_blocks is not None:
-                        display_result = _display_text_for_blocks(content_blocks, result)
                         text_str, this_round_images = _split_text_and_image_blocks(content_blocks)
                         # 非 vision 模型：image/document block 立刻降级为文字占位，
                         # 避免下游 OpenAI converter emit image_url 让非 vision provider 400
@@ -2296,27 +2417,25 @@ class LLMClient:
                             tool_msg_content = (text_str or "(image attached)") + _TOOL_RESULT_IMAGE_ANCHOR
                             deferred_image_blocks.extend(this_round_images)
                             deferred_image_tool_names.append(function_name)
-                            if tc.get("id"):
-                                deferred_image_tool_use_ids.append(tc["id"])
+                            if tc_id:
+                                deferred_image_tool_use_ids.append(tc_id)
                         else:
                             # image 已被降级（非 vision 模型）或标记位存在但拆完没图（罕见）
                             tool_msg_content = text_str or result
                     else:
-                        display_result = format_tool_result_for_display(function_name, result)
                         tool_msg_content = result
 
-                    if stream:
-                        event = {
-                            "type": "tool_result",
-                            "name": function_name,
-                            "result": display_result,
-                            "tool_use_id": tc.get("id"),
-                        }
-                        yield event
+                    if stream and (not tc_id or tc_id not in streamed_result_ids):
+                        yield _build_tool_result_stream_event(
+                            function_name,
+                            tc_id,
+                            res_entry,
+                            fallback_meta=batch_meta_list[idx],
+                        )
 
                     tool_result_msgs.append({
                         "role": "tool",
-                        "tool_call_id": tc["id"],
+                        "tool_call_id": tc_id,
                         "content": tool_msg_content,
                     })
                     executed_tool_results.append(str(result))
@@ -2324,17 +2443,17 @@ class LLMClient:
                     err_text = f"Tool execution failed: {type(tool_exc).__name__}: {tool_exc}"
                     tool_result_msgs.append({
                         "role": "tool",
-                        "tool_call_id": tc["id"],
+                        "tool_call_id": tc_id,
                         "content": err_text,
                     })
                     executed_tool_results.append(err_text)
-                    if stream:
-                        yield {
-                            "type": "tool_result",
-                            "name": function_name,
-                            "result": format_tool_result_for_display(function_name, err_text),
-                            "tool_use_id": tc.get("id"),
-                        }
+                    if stream and (not tc_id or tc_id not in streamed_result_ids):
+                        yield _build_tool_result_stream_event(
+                            function_name,
+                            tc_id,
+                            {"exception": tool_exc, **(results_by_id.get(tc_id) or {})},
+                            fallback_meta=batch_meta_list[idx],
+                        )
 
             # 多模态延迟图像分块投递机制
             # 紧跟在 tool_results 之后追加到 tool_result_msgs。外层 _chat_with_tools
@@ -2463,67 +2582,103 @@ class LLMClient:
                 messages.append({"role": "user", "content": self._build_tool_retry_message(invalid_tool_calls)})
                 ctl["action"] = "continue"
                 return
+            batch_meta_list = build_tool_call_meta_list(self.tool_registry, parsed_tool_calls)
+            meta_by_id = {
+                tc.get("id"): batch_meta_list[idx]
+                for idx, tc in enumerate(parsed_tool_calls)
+                if tc.get("id")
+            }
             if stream:
                 if reasoning_content:
                     yield {"type": "thinking", "text": reasoning_content}
                 if content:
                     yield {"type": "content", "text": content}
-                for tc in parsed_tool_calls:
+                for idx, tc in enumerate(parsed_tool_calls):
                     tc_event = {
                         "type": "tool_call",
                         "name": tc["name"],
                         "input": tc["arguments"],
                         "tool_use_id": tc.get("id"),
+                        **batch_meta_list[idx],
                     }
                     if tc.get("thought_signature"):
                         tc_event["thought_signature"] = tc["thought_signature"]
                     yield tc_event
-            results_by_id = await self.tool_registry.dispatch_batch(
+            results_by_id = {}
+            streamed_result_ids = set()
+            async for batch_ev in stream_dispatch_batch(
+                self.tool_registry,
                 parsed_tool_calls,
+                stream=stream,
                 agent_id=_current_agent_id_var.get(),
                 session_id=_current_session_id_var.get(),
                 llm_client=self,
-            )
+            ):
+                btype = batch_ev.get("type")
+                if btype == "_batch_results":
+                    results_by_id = batch_ev.get("results_by_id") or {}
+                elif btype == "tool_exec_started" and stream:
+                    yield batch_ev
+                elif btype == "tool_exec_finished" and stream:
+                    tid = batch_ev.get("tool_use_id")
+                    entry = batch_ev.get("entry") or {}
+                    yield _build_tool_result_stream_event(
+                        batch_ev.get("name") or "",
+                        tid,
+                        entry,
+                        fallback_meta=meta_by_id.get(tid),
+                    )
+                    if tid:
+                        streamed_result_ids.add(tid)
             executed_tool_calls = []
             executed_tool_results = []
             deferred_image_blocks = []
             deferred_image_tool_names = []
             deferred_image_tool_use_ids = []
-            for tc in parsed_tool_calls:
+            for idx, tc in enumerate(parsed_tool_calls):
                 fn_name = tc["name"]
                 fn_args = tc["arguments"]
+                tc_id = tc.get("id")
                 executed_tool_calls.append({"name": fn_name, "arguments": fn_args})
                 try:
-                    res_entry = results_by_id.get(tc["id"]) or {}
+                    res_entry = results_by_id.get(tc_id) or {}
                     if "exception" in res_entry:
                         raise res_entry["exception"]
                     result = res_entry.get("result", "")
                     content_blocks = _extract_content_blocks_from_tool_result(result)
                     if content_blocks is not None:
-                        display_result = _display_text_for_blocks(content_blocks, result)
                         text_str, this_round_images = _split_text_and_image_blocks(content_blocks)
                         text_str, this_round_images = _maybe_downgrade_images_for_non_vision_model(text_str, this_round_images)
                         if this_round_images:
                             tool_msg_content = (text_str or "(image attached)") + _TOOL_RESULT_IMAGE_ANCHOR
                             deferred_image_blocks.extend(this_round_images)
                             deferred_image_tool_names.append(fn_name)
-                            if tc.get("id"):
-                                deferred_image_tool_use_ids.append(tc["id"])
+                            if tc_id:
+                                deferred_image_tool_use_ids.append(tc_id)
                         else:
                             tool_msg_content = text_str or str(result)
                     else:
-                        display_result = format_tool_result_for_display(fn_name, str(result))
                         tool_msg_content = str(result)
-                    if stream:
-                        yield {"type": "tool_result", "name": fn_name, "result": display_result, "tool_use_id": tc.get("id")}
-                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_msg_content})
+                    if stream and (not tc_id or tc_id not in streamed_result_ids):
+                        yield _build_tool_result_stream_event(
+                            fn_name,
+                            tc_id,
+                            res_entry,
+                            fallback_meta=batch_meta_list[idx],
+                        )
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "content": tool_msg_content})
                     executed_tool_results.append(str(result))
                 except Exception as tool_exc:
                     err_text = f"Tool execution failed: {type(tool_exc).__name__}: {tool_exc}"
-                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": err_text})
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "content": err_text})
                     executed_tool_results.append(err_text)
-                    if stream:
-                        yield {"type": "tool_result", "name": fn_name, "result": format_tool_result_for_display(fn_name, err_text), "tool_use_id": tc.get("id")}
+                    if stream and (not tc_id or tc_id not in streamed_result_ids):
+                        yield _build_tool_result_stream_event(
+                            fn_name,
+                            tc_id,
+                            {"exception": tool_exc, **(results_by_id.get(tc_id) or {})},
+                            fallback_meta=batch_meta_list[idx],
+                        )
             if deferred_image_blocks:
                 deferred_user_msg = _build_tool_image_user_message(deferred_image_blocks, deferred_image_tool_names)
                 messages.append(deferred_user_msg)
@@ -2677,27 +2832,66 @@ class LLMClient:
                     for idx, tc in enumerate(parsed_tools):
                         if not tc.get("id"):
                             tc["id"] = f"text-fallback-{idx}"
+                    fb_meta_list = build_tool_call_meta_list(self.tool_registry, parsed_tools)
+                    fb_meta_by_id = {
+                        tc.get("id"): fb_meta_list[idx]
+                        for idx, tc in enumerate(parsed_tools)
+                        if tc.get("id")
+                    }
                     if stream:
-                        for tc in parsed_tools:
-                            yield {"type": "tool_call", "name": tc["name"], "input": tc["arguments"], "tool_use_id": tc.get("id")}
-                    results_by_id = await self.tool_registry.dispatch_batch(
-                        parsed_tools, agent_id=_current_agent_id_var.get(),
-                        session_id=_current_session_id_var.get(), llm_client=self,
-                    )
+                        for idx, tc in enumerate(parsed_tools):
+                            yield {
+                                "type": "tool_call",
+                                "name": tc["name"],
+                                "input": tc["arguments"],
+                                "tool_use_id": tc.get("id"),
+                                **fb_meta_list[idx],
+                            }
+                    results_by_id = {}
+                    streamed_fb_ids = set()
+                    async for batch_ev in stream_dispatch_batch(
+                        self.tool_registry,
+                        parsed_tools,
+                        stream=stream,
+                        agent_id=_current_agent_id_var.get(),
+                        session_id=_current_session_id_var.get(),
+                        llm_client=self,
+                    ):
+                        btype = batch_ev.get("type")
+                        if btype == "_batch_results":
+                            results_by_id = batch_ev.get("results_by_id") or {}
+                        elif btype == "tool_exec_started" and stream:
+                            yield batch_ev
+                        elif btype == "tool_exec_finished" and stream:
+                            tid = batch_ev.get("tool_use_id")
+                            entry = batch_ev.get("entry") or {}
+                            yield _build_tool_result_stream_event(
+                                batch_ev.get("name") or "",
+                                tid,
+                                entry,
+                                fallback_meta=fb_meta_by_id.get(tid),
+                            )
+                            if tid:
+                                streamed_fb_ids.add(tid)
                     raw_results, structured_results = [], []
-                    for tc in parsed_tools:
+                    for idx, tc in enumerate(parsed_tools):
                         fn_name = tc["name"]
-                        entry = results_by_id.get(tc["id"]) or {}
+                        tc_id = tc.get("id")
+                        entry = results_by_id.get(tc_id) or {}
                         result = f"Error: {type(entry['exception']).__name__}: {entry['exception']}" if "exception" in entry else entry.get("result", "")
                         blocks = _extract_content_blocks_from_tool_result(result)
                         if blocks is not None:
                             disp = _display_text_for_blocks(blocks, result)
                             eff: Any = disp + " [note: image not visible in text-fallback mode]"
                         else:
-                            disp = format_tool_result_for_display(fn_name, result)
                             eff = result
-                        if stream:
-                            yield {"type": "tool_result", "name": fn_name, "result": disp, "tool_use_id": tc.get("id")}
+                        if stream and (not tc_id or tc_id not in streamed_fb_ids):
+                            yield _build_tool_result_stream_event(
+                                fn_name,
+                                tc_id,
+                                entry,
+                                fallback_meta=fb_meta_list[idx],
+                            )
                         structured_results.append({"name": fn_name, "arguments": tc["arguments"], "result": eff})
                         raw_results.append(str(eff))
                     stop = guard.observe_round(parsed_tools, raw_results)

@@ -51,6 +51,8 @@ class SceneCreateRequest(BaseModel):
     playbook_label: Optional[str] = None    # 可选生产力议事剧本显示名
     playbook_instruction: Optional[str] = None  # 可选剧本全局规则指令
     role_assignments: Optional[Dict[str, Dict[str, str]]] = None  # 可选每角色专属分工视角 {agent_id: {role, instruction}}
+    game_type: Optional[str] = None         # 可选趣味游戏类型（如 undercover）
+    game_config: Optional[Dict] = None      # 可选游戏初始配置（如 human_mode / undercover_count / custom_words）
 
 
 class SceneRolesUpdateRequest(BaseModel):
@@ -91,6 +93,10 @@ async def create_scene(body: SceneCreateRequest):
         merged_shared_context["playbook_label"] = body.playbook_label.strip()
     if body.playbook_instruction and body.playbook_instruction.strip():
         merged_shared_context["playbook_instruction"] = body.playbook_instruction.strip()
+    if body.game_type and body.game_type.strip():
+        merged_shared_context["game_type"] = body.game_type.strip()
+    if isinstance(body.game_config, dict) and body.game_config:
+        merged_shared_context["game_config"] = dict(body.game_config)
     if isinstance(body.role_assignments, dict) and body.role_assignments:
         cleaned_roles: Dict[str, Dict[str, str]] = {}
         for aid, spec in body.role_assignments.items():
@@ -140,6 +146,10 @@ async def create_scene(body: SceneCreateRequest):
             extra_meta["playbook_id"] = body.playbook_id.strip()
         if body.playbook_label and body.playbook_label.strip():
             extra_meta["playbook_label"] = body.playbook_label.strip()
+        if body.game_type and body.game_type.strip():
+            extra_meta["game_type"] = body.game_type.strip()
+        if isinstance(body.game_config, dict) and body.game_config:
+            extra_meta["game_config"] = dict(body.game_config)
         session = await session_mgr.create_session(
             agent_id=scene.participants[0] if scene.participants else "default",
             title=title,
