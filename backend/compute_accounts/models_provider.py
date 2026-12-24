@@ -131,7 +131,7 @@ def get_pro_providers() -> List[Dict[str, Any]]:
             "is_virtual": True,
             "is_pro": True,
             "extra_headers": {},
-            "description": "Google Antigravity Pro 算力账号池（支持官方 OAuth 自动刷新）",
+            "description": "Google Antigravity 算力账号池（实验性 OAuth 自动刷新）",
             "icon": "⚡",
             "homepage": "https://cloud.google.com",
             "api_key_url": "",

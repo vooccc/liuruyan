@@ -88,15 +88,15 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     id: 'google',
     name: 'Google',
     fullName: 'Google Antigravity',
-    subtitle: '官方 OAuth2 直连 · 14 款核心思考分级模型',
-    tag: '官方直连 · 14 款模型',
+    subtitle: 'OAuth2 实验接入 · 14 款思考分级模型',
+    tag: '实验接入 · 14 款模型',
   },
   grok: {
     id: 'grok',
     name: 'Grok',
     fullName: 'xAI Grok',
-    subtitle: 'xAI 官方账号直连 · Grok 2 / 3 前沿推演',
-    tag: 'xAI 官方直连',
+    subtitle: 'xAI 账号实验接入 · Grok 2 / 3',
+    tag: '实验接入',
   },
   codex: {
     id: 'codex',
@@ -110,14 +110,14 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     id: 'workbuddy',
     name: 'WorkBuddy',
     fullName: '腾讯 WorkBuddy / AI',
-    subtitle: '国服 + 国际版双区直连 · 实验性接入通道',
+    subtitle: '国服 + 国际版双区 · 实验性接入通道',
     tag: '实验插件',
   },
   raccoon: {
     id: 'raccoon',
     name: '小浣熊',
     fullName: 'SenseNova Raccoon',
-    subtitle: '小浣熊官方模型网关 · 独立账号池',
+    subtitle: '小浣熊账号通道 · 独立额度池',
     tag: '实验插件',
   },
   // [Optional Plugin: Devin]
@@ -125,7 +125,7 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     id: 'devin',
     name: 'Devin',
     fullName: 'Cognition Devin',
-    subtitle: 'Devin CLI 直连通道 · 支持 cog_ 自动续签与本机导入',
+    subtitle: 'Devin 实验性通道 · 支持 cog_ 自动续签与本机导入',
     tag: '实验插件',
   },
   // [Optional Plugin: Trae]
@@ -133,7 +133,7 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     id: 'trae',
     name: 'Trae',
     fullName: 'ByteDance Trae',
-    subtitle: '国内版 + 国际版双区直连 · 积分配额与官方模型同步',
+    subtitle: '国内版 + 国际版双区 · 积分配额与可用模型同步',
     tag: '实验插件',
   },
   // [Optional Plugin: Qoder]
@@ -318,8 +318,8 @@ function AccountMasterCardItem({
                   : cooldownSec > 0
                     ? `防频刷冷却中 (${cooldownSec}s)`
                     : quota
-                      ? '点击手动拉取最新官方配额'
-                      : '手动拉取官方配额'
+                      ? '点击手动拉取最新配额'
+                      : '手动拉取当前配额'
               }
             >
               {quotaRefreshing || quotaLoading ? (
@@ -409,7 +409,7 @@ function AccountMasterCardItem({
           >
             <div className="ca-card-models-title">
               <Sparkles size={13} style={{ color: 'var(--primary-color)' }} />
-              <span>官方思考分级模型配置</span>
+              <span>思考分级模型配置</span>
               <span className="ca-card-models-count-tag">
                 已启用 {enabledModelKeys.size} / {googleModels.length || 14} 款
               </span>
@@ -422,7 +422,7 @@ function AccountMasterCardItem({
             </div>
 
             <div className="ca-card-models-toggle-btn">
-              <span>{expandedCardModels[acc.id] ? '收起配置' : `展开微调 ${googleModels.length || 14} 款官方模型`}</span>
+              <span>{expandedCardModels[acc.id] ? '收起配置' : `展开微调 ${googleModels.length || 14} 款模型`}</span>
               <ChevronDown
                 size={14}
                 className={`ca-chevron-icon ${expandedCardModels[acc.id] ? 'expanded' : ''}`}
@@ -475,7 +475,7 @@ function AccountMasterCardItem({
                     onClick={handleSyncRecommendedModels}
                     disabled={syncingModels}
                     className="ca-btn ca-btn-primary ca-btn-xs"
-                    title="从 Google Cloud Code 官方实时拉取最新 Recommended 推荐模型列表"
+                    title="拉取最新 Recommended 推荐模型列表"
                   >
                     <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
                     {syncingModels ? '正在同步云端...' : '🔄 同步最新模型'}
@@ -565,7 +565,7 @@ function AccountMasterCardItem({
                       </div>
                       <div className="ca-model-row-right">
                         <span className="ca-spec-pill">
-                          {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '官方'}
+                          {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
                         </span>
                         {m.vision && <span className="ca-spec-pill">多模态</span>}
                         {m.tools && <span className="ca-spec-pill">工具</span>}
@@ -990,13 +990,13 @@ export function ComputeAccountsPanel() {
       if (res.ok && Array.isArray(res.models)) {
         setGoogleModels(res.models)
         setEnabledModelKeys(new Set(res.models.map((m) => m.id)))
-        setSyncToast(`已成功同步 ${res.count} 款官方 Recommended 模型！`)
+        setSyncToast(`已成功同步 ${res.count} 款 Recommended 模型！`)
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
         setTimeout(() => setSyncToast(null), 3500)
       }
     } catch (e: any) {
-      console.error('[ComputeAccounts] 同步官方模型失败', e)
-      alert(`同步官方模型失败: ${e.message}`)
+      console.error('[ComputeAccounts] 同步可用模型失败', e)
+      alert(`同步可用模型失败: ${e.message}`)
     } finally {
       setSyncingModels(false)
     }
@@ -1054,11 +1054,11 @@ export function ComputeAccountsPanel() {
                 )}
                 <span className="ca-pro-tag">
                   <Sparkles size={9} />
-                  PRO
+                  实验
                 </span>
               </div>
             </div>
-            <p className="ca-subnav-desc">免 API Key 官方直连池</p>
+            <p className="ca-subnav-desc">非官方实验性账号通道</p>
           </div>
 
           <nav className="ca-subnav-nav">
@@ -1351,7 +1351,7 @@ export function ComputeAccountsPanel() {
                     onClick={() => handleTestConnection(subTab)}
                     disabled={testingChannel === subTab}
                     className="ca-btn ca-btn-secondary ca-btn-sm"
-                    title="向官方网关发起轻量测速探测"
+                    title="向远端接口发起轻量测速探测"
                   >
                     <Zap size={13} style={{ color: 'var(--primary-color)' }} />
                     {testingChannel === subTab ? '测速中...' : '网关测速'}
@@ -1418,8 +1418,8 @@ export function ComputeAccountsPanel() {
                       <UserPlus size={24} />
                     </div>
                     <div className="ca-empty-card-text">
-                      <h3>尚未关联 {activeMeta.name} 官方平台账号</h3>
-                      <p>一键授权免 API Key 账号直连池，获得高稳定性思考分级模型与独立配额监控保障。</p>
+                      <h3>尚未关联 {activeMeta.name} 账号</h3>
+                      <p>通过浏览器授权关联账号，使用账号登录态接入思考分级模型并查看配额。</p>
                     </div>
                     <button
                       type="button"
@@ -1495,7 +1495,7 @@ export function ComputeAccountsPanel() {
                   <div className="ca-card-title-group">
                     <span className="ca-card-section-title">{activeMeta.name} 平台架构能力</span>
                   </div>
-                  <span className="ca-card-section-hint">官方协议直连与调度</span>
+                  <span className="ca-card-section-hint">账号通道与调度</span>
                 </div>
 
                 <div className="ca-card-section-content">
@@ -1529,9 +1529,9 @@ export function ComputeAccountsPanel() {
                         <ShieldCheck size={18} />
                       </div>
                       <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">官方订阅算力池直连</span>
+                        <span className="ca-feature-item-title">订阅额度复用</span>
                         <p className="ca-feature-item-desc">
-                          免 API Key 直接复用官方个人或团队订阅额度，无需部署反向代理或预充值。
+                          使用个人或团队账号凭证发起调用（非官方接入，存在风控风险）。
                         </p>
                       </div>
                     </div>
@@ -1570,10 +1570,10 @@ export function ComputeAccountsPanel() {
               <div className="ca-auth-step-box">
                 <div className="ca-auth-step-title">
                   <Loader2 size={15} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-                  已在系统默认浏览器中打开官方授权页
+                  已在系统默认浏览器中打开登录授权页
                 </div>
                 <p className="ca-auth-step-desc">
-                  请在打开的官方网页中登录并同意授权。完成后，柳如烟将自动拦截本地回调并激活。
+                  请在打开的网页中登录并同意授权。完成后，柳如烟将自动接收本地回调并激活。
                 </p>
                 <div className="ca-auth-step-actions">
                   <button

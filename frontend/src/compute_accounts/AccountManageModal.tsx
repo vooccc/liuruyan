@@ -178,7 +178,7 @@ export default function AccountManageModal({
             <div>
               <h2 className="ca-modal-title">{providerName} 插件管理</h2>
               <p className="ca-modal-subtitle">
-                官方 OAuth2 账号连接池、测速诊断与模型展示配置（Cursor-byok 风格）
+                OAuth2 账号连接池、测速诊断与模型展示配置（Cursor-byok 风格）
               </p>
             </div>
           </div>
@@ -264,7 +264,7 @@ export default function AccountManageModal({
                   <div className="ca-empty-box">
                     <p className="ca-empty-title">暂无已登录账号</p>
                     <p className="ca-empty-desc">
-                      请点击外层的「+ 添加账号」按钮，在 Google 官方页面授权登录后即可自动接入。
+                      请点击外层的「+ 添加账号」按钮，在 Google 页面完成授权登录后即可自动接入。
                     </p>
                   </div>
                 ) : (
@@ -395,7 +395,7 @@ export default function AccountManageModal({
                     onClick={handleSelectRecommendedOnly}
                     className="ca-btn ca-btn-secondary ca-btn-sm"
                     style={{ fontSize: '11px', padding: '4px 10px' }}
-                    title="仅勾选当前与 Antigravity IDE 官方对齐的核心旗舰模型（Gemini 3.8/3.7/3.6、Gemini 3.1 Pro、Claude 4.6、GPT-OSS 等）"
+                    title="仅勾选推荐的核心模型（Gemini 3.8/3.7/3.6、Gemini 3.1 Pro、Claude 4.6、GPT-OSS 等）"
                   >
                     ⭐ 仅选推荐 ({RECOMMENDED_PRO_MODELS.length}款)
                   </button>

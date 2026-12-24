@@ -789,7 +789,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
               )}
             </div>
             <span className="ca-compact-subtitle">
-              Cognition Devin 直连池 · 支持浏览器登录、持久 Key 与多号故障转移
+              Cognition Devin 实验通道 · 支持浏览器登录、持久 Key 与多号故障转移
             </span>
           </div>
         </div>
@@ -854,7 +854,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
-              <span>等待浏览器完成 Devin 官方授权（无需安装本机客户端）…</span>
+              <span>等待浏览器完成 Devin 授权（无需安装本机客户端）…</span>
             </div>
             <button
               type="button"
@@ -865,7 +865,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            已在系统浏览器打开 <code>app.devin.ai</code> 官方登录页（支持 Google / GitHub / 企业 SSO / 邮箱登录）。
+            已在系统浏览器打开 <code>app.devin.ai</code> 登录页（支持 Google / GitHub / 企业 SSO / 邮箱登录）。
             授权完成后会自动通过本机 <code>127.0.0.1</code> loopback 回调换取 Token 并同步可用模型。
           </p>
           <div className="ca-auth-step-actions" style={{ flexWrap: 'wrap' }}>
@@ -988,7 +988,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
           {addTab === 'code' && (
             <>
               <p className="ca-wb-inline-sub">
-                适合远程浏览器或本机 loopback 受限场景：第 1 步在浏览器打开官方授权码页并登录复制授权码，第 2 步粘贴到下方完成兑换（若返回 <code>auth1_</code> 将自动启用长期续签）。
+                适合远程浏览器或本机 loopback 受限场景：第 1 步在浏览器打开授权码页并登录复制授权码，第 2 步粘贴到下方完成兑换（若返回 <code>auth1_</code> 将自动启用长期续签）。
               </p>
               <div className="ca-auth-step-actions" style={{ marginBottom: '6px' }}>
                 <button
@@ -1296,7 +1296,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
               <div className="ca-empty-card-text">
                 <h3>尚未绑定 Devin 账号</h3>
                 <p>
-                  点击「浏览器一键登录」即可直接调出系统浏览器完成官方授权并自动获取可用 Token，
+                  点击「浏览器一键登录」即可直接调出系统浏览器完成授权并自动获取可用 Token，
                   <strong>无需在本机安装 Devin 客户端或 CLI</strong>；同时也支持浏览器授权码、邮箱密码、
                   <code>cog_</code> 持久 API Key 与本机登录态导入。
                 </p>

@@ -1575,7 +1575,7 @@ def get_raccoon_pro_providers(manager: Any) -> List[Dict[str, Any]]:
         "is_virtual": True,
         "is_pro": True,
         "extra_headers": {},
-        "description": "商汤小浣熊官方网关算力账号池",
+        "description": "商汤小浣熊算力账号池（实验性）",
         "icon": "⚡",
         "homepage": RACCOON_BASE,
         "api_key_url": "",

@@ -82,7 +82,9 @@ class AntigravityApiClient:
                 elif ctype == "thinking":
                     text = chunk.get("content", "")
                     if text:
-                        yield ReasoningDelta(text=text)
+                        raw_dur = chunk.get("duration_ms")
+                        dur_ms = raw_dur if isinstance(raw_dur, int) and not isinstance(raw_dur, bool) and raw_dur >= 0 else None
+                        yield ReasoningDelta(text=text, duration_ms=dur_ms)
                 elif ctype == "tool_call":
                     had_tool_call = True
                     tc_id = chunk.get("id") or "call_unknown"

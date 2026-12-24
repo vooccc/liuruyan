@@ -337,7 +337,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
               <h1 className="ca-compact-title">小浣熊算力账号</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已接入 · 官方网关' : '未配置'}
+                {isConfigured ? '已就绪 · 实验通道' : '未配置'}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -351,7 +351,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
               )}
             </div>
             <span className="ca-compact-subtitle">
-              商汤小浣熊官方网关 · 独立积分池 · 12/9 起每日 24:00 前需在官网或客户端手动领取（领后 7 天有效）
+              商汤小浣熊账号通道 · 独立积分池 · 12/9 起每日 24:00 前需在官网或客户端手动领取（领后 7 天有效）
             </span>
           </div>
         </div>
@@ -401,14 +401,14 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
-              <span>等待浏览器完成小浣熊官方授权…</span>
+              <span>等待浏览器完成小浣熊授权…</span>
             </div>
             <button type="button" className="ca-btn ca-btn-ghost ca-btn-xs" onClick={() => setLoginSession(null)}>
               取消
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            已在浏览器打开官方授权页，授权码仅通过本机 loopback 回调交换，不显示或写入日志。
+            已在浏览器打开登录授权页，授权码仅通过本机 loopback 回调交换，不显示或写入日志。
           </p>
           <div className="ca-auth-step-actions">
             <button

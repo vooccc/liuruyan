@@ -351,7 +351,7 @@ export default function AccountQuotaCard({
             type="button"
             onClick={() => loadQuota(false)}
             disabled={disabled || cooldownSec > 0}
-            title={disabled ? disabledTip : cooldownSec > 0 ? `冷却避让中 (${cooldownSec}s)` : '手动查询该账号官方配额'}
+            title={disabled ? disabledTip : cooldownSec > 0 ? `冷却避让中 (${cooldownSec}s)` : '手动查询当前账号配额'}
             className="ca-btn ca-btn-primary ca-btn-sm"
             style={{ flexShrink: 0, fontSize: '11px', padding: '5px 12px', gap: '5px' }}
           >
@@ -418,7 +418,7 @@ export default function AccountQuotaCard({
                 ? disabledTip
                 : cooldownSec > 0
                   ? `防频繁刷新冷却中 (${cooldownSec}s)`
-                  : '点击手动拉取最新官方配额'
+                  : '点击手动拉取最新配额'
             }
           >
             <RefreshCw

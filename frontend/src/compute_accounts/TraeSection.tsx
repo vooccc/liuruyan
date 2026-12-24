@@ -514,10 +514,10 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
         setModels(res.models)
         setEnabledKeys(new Set(res.models.map((m) => m.id)))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-        flashNotice(`已同步 ${res.count} 款官方模型`)
+        flashNotice(`已同步 ${res.count} 款可用模型`)
       }
     } catch (e: any) {
-      setActionError(e?.message || '同步官方模型失败')
+      setActionError(e?.message || '同步可用模型失败')
     } finally {
       setSyncingModels(false)
     }
@@ -767,7 +767,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
               <div className="ca-empty-card-text">
                 <h3>尚未关联 Trae {siteMeta.label} 账号</h3>
                 <p>
-                  点击「浏览器授权」完成 {siteMeta.domain} 登录即可免 API Key 调用套餐模型（含 Free 额度），无需安装 Trae 客户端。
+                  点击「浏览器授权」完成 {siteMeta.domain} 登录即可使用账号登录态调用套餐模型（含 Free 额度），无需安装 Trae 客户端。
                   {site === 'trae-cn'
                     ? ' 注意：Token 续签可能令本机 Trae IDE 需重新登录；若个别账号遇 4011 风控拦截，系统将自动冷却提示。'
                     : ' 国际版将自动按账号区域路由至新加坡（SG）或美东（US）节点。'}
@@ -1011,10 +1011,10 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                   onClick={() => void handleSyncModels()}
                   disabled={syncingModels || !isConfigured}
                   className="ca-btn ca-btn-primary ca-btn-xs"
-                  title={!isConfigured ? '请先关联账号后再同步官方目录' : '按当前账号套餐实时同步官方可用模型'}
+                  title={!isConfigured ? '请先关联账号后再同步可用模型' : '按当前账号套餐实时同步可用模型'}
                 >
                   <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
-                  {syncingModels ? '同步中...' : '同步官方目录'}
+                  {syncingModels ? '同步中...' : '同步可用模型'}
                 </button>
                 <button
                   type="button"

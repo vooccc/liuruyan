@@ -512,7 +512,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
               <h1 className="ca-compact-title">OpenAI Codex</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已接入 · 官方直连' : '未配置'}
+                {isConfigured ? '已就绪 · 实验通道' : '未配置'}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -526,7 +526,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
               )}
             </div>
             <span className="ca-compact-subtitle">
-              ChatGPT 订阅官方 Responses 通道 · 无需本地 CLI · 支持多账号容灾、5h/周配额、图片与并发工具调用
+              ChatGPT 订阅 Responses 实验通道 · 无需本地 CLI · 支持多账号容灾、5h/周配额、图片与并发工具调用
             </span>
           </div>
         </div>
@@ -591,7 +591,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
               <span>
                 {loginSession.kind === 'device'
                   ? '请在浏览器输入下方设备码完成 OpenAI 授权…'
-                  : '等待浏览器完成 ChatGPT 官方授权…'}
+                  : '等待浏览器完成 ChatGPT 授权…'}
               </span>
             </div>
             <button type="button" className="ca-btn ca-btn-ghost ca-btn-xs" onClick={() => void cancelLogin()}>
@@ -766,7 +766,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
           ) : (
             <>
               <p className="ca-wb-inline-sub">
-                支持粘贴官方 <code>auth.json</code> 全文或 <code>refresh_token</code>，系统会自动换取可用 Token 并同步模型目录。提示：OpenAI Refresh Token 为一次性轮换，若从本机 CLI 导入，请避免两端同时在线刷新，建议优先用「浏览器登录」签发独立会话。
+                支持粘贴 <code>auth.json</code> 全文或 <code>refresh_token</code>，系统会自动换取可用 Token 并同步模型目录。提示：OpenAI Refresh Token 为一次性轮换，若从本机 CLI 导入，请避免两端同时在线刷新，建议优先用「浏览器登录」签发独立会话。
               </p>
               <div className="ca-wb-inline-row" style={{ flexWrap: 'wrap' }}>
                 <input
@@ -852,7 +852,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
               <div className="ca-empty-card-text">
                 <h3>尚未绑定 ChatGPT / Codex 账号</h3>
                 <p>
-                  点击「浏览器登录」完成 OpenAI 官方授权后，会自动绑定账号并同步实时可用模型、上下文窗口与 5h/周配额监控。
+                  点击「浏览器登录」完成 OpenAI 授权后，会自动绑定账号并同步实时可用模型、上下文窗口与 5h/周配额监控。
                 </p>
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>

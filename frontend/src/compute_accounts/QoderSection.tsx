@@ -505,7 +505,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
     if (
       nextVal &&
       !window.confirm(
-        '开启后，当模型当日免费次数用完（Qoder 145/146）时，系统将自动附带 Cosy-Paid-Confirmed 确认头并按官方倍率扣减账号 Credits，不再逐次询问。确定开启吗？'
+        '开启后，当模型当日免费次数用完（Qoder 145/146）时，系统将自动附带 Cosy-Paid-Confirmed 确认头并按对应倍率扣减账号 Credits，不再逐次询问。确定开启吗？'
       )
     ) {
       return
@@ -631,10 +631,10 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         setModels(res.models)
         setEnabledKeys(new Set(res.models.map((m) => m.id)))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-        flashNotice(`已同步 ${res.count} 款官方模型`)
+        flashNotice(`已同步 ${res.count} 款可用模型`)
       }
     } catch (e: any) {
-      setActionError(e?.message || '同步官方模型失败')
+      setActionError(e?.message || '同步可用模型失败')
     } finally {
       setSyncingModels(false)
     }
@@ -1018,7 +1018,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               <div className="ca-empty-card-text">
                 <h3>尚未关联 Qoder {siteMeta.label} 账号</h3>
                 <p>
-                  点击「浏览器授权」完成 {siteMeta.domain} 设备授权，或粘贴 <code>pt-</code> 开头的 PAT 即可免 API Key 调用 Qoder 套餐及 0x 免费基础模型（如 Qwen3.8、DeepSeek、Kimi、GLM、Ultimate 等）。
+                  点击「浏览器授权」完成 {siteMeta.domain} 设备授权，或粘贴 <code>pt-</code> 开头的 PAT 即可使用账号登录态调用 Qoder 套餐及 0x 免费基础模型（如 Qwen3.8、DeepSeek、Kimi、GLM、Ultimate 等）。
                 </p>
               </div>
               <button
@@ -1255,10 +1255,10 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                   onClick={() => void handleSyncModels()}
                   disabled={syncingModels || !isConfigured}
                   className="ca-btn ca-btn-primary ca-btn-xs"
-                  title={!isConfigured ? '请先关联账号后再同步官方目录' : '从 Qoder 官方接口实时同步当前账号可用模型与倍率'}
+                  title={!isConfigured ? '请先关联账号后再同步可用模型' : '实时同步当前账号可用模型与倍率'}
                 >
                   <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
-                  {syncingModels ? '同步中...' : '同步官方目录'}
+                  {syncingModels ? '同步中...' : '同步可用模型'}
                 </button>
                 <button
                   type="button"

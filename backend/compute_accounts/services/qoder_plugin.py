@@ -3772,7 +3772,7 @@ class QoderAdapter(BaseAccountAdapter):
                 "status_code": 400,
                 "error_code": "QODER_MODEL_DISABLED",
                 "no_retry": True,
-                "error": f"{site.display_name} 当前账号未启用或不支持模型 `{model_id}`，请先点击「同步官方目录」刷新可用模型。",
+                "error": f"{site.display_name} 当前账号未启用或不支持模型 `{model_id}`，请先点击「同步可用模型」刷新可用模型。",
             }
         return found, None
 

@@ -84,7 +84,7 @@ const SITES: Record<WorkBuddySiteId, WorkBuddySiteMeta> = {
     label: '国服版',
     domain: 'workbuddy.cn',
     keysUrl: 'https://www.workbuddy.cn/profile/keys',
-    subtitle: '国内直连 · DeepSeek / GLM / Kimi / MiniMax / 混元 / Claude',
+    subtitle: '国内版 · DeepSeek / GLM / Kimi / MiniMax / 混元 / Claude',
   },
   'workbuddy-ai': {
     id: 'workbuddy-ai',
@@ -583,7 +583,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         flashNotice(`已同步 ${res.count} 款实时模型`)
       }
     } catch (e: any) {
-      setImportError(e?.message || '同步官方模型失败')
+      setImportError(e?.message || '同步可用模型失败')
     } finally {
       setSyncingModels(false)
     }
@@ -977,7 +977,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                         onClick={() => void handleCheckin(acc.id)}
                         disabled={checkingInId === acc.id}
                         className="ca-btn ca-btn-secondary ca-btn-xs"
-                        title="执行 WorkBuddy 官方每日签到（连续签到可领额外积分）"
+                        title="执行 WorkBuddy 每日签到（连续签到可领额外积分）"
                       >
                         {checkingInId === acc.id ? (
                           <Loader2 size={11} className="animate-spin" />
@@ -1137,7 +1137,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                   className="ca-btn ca-btn-primary ca-btn-xs"
                 >
                   <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
-                  {syncingModels ? '同步中...' : '同步官方目录'}
+                  {syncingModels ? '同步中...' : '同步可用模型'}
                 </button>
                 <button
                   type="button"
