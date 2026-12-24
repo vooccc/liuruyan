@@ -344,7 +344,11 @@ def _pick_windows_exe_asset(assets: list[dict[str, Any]]) -> Optional[dict[str, 
     exe_assets = [
         a
         for a in (assets or [])
-        if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].lower().endswith(".exe")
+        if isinstance(a, dict) and a.get("state") == "uploaded"
+        and isinstance(a.get("size"), int) and a["size"] > 0
+        and isinstance(a.get("name"), str) and a["name"].lower().endswith(".exe")
+        and is_allowed_download_url(a.get("browser_download_url", ""))
+        and urllib.parse.urlparse(a["browser_download_url"]).path.lower().endswith(".exe")
     ]
     if not exe_assets:
         return None
@@ -382,7 +386,7 @@ def _serialize_release_summary(release: dict[str, Any]) -> dict[str, Any]:
         "notes": release.get("body") or "",
         "published_at": release.get("published_at") or "",
         "html_url": release.get("html_url") or GITHUB_RELEASES_HTML,
-        "download_url": (asset or {}).get("browser_download_url") or release.get("html_url") or GITHUB_RELEASES_HTML,
+        "download_url": asset["browser_download_url"] if asset else "",
         "asset_name": (asset or {}).get("name"),
         "asset_size": (asset or {}).get("size"),
         "sha256": _extract_sha256_from_release(release, asset),
@@ -485,7 +489,7 @@ def _parse_atom_releases(xml_text: str) -> list[dict[str, Any]]:
                 "notes": notes,
                 "published_at": updated,
                 "html_url": href or f"{GITHUB_RELEASES_HTML}/tag/{tag}",
-                "download_url": href or f"{GITHUB_RELEASES_HTML}/tag/{tag}",
+                "download_url": "",
                 "asset_name": None,
                 "asset_size": None,
                 "sha256": None,
@@ -508,6 +512,8 @@ def _parse_expanded_assets_exe(html_text: str) -> dict[str, Any]:
         name = Path(urllib.parse.unquote(rel_path)).name
         sha_m = re.search(r"sha256:([0-9a-fA-F]{64})", li, re.I)
         size_bytes = _parse_human_size_bytes(li)
+        if size_bytes == 0:
+            continue
         candidates.append(
             {
                 "asset_name": name,
@@ -593,7 +599,7 @@ async def _fetch_releases_via_web_fallback(proxy_url: Optional[str]) -> tuple[li
                 "notes": "",
                 "published_at": "",
                 "html_url": f"{GITHUB_RELEASES_HTML}/tag/{latest_tag}",
-                "download_url": f"{GITHUB_RELEASES_HTML}/tag/{latest_tag}",
+                "download_url": "",
                 "asset_name": None,
                 "asset_size": None,
                 "sha256": None,
@@ -604,7 +610,7 @@ async def _fetch_releases_via_web_fallback(proxy_url: Optional[str]) -> tuple[li
     # 拉取最新正式版的 expanded_assets，获取精准 .exe 直链与官方 SHA-256 摘要
     target_rel = next((r for r in releases if not r["prerelease"]), releases[0] if releases else None)
     if target_rel:
-        tag_for_assets = latest_tag or target_rel.get("tag") or f"v{target_rel['version']}"
+        tag_for_assets = target_rel.get("tag") or f"v{target_rel['version']}"
         try:
             assets_html, vp = await _fetch_text_with_proxy_fallback(
                 f"{GITHUB_RELEASES_HTML}/expanded_assets/{urllib.parse.quote(tag_for_assets)}",
@@ -613,6 +619,8 @@ async def _fetch_releases_via_web_fallback(proxy_url: Optional[str]) -> tuple[li
             via_proxy = via_proxy or vp
             exe_info = _parse_expanded_assets_exe(assets_html)
             if exe_info:
+                # 网页只提供取整后的容量，不能当作安装包精确字节数。
+                exe_info.pop("asset_size", None)
                 target_rel.update(exe_info)
         except Exception as exc:
             logger.debug("expanded_assets fetch skipped: %s", exc)
@@ -686,15 +694,16 @@ async def check_github_releases(current_version: Optional[str] = None) -> dict[s
             "message": "未在 GitHub 检索到公开发布的正式版本。",
         }
 
-    # 注意：expanded_assets HTML 中的体积是四舍五入展示值（如 92.6 MB），仅当来自 REST API 精准字节数时才作严格体积比对
-    cached = await asyncio.to_thread(
-        _check_cached_installer_sync,
-        updates_dir,
-        latest["version"],
-        latest.get("asset_name"),
-        latest.get("asset_size") if latest.get("asset_size") and latest["asset_size"] % 1024 != 0 else None,
-        latest.get("sha256"),
-    )
+    cached = None
+    if latest["download_url"]:
+        cached = await asyncio.to_thread(
+            _check_cached_installer_sync,
+            updates_dir,
+            latest["version"],
+            latest.get("asset_name"),
+            latest.get("asset_size"),
+            latest.get("sha256"),
+        )
 
     return {
         "success": True,

@@ -109,6 +109,16 @@ export function isNewerVersion(remoteVer: string, localVer: string): boolean {
   return false
 }
 
+function installerUrl(value: unknown): string {
+  if (typeof value !== 'string' || !value) return ''
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && /\.exe$/i.test(url.pathname) ? value : ''
+  } catch {
+    return ''
+  }
+}
+
 function loadStoredPrefs(): UpdaterPrefs {
   try {
     const raw = localStorage.getItem(PREFS_STORAGE_KEY)
@@ -364,12 +374,6 @@ export function useAutoUpdater() {
       const target = infoOverride || updateInfoRef.current
       if (!target) return
 
-      // 纯浏览器 / 不支持原生自动安装且无直链时，退回浏览器打开
-      if (!target.downloadUrl || !target.downloadUrl.toLowerCase().endsWith('.exe')) {
-        await openExternal(target.downloadUrl || target.htmlUrl || `${GITHUB_RELEASES_URL}/latest`)
-        return
-      }
-
       // 若已就绪且请求立即安装，直接进入安装
       if (
         telemetryRef.current.installerPath &&
@@ -378,6 +382,16 @@ export function useAutoUpdater() {
         runtimeRef.current.canAutoInstall
       ) {
         await installNow()
+        return
+      }
+
+      if (!installerUrl(target.downloadUrl)) {
+        if (!runtimeRef.current.canAutoInstall) {
+          await openExternal(target.htmlUrl || `${GITHUB_RELEASES_URL}/latest`)
+          return
+        }
+        setPhase('available')
+        setError(`暂未找到 v${target.version} 的 Windows 安装包，请稍后重试或手动查看发布页。`)
         return
       }
 
@@ -435,15 +449,6 @@ export function useAutoUpdater() {
     [installNow, clearCountdownTimer, beginAutoInstallCountdown, startPollingDownload]
   )
 
-  // 一键全自动更新入口：未下载则下载并倒计时安装；已就绪则立刻安装
-  const startUpdate = useCallback(async () => {
-    if (phaseRef.current === 'ready' && telemetryRef.current.installerPath) {
-      await installNow()
-      return
-    }
-    await startDownload(updateInfoRef.current, true)
-  }, [installNow, startDownload])
-
   // 取消正在进行的下载（保留分片可续传）
   const cancelDownload = useCallback(async () => {
     pendingAutoInstallRef.current = false
@@ -463,7 +468,7 @@ export function useAutoUpdater() {
 
   // 检查更新（优先走后端智能代理检测，兼容前端直连 GitHub Releases API 降级）
   const checkForUpdates = useCallback(
-    async (manual = false) => {
+    async (manual = false, forInstall = false) => {
       if (inFlightCheckRef.current) return
       inFlightCheckRef.current = true
       const localVer = versionRef.current
@@ -497,7 +502,7 @@ export function useAutoUpdater() {
                   notes: String(item.notes || ''),
                   publishedAt: String(item.published_at || ''),
                   htmlUrl: String(item.html_url || GITHUB_RELEASES_URL),
-                  downloadUrl: String(item.download_url || item.html_url || GITHUB_RELEASES_URL),
+                  downloadUrl: installerUrl(item.download_url),
                   assetName: item.asset_name ?? null,
                   assetSize: typeof item.asset_size === 'number' ? item.asset_size : null,
                   sha256: item.sha256 ?? null,
@@ -514,7 +519,7 @@ export function useAutoUpdater() {
                   releaseName: data.release_name || `v${data.latest_version}`,
                   body: data.release_notes || '',
                   date: data.published_at || '',
-                  downloadUrl: data.download_url || data.html_url,
+                  downloadUrl: installerUrl(data.download_url),
                   htmlUrl: data.html_url || GITHUB_RELEASES_URL,
                   assetName: data.asset_name ?? null,
                   assetSize: typeof data.asset_size === 'number' ? data.asset_size : null,
@@ -571,9 +576,10 @@ export function useAutoUpdater() {
 
                 // 开启了自动后台下载 + 桌面端支持自动安装 + 该版本尚未自动触发过 -> 静默后台拉取
                 if (
+                  !forInstall &&
                   prefsRef.current.autoDownload &&
                   runtimeRef.current.canAutoInstall &&
-                  info.downloadUrl?.toLowerCase().endsWith('.exe') &&
+                  info.downloadUrl &&
                   autoDownloadedVersionRef.current !== info.version
                 ) {
                   autoDownloadedVersionRef.current = info.version
@@ -614,7 +620,7 @@ export function useAutoUpdater() {
             const mappedHistory: ReleaseHistoryItem[] = pickedList.map((r: any) => {
               const ver = String(r.tag_name || '').replace(/^[^\d]*/, '')
               const exeAsset = r.assets?.find(
-                (a: any) => a?.name && typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
+                (a: any) => a?.state === 'uploaded' && Number.isSafeInteger(a.size) && a.size > 0 && installerUrl(a.browser_download_url)
               )
               const digest =
                 typeof exeAsset?.digest === 'string' ? exeAsset.digest.replace(/^sha256:/i, '') : null
@@ -624,7 +630,7 @@ export function useAutoUpdater() {
                 notes: r.body || '',
                 publishedAt: r.published_at || '',
                 htmlUrl: r.html_url || GITHUB_RELEASES_URL,
-                downloadUrl: exeAsset?.browser_download_url || r.html_url || GITHUB_RELEASES_URL,
+                downloadUrl: installerUrl(exeAsset?.browser_download_url),
                 assetName: exeAsset?.name || null,
                 assetSize: typeof exeAsset?.size === 'number' ? exeAsset.size : null,
                 sha256: digest,
@@ -680,6 +686,25 @@ export function useAutoUpdater() {
     },
     [startDownload, startPollingDownload]
   )
+
+  const startUpdate = useCallback(async () => {
+    const target = updateInfoRef.current
+    if (!target || inFlightCheckRef.current) return
+    if (phaseRef.current === 'ready' && telemetryRef.current.installerPath) {
+      await installNow()
+      return
+    }
+    if (runtimeRef.current.canAutoInstall && !target.downloadUrl) {
+      await checkForUpdates(true, true)
+      const refreshed = updateInfoRef.current
+      if (!refreshed || refreshed === target) return
+      if (refreshed.version !== target.version) {
+        setError(`最新版本已变为 v${refreshed.version}，请确认版本后再次点击更新。`)
+        return
+      }
+    }
+    await startDownload(updateInfoRef.current, true)
+  }, [checkForUpdates, installNow, startDownload])
 
   const openManualDownload = useCallback(async () => {
     const url = updateInfoRef.current?.htmlUrl || GITHUB_RELEASES_URL
