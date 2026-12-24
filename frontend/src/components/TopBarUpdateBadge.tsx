@@ -1,60 +1,106 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Loader2, RotateCw, Sparkles } from 'lucide-react'
 import { useUpdaterContext } from '../context/UpdaterContext'
+import { formatReleaseDate } from '../lib/updateFormat'
+import { ReleaseNotes } from './ReleaseNotes'
 
 export function TopBarUpdateBadge() {
-  const { phase, updateAvailable, updateInfo, downloadProgress, openModal } = useUpdaterContext()
+  const { phase, updateAvailable, updateInfo, downloadProgress, openModal, showModal } = useUpdaterContext()
+  const button = useRef<HTMLButtonElement>(null)
+  const scroll = useRef<HTMLDivElement>(null)
+  const tipId = useId()
+  const [anchor, setAnchor] = useState<{ left: number; top: number } | null>(null)
+  const visible = updateAvailable && !!updateInfo && !showModal
 
-  if (!updateAvailable || !updateInfo) {
-    return null
+  useEffect(() => {
+    if (!anchor) return
+    const close = () => setAnchor(null)
+    if (!visible) {
+      close()
+      return
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close()
+    }
+    window.addEventListener('keydown', escape)
+    window.addEventListener('resize', close)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('keydown', escape)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [anchor, visible])
+
+  if (!updateAvailable || !updateInfo) return null
+
+  const preview = () => {
+    if (!button.current || showModal) return
+    const { left, bottom } = button.current.getBoundingClientRect()
+    setAnchor({ left, top: Math.floor(bottom) })
   }
-
-  const isDownloading = phase === 'downloading'
-  const isVerifying = phase === 'verifying'
-  const isReady = phase === 'ready'
-  const isInstalling = phase === 'installing'
-
-  let label = `新版本 v${updateInfo.version}`
-  let title = `发现新版本 v${updateInfo.version}，点击查看详情并一键自动更新`
-  let variantClass = 'is-available'
-
-  if (isDownloading) {
-    label = `更新中 ${downloadProgress}%`
-    title = `正在后台自动下载 v${updateInfo.version} (${downloadProgress}%)，点击查看进度`
-    variantClass = 'is-downloading'
-  } else if (isVerifying) {
-    label = '安全校验中'
-    title = `正在校验 v${updateInfo.version} SHA-256 官方摘要`
-    variantClass = 'is-downloading'
-  } else if (isReady) {
-    label = '重启更新'
-    title = `v${updateInfo.version} 已在后台准备就绪，点击立即重启完成升级`
-    variantClass = 'is-ready'
-  } else if (isInstalling) {
-    label = '安装中…'
-    title = `正在拉起 v${updateInfo.version} 自动更新程序`
-    variantClass = 'is-downloading'
+  const busy = phase === 'downloading' || phase === 'verifying' || phase === 'installing'
+  const ready = phase === 'ready'
+  const labels: Partial<Record<typeof phase, string>> = {
+    downloading: `更新中 ${downloadProgress}%`,
+    verifying: '安全校验中',
+    installing: '安装中…',
+    ready: '重启更新',
   }
+  const label = labels[phase] ?? `新版本 v${updateInfo.version}`
+  const variant = busy ? 'is-downloading' : ready ? 'is-ready' : 'is-available'
 
   return (
-    <button
-      type="button"
-      className={`top-bar-update-badge ${variantClass}`}
-      onClick={(e) => {
-        e.stopPropagation()
-        openModal()
-      }}
-      title={title}
-      data-no-drag
-    >
-      {isDownloading || isVerifying || isInstalling ? (
-        <Loader2 size={11} className="animate-spin" />
-      ) : isReady ? (
-        <RotateCw size={11} />
-      ) : (
-        <Sparkles size={11} />
+    <div className="update-peek-anchor" data-no-drag onMouseEnter={preview}
+      onMouseLeave={() => setAnchor(null)}>
+      <button
+        ref={button}
+        type="button"
+        className={`top-bar-update-badge ${variant}`}
+        onFocus={preview}
+        onBlur={() => setAnchor(null)}
+        onKeyDown={(event) => {
+          if (!scroll.current) return
+          const page = scroll.current.clientHeight
+          const distance: Record<string, number> = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page }
+          if (typeof distance[event.key] === 'number') {
+            event.preventDefault()
+            scroll.current.scrollTop += distance[event.key]
+          }
+        }}
+        onClick={(event) => {
+          event.stopPropagation()
+          setAnchor(null)
+          openModal()
+        }}
+        aria-describedby={anchor && visible ? tipId : undefined}
+        data-no-drag
+      >
+        {busy ? <Loader2 size={11} className="animate-spin" /> : ready ? <RotateCw size={11} /> : <Sparkles size={11} />}
+        <span className="top-bar-update-text">{label}</span>
+      </button>
+      {anchor && visible && createPortal(
+        <div
+          className="update-peek-bridge"
+          data-no-drag
+          style={{ left: `clamp(12px, ${anchor.left}px, 100vw - 402px)`, top: anchor.top }}
+          onMouseDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <div className="update-peek" role="tooltip" id={tipId}>
+            <div className="update-peek-heading">
+              本次更新 <span>v{updateInfo.version}</span>
+              {updateInfo.date && <time>{formatReleaseDate(updateInfo.date)}</time>}
+            </div>
+            <div className="update-peek-body" ref={scroll} key={updateInfo.version}
+              style={{ maxHeight: `min(440px, 100dvh - ${anchor.top + 76}px)` }}>
+              <ReleaseNotes notes={updateInfo.body || ''} />
+            </div>
+          </div>
+        </div>, document.body
       )}
-      <span className="top-bar-update-text">{label}</span>
-    </button>
+    </div>
   )
 }
 

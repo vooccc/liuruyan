@@ -20,27 +20,7 @@ import {
   formatRouteLabel,
   formatSpeed,
 } from '../lib/updateFormat'
-
-function renderFormattedText(text: string) {
-  const parts = text.split(/(\*\*.*?\*\*|`[^`]+`)/g)
-  return parts.map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <strong key={i} className="upd-md-strong">
-          {part.slice(2, -2)}
-        </strong>
-      )
-    }
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
-        <code key={i} className="upd-md-code">
-          {part.slice(1, -1)}
-        </code>
-      )
-    }
-    return part
-  })
-}
+import { ReleaseNotes } from './ReleaseNotes'
 
 export function UpdateModal() {
   const {
@@ -77,7 +57,6 @@ export function UpdateModal() {
     return null
   }
 
-  const notes = updateInfo.body || '本次更新包含多项稳定性改进与体验优化。'
   const isDownloading = phase === 'downloading'
   const isVerifying = phase === 'verifying'
   const isReady = phase === 'ready'
@@ -222,30 +201,7 @@ export function UpdateModal() {
           </div>
 
           <div className="update-modal-notes-scroll">
-            {notes.split('\n').map((line, idx) => {
-              const trimmed = line.trim()
-              if (!trimmed) return <div key={idx} style={{ height: '7px' }} />
-              if (trimmed.startsWith('###') || trimmed.startsWith('##') || trimmed.startsWith('#')) {
-                return (
-                  <h4 key={idx} className="update-note-heading">
-                    {renderFormattedText(trimmed.replace(/^#+\s*/, ''))}
-                  </h4>
-                )
-              }
-              if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-                return (
-                  <div key={idx} className="update-note-bullet">
-                    <span className="bullet-dot" />
-                    <span>{renderFormattedText(trimmed.replace(/^[-*]\s*/, ''))}</span>
-                  </div>
-                )
-              }
-              return (
-                <p key={idx} className="update-note-text">
-                  {renderFormattedText(trimmed)}
-                </p>
-              )
-            })}
+            <ReleaseNotes notes={updateInfo.body || ''} />
           </div>
         </div>
 
@@ -294,13 +250,13 @@ export function UpdateModal() {
               <button
                 type="button"
                 onClick={startUpdate}
-                disabled={downloading || isInstalling}
+                disabled={phase === 'checking' || downloading || isInstalling}
                 className="update-btn-primary is-emerald"
               >
-                {isVerifying ? (
+                {isVerifying || phase === 'checking' ? (
                   <>
                     <Loader2 size={14} className="animate-spin" />
-                    <span>校验中…</span>
+                    <span>{isVerifying ? '校验中…' : '正在检查安装包…'}</span>
                   </>
                 ) : (
                   <>

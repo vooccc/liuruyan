@@ -1,4 +1,5 @@
 import { useId, useMemo } from 'react'
+import { ReleaseNotes } from '../ReleaseNotes'
 import {
   AlertCircle,
   CheckCircle2,
@@ -64,69 +65,13 @@ function BrandVesicaEmblem({ active = false }: { active?: boolean }) {
   )
 }
 
-function renderFormattedInline(text: string) {
-  const parts = text.split(/(\*\*.*?\*\*|`[^`]+`)/g)
-  return parts.map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <strong key={i} className="upd-md-strong">
-          {part.slice(2, -2)}
-        </strong>
-      )
-    }
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
-        <code key={i} className="upd-md-code">
-          {part.slice(1, -1)}
-        </code>
-      )
-    }
-    return part
-  })
-}
-
-function ReleaseNotesBlock({ notes }: { notes: string }) {
-  const lines = useMemo(() => (notes || '').split('\n'), [notes])
-  if (!notes.trim()) {
-    return <p className="upd-notes-empty">本次更新包含常规稳定性改进与体验优化。</p>
-  }
-
-  return (
-    <div className="upd-notes-content">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim()
-        if (!trimmed) return <div key={idx} className="upd-notes-spacer" />
-        if (trimmed.startsWith('###') || trimmed.startsWith('##') || trimmed.startsWith('#')) {
-          return (
-            <h4 key={idx} className="upd-notes-heading">
-              {renderFormattedInline(trimmed.replace(/^#+\s*/, ''))}
-            </h4>
-          )
-        }
-        if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-          return (
-            <div key={idx} className="upd-notes-bullet">
-              <span className="upd-notes-dot" />
-              <span>{renderFormattedInline(trimmed.replace(/^[-*]\s*/, ''))}</span>
-            </div>
-          )
-        }
-        return (
-          <p key={idx} className="upd-notes-line">
-            {renderFormattedInline(trimmed)}
-          </p>
-        )
-      })}
-    </div>
-  )
-}
-
 export default function UpdateSettings() {
   const {
     phase,
     checking,
     updateAvailable,
     updateInfo,
+    recentReleases,
     downloading,
     downloadProgress,
     telemetry,
@@ -143,6 +88,7 @@ export default function UpdateSettings() {
     openManualDownload,
   } = useUpdaterContext()
 
+  const history = recentReleases.filter(item => item.version && (!updateAvailable || item.version !== updateInfo?.version))
   const isDownloading = phase === 'downloading'
   const isVerifying = phase === 'verifying'
   const isReady = phase === 'ready'
@@ -282,7 +228,7 @@ export default function UpdateSettings() {
                 type="button"
                 className="upd-btn-emerald"
                 onClick={startUpdate}
-                disabled={downloading || isInstalling}
+                disabled={checking || downloading || isInstalling}
               >
                 {isVerifying ? (
                   <>
@@ -409,8 +355,25 @@ export default function UpdateSettings() {
           </div>
 
           <div className="upd-release-card-body">
-            <ReleaseNotesBlock notes={updateInfo.body || ''} />
+            <ReleaseNotes notes={updateInfo.body || ''} />
           </div>
+        </section>
+      )}
+
+      {history.length > 0 && (
+        <section className="upd-release-card update-history" aria-label="近期更新">
+          <div className="upd-release-card-head">近期更新</div>
+          {history.map(item => (
+            <details key={item.version}>
+              <summary>
+                v{item.version}{item.version === currentInstalledVersion && ' · 当前版本'}
+                {item.publishedAt && <time>{formatReleaseDate(item.publishedAt)}</time>}
+              </summary>
+              <div className="upd-release-card-body">
+                <ReleaseNotes notes={item.notes} />
+              </div>
+            </details>
+          ))}
         </section>
       )}
     </div>
