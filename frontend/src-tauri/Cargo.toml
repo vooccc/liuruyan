@@ -1,6 +1,6 @@
 [package]
 name = "liuruyan-agent"
-version = "2.0.34"
+version = "2.0.35"
 description = "柳如烟智能体"
 authors = ["you"]
 edition = "2021"
