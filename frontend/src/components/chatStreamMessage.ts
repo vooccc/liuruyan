@@ -160,7 +160,10 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
         firstSeenAt: lastSegment.firstSeenAt ?? now,
       }
     } else {
-      segments.push({ id: segments.length, type: 'thinking', content: thinkingChunk, agent_id: agentId, firstSeenAt: now })
+      const leadMs = typeof event.duration_ms === 'number' && Number.isFinite(event.duration_ms) && event.duration_ms > 0
+        ? event.duration_ms
+        : 0
+      segments.push({ id: segments.length, type: 'thinking', content: thinkingChunk, agent_id: agentId, firstSeenAt: now - leadMs })
     }
 
     updated.thinkingContent = (updated.thinkingContent || '') + thinkingChunk

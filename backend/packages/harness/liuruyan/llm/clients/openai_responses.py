@@ -23,8 +23,10 @@ import logging
 import os
 import re
 import secrets
+import time
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, Protocol, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -102,6 +104,36 @@ def _native_web_search_enabled(extras: Optional[Dict[str, Any]] = None) -> bool:
     return flag not in ("0", "false", "no", "off")
 
 
+def _format_web_search_sources_line(action: Dict[str, Any]) -> str:
+    """将 ``web_search_call.action.sources`` 规整为一行去重域名摘要。"""
+    raw_sources = action.get("sources")
+    if not isinstance(raw_sources, list) or not raw_sources:
+        return ""
+    seen_urls: set[str] = set()
+    domains: List[str] = []
+    seen_domains: set[str] = set()
+    for src in raw_sources:
+        url = str(src.get("url") if isinstance(src, dict) else src or "").strip()
+        if not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        host = (urlsplit(url).hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host and host not in seen_domains:
+            seen_domains.add(host)
+            domains.append(host)
+    if not domains:
+        return ""
+    shown = " · ".join(domains[:5])
+    total = len(seen_urls)
+    if len(domains) > 5:
+        return f"来源：{shown} 等 {total} 个网页\n"
+    if total > len(domains):
+        return f"来源：{shown}（{total} 个网页）\n"
+    return f"来源：{shown}\n"
+
+
 def _format_web_search_action_note(item: Dict[str, Any]) -> Optional[str]:
     """将 Responses API 原生 ``web_search_call`` 转为简洁可读的搜索进度提示。"""
     action = item.get("action")
@@ -116,12 +148,11 @@ def _format_web_search_action_note(item: Dict[str, Any]) -> Optional[str]:
             qs = []
         if not qs and action.get("query"):
             qs = [str(action["query"]).strip()]
+        sources_line = _format_web_search_sources_line(action)
         if qs:
-            shown = " / ".join(qs[:3])
-            if len(qs) > 3:
-                shown += f" (+{len(qs) - 3})"
-            return f"\n🔍 [联网搜索] {shown}\n"
-        return "\n🔍 [联网搜索]\n"
+            shown = " / ".join(qs)
+            return f"\n🔍 [联网搜索] {shown}\n{sources_line}"
+        return f"\n🔍 [联网搜索]\n{sources_line}"
     if atype == "open_page":
         url = str(action.get("url") or "").strip()
         if url:
@@ -611,6 +642,11 @@ def build_responses_payload(
         if val is not None:
             payload[passthrough] = val
 
+    if native_web_search_added:
+        inc = payload.setdefault("include", [])
+        if "web_search_call.action.sources" not in inc:
+            inc.append("web_search_call.action.sources")
+
     return payload, tool_name_reverse, video_registry
 
 
@@ -821,6 +857,7 @@ class OpenAIResponsesApiClient:
                 tool_order: List[str] = []
                 started_slots: set[str] = set()
                 emitted_slots: set[str] = set()
+                ws_started_at: Dict[str, float] = {}
                 hop_output_items: List[Dict[str, Any]] = []
                 pending_video_calls: List[Dict[str, Any]] = []
                 streamed_text = ""
@@ -923,6 +960,13 @@ class OpenAIResponsesApiClient:
                                         id=slot["call_id"] or key,
                                         name=orig,
                                     )
+                            elif isinstance(item, dict) and item.get("type") == "web_search_call":
+                                now_mono = time.monotonic()
+                                if ev.get("output_index") is not None:
+                                    ws_started_at[f"idx:{ev['output_index']}"] = now_mono
+                                raw_id = str(item.get("id") or ev.get("item_id") or "").strip()
+                                if raw_id:
+                                    ws_started_at[f"id:{raw_id}"] = now_mono
 
                         elif etype == "response.function_call_arguments.delta":
                             delta = ev.get("delta")
@@ -967,8 +1011,23 @@ class OpenAIResponsesApiClient:
                                     pending_video_calls.append(item)
                             elif itype == "web_search_call":
                                 ws_note = _format_web_search_action_note(item)
+                                started = (
+                                    ws_started_at.pop(f"idx:{ev['output_index']}", None)
+                                    if ev.get("output_index") is not None
+                                    else None
+                                )
+                                raw_id = str(item.get("id") or ev.get("item_id") or "").strip()
+                                if raw_id:
+                                    started_by_id = ws_started_at.pop(f"id:{raw_id}", None)
+                                    if started is None:
+                                        started = started_by_id
                                 if ws_note:
-                                    yield ReasoningDelta(text=ws_note)
+                                    dur_ms = (
+                                        max(0, int(round((time.monotonic() - started) * 1000)))
+                                        if isinstance(started, float)
+                                        else None
+                                    )
+                                    yield ReasoningDelta(text=ws_note, duration_ms=dur_ms)
                             elif itype == "message":
                                 content_arr = item.get("content")
                                 if isinstance(content_arr, list):

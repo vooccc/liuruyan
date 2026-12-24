@@ -1743,7 +1743,10 @@ class LLMClient:
             if ev.type == "content_delta":
                 yield {"type": "content", "text": ev.text}
             elif ev.type == "reasoning_delta":
-                yield {"type": "thinking", "text": ev.text}
+                th_ev: Dict[str, Any] = {"type": "thinking", "text": ev.text}
+                if isinstance(getattr(ev, "duration_ms", None), int) and ev.duration_ms >= 0:
+                    th_ev["duration_ms"] = ev.duration_ms
+                yield th_ev
             elif ev.type == "usage":
                 round_credits = self._extract_credit_usage(ev.payload)
                 if round_credits is not None:
@@ -2180,7 +2183,10 @@ class LLMClient:
             elif ev_type == "reasoning_delta":
                 current_reasoning += ev.text
                 if stream:
-                    yield {"type": "thinking", "text": ev.text}
+                    th_ev: Dict[str, Any] = {"type": "thinking", "text": ev.text}
+                    if isinstance(getattr(ev, "duration_ms", None), int) and ev.duration_ms >= 0:
+                        th_ev["duration_ms"] = ev.duration_ms
+                    yield th_ev
             elif ev_type == "tool_call_delta":
                 # 兜底路径：plugin 没装时（理论上不应该走这里，registry 默认装
                 # tool_call_accumulator）。按 vendor index 累积 —— 跟 Slice 1

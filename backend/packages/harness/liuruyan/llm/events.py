@@ -49,6 +49,7 @@ class ReasoningDelta:
 
     type: Literal["reasoning_delta"] = "reasoning_delta"
     text: str = ""
+    duration_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

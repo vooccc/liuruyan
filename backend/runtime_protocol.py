@@ -108,6 +108,8 @@ def build_runtime_transport_event(
         if not content:
             return None
         payload: Dict[str, Any] = {"type": "thinking", "content": content}
+        if isinstance(event.get("duration_ms"), int) and not isinstance(event.get("duration_ms"), bool) and event["duration_ms"] >= 0:
+            payload["duration_ms"] = event["duration_ms"]
     elif etype == "content":
         content = event.get("text", "")
         if not content:

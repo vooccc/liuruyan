@@ -732,7 +732,7 @@ export function RuntimeThinkingBlock({
           className={`collab-chain-thinking-body${expanded ? '' : ' is-collapsed'}${streaming && expanded ? ' collab-chain-thinking-streaming' : ''}`}
           aria-hidden={!expanded}
         >
-          {everExpanded ? content : null}
+          {everExpanded ? content.trimStart() : null}
         </div>
       </div>
     )
@@ -836,7 +836,8 @@ export function RuntimeThinkingBlock({
         onScroll={handleThinkingScroll}
         onWheel={handleThinkingScroll}
       >
-        {content}
+        {/* pre-wrap 下首部换行会渲染成空行（如原生联网搜索提示以 \n 开头），流式纯文本态去掉首部空白 */}
+        {content.trimStart()}
       </div>
     )
   })()
