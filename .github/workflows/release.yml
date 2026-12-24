@@ -23,6 +23,25 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Check release version
+        id: tag_info
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
+        run: |
+          $version = (Get-Content frontend/src-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ($env:RELEASE_TAG -cne "v$version") {
+            throw "Release tag $env:RELEASE_TAG does not match app v$version. Sync the versioned source before publishing."
+          }
+          $notes = ".github/release-notes/$env:RELEASE_TAG.txt"
+          if (!(Test-Path -LiteralPath $notes -PathType Leaf) -or
+              !([IO.File]::ReadAllText((Resolve-Path -LiteralPath $notes).Path).Trim() -match '(?m)^[-*] +\S')) {
+            throw "Missing release notes: add at least one '- ' item to $notes before building."
+          }
+          "notes=$notes" >> $env:GITHUB_OUTPUT
+          "tag=$env:RELEASE_TAG" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -68,25 +87,17 @@ jobs:
         run: |
           npx tauri build --ignore-version-mismatches
 
-      - name: Determine Release Tag
-        id: tag_info
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            echo "tag=${{ github.event.inputs.tag_name }}" >> $GITHUB_OUTPUT
-          else
-            echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-          fi
-
       - name: Publish Release to GitHub
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag_info.outputs.tag }}
           name: "柳如烟 (Ruyan AI) ${{ steps.tag_info.outputs.tag }}"
-          files: |
-            frontend/src-tauri/target/release/bundle/nsis/*.exe
+          files: frontend/src-tauri/target/release/bundle/nsis/*_${{ steps.tag_info.outputs.version }}_x64-setup.exe
+          fail_on_unmatched_files: true
+          overwrite_files: false
           draft: false
           prerelease: false
-          generate_release_notes: true
+          body_path: ${{ steps.tag_info.outputs.notes }}
+          generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
