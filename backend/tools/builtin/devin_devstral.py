@@ -304,6 +304,164 @@ def _clean_thought(text: str) -> str:
     return cleaned
 
 
+def _extract_json_object_text(raw_json: str) -> str:
+    """从起始 `{` 截取配对的 JSON 对象文本（跳过字符串字面量与转义字符内的花括号）。"""
+    depth = 0
+    in_str = False
+    escape = False
+    end = 0
+    for i, ch in enumerate(raw_json):
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    return raw_json[:end] if end else raw_json
+
+
+_UNQUOTED_KEY_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)("?)\s*:')
+_SALVAGE_CMD_RE = re.compile(r'"?(command\d+)"?\s*:\s*\{')
+
+
+def _repair_tool_args_json(json_text: str) -> str:
+    """修复模型输出里常见的轻微 JSON 语法错误（仅作用于字符串字面量外部）。
+
+    - 补齐键名缺失的左引号或双引号（如 `,exclude":[]` → `,"exclude":[]`）
+    - 去除对象/数组末尾多余逗号（如 `{"a":1,}` → `{"a":1}`）
+    """
+    out: List[str] = []
+    i = 0
+    n = len(json_text)
+    in_str = False
+    escape = False
+    expect_key = False
+
+    while i < n:
+        ch = json_text[i]
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+
+        if ch.isspace():
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "{":
+            out.append(ch)
+            expect_key = True
+            i += 1
+            continue
+
+        if ch == ",":
+            j = i + 1
+            while j < n and json_text[j].isspace():
+                j += 1
+            if j < n and json_text[j] in ("}", "]"):
+                # 跳过末尾多余逗号
+                i += 1
+                continue
+            out.append(ch)
+            expect_key = True
+            i += 1
+            continue
+
+        if expect_key and ch != '"':
+            km = _UNQUOTED_KEY_RE.match(json_text, i)
+            if km:
+                out.append(f'"{km.group(1)}":')
+                expect_key = False
+                i = km.end()
+                continue
+            expect_key = False
+
+        if ch == '"':
+            in_str = True
+            expect_key = False
+            out.append(ch)
+            i += 1
+            continue
+
+        expect_key = False
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _salvage_restricted_exec_commands(text: str) -> Dict[str, Any]:
+    """当整个 restricted_exec JSON 仍无法解析时，逐个抢救合法的 commandN 对象。"""
+    salvaged: Dict[str, Any] = {}
+    for m in _SALVAGE_CMD_RE.finditer(text):
+        cmd_key = m.group(1)
+        obj_start = m.end() - 1
+        obj_text = _extract_json_object_text(text[obj_start:])
+        if not obj_text.startswith("{") or not obj_text.endswith("}"):
+            continue
+        parsed: Any = None
+        for candidate in (obj_text, _repair_tool_args_json(obj_text)):
+            try:
+                parsed = json.loads(candidate)
+                break
+            except Exception:
+                continue
+        if isinstance(parsed, dict) and isinstance(parsed.get("type"), str):
+            salvaged[cmd_key] = parsed
+    return salvaged
+
+
+def _parse_tool_args_json(tool_name: str, raw_json: str) -> Dict[str, Any]:
+    """解析工具参数 JSON；合法 JSON 走原路径，失败时依次尝试轻量修复与命令抢救。"""
+    json_text = _extract_json_object_text(raw_json)
+    try:
+        parsed = json.loads(json_text)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+
+    repaired = _repair_tool_args_json(json_text)
+    if repaired != json_text:
+        try:
+            parsed = json.loads(repaired)
+            if isinstance(parsed, dict):
+                logger.debug("[Devstral] Repaired malformed %s JSON arguments", tool_name)
+                return parsed
+        except Exception:
+            pass
+
+    if tool_name == "restricted_exec":
+        salvaged = _salvage_restricted_exec_commands(repaired)
+        if salvaged:
+            logger.debug(
+                "[Devstral] Salvaged %d command(s) from malformed %s JSON",
+                len(salvaged),
+                tool_name,
+            )
+            return salvaged
+
+    return {}
+
+
 def _parse_response_frames(stream_data: bytes) -> Tuple[str, Optional[Tuple[str, Dict[str, Any]]]]:
     idx = 0
     all_text = ""
@@ -336,25 +494,7 @@ def _parse_response_frames(stream_data: bytes) -> Tuple[str, Optional[Tuple[str,
 
     tool_name = m.group(1)
     raw_json = m.group(2).strip()
-    # 找到匹配的大括号
-    depth = 0
-    end = 0
-    for i, ch in enumerate(raw_json):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                end = i + 1
-                break
-    if end == 0:
-        end = len(raw_json)
-
-    json_text = raw_json[:end]
-    try:
-        args = json.loads(json_text)
-    except Exception:
-        args = {}
+    args = _parse_tool_args_json(tool_name, raw_json)
 
     thought = _clean_thought(cleaned[:m.start()])
     return thought, (tool_name, args)
@@ -472,6 +612,8 @@ async def run_devin_devstral_search(
                     if not k.startswith("command"):
                         continue
                     cmd = tool_args[k]
+                    if not isinstance(cmd, dict):
+                        continue
                     ctype = cmd.get("type", "")
                     if ctype == "rg":
                         pat = cmd.get("pattern", "")
