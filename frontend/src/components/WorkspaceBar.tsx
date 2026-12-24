@@ -668,6 +668,7 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
           className={`ws-trigger-pill ${isRemoteWorkspace ? 'is-remote' : ''} ${
             isCustomWorkspace ? 'is-custom' : ''
           } ${isBusy ? 'is-busy' : ''} ${workspacePopoverOpen ? 'is-open' : ''}`}
+          aria-disabled={isBusy || undefined}
           onClick={() => {
             if (isBusy) {
               handleBusyBlocked()
@@ -681,9 +682,7 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
               : `当前工作区: ${currentWorkspacePath || '未指定'}\n点击快速切换项目或连接远程`
           }
         >
-          {isBusy ? (
-            <Lock size={13} className="ws-lock-icon" />
-          ) : isRemoteWorkspace ? (
+          {isRemoteWorkspace ? (
             <Globe size={14} className="ws-icon is-remote" />
           ) : (
             <Folder size={14} className="ws-icon is-local" />
@@ -691,16 +690,20 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
           <span className="ws-label">{workspaceShortName}</span>
           {isRemoteWorkspace && <span className="ws-remote-badge">{remoteKind}</span>}
           {isCustomWorkspace && !isRemoteWorkspace && <span className="ws-custom-badge">指定</span>}
-          <ChevronDown
-            size={12}
-            className={`ws-arrow ${workspacePopoverOpen ? 'is-open' : ''}`}
-          />
+          {isBusy ? (
+            <Lock size={11} className="ws-lock-icon" aria-hidden="true" />
+          ) : (
+            <ChevronDown
+              size={12}
+              className={`ws-arrow ${workspacePopoverOpen ? 'is-open' : ''}`}
+            />
+          )}
         </button>
 
         {/* 任务执行中锁定提示浮层 */}
         {busyToast && (
           <div className="ws-busy-toast">
-            <Lock size={12} />
+            <Lock size={12} className="ws-busy-toast-icon" aria-hidden="true" />
             <span>任务执行中，已锁定工作区与分支切换以防冲突</span>
           </div>
         )}

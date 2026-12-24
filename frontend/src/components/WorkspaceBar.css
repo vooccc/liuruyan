@@ -35,7 +35,7 @@
         font-family: var(--font-sans);
         font-weight: 400;
         cursor: pointer;
-        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.18s ease;
         max-width: 260px;
         user-select: none;
         box-shadow: none;
@@ -48,16 +48,6 @@
         background: color-mix(in srgb, var(--primary-color, #8f7040) 12%, transparent);
         color: var(--text-primary, #1f1f1f);
       }
-      .ws-trigger-pill.is-busy {
-        cursor: not-allowed;
-        border-color: rgba(245, 158, 11, 0.35);
-        background: rgba(245, 158, 11, 0.08);
-        color: var(--text-primary, #1f1f1f);
-      }
-      .ws-lock-icon {
-        color: #d97706;
-        flex-shrink: 0;
-      }
       .ws-trigger-pill.is-remote {
         background: rgba(14, 165, 233, 0.08);
       }
@@ -65,25 +55,60 @@
         background: rgba(14, 165, 233, 0.13);
         border-color: rgba(14, 165, 233, 0.32);
       }
+      /* 任务执行中静默锁定态：去黄框黄底与禁止光标，柔和退暗；声明在 .is-remote 之后避免蓝底/蓝框冲突 */
+      .ws-trigger-pill.is-busy {
+        cursor: default;
+        border-color: transparent;
+        background: transparent;
+        color: var(--text-muted, #858585);
+        opacity: 0.68;
+      }
+      .ws-trigger-pill.is-busy:hover {
+        background: color-mix(in srgb, var(--text-primary, #1f1f1f) 4%, transparent);
+        color: var(--text-secondary, #595959);
+        opacity: 0.85;
+      }
+      .ws-trigger-pill.is-remote.is-busy {
+        background: rgba(14, 165, 233, 0.045);
+        border-color: transparent;
+      }
+      .ws-trigger-pill.is-remote.is-busy:hover {
+        background: rgba(14, 165, 233, 0.075);
+        border-color: transparent;
+      }
+      .ws-lock-icon {
+        color: var(--text-muted, #858585);
+        opacity: 0.78;
+        flex-shrink: 0;
+        transition: opacity 0.16s ease, color 0.16s ease;
+      }
+      .ws-trigger-pill.is-busy:hover .ws-lock-icon {
+        color: currentColor;
+        opacity: 0.9;
+      }
 
-      /* 任务执行中锁定提示浮层 */
+      /* 任务执行中锁定提示浮层（中性桌面卡片，兼顾亮暗主题对比度） */
       .ws-busy-toast {
         position: absolute;
         bottom: calc(100% + 8px);
         left: 0;
         z-index: 1001;
-        background: var(--bg-card, #1c2128);
-        color: #f59e0b;
-        border: 1px solid rgba(245, 158, 11, 0.4);
+        background: var(--bg-card, #ffffff);
+        color: var(--text-secondary, #595959);
+        border: 1px solid var(--border-color, #e2e2e2);
         border-radius: 8px;
-        padding: 7px 12px;
+        padding: 7px 11px;
         font-size: 11.5px;
         display: flex;
         align-items: center;
         gap: 6px;
         white-space: nowrap;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 12px 28px -6px rgba(0, 0, 0, 0.08);
         animation: wsPopoverSlideUp 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .ws-busy-toast-icon {
+        color: var(--text-muted, #858585);
+        flex-shrink: 0;
       }
 
       /* 弹层内使用的状态圆点 */
@@ -613,6 +638,14 @@
       .dark .workspace-popover {
         background: var(--bg-card, #1c2128);
         color: var(--text-color, #e6edf3);
+        border-color: rgba(255, 255, 255, 0.1);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24);
+      }
+      body.dark .ws-busy-toast,
+      [data-theme="dark"] .ws-busy-toast,
+      .dark .ws-busy-toast {
+        background: var(--bg-card, #1c2128);
+        color: var(--text-secondary, #8b949e);
         border-color: rgba(255, 255, 255, 0.1);
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24);
       }

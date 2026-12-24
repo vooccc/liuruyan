@@ -5,6 +5,7 @@ import {
   Folder,
   GitBranch,
   GitFork,
+  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -259,6 +260,7 @@ function GitBranchSwitcher({
       <button
         type="button"
         className={`ws-trigger-pill ${isBusy ? 'is-busy' : ''} ${open ? 'is-open' : ''}`}
+        aria-disabled={isBusy || undefined}
         onClick={() => {
           if (isBusy) {
             onBusyBlocked()
@@ -279,7 +281,11 @@ function GitBranchSwitcher({
         )}
         <span className="ws-label">{currentBranchLabel}</span>
         {isWorktree && <span className="ws-custom-badge">wt</span>}
-        <ChevronDown size={12} className={`ws-arrow ${open ? 'is-open' : ''}`} />
+        {isBusy ? (
+          <Lock size={11} className="ws-lock-icon" aria-hidden="true" />
+        ) : (
+          <ChevronDown size={12} className={`ws-arrow ${open ? 'is-open' : ''}`} />
+        )}
       </button>
 
       {open && (
