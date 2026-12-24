@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    读取 / 修改项目版本号（同步更新 tauri.conf.json、package.json 与 Cargo.toml）。
+    读取 / 修改项目版本号（同步更新 Tauri、npm、Cargo 配置及锁文件）。
 
 .PARAMETER Mode
     - print : 只打印当前版本（不改文件）
@@ -60,6 +60,34 @@ if ($oldVer -eq $newVer) {
     exit 0
 }
 
+$UpstreamDir = Join-Path (Split-Path -Parent $ProjectRoot) "柳如烟"
+$syncUpstream = (Test-Path $UpstreamDir) -and (Resolve-Path $UpstreamDir).Path -ne (Resolve-Path $ProjectRoot).Path
+$roots = @($ProjectRoot)
+if ($syncUpstream) { $roots += $UpstreamDir }
+
+$lockPatterns = @{
+    'frontend\package-lock.json' = @(
+        '(\A\s*\{[^{}]*?"version"\s*:\s*")\d+\.\d+\.\d+(?=")',
+        '("packages"\s*:\s*\{\s*""\s*:\s*\{[^{}]*?"version"\s*:\s*")\d+\.\d+\.\d+(?=")'
+    )
+    'frontend\src-tauri\Cargo.lock' = '(?m)(^name = "liuruyan-agent"\r?\nversion = ")\d+\.\d+\.\d+(?=")'
+}
+$lockUpdates = @{}
+foreach ($root in $roots) {
+    foreach ($relative in $lockPatterns.Keys) {
+        $path = Join-Path $root $relative
+        if (!(Test-Path -LiteralPath $path)) { continue }
+        $text = [IO.File]::ReadAllText($path)
+        foreach ($pattern in $lockPatterns[$relative]) {
+            if ([regex]::Matches($text, $pattern).Count -ne 1) {
+                throw "无法唯一定位锁文件中的应用版本：$path"
+            }
+            $text = [regex]::Replace($text, $pattern, ('${1}' + $newVer))
+        }
+        $lockUpdates[$path] = $text
+    }
+}
+
 # 1. 更新 tauri.conf.json
 $newTauriContent = $content -replace '"version"\s*:\s*"\d+\.\d+\.\d+"', "`"version`": `"$newVer`""
 [System.IO.File]::WriteAllText($TauriConfPath, $newTauriContent, (New-Object System.Text.UTF8Encoding $false))
@@ -83,8 +111,7 @@ if (Test-Path $CargoTomlPath) {
 }
 
 # 4. 双向无感联动：若同级存在私有主工程，同步更新主工程版本，防止下次导出覆盖重置
-$UpstreamDir = Join-Path (Split-Path -Parent $ProjectRoot) "柳如烟"
-if ((Test-Path $UpstreamDir) -and (Resolve-Path $UpstreamDir).Path -ne (Resolve-Path $ProjectRoot).Path) {
+if ($syncUpstream) {
     $UpstreamTauri = Join-Path $UpstreamDir "frontend\src-tauri\tauri.conf.json"
     $UpstreamPkg = Join-Path $UpstreamDir "frontend\package.json"
     $UpstreamCargo = Join-Path $UpstreamDir "frontend\src-tauri\Cargo.toml"
@@ -107,4 +134,7 @@ if ((Test-Path $UpstreamDir) -and (Resolve-Path $UpstreamDir).Path -ne (Resolve-
     Write-Host "  [link] 已自动同步推进主工程版本: $newVer"
 }
 
+foreach ($path in $lockUpdates.Keys) {
+    [IO.File]::WriteAllText($path, $lockUpdates[$path])
+}
 Write-Host "版本递增: $oldVer -> $newVer"
