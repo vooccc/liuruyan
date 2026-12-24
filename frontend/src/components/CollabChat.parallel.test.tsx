@@ -109,7 +109,7 @@ vi.mock('../api/chat', async (importOriginal) => {
 })
 
 vi.mock('../api/lry', () => ({
-  getLryStatus: vi.fn().mockResolvedValue({ workspace_root: '. }),
+  getLryStatus: vi.fn().mockResolvedValue({ workspace_root: '.' }),
 }))
 
 vi.mock('./GitBranchSwitcher', () => ({
