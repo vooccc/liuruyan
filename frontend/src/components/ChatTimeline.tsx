@@ -231,8 +231,10 @@ function ChatTimeline({
   // 140ms 防闪门控：切到冷会话的前 140ms 暂留上一屏消息（轻柔压暗），
   // 避免 20–50ms 就能返回的会话瞬间闪成纯白再跳出内容。
   const lastNonEmptyVisibleRef = useRef<ChatTimelineItem[]>([])
+  const lastVisibleSessionRef = useRef(sessionId)
   if (visibleItems.length > 0) {
     lastNonEmptyVisibleRef.current = visibleItems
+    lastVisibleSessionRef.current = sessionId
   } else if (!isSessionLoading) {
     lastNonEmptyVisibleRef.current = []
   }
@@ -245,6 +247,8 @@ function ChatTimeline({
     && lastNonEmptyVisibleRef.current.length > 0,
   )
   const renderItems = isSoftSwitching ? lastNonEmptyVisibleRef.current : visibleItems
+  const visibleSessionId = isSoftSwitching ? lastVisibleSessionRef.current : sessionId
+  const renderMarkdown = useCallback((text: string) => renderChatMarkdown(text, visibleSessionId), [visibleSessionId])
 
   // v6 标记式修改：被标记消息在完整 timeline 里的下标（含 ritual marker 一起数，
   // visibleItems 是它的后缀、相对顺序一致，直接比下标即可）。下标之后的条目压暗。
@@ -648,7 +652,7 @@ function ChatTimeline({
                 next.has(toolKey) ? next.delete(toolKey) : next.add(toolKey)
                 return next
               })}
-              renderMarkdown={renderChatMarkdown}
+              renderMarkdown={renderMarkdown}
               askStatesByAskId={askStatesByAskId}
               onSubmitAskAnswer={onSubmitAskAnswer
                 ? (...args) => latestCallbacksRef.current.onSubmitAskAnswer?.(...args)

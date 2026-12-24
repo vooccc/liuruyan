@@ -81,6 +81,26 @@ describe('renderUserMessageHtml', () => {
 })
 
 describe('renderChatMarkdown', () => {
+  it('会话产物在表格和长文本缓存中使用各自的图片地址', () => {
+    const md = '正文'.repeat(145) + '\n\n|浅色|深色|\n|---|---|\n|![浅色](sandbox:/mnt/user-data/outputs/update-hover-light.png)|![深色](/mnt/user-data/outputs/sub/dark.png)|\n\n结尾'
+    for (const sid of ['first', 'second', 'first']) {
+      const html = renderChatMarkdown(md, sid)
+      expect(html).toContain('<table>')
+      expect(html).toContain(`/sessions/${sid}/output-image?path=update-hover-light.png`)
+      expect(html).toContain(`/sessions/${sid}/output-image?path=sub%2Fdark.png`)
+      expect(html).not.toContain('src="sandbox:')
+    }
+  })
+
+  it('只解析聊天产物图片，保留外部图片和示例代码', () => {
+    const md = '![中文](sandbox:/mnt/user-data/outputs/图%201.png)\n\n![远程](https://example.org/test.png)\n\n`![代码](sandbox:/mnt/user-data/outputs/demo.png)`'
+    const html = renderChatMarkdown(md, 'session')
+    expect(html).toContain('/sessions/session/output-image?path=%E5%9B%BE%201.png')
+    expect(html).toContain('src="https://example.org/test.png"')
+    expect(html).toContain('sandbox:/mnt/user-data/outputs/demo.png')
+    expect(renderChatMarkdown(md)).not.toContain('/sessions/')
+  })
+
   it('AI 侧 Markdown 标题与加粗渲染不受影响', () => {
     const html = renderChatMarkdown('# 标题\n\n**重点**')
     expect(html).toContain('<h1>标题</h1>')

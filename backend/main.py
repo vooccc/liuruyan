@@ -1247,6 +1247,34 @@ async def chat_permission_respond(req: _PermissionRespondRequest):
     return {"ok": True}
 
 
+@app.get("/sessions/{session_id}/output-image")
+async def session_output_image(session_id: str, path: str):
+    from fastapi.responses import FileResponse
+    from liuruyan.sandbox import from_context, from_virtual
+
+    if not re.fullmatch(r'[\w-]+', session_id):
+        raise HTTPException(400, 'invalid session')
+    if re.search(r'[\\:\x00-\x1f]', path) or any(part in ('', '.', '..') for part in path.split('/')):
+        raise HTTPException(403, 'invalid image path')
+    session = await get_session_manager().get_session(session_id)
+    if not session or not session.agent_id or session.id != session_id:
+        raise HTTPException(404, 'session not found')
+    ctx = from_context(user_id='local', agent_id=session.agent_id, session_id=session.id, base=paths.data_dir())
+    try:
+        image = from_virtual('/mnt/user-data/outputs/' + path, ctx)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(403, 'invalid image path') from exc
+    mime = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp'}.get(image.suffix.lower())
+    if not mime:
+        raise HTTPException(403, 'unsupported image format')
+    if not image.is_file():
+        raise HTTPException(404, 'image not found')
+    return FileResponse(image, media_type=mime, headers={
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+    })
+
+
 @app.get("/chat/upload/file")
 async def chat_upload_get(path: str):
     """以 HTTP 形式回吐之前 POST /chat/upload 落盘的文件（前端用户消息气泡显示已发图片用）。

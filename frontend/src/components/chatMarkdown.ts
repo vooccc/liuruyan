@@ -1,4 +1,5 @@
 import { marked, type TokensList } from 'marked'
+import { API_BASE } from '../api/base'
 // 语法高亮（2026-07-26）：只引 core + 按需注册语言，全量 highlight.js 是
 // 190 种语言 300KB+ gzip，按需这套合计 ~40KB。不用 marked-highlight 接线包：
 // 它对 marked 主版本有 peer 范围风险，而 renderer 覆盖自己写只要十行。
@@ -467,7 +468,24 @@ export function renderUserMessageHtml(text: string): string {
   return `${prefixHtml}${bodyHtml}`
 }
 
-export function renderChatMarkdown(text: string): string {
+export function renderChatMarkdown(text: string, sessionId?: string | null): string {
+  const html = renderCachedMarkdown(text)
+  if (!sessionId || !html.includes('/mnt/user-data/outputs/')) return html
+
+  // 两层 Markdown 缓存按内容共享，会话地址只能在取出缓存之后绑定。
+  const endpoint = `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/output-image?path=`
+  return html.replace(/<img src="(?:sandbox:)?\/mnt\/user-data\/outputs\/([^"?#]+)"/g, (tag, path: string) => {
+    try {
+      const relative = decodeURIComponent(path.replace(/&amp;/g, '&'))
+      return `<img src="${escapeHtml(endpoint + encodeURIComponent(relative))}"`
+    } catch (error) {
+      if (error instanceof URIError) return tag
+      throw error
+    }
+  })
+}
+
+function renderCachedMarkdown(text: string): string {
   if (!text) return ''
 
   const cached = MD_CACHE.get(text)
