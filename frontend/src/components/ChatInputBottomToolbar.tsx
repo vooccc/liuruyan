@@ -3,6 +3,7 @@ import { Check, ChevronDown, ChevronRight, CornerDownLeft, Loader2, Square } fro
 import type { Agent, Model } from '../api/chat'
 import ChatModelPicker, { type ModelTuningPatch } from './ChatModelPicker'
 import AcpRoleModelPicker from './AcpRoleModelPicker'
+import { SessionTokenUsageBadge } from './SessionTokenUsageBadge'
 import type { ReasoningEffortSelection } from './reasoningEffort'
 // voice 孤岛模块：流式语音输入（项目里唯一的语音输入入口）。
 // 撤除本功能：删掉本 import + 下方 <VoiceInputSlot> 渲染块，再删 frontend/src/voice/ 目录。
@@ -16,6 +17,8 @@ import {
 } from './chatInputModes'
 
 interface ChatInputBottomToolbarProps {
+  /** 当前会话 ID（用于在模型选择器右侧渲染上下文水位圆环） */
+  sessionId?: string | null
   /** 左侧快捷动作组（+ / 附件 / 传音），收拢进底栏彻底消除第三层 */
   leftActions?: ReactNode
   /** 当前会话角色：若为 ACP 原生角色则展示专属 ACP 模型/思考深度选择器 */
@@ -61,6 +64,7 @@ interface ChatInputBottomToolbarProps {
 }
 
 export default function ChatInputBottomToolbar({
+  sessionId,
   leftActions,
   currentAgent,
   selectedInputMode,
@@ -149,6 +153,8 @@ export default function ChatInputBottomToolbar({
           onSelectModelTuning={onSelectModelTuning}
         />
       )}
+
+      <SessionTokenUsageBadge sessionId={sessionId} />
 
       <div className="input-right-actions">
         <div className="mode-selector-anchor" ref={modePanelRef}>

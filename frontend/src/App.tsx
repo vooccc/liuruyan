@@ -16,7 +16,6 @@ import { RelationPanel } from './components/RelationPanel'
 import { JealousyIndicator } from './components/JealousyIndicator'
 import { ToastProvider, useToast, gameNotificationToToast } from './components/ToastSystem'
 import { useGlobalEventStream } from './components/useGlobalEventStream'
-import { SessionTokenUsageBadge } from './components/SessionTokenUsageBadge'
 import { IdeStatusBar } from './components/IdeStatusBar'
 import {
   Sun, Moon, BookOpen, Trophy, BarChart3, Clock, UsersRound,
@@ -1210,7 +1209,6 @@ function AppInner() {
               <div className="workspace-pill workspace-pill-main">
                 <span>{currentWorkspaceName}</span>
               </div>
-              <SessionTokenUsageBadge sessionId={currentSession?.id} />
             </div>
 
             <div className="main-header-actions" data-tauri-drag-region={false}>

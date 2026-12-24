@@ -4989,94 +4989,106 @@ input[type="password"]::-ms-clear {
   gap: 4px;
 }
 
-/* ====== Session Token Usage Badge ======（v2 弱化版 2026-05-17）
-   旧：胶囊 + 灰底 + 实色字 → 在已经被简化的顶栏里反而"鼓出来"抢戏
-   新：默认无底无框 + 灰字 + 不透明度 0.55；hover 才浮起底色（信息密度不变，存在感降级） */
+/* ====== Session Token Usage Badge ======（v3 2026-12 · 移至输入框底栏模型选择器右侧）
+   平时仅呈现极轻的 16px 上下文进度圆环；≥70% / ≥85% 才转色并轻露百分比。
+   悬停或点击向上弹出完整账单 + 上下文构成明细（带透明桥接，支持移入点击设置跳转）。 */
 .token-usage-badge {
   position: relative;
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  margin-left: 10px;
   flex-shrink: 0;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: transparent;
-  /* 字色提到 secondary，opacity 0.6→0.9：可读性优先，仍保留"非主角"暗示 */
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-feature-settings: 'tnum' 1;
-  cursor: default;
-  opacity: 0.9;
-  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+  margin-left: 2px;
   user-select: none;
 }
 
-.token-usage-badge:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-color);
-  opacity: 1;
-}
-
-.token-usage-badge--empty {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.token-usage-badge__placeholder {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.token-usage-badge__compact {
+.token-usage-badge__trigger {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  height: var(--toolbar-control-height, 28px);
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  font-feature-settings: 'tnum' 1;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.token-usage-badge__arrow {
-  font-size: 10px;
-  opacity: 0.7;
+.token-usage-badge__trigger:hover,
+.token-usage-badge.is-open .token-usage-badge__trigger {
+  background: var(--toolbar-chip-bg-hover, color-mix(in srgb, var(--text-color) 6%, transparent));
+  color: var(--text-color);
 }
 
-.token-usage-badge__num {
-  font-weight: 600;
-  letter-spacing: 0.2px;
+.token-usage-badge__trigger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 35%, transparent);
 }
 
-.token-usage-badge__sep {
-  margin: 0 1px;
-  opacity: 0.4;
+.token-usage-badge__ring {
+  display: block;
+  flex-shrink: 0;
 }
 
-.token-usage-badge__calls {
-  opacity: 0.75;
+.token-usage-badge__ring-track {
+  stroke: color-mix(in srgb, var(--text-color) 14%, transparent);
 }
 
-.token-usage-badge__cache {
-  font-weight: 600;
-  letter-spacing: 0.2px;
+.token-usage-badge__ring-progress {
+  stroke: color-mix(in srgb, var(--text-color) 52%, transparent);
+  transition: stroke-dashoffset 0.35s ease, stroke 0.2s ease;
 }
 
-.token-usage-badge__cache.tone-good { color: var(--accent-green); }
-.token-usage-badge__cache.tone-warn { color: #d29922; }
-.token-usage-badge__cache.tone-bad  { color: var(--accent-red); }
+.token-usage-badge.tone-warn .token-usage-badge__ring-progress {
+  stroke: #d29922;
+}
+.token-usage-badge.tone-warn .token-usage-badge__pct {
+  color: #e3a84f;
+}
+[data-theme="light"] .token-usage-badge.tone-warn .token-usage-badge__ring-progress,
+[data-theme="light"] .token-usage-badge.tone-warn .token-usage-badge__pct {
+  stroke: #b86f0c;
+  color: #b86f0c;
+}
+
+.token-usage-badge.tone-bad .token-usage-badge__ring-progress {
+  stroke: var(--accent-red);
+}
+.token-usage-badge.tone-bad .token-usage-badge__pct {
+  color: var(--accent-red);
+}
+
+.token-usage-badge__pct {
+  letter-spacing: 0.1px;
+}
+
+.token-usage-badge__popover-wrap {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  padding-bottom: 8px;
+  z-index: 65;
+}
 
 .token-usage-badge__tooltip {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  min-width: 200px;
+  min-width: 236px;
+  max-width: min(300px, calc(100vw - 32px));
   padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--bg-elevated, var(--bg-secondary));
-  border: 1px solid var(--border-light);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  border-radius: 12px;
+  background: var(--bg-card, var(--toolbar-panel-bg, var(--bg-secondary)));
+  border: 1px solid var(--toolbar-panel-border, var(--border-light));
+  box-shadow: var(--toolbar-panel-shadow, 0 8px 24px rgba(0, 0, 0, 0.24));
   font-size: 12px;
   color: var(--text-color);
-  z-index: 10000;
-  pointer-events: none;
+  pointer-events: auto;
   white-space: nowrap;
 }
 
@@ -5086,6 +5098,8 @@ input[type="password"]::-ms-clear {
   color: var(--text-secondary);
   margin-bottom: 6px;
   letter-spacing: 0.02727em;
+  white-space: normal;
+  line-height: 1.4;
 }
 
 .token-usage-badge__row {
@@ -5137,7 +5151,7 @@ input[type="password"]::-ms-clear {
   width: 7px;
   height: 7px;
   transform: translateX(-50%) rotate(45deg);
-  background: var(--bg-color, #fff);
+  background: var(--bg-card, var(--bg-color, #fff));
   border: 1.5px solid #d99e2b;
   border-radius: 1px;
 }
@@ -5154,7 +5168,8 @@ input[type="password"]::-ms-clear {
   margin-top: 6px;
   font-size: 11.5px;
   line-height: 1.5;
-  color: #9c6b00;
+  color: #e3a84f;
+  white-space: normal;
 }
 
 .token-usage-badge__hintbtn {
@@ -5162,13 +5177,22 @@ input[type="password"]::-ms-clear {
   font-size: 11.5px;
   border: none;
   background: transparent;
-  color: #9c6b00;
+  color: inherit;
   cursor: pointer;
   text-decoration: underline dotted;
 }
 
 .token-usage-badge__hintbtn:hover {
+  opacity: 0.85;
+}
+
+[data-theme="light"] .token-usage-badge__hint {
+  color: #9c6b00;
+}
+
+[data-theme="light"] .token-usage-badge__hintbtn:hover {
   color: #7a5400;
+  opacity: 1;
 }
 
 .app-title {
@@ -17973,7 +17997,11 @@ input[type="password"]::-ms-clear {
 .chain-tool-group + .message-content {
   margin-top: 4px;
 }
-.message-content + .chain-thinking,
+/* .message-row.assistant .message-content 为 padding: 2px 0 8px，
+   上下不对称叠加行高留白会让思考块上方视觉多出约 5px；单独微调与思考块的间距使上下等距。 */
+.message-content + .chain-thinking {
+  margin-top: -1px;
+}
 .message-content + .chain-tool,
 .message-content + .chain-tool-group {
   margin-top: 4px;

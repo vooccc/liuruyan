@@ -1311,6 +1311,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         }
         bottomToolbar={(
           <ChatInputBottomToolbar
+            sessionId={currentSession?.id || null}
             currentAgent={currentAgent}
             leftActions={(
               <ChatInputTopToolbar
