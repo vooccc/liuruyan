@@ -1497,11 +1497,28 @@ class Agent:
         if provider_kind is None:
             cc = _active_call_config_var.get()
             if cc is not None:
-                provider_kind = infer_provider_kind(
-                    model=cc.model or "",
-                    provider=cc.provider_id or "",
-                    endpoint=cc.base_url or "",
-                )
+                # 自定义 provider（如 custom-*）不在内置 ProviderRegistry 中，
+                # 非算力虚拟通道优先采用 CallModelConfig.transport 这一权威协议字段，
+                # 避免 infer_provider_kind 退回按模型名子串猜（例如 anthropic_messages + gpt-*
+                # 误判为 openai_compat，或 openai_chat/openai_responses + claude-* 误判为 anthropic）。
+                _is_pro = False
+                try:
+                    from backend.compute_accounts.models_provider import is_pro_provider
+                    _is_pro = is_pro_provider(cc.provider_id)
+                except Exception:
+                    pass
+                if not _is_pro:
+                    _tr = (getattr(cc, "transport", "") or "").strip().lower()
+                    if _tr == "anthropic_messages":
+                        provider_kind = "anthropic"
+                    elif _tr in ("openai_chat", "openai_responses"):
+                        provider_kind = "openai_compat"
+                if provider_kind is None:
+                    provider_kind = infer_provider_kind(
+                        model=cc.model or "",
+                        provider=cc.provider_id or "",
+                        endpoint=cc.base_url or "",
+                    )
             else:
                 llm = self.llm_client
                 provider_kind = infer_provider_kind(
