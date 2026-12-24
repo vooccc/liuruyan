@@ -1,0 +1,19 @@
+name: 功能建议
+description: 分享一个使用场景，或者一个让柳如烟更好用的想法。
+title: "[功能建议] "
+body:
+  - type: markdown
+    attributes:
+      value: 这里的内容会公开。请勿粘贴密钥、私人对话或其他个人信息。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 你想用柳如烟做什么？
+      description: 说说希望改进的地方，或者哪一步让你觉得麻烦。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你希望它怎样工作？
+      description: 也可以说说你现在是怎么解决的。

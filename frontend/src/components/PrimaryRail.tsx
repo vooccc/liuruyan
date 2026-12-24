@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Settings } from 'lucide-react'
+import FeedbackModal from './FeedbackModal'
 
 /**
  * 主视图类型
@@ -34,7 +35,8 @@ export default function PrimaryRail({
   onTopMouseDown,
 }: PrimaryRailProps) {
   // 悬浮提示气泡（自实现、轻盈，不依赖 title 默认延迟）
-  const [hovered, setHovered] = useState<PrimaryView | null>(null)
+  const [hovered, setHovered] = useState<PrimaryView | 'feedback' | null>(null)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   // 记住进入设置前的视图，再次点击底部设置图标或按 Ctrl+, 可平滑退回
   const lastNonSettingsViewRef = useRef<PrimaryView>('companions')
 
@@ -104,6 +106,14 @@ export default function PrimaryRail({
 
       <div className="rail-footer">
         <RailButton
+          active={feedbackOpen}
+          onClick={() => setFeedbackOpen(true)}
+          onHover={(h) => setHovered(h ? 'feedback' : null)}
+          showTip={hovered === 'feedback' && !feedbackOpen}
+          label="交流与反馈"
+          icon={<FeedbackIcon active={feedbackOpen} />}
+        />
+        <RailButton
           active={view === 'settings'}
           onClick={handleToggleSettings}
           onHover={(h) => setHovered(h ? 'settings' : null)}
@@ -113,6 +123,7 @@ export default function PrimaryRail({
           icon={<SettingsIcon active={view === 'settings'} />}
         />
       </div>
+      {feedbackOpen && <FeedbackModal onClose={() => setFeedbackOpen(false)} />}
     </aside>
   )
 }
@@ -252,6 +263,19 @@ function RoundtableIcon({ active }: { active: boolean }) {
         <circle cx="9.5" cy="12" r="6.4" />
         <circle cx="14.5" cy="12" r="6.4" />
       </g>
+    </svg>
+  )
+}
+
+function FeedbackIcon({ active }: { active: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"
+      fill="none" stroke="currentColor" strokeWidth={active ? 1.9 : 1.6}
+      strokeLinecap="round" strokeLinejoin="round"
+    >
+      <path d="M21.5 11.5C21.5 16.25 17.25 20 12 20a10.5 10.5 0 0 1-4.1-.82L3.25 20.5l1.3-4.22A7.9 7.9 0 0 1 2.5 11.5C2.5 6.75 6.75 3 12 3s9.5 3.75 9.5 8.5Z" />
+      <path d="M8 9.5h8M8 13.5h5" />
     </svg>
   )
 }

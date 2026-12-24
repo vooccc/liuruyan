@@ -1,0 +1,24 @@
+name: 反馈问题
+description: 告诉我哪里没按预期工作。
+title: "[问题反馈] "
+body:
+  - type: markdown
+    attributes:
+      value: 这里的内容会公开。请先遮挡截图中的密钥、私人对话和个人信息，不需要上传完整日志。
+  - type: input
+    id: version
+    attributes:
+      label: 柳如烟版本
+      description: 不确定可以留空。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 遇到了什么问题？
+      description: 当时你在做什么？原本希望看到什么，实际发生了什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 可以怎样重现？
+      description: 如果只是偶尔发生，描述当时的操作也有帮助。
