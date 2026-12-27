@@ -4,6 +4,8 @@
 
 柳如烟是一个本地优先的多角色 AI 桌面应用。你可以创造多位性格鲜明的数字生命，与她们日常对话、共同协作。她们拥有长期记忆，会记住你们的每一次相处；在你授权后，也能真正动手替你操作电脑、拆解并完成任务。所有数据保存在本地，数据主权 100% 属于你。
 
+[下载 Windows 安装包](https://github.com/vooccc/liuruyan/releases/latest) · [查看各版更新](https://github.com/vooccc/liuruyan/releases) · [看界面截图](#界面一览)
+
 <!-- 徽章行：静态徽章（私有仓库也能正常显示），不需要可整行删除。
      仓库公开且发布 Release 后，可换回动态徽章：
      [![Release](https://img.shields.io/github/v/release/vooccc/liuruyan?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/vooccc/liuruyan/releases/latest)
@@ -16,6 +18,8 @@
 [![Release](https://img.shields.io/badge/Release-Download-brightgreen?logo=github)](https://github.com/vooccc/liuruyan/releases/latest)
 ![License](https://img.shields.io/badge/License-Apache_2.0-blue)
 
+[加入 QQ 群](https://qm.qq.com/q/K4vJX8Eaci) · [交流与反馈](#community) · [反馈问题](https://github.com/vooccc/liuruyan/issues/new?template=bug.yml) · [功能建议](https://github.com/vooccc/liuruyan/issues/new?template=feature.yml)
+
 ---
 
 ## 目录
@@ -25,6 +29,7 @@
 - [界面一览](#界面一览)
 - [快速开始](#快速开始)
 - [常见问题](#常见问题)
+- [交流与反馈](#community)
 - [友情链接](#友情链接)
 - [参与贡献](#参与贡献)
 - [开源许可证与角色资产保护声明](#开源许可证与角色资产保护声明)
@@ -96,9 +101,11 @@
 
 ### 方式一：下载安装包（推荐）
 
-1. 前往 [Releases 页面](https://github.com/vooccc/liuruyan/releases/latest) 下载 Windows 安装包（`.exe`）或绿色免安装版（`.zip`）
-2. 启动后，在设置中填入你的模型 API Key（OpenAI / DeepSeek / Anthropic / 本地 Ollama 等 OpenAI 兼容接口均可）
-3. 开始对话
+1. 打开[最新发布页](https://github.com/vooccc/liuruyan/releases/latest)，在 **Assets** 中下载以 `x64-setup.exe` 结尾的 Windows 安装程序。`Source code (zip)` 和 `Source code (tar.gz)` 是源码，不是免安装版。
+2. 安装后打开设置，选择模型服务商并按需填写 API Key，或配置本地模型。
+3. 选一个角色，开始对话。
+
+**如何查看更新？** 在 [Releases](https://github.com/vooccc/liuruyan/releases) 按版本查看。自 v2.0.35 起，检测到新版后，把鼠标移到左上角的版本按钮上即可预览更新，点击可打开更新窗口。升级后可在「设置 → 版本更新 → 近期更新」回看。
 
 ### 方式二：从源码运行
 
@@ -137,6 +144,27 @@ npm run dev:tauri
 
 **和网页版 AI 聊天有什么区别？**
 角色与记忆保存在本地、长期生效；多个角色可以协作讨论；接上工具后她们能真正操作你的电脑完成任务，而不只是聊天。
+
+<a name="community"></a>
+
+## 交流与反馈
+
+你和柳如烟一起做过什么？无论是一个好用的小技巧，还是让你卡住的那一步，都欢迎来聊聊。
+
+**[加入柳如烟 QQ 交流群](https://qm.qq.com/q/K4vJX8Eaci)** · 群号 `607362188`，也可以用 QQ 扫码加入。
+
+<img src="frontend/src/assets/community/qq.png" width="200" alt="柳如烟 QQ 群 607362188 加群二维码">
+
+不加群也可以直接[反馈问题](https://github.com/vooccc/liuruyan/issues/new?template=bug.yml)、[提出功能建议](https://github.com/vooccc/liuruyan/issues/new?template=feature.yml)或[查看已有反馈](https://github.com/vooccc/liuruyan/issues)。提交内容会公开，请勿附上密钥、私人对话或个人信息。
+
+<details>
+<summary>开发者微信公众号 · 赛博合伙人</summary>
+
+用微信扫一扫，或在公众号里搜索「赛博合伙人」。
+
+<img src="frontend/src/assets/community/wechat.png" width="200" alt="赛博合伙人微信公众号二维码">
+
+</details>
 
 ## 友情链接
 
