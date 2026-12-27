@@ -17,16 +17,21 @@ function truncateClip(text: string, maxChars: number): string {
   return `${cleaned.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`
 }
 
+export type CouncilBriefScope = 'recent3' | 'latest1' | 'ai_full'
+
 /**
- * 从当前单聊最近消息提炼适合带入议事厅评审的精炼背景与问题草稿。
+ * 从当前单聊消息提炼适合带入议事厅评审的精炼背景与问题草稿（零 Token）。
+ * - scope='recent3'：最近 6 条有效消息（约最近 3 轮），用户 320 字 / 助手 480 字；
+ * - scope='latest1'：最新一轮完整方案（最近一组 user + assistant），放宽至 用户 800 字 / 助手 2400 字，防止长方案被截腰。
  */
 export function buildChatToCouncilBrief(options: {
   messages: ChatMessage[]
   sessionTitle?: string | null
   currentAgentName?: string | null
   maxTurns?: number
+  scope?: 'recent3' | 'latest1'
 }): string {
-  const { messages, sessionTitle, currentAgentName, maxTurns = 6 } = options
+  const { messages, sessionTitle, currentAgentName, maxTurns = 6, scope = 'recent3' } = options
   const valid = (messages || []).filter((m) => {
     if (!m || m.ephemeral) return false
     if (m.role !== 'user' && m.role !== 'assistant') return false
@@ -39,14 +44,28 @@ export function buildChatToCouncilBrief(options: {
       : '请围绕当前工作区与待决策问题展开独立评审，给出你的关键判断、风险提示与可执行建议。'
   }
 
-  const recent = valid.slice(-maxTurns)
+  let picked: ChatMessage[]
+  if (scope === 'latest1') {
+    // 取最后一条 assistant 及其紧邻的前一条 user；若最后一条是 user 则取最后 2 条
+    const lastIdx = valid.length - 1
+    if (valid[lastIdx].role === 'assistant' && lastIdx > 0 && valid[lastIdx - 1].role === 'user') {
+      picked = [valid[lastIdx - 1], valid[lastIdx]]
+    } else {
+      picked = valid.slice(-2)
+    }
+  } else {
+    picked = valid.slice(-maxTurns)
+  }
+
   const agentLabel = currentAgentName?.trim() || '当前伙伴'
-  const lines = recent.map((m) => {
+  const userCap = scope === 'latest1' ? 800 : 320
+  const asstCap = scope === 'latest1' ? 2400 : 480
+  const lines = picked.map((m) => {
     const raw = m.role === 'user'
       ? parseUserMessageAttachments(m.content || '').cleanedText || m.content || ''
       : (m.content || '')
     const roleLabel = m.role === 'user' ? '我' : agentLabel
-    const cap = m.role === 'user' ? 320 : 480
+    const cap = m.role === 'user' ? userCap : asstCap
     return `- **${roleLabel}**：${truncateClip(raw, cap)}`
   })
 
@@ -54,10 +73,12 @@ export function buildChatToCouncilBrief(options: {
     ? `我们正在单聊推进「${sessionTitle.trim()}」，现拉大家到议事厅做多视角独立评审。`
     : '我们正在单聊推进一项任务，现拉大家到议事厅做多视角独立评审。'
 
+  const sectionTitle = scope === 'latest1' ? '### 最新一轮核心方案' : '### 当前背景摘要'
+
   return [
     header,
     '',
-    '### 当前背景摘要',
+    sectionTitle,
     ...lines,
     '',
     '### 希望各位独立评估',

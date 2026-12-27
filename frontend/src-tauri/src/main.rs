@@ -6,23 +6,109 @@ use lry_fast::{
 };
 use sha2::{Digest, Sha256};
 use std::io::Read;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
+#[cfg(not(debug_assertions))]
+use tauri::Emitter;
 use tauri_plugin_shell::ShellExt;
 
 #[cfg(not(debug_assertions))]
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+#[cfg(not(debug_assertions))]
+use std::net::{SocketAddr, TcpStream};
+#[cfg(all(not(debug_assertions), windows))]
+use std::os::windows::io::AsRawHandle;
 #[cfg(all(not(debug_assertions), windows))]
 use std::os::windows::process::CommandExt;
 #[cfg(not(debug_assertions))]
 use std::process::{Child, Command, Stdio};
 #[cfg(not(debug_assertions))]
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     Mutex, OnceLock,
 };
 #[cfg(not(debug_assertions))]
+use std::time::{Duration, Instant};
+#[cfg(not(debug_assertions))]
 use tauri::RunEvent;
+
+#[cfg(not(debug_assertions))]
+const DEFAULT_BACKEND_PORT: u16 = 8001;
+
+/// 选择本地后端监听端口：优先 8001，若被本机其他软件占用则自动回退到 OS 分配的空闲端口。
+fn pick_backend_port(preferred: u16) -> u16 {
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", preferred)) {
+        let port = listener.local_addr().map(|a| a.port()).unwrap_or(preferred);
+        drop(listener);
+        return port;
+    }
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) {
+        if let Ok(addr) = listener.local_addr() {
+            let port = addr.port();
+            drop(listener);
+            return port;
+        }
+    }
+    preferred
+}
+
+#[cfg(not(debug_assertions))]
+static PROD_BACKEND_PORT: OnceLock<u16> = OnceLock::new();
+
+#[cfg(not(debug_assertions))]
+fn prod_backend_port() -> u16 {
+    *PROD_BACKEND_PORT.get_or_init(|| pick_backend_port(DEFAULT_BACKEND_PORT))
+}
+
+/// 供前端启动期查询动态分配的实际后端地址（当 8001 被占用自动切端口时无缝透传）。
+#[tauri::command]
+fn get_api_base() -> Option<String> {
+    #[cfg(not(debug_assertions))]
+    {
+        return Some(format!("http://127.0.0.1:{}", prod_backend_port()));
+    }
+    #[cfg(debug_assertions)]
+    {
+        None
+    }
+}
+
+/// 生成 256-bit 加密级随机十六进制会话令牌，用于保护本地 FastAPI 后端免受跨站网页与未授权进程访问。
+fn generate_random_api_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG failed while generating API token");
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", b);
+    }
+    hex
+}
+
+#[cfg(not(debug_assertions))]
+static PROD_API_TOKEN: OnceLock<String> = OnceLock::new();
+
+#[cfg(not(debug_assertions))]
+fn prod_api_token() -> &'static str {
+    PROD_API_TOKEN.get_or_init(generate_random_api_token)
+}
+
+/// 供 Tauri WebView 启动期通过 IPC 获取本进程后端会话令牌。
+#[tauri::command]
+fn get_api_token() -> Option<String> {
+    #[cfg(not(debug_assertions))]
+    {
+        return Some(prod_api_token().to_string());
+    }
+    #[cfg(debug_assertions)]
+    {
+        std::env::var("LIURUYAN_API_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+}
 
 /// 安全的外部 URL scheme 白名单。
 /// 拒绝 file:// / javascript: / data: 等可能被恶意角色注入用于钓鱼或脱沙箱的 scheme。
@@ -70,11 +156,67 @@ async fn fast_tree(req: TreeRequest) -> Result<TreeResult, String> {
         .map_err(|e| format!("fast_tree join error: {}", e))?
 }
 
-/// 用全局 OnceLock 保存 Python 后端进程句柄，app 退出时 kill。
+/// 用全局 OnceLock 保存 Python 后端进程句柄与 Windows Job Object，app 退出或崩溃时自动回收整棵进程树。
 #[cfg(not(debug_assertions))]
 static BACKEND_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
 #[cfg(not(debug_assertions))]
 static BACKEND_KILLED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(debug_assertions))]
+static BACKEND_RESTARTS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(all(not(debug_assertions), windows))]
+struct WindowsJobHandle(windows_sys::Win32::Foundation::HANDLE);
+#[cfg(all(not(debug_assertions), windows))]
+unsafe impl Send for WindowsJobHandle {}
+#[cfg(all(not(debug_assertions), windows))]
+unsafe impl Sync for WindowsJobHandle {}
+
+#[cfg(all(not(debug_assertions), windows))]
+static BACKEND_JOB: OnceLock<Option<WindowsJobHandle>> = OnceLock::new();
+
+#[cfg(all(not(debug_assertions), windows))]
+fn ensure_windows_kill_on_close_job() -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    let opt = BACKEND_JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            eprintln!("[backend] failed to create Windows Job Object");
+            return None;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 {
+            eprintln!("[backend] SetInformationJobObject(KILL_ON_JOB_CLOSE) failed");
+            return None;
+        }
+        Some(WindowsJobHandle(job))
+    });
+    opt.as_ref().map(|h| h.0)
+}
+
+#[cfg(all(not(debug_assertions), windows))]
+fn assign_child_to_job(child: &Child) {
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    if let Some(job) = ensure_windows_kill_on_close_job() {
+        let handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        unsafe {
+            let ok = AssignProcessToJobObject(job, handle);
+            if ok == 0 {
+                eprintln!("[backend] AssignProcessToJobObject failed (os={})", std::io::Error::last_os_error());
+            }
+        }
+    }
+}
 
 #[cfg(not(debug_assertions))]
 fn backend_slot() -> &'static Mutex<Option<Child>> {
@@ -133,11 +275,33 @@ fn get_update_runtime_info() -> UpdateRuntimeInfo {
     }
 }
 
-/// 校验受控目录内的已下载安装包：防目录穿越 + PE 头检查 + SHA-256 校验。
+/// 安装包最小体积底线（1 MB，与后端 updater_service 对齐，拦截空文件/错误页/伪造小可执行体）。
+const MIN_INSTALLER_BYTES: u64 = 1024 * 1024;
+
+fn normalize_expected_sha256(raw_expected: Option<&str>) -> Result<String, String> {
+    let raw = raw_expected
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "安全拦截：自动安装必须提供官方 64 位 SHA-256 校验摘要，请改用手动下载".to_string())?;
+    let stripped = raw
+        .strip_prefix("sha256:")
+        .or_else(|| raw.strip_prefix("SHA256:"))
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_lowercase();
+    if stripped.len() != 64 || !stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("安全拦截：安装包 SHA-256 摘要格式无效，已中止安装".to_string());
+    }
+    Ok(stripped)
+}
+
+/// 校验受控目录内的已下载安装包：防目录穿越 + 最小体积 + PE 头检查 + 强制 SHA-256 校验。
 fn verify_downloaded_installer(
     installer_path: &str,
     expected_sha256: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let expected = normalize_expected_sha256(expected_sha256)?;
+
     let updates_dir = resolve_updates_dir();
     let canonical_dir = std::fs::canonicalize(&updates_dir)
         .map_err(|e| format!("更新目录不存在或不可访问: {}", e))?;
@@ -159,6 +323,12 @@ fn verify_downloaded_installer(
         return Err("仅允许自动安装 .exe 官方安装包".to_string());
     }
 
+    let meta = std::fs::metadata(&canonical_file)
+        .map_err(|e| format!("无法读取安装包元信息: {}", e))?;
+    if meta.len() < MIN_INSTALLER_BYTES {
+        return Err("安装包体积异常偏小，已中止安装".to_string());
+    }
+
     let mut file = std::fs::File::open(&canonical_file)
         .map_err(|e| format!("无法读取安装包文件: {}", e))?;
     let mut header = [0u8; 2];
@@ -168,36 +338,26 @@ fn verify_downloaded_installer(
         return Err("安装包格式异常（非有效 Windows 可执行程序）".to_string());
     }
 
-    if let Some(raw_expected) = expected_sha256 {
-        let expected = raw_expected
-            .trim()
-            .to_ascii_lowercase()
-            .strip_prefix("sha256:")
-            .unwrap_or(raw_expected.trim())
-            .to_ascii_lowercase();
-        if !expected.is_empty() {
-            let mut hasher = Sha256::new();
-            hasher.update(header);
-            let mut buf = vec![0u8; 256 * 1024];
-            loop {
-                let n = file
-                    .read(&mut buf)
-                    .map_err(|e| format!("校验安装包读取失败: {}", e))?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-            }
-            let digest = hasher.finalize();
-            let mut actual = String::with_capacity(64);
-            for b in digest {
-                use std::fmt::Write;
-                let _ = write!(&mut actual, "{:02x}", b);
-            }
-            if actual != expected {
-                return Err("安装包 SHA-256 安全校验未通过，已中止安装".to_string());
-            }
+    let mut hasher = Sha256::new();
+    hasher.update(header);
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("校验安装包读取失败: {}", e))?;
+        if n == 0 {
+            break;
         }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut actual = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut actual, "{:02x}", b);
+    }
+    if actual != expected {
+        return Err("安装包 SHA-256 安全校验未通过，已中止安装".to_string());
     }
 
     Ok(strip_win_verbatim(canonical_file))
@@ -277,16 +437,17 @@ async fn install_downloaded_update(
 }
 
 #[cfg(not(debug_assertions))]
-fn spawn_onedir_backend(app: &tauri::App) {
+fn resolve_backend_exe(app_handle: &AppHandle) -> Result<PathBuf, String> {
     let exe_name = if cfg!(windows) {
         "liuruyan-backend.exe"
     } else {
         "liuruyan-backend"
     };
     let resource_dir = strip_win_verbatim(
-        app.path()
+        app_handle
+            .path()
             .resource_dir()
-            .expect("failed to resolve resource_dir"),
+            .map_err(|e| format!("failed to resolve resource_dir: {}", e))?,
     );
     let in_bundle_dir = resource_dir.join("backend-dist").join(exe_name);
     let backend_exe = if in_bundle_dir.exists() {
@@ -294,14 +455,29 @@ fn spawn_onedir_backend(app: &tauri::App) {
     } else {
         resource_dir.join(exe_name)
     };
-
     if !backend_exe.exists() {
-        panic!("failed to locate backend binary at {:?}", backend_exe);
+        return Err(format!("failed to locate backend binary at {:?}", backend_exe));
     }
+    Ok(backend_exe)
+}
 
+#[cfg(not(debug_assertions))]
+fn spawn_onedir_backend_from_handle(app_handle: AppHandle) {
+    let backend_exe = match resolve_backend_exe(&app_handle) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("[backend] {}", msg);
+            let _ = app_handle.emit("backend-crashed", msg);
+            return;
+        }
+    };
+
+    let port = prod_backend_port();
+    let port_str = port.to_string();
     let mut cmd = Command::new(&backend_exe);
-    cmd.args(["--host", "127.0.0.1", "--port", "8001"])
+    cmd.args(["--host", "127.0.0.1", "--port", &port_str])
         .env("LIURUYAN_PROD", "1")
+        .env("LIURUYAN_API_TOKEN", prod_api_token())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(parent) = backend_exe.parent() {
@@ -310,7 +486,20 @@ fn spawn_onedir_backend(app: &tauri::App) {
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 
-    let mut child = cmd.spawn().expect("failed to spawn onedir backend");
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            let msg = format!("failed to spawn backend on port {}: {}", port, err);
+            eprintln!("[backend] {}", msg);
+            let _ = app_handle.emit("backend-crashed", msg);
+            return;
+        }
+    };
+
+    #[cfg(windows)]
+    assign_child_to_job(&child);
+
+    let spawned_pid = child.id();
 
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
@@ -331,6 +520,77 @@ fn spawn_onedir_backend(app: &tauri::App) {
 
     BACKEND_KILLED.store(false, Ordering::SeqCst);
     *backend_slot().lock().unwrap() = Some(child);
+
+    // 轻量崩溃看门狗：检测到非预期退出时通知前端并按退避自动重启（最多 3 次）
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(750));
+            if BACKEND_KILLED.load(Ordering::SeqCst) {
+                return;
+            }
+            let exited_status = {
+                let mut guard = backend_slot().lock().unwrap();
+                match guard.as_mut() {
+                    Some(c) if c.id() == spawned_pid => match c.try_wait() {
+                        Ok(Some(status)) => {
+                            *guard = None;
+                            Some(status)
+                        }
+                        Ok(None) => None,
+                        Err(_) => {
+                            *guard = None;
+                            return;
+                        }
+                    },
+                    _ => return,
+                }
+            };
+
+            if let Some(status) = exited_status {
+                if BACKEND_KILLED.load(Ordering::SeqCst) {
+                    return;
+                }
+                let attempt = BACKEND_RESTARTS.fetch_add(1, Ordering::SeqCst) + 1;
+                eprintln!(
+                    "[backend] exited unexpectedly (pid={}, status={:?}, restart_attempt={})",
+                    spawned_pid, status, attempt
+                );
+                let _ = app_handle.emit(
+                    "backend-crashed",
+                    format!("后端进程意外退出 ({:?})，尝试恢复第 {} 次", status.code(), attempt),
+                );
+                if attempt <= 3 {
+                    let delay_secs = 1u64 << (attempt - 1);
+                    std::thread::sleep(Duration::from_secs(delay_secs));
+                    if !BACKEND_KILLED.load(Ordering::SeqCst) {
+                        spawn_onedir_backend_from_handle(app_handle.clone());
+                    }
+                }
+                return;
+            }
+        }
+    });
+}
+
+#[cfg(not(debug_assertions))]
+fn spawn_onedir_backend(app: &tauri::App) {
+    spawn_onedir_backend_from_handle(app.handle().clone());
+}
+
+#[cfg(not(debug_assertions))]
+fn request_graceful_backend_shutdown(port: u16, token: &str) {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(350)) {
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
+        let req = format!(
+            "POST /internal/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Lry-Token: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            port, token
+        );
+        let _ = stream.write_all(req.as_bytes());
+        let mut sink = [0u8; 128];
+        let _ = stream.read(&mut sink);
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -338,18 +598,36 @@ fn kill_backend() {
     if BACKEND_KILLED.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(mut child) = backend_slot().lock().unwrap().take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    // Windows 兜底清扫：杀掉可能残留的同名子进程树（CREATE_NO_WINDOW 防闪黑窗）
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/IM", "liuruyan-backend.exe"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+    let child_opt = backend_slot().lock().unwrap().take();
+    if let Some(mut child) = child_opt {
+        let pid = child.id();
+        // 1) 优先走优雅停机接口，给 FastAPI lifespan / SQLite WAL / ACP 最多 2 秒正常收口
+        request_graceful_backend_shutdown(prod_backend_port(), prod_api_token());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut exited_cleanly = false;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited_cleanly = true;
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        // 2) 超时兜底：仅按当前子进程 PID 精确终止进程树（绝不再用 /IM 误杀其他实例）
+        if !exited_cleanly {
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -362,6 +640,8 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             open_external,
+            get_api_token,
+            get_api_base,
             fast_glob,
             fast_grep,
             fast_tree,
@@ -402,4 +682,45 @@ fn main() {
             #[cfg(debug_assertions)]
             let _ = event;
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_unique_64_hex_api_tokens() {
+        let t1 = generate_random_api_token();
+        let t2 = generate_random_api_token();
+        assert_eq!(t1.len(), 64);
+        assert_eq!(t2.len(), 64);
+        assert!(t1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(t1, t2);
+    }
+
+    #[test]
+    fn rejects_missing_or_malformed_sha256() {
+        assert!(normalize_expected_sha256(None).is_err());
+        assert!(normalize_expected_sha256(Some("")).is_err());
+        assert!(normalize_expected_sha256(Some("not-a-hash")).is_err());
+        let valid = "a".repeat(64);
+        assert_eq!(normalize_expected_sha256(Some(&format!("SHA256:{}", valid))).unwrap(), valid);
+    }
+
+    #[test]
+    fn rejects_installer_outside_updates_dir() {
+        let valid = "a".repeat(64);
+        let err = verify_downloaded_installer(r"C:\Windows\System32\cmd.exe", Some(&valid));
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn picks_fallback_port_when_preferred_is_occupied() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
+        let busy_port = occupied.local_addr().unwrap().port();
+        let picked = pick_backend_port(busy_port);
+        assert_ne!(picked, busy_port);
+        assert!(picked > 0);
+        drop(occupied);
+    }
 }

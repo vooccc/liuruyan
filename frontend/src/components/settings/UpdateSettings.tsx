@@ -1,3 +1,4 @@
+import './UpdateSettings.css'
 import { useId, useMemo } from 'react'
 import { ReleaseNotes } from '../ReleaseNotes'
 import {

@@ -167,7 +167,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
             <span>用户画像与深度印象</span>
           </h3>
           <p style={{ margin: '4px 0 0 0', fontSize: 12, color: 'var(--text-muted)' }}>
-            记录对老板的核心认知、交互偏好、事业全景与处事习惯（USER.md，对话自动增量提纯）
+            记录对你的核心认知、交互偏好与长期习惯（USER.md，对话中按需自主沉淀，支持手动编辑与演进回滚）
           </p>
         </div>
 

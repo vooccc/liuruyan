@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -51,6 +52,7 @@ import {
 } from '../../api/acp'
 import AcpEngineIcon, { LEGACY_ACP_EMOJI_AVATARS, parseAcpAvatarEngine } from '../AcpEngineIcon'
 import { invalidateAcpOptionsCache } from '../AcpRoleModelPicker'
+import { openExternal } from '../../lib/externalLinks'
 import AcpRoleEditorModal from './AcpRoleEditorModal'
 import AcpCustomEngineModal from './AcpCustomEngineModal'
 import './AcpSettings.css'
@@ -256,11 +258,18 @@ function getEffectiveEngineState(engine: AcpEngineRow) {
   }
 }
 
+// 进程内最近一次 ACP 概览快照：切换设置 Tab 再切回时零白屏秒开，后台静默刷新最新状态
+let _cachedAcpOverview: {
+  engines: AcpEngineRow[]
+  roles: AcpRoleRecord[]
+  presets: AcpInstructionPreset[]
+} | null = null
+
 export default function AcpSettings() {
-  const [engines, setEngines] = useState<AcpEngineRow[]>([])
-  const [roles, setRoles] = useState<AcpRoleRecord[]>([])
-  const [presets, setPresets] = useState<AcpInstructionPreset[]>([])
-  const [loading, setLoading] = useState(true)
+  const [engines, setEngines] = useState<AcpEngineRow[]>(() => _cachedAcpOverview?.engines || [])
+  const [roles, setRoles] = useState<AcpRoleRecord[]>(() => _cachedAcpOverview?.roles || [])
+  const [presets, setPresets] = useState<AcpInstructionPreset[]>(() => _cachedAcpOverview?.presets || [])
+  const [loading, setLoading] = useState(() => _cachedAcpOverview === null)
   const [probingAll, setProbingAll] = useState(false)
   const [probingIds, setProbingIds] = useState<Record<string, boolean>>({})
   const [probingAccounts, setProbingAccounts] = useState<Record<string, boolean>>({})
@@ -273,6 +282,13 @@ export default function AcpSettings() {
     wasConnected?: boolean
     startedAt: number
   } | null>(null)
+  const [awaitingVerifyTarget, setAwaitingVerifyTarget] = useState<{
+    engineId: string
+    accountId: string
+    label: string
+    startedAt: number
+  } | null>(null)
+  const [copiedVerifyKey, setCopiedVerifyKey] = useState<string | null>(null)
   const [addingAccountEngineId, setAddingAccountEngineId] = useState<string | null>(null)
   const [newAccountLabel, setNewAccountLabel] = useState('')
   const [creatingAccount, setCreatingAccount] = useState(false)
@@ -307,14 +323,24 @@ export default function AcpSettings() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!loading && engines.length > 0) {
+      _cachedAcpOverview = { engines, roles, presets }
+    }
+  }, [loading, engines, roles, presets])
+
   const loadOverview = useCallback(async () => {
     setError(null)
     try {
       const data = await getAcpOverview()
-      setEngines(data.engines || [])
-      setRoles(data.roles || [])
-      setPresets(data.instruction_presets || [])
-      return data.engines || []
+      const nextEngines = data.engines || []
+      const nextRoles = data.roles || []
+      const nextPresets = data.instruction_presets || []
+      _cachedAcpOverview = { engines: nextEngines, roles: nextRoles, presets: nextPresets }
+      setEngines(nextEngines)
+      setRoles(nextRoles)
+      setPresets(nextPresets)
+      return nextEngines
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
       return []
@@ -532,6 +558,65 @@ export default function AcpSettings() {
     }
     await handleProbeOne(engineId)
     void label
+  }
+
+  // 点击「前往验证 / 复制链接」后，等用户在浏览器完成 Google 验证切回应用窗口时自动触发一次强制刷新
+  useEffect(() => {
+    if (!awaitingVerifyTarget) return undefined
+    let stopped = false
+    const { engineId, accountId, label, startedAt } = awaitingVerifyTarget
+    const onFocus = () => {
+      if (stopped || Date.now() - startedAt < 2500) return
+      stopped = true
+      setAwaitingVerifyTarget(null)
+      const key = `${engineId}:${accountId}`
+      setProbingAccounts((prev) => ({ ...prev, [key]: true }))
+      void probeAcpAccount(engineId, accountId, true)
+        .then((res) => {
+          invalidateAcpOptionsCache(engineId)
+          setEngines((prev) => prev.map((x) => (x.id === res.engine.id ? res.engine : x)))
+          showToast(`已触发「${label}」验证状态与额度刷新，请稍候…`, 'info')
+        })
+        .catch(() => {})
+        .finally(() => {
+          setProbingAccounts((prev) => ({ ...prev, [key]: false }))
+        })
+    }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      stopped = true
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [awaitingVerifyTarget, showToast])
+
+  const handleOpenVerification = (engineId: string, account: AcpAccountRow, url: string) => {
+    setAwaitingVerifyTarget({
+      engineId,
+      accountId: account.id,
+      label: account.label,
+      startedAt: Date.now(),
+    })
+    void openExternal(url)
+    showToast(
+      account.is_default
+        ? '已打开 Google 账号验证页，完成后切回窗口会自动刷新额度'
+        : `已打开验证页，请使用「${account.label}」完成验证；若浏览器已登录其他号可点右侧复制链接到无痕窗口打开`,
+      'info',
+    )
+  }
+
+  const handleCopyVerificationUrl = (engineId: string, account: AcpAccountRow, url: string) => {
+    const key = `${engineId}:${account.id}`
+    navigator.clipboard?.writeText(url).catch(() => {})
+    setCopiedVerifyKey(key)
+    setAwaitingVerifyTarget({
+      engineId,
+      accountId: account.id,
+      label: account.label,
+      startedAt: Date.now(),
+    })
+    showToast('已复制验证链接，可在无痕窗口或目标账号浏览器中粘贴完成验证', 'info')
+    window.setTimeout(() => setCopiedVerifyKey((cur) => (cur === key ? null : cur)), 2000)
   }
 
   const handleOfficialLogin = async (engine: AcpEngineRow) => {
@@ -942,13 +1027,16 @@ export default function AcpSettings() {
                         const accAwaiting =
                           awaitingLoginTarget?.engineId === engine.id &&
                           awaitingLoginTarget?.accountId === acc.id
+                        const accNeedsVerify = Boolean(accSt.connected && accSt.verification_required)
                         const dotCls = accAwaiting
                           ? 'is-installed'
-                          : accSt.connected
-                            ? 'is-ready'
-                            : accSt.auth_required
-                              ? 'is-auth'
-                              : 'is-installed'
+                          : accNeedsVerify
+                            ? 'is-auth'
+                            : accSt.connected
+                              ? 'is-ready'
+                              : accSt.auth_required
+                                ? 'is-auth'
+                                : 'is-installed'
 
                         const accountEmailHint =
                           accSt.connected &&
@@ -959,11 +1047,14 @@ export default function AcpSettings() {
                             : null
 
                         return (
-                          <div key={acc.id} className="acp-account-item">
+                          <div key={acc.id} className={`acp-account-item ${accNeedsVerify ? 'is-verify-required' : ''}`}>
                             <div className="acp-account-item-head">
                               <div className="acp-account-item-top">
                                 <span className={`acp-account-dot ${dotCls}`} />
                                 <span className="acp-account-item-label">{acc.label}</span>
+                                {accNeedsVerify && (
+                                  <span className="acp-verify-pill">需验证账号</span>
+                                )}
                                 {accSt.account_tier && (
                                   <span className="acp-tier-pill">{accSt.account_tier}</span>
                                 )}
@@ -1025,7 +1116,73 @@ export default function AcpSettings() {
                               </div>
                             </div>
 
-                            {accSt.connected && ((accSt.quota_buckets && accSt.quota_buckets.length > 0) || accSt.quota_refreshing) && (
+                            {accNeedsVerify && (
+                              <div className="acp-verify-banner" role="alert">
+                                <div className="acp-verify-banner-main">
+                                  <AlertTriangle size={13} className="acp-verify-banner-icon" />
+                                  <span className="acp-verify-banner-text">
+                                    {accSt.verification_message || 'Google 要求验证该账号身份，完成验证后刷新即可恢复额度显示与对话'}
+                                  </span>
+                                </div>
+                                <div className="acp-verify-banner-actions">
+                                  {accSt.verification_url ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="acp-btn acp-btn-sm acp-btn-verify"
+                                        onClick={() => handleOpenVerification(engine.id, acc, accSt.verification_url!)}
+                                        title="在浏览器打开 Google 官方账号验证页面；若链接过期请点右侧刷新重新获取"
+                                      >
+                                        <ExternalLink size={11} />
+                                        <span>前往验证</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="acp-btn acp-btn-sm acp-btn-soft"
+                                        style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                                        onClick={() => handleCopyVerificationUrl(engine.id, acc, accSt.verification_url!)}
+                                        title="复制验证链接（推荐粘贴到无痕窗口或目标账号的浏览器配置中打开）"
+                                      >
+                                        {copiedVerifyKey === accKey ? <Check size={11} /> : <Copy size={11} />}
+                                        <span>{copiedVerifyKey === accKey ? '已复制' : '复制链接'}</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="acp-btn acp-btn-sm acp-btn-verify"
+                                      disabled={accProbing || Boolean(accSt.quota_refreshing)}
+                                      onClick={() => void handleProbeAccount(engine.id, acc)}
+                                      title="重新探测并拉取最新的 Google 验证链接"
+                                    >
+                                      {accProbing || accSt.quota_refreshing
+                                        ? <Loader2 size={11} className="spin" />
+                                        : <RefreshCw size={11} />}
+                                      <span>获取验证链接</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="acp-btn acp-btn-sm acp-btn-soft"
+                                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                                    disabled={accProbing || Boolean(accSt.quota_refreshing)}
+                                    onClick={() => void handleProbeAccount(engine.id, acc)}
+                                    title="完成验证后点击立即刷新额度与状态"
+                                  >
+                                    {accProbing || accSt.quota_refreshing
+                                      ? <Loader2 size={11} className="spin" />
+                                      : <RefreshCw size={11} />}
+                                    <span>已验证，刷新</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {!accNeedsVerify && accSt.connected && accSt.error && (
+                              <div className="acp-notice-inline is-amber">{accSt.error}</div>
+                            )}
+
+                            {accSt.connected && !accNeedsVerify && ((accSt.quota_buckets && accSt.quota_buckets.length > 0) || accSt.quota_refreshing) && (
                               <AcpQuotaPanel
                                 buckets={accSt.quota_buckets || []}
                                 refreshing={Boolean(accSt.quota_refreshing)}

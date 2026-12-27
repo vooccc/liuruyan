@@ -37,6 +37,8 @@ from liuruyan.guardrails._internal.redzone_data import (
     RED_ZONE_STATIC as _V2_RED_ZONE_STATIC,
     SENSITIVE_FILES_STATIC as _V2_SENSITIVE_FILES_STATIC,
     SENSITIVE_PREFIXES_STATIC as _V2_SENSITIVE_PREFIXES_STATIC,
+    SENSITIVE_READ_FILES_STATIC as _V2_SENSITIVE_READ_FILES_STATIC,
+    SENSITIVE_READ_PREFIXES_STATIC as _V2_SENSITIVE_READ_PREFIXES_STATIC,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,7 +74,9 @@ class AgentCapability:
     private_filenames: Set[str] = field(default_factory=set)
     public_filenames: Set[str] = field(default_factory=set)
     red_zone_paths: Set[str] = field(default_factory=set)
-    sensitive_prefixes: Set[str] = field(default_factory=set)
+    sensitive_prefixes: Tuple[str, ...] = field(default_factory=tuple)
+    sensitive_read_files: Tuple[str, ...] = field(default_factory=tuple)
+    sensitive_read_prefixes: Tuple[str, ...] = field(default_factory=tuple)
     safe_root: Optional[str] = None  # I 任务：env 配的 break-glass，写超出此根 → DENY
     other_private: str = "DENY"
     write_other_agent: str = "DENY"
@@ -88,7 +92,7 @@ class AgentCapability:
         """
         normalized = _normalize_path(path)
 
-        # 0. 红区硬保护（自进化的最后一道防线）
+        # 0. 红区与敏感凭证硬保护（自进化的最后一道防线）
         if operation == "write":
             if self._matches_red_zone(normalized, path):
                 return Action.DENY, "Guardian 红区硬保护：禁止修改自身代码/配置（无视任何 override）"
@@ -97,6 +101,13 @@ class AgentCapability:
                 return Action.DENY, f"敏感目录硬保护：禁止写入 {sensitive}（凭证/系统配置）"
             if self.safe_root and not self._is_under_safe_root(normalized):
                 return Action.DENY, f"超出 SAFE_ROOT 范围：所有写操作必须在 {self.safe_root} 下"
+        elif operation == "read":
+            read_file_hit = self._matches_any_file(normalized, path, self.sensitive_read_files)
+            if read_file_hit:
+                return Action.DENY, f"敏感凭证硬保护：禁止读取 {read_file_hit}（密钥/凭据文件）"
+            read_prefix_hit = self._matches_prefix_set(normalized, path, self.sensitive_read_prefixes)
+            if read_prefix_hit:
+                return Action.DENY, f"敏感凭证硬保护：禁止读取 {read_prefix_hit}（密钥/凭据目录）"
 
         # 1. 自己目录 → 直接 ALLOW
         if self._is_own_directory(normalized):
@@ -133,14 +144,25 @@ class AgentCapability:
 
         return Action.ALLOW, ""
 
+    @staticmethod
+    def _dir_matches_agent(dir_name: str, agent_id: str) -> bool:
+        """精确匹配角色目录名（杜绝 substring 误判导致短 ID 角色越权读取其他角色私密目录）。"""
+        if not dir_name or not agent_id:
+            return False
+        if agent_id == "default":
+            return dir_name == "default"
+        if dir_name == agent_id:
+            return True
+        if not agent_id.startswith("agent_") and dir_name == f"agent_{agent_id}":
+            return True
+        return False
+
     def _is_own_directory(self, path: str) -> bool:
         parts = Path(path).parts
         for i, part in enumerate(parts):
             if part == "agents" and i + 1 < len(parts):
                 dir_name = parts[i + 1]
-                if self.agent_id == "default" and dir_name == "default":
-                    return True
-                if self.agent_id in dir_name and dir_name.startswith("agent_"):
+                if self._dir_matches_agent(dir_name, self.agent_id):
                     return True
         return False
 
@@ -156,9 +178,25 @@ class AgentCapability:
             return False
         if dir_name == "default":
             return self.agent_id != "default"
-        if dir_name.startswith("agent_") and self.agent_id not in dir_name:
+        if dir_name.startswith("agent_") and not self._dir_matches_agent(dir_name, self.agent_id):
             return True
         return False
+
+    def _matches_any_file(self, normalized: str, original: str, targets: Any) -> Optional[str]:
+        if not targets:
+            return None
+        norm_unix = normalized.replace("\\", "/").lower()
+        orig_unix = original.replace("\\", "/").lower()
+        for red in targets:
+            if not red:
+                continue
+            red_unix = red.replace("\\", "/").lower()
+            if _segment_endswith(norm_unix, red_unix) or _segment_endswith(orig_unix, red_unix):
+                return red
+            sentinel = "/" + red_unix.lstrip("/")
+            if _segment_contains(norm_unix, sentinel) or _segment_contains(orig_unix, sentinel):
+                return red
+        return None
 
     def _matches_red_zone(self, normalized: str, original: str) -> bool:
         """红区匹配：normalized / original 路径以任一红区路径片段结尾或包含完整段。
@@ -166,20 +204,7 @@ class AgentCapability:
         匹配要求"完整路径段"——`/etc/sudoers.d/myrule` 不会撞 `/etc/sudoers`；
         `myguardian.py` 不会撞 `guardian.py`。
         """
-        if not self.red_zone_paths:
-            return False
-        norm_unix = normalized.replace("\\", "/")
-        orig_unix = original.replace("\\", "/")
-        for red in self.red_zone_paths:
-            if not red:
-                continue
-            red_unix = red.replace("\\", "/")
-            if _segment_endswith(norm_unix, red_unix) or _segment_endswith(orig_unix, red_unix):
-                return True
-            sentinel = "/" + red_unix.lstrip("/")
-            if _segment_contains(norm_unix, sentinel) or _segment_contains(orig_unix, sentinel):
-                return True
-        return False
+        return self._matches_any_file(normalized, original, self.red_zone_paths) is not None
 
     def _is_under_safe_root(self, normalized: str) -> bool:
         """安全写根 break-glass：path 必须在 self.safe_root 下。"""
@@ -189,30 +214,27 @@ class AgentCapability:
         root_unix = self.safe_root.replace("\\", "/").rstrip("/") + "/"
         return norm_unix == root_unix.rstrip("/") or norm_unix.startswith(root_unix)
 
-    def _matches_sensitive_prefix(self, normalized: str, original: str) -> Optional[str]:
-        """敏感目录前缀匹配：路径在任一敏感前缀下视为受保护。
-
-        startswith 比 endswith 严格——前缀必须在路径开头位置。
-        命中返回前缀字符串（用作 reason），未命中返 None。
-        """
-        if not self.sensitive_prefixes:
+    def _matches_prefix_set(self, normalized: str, original: str, prefixes: Any) -> Optional[str]:
+        if not prefixes:
             return None
-        norm_unix = normalized.replace("\\", "/")
-        orig_unix = original.replace("\\", "/")
-        for prefix in self.sensitive_prefixes:
+        norm_unix = normalized.replace("\\", "/").lower()
+        orig_unix = original.replace("\\", "/").lower()
+        for prefix in prefixes:
             if not prefix:
                 continue
-            pref_unix = prefix.replace("\\", "/")
+            pref_unix = prefix.replace("\\", "/").lower()
             if not pref_unix.endswith("/"):
                 pref_unix = pref_unix + "/"
-            # startswith：路径以前缀开头（处理绝对路径）
             if norm_unix.startswith(pref_unix) or orig_unix.startswith(pref_unix):
                 return prefix
-            # 兜底：路径里出现 /<prefix>/ 片段（处理 normalized 里 ~ 已展开的情况）
-            sentinel = "/" + pref_unix
+            sentinel = "/" + pref_unix.lstrip("/")
             if sentinel in norm_unix or sentinel in orig_unix:
                 return prefix
         return None
+
+    def _matches_sensitive_prefix(self, normalized: str, original: str) -> Optional[str]:
+        """敏感目录前缀匹配：路径在任一敏感前缀下视为受保护。"""
+        return self._matches_prefix_set(normalized, original, self.sensitive_prefixes)
 
 
 # _normalize_path / _segment_endswith / _segment_contains / _matches_backend_path
@@ -251,6 +273,8 @@ class Guardian:
     _RED_ZONE_STATIC: Tuple[str, ...] = _V2_RED_ZONE_STATIC
     _SENSITIVE_FILES_STATIC: Tuple[str, ...] = _V2_SENSITIVE_FILES_STATIC
     _SENSITIVE_PREFIXES_STATIC: Tuple[str, ...] = _V2_SENSITIVE_PREFIXES_STATIC
+    _SENSITIVE_READ_FILES_STATIC: Tuple[str, ...] = _V2_SENSITIVE_READ_FILES_STATIC
+    _SENSITIVE_READ_PREFIXES_STATIC: Tuple[str, ...] = _V2_SENSITIVE_READ_PREFIXES_STATIC
 
     def __init__(self):
         self.capabilities: Dict[str, AgentCapability] = {}
@@ -258,7 +282,9 @@ class Guardian:
         self._file_cfg: Dict[str, Any] = {}
         self._config_loaded: bool = False
         self._red_zone_paths: Set[str] = set()
-        self._sensitive_prefixes: Set[str] = set()
+        self._sensitive_prefixes: Tuple[str, ...] = ()
+        self._sensitive_read_files: Tuple[str, ...] = ()
+        self._sensitive_read_prefixes: Tuple[str, ...] = ()
         self._safe_root: Optional[str] = None  # I 任务：从 LIURUYAN_WRITE_SAFE_ROOT env 读
 
     def set_project_root(self, root: str):
@@ -284,24 +310,48 @@ class Guardian:
             red_zone.add(cfg_path.name)
         except Exception:
             pass
+        read_files: List[str] = list(self._SENSITIVE_READ_FILES_STATIC)
         try:
             secrets_path = _paths.models_secrets_path()
             red_zone.add(str(secrets_path))
+            read_files.append(str(secrets_path))
+        except Exception:
+            pass
+        try:
+            data_root = _paths.data_dir()
+            for fname in ("gateway_tokens.json", "compute_accounts.json", "remote_auth_token"):
+                fpath = str(data_root / fname)
+                red_zone.add(fpath)
+                read_files.append(fpath)
         except Exception:
             pass
         self._red_zone_paths = red_zone
+        self._sensitive_read_files = tuple(dict.fromkeys(read_files))
 
-        # 敏感前缀：~ 展开 + 项目相对前缀都加
-        prefixes: Set[str] = set()
-        for raw in self._SENSITIVE_PREFIXES_STATIC:
-            try:
-                expanded = os.path.expanduser(raw)
-                prefixes.add(expanded)
-                if expanded != raw:  # ~ 展开过的也保留原始形态
-                    prefixes.add(raw)
-            except Exception:
-                prefixes.add(raw)
-        self._sensitive_prefixes = prefixes
+        # 敏感前缀：~ 展开 + 相对段（覆盖跨用户/WSL 路径），保持确定顺序与 v2 一致
+        def _expand_prefix_tuple(raw_items: Tuple[str, ...]) -> Tuple[str, ...]:
+            out: List[str] = []
+            seen: Set[str] = set()
+
+            def _add(val: str) -> None:
+                if val and val not in seen:
+                    seen.add(val)
+                    out.append(val)
+
+            for raw in raw_items:
+                try:
+                    expanded = os.path.expanduser(raw)
+                except Exception:
+                    expanded = raw
+                _add(expanded)
+                if expanded != raw:
+                    _add(raw)
+                if raw.startswith("~/"):
+                    _add(raw[2:])
+            return tuple(out)
+
+        self._sensitive_prefixes = _expand_prefix_tuple(self._SENSITIVE_PREFIXES_STATIC)
+        self._sensitive_read_prefixes = _expand_prefix_tuple(self._SENSITIVE_READ_PREFIXES_STATIC)
 
         # SAFE_ROOT env：配了就锁死写范围，break-glass 兜底
         safe_root_env = os.environ.get("LIURUYAN_WRITE_SAFE_ROOT", "").strip()
@@ -336,7 +386,9 @@ class Guardian:
             private_filenames=set(effective.get("private_files", [])),
             public_filenames=set(effective.get("public_files", [])),
             red_zone_paths=set(self._red_zone_paths),
-            sensitive_prefixes=set(self._sensitive_prefixes),
+            sensitive_prefixes=self._sensitive_prefixes,
+            sensitive_read_files=self._sensitive_read_files,
+            sensitive_read_prefixes=self._sensitive_read_prefixes,
             safe_root=self._safe_root,
             other_private=effective.get("other_private", "DENY"),
             write_other_agent=effective.get("write_other_agent", "DENY"),
@@ -542,7 +594,7 @@ class Guardian:
                     return False
                 if subdir == "default" and agent_id != "default":
                     return True
-                if subdir.startswith("agent_") and agent_id not in subdir:
+                if subdir.startswith("agent_") and not AgentCapability._dir_matches_agent(subdir, agent_id):
                     return True
         return False
 

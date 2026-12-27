@@ -1,11 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowUpCircle,
-  BookOpen,
   Check,
-  CheckCircle2,
   ChevronDown,
-  CircleSlash,
   Edit3,
   Info,
   Minus,
@@ -16,7 +12,6 @@ import {
   Shield,
   ShieldAlert,
   Sparkles,
-  Upload,
   User,
   Wrench,
   X,
@@ -26,23 +21,16 @@ import {
   AgentSkillsResponse,
   DevModeStatus,
   Skill,
-  SkillPromotionCandidate,
-  applySkillPromotion,
-  approveSkillPromotion,
   equipSkill,
   getAgentSkills,
   getDevStatus,
   getSkillContent,
-  listSkillPromotions,
   listSkills,
-  rejectSkillPromotion,
   reloadSkills,
-  submitSkillPromotion,
   unequipSkill,
   updateSkillContent,
 } from '../api/chat'
 import { toggleDevMode } from '../api/toolsInventory'
-import { getAgentFile } from '../api/workshop'
 import { getAvatarSrc } from './avatarUtils'
 import { useConfirmDialog } from './ConfirmDialog'
 import SkillPackPanel from './SkillPackPanel'
@@ -105,7 +93,6 @@ interface AgentOption {
 }
 
 type ViewMode = 'global' | 'agent' | 'marketplace'
-type PromotionAction = 'approve' | 'reject' | 'apply'
 
 export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps) {
   const [viewMode, setViewMode] = useState<ViewMode>(currentAgentId ? 'agent' : 'global')
@@ -121,11 +108,6 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
   const [agentSkillData, setAgentSkillData] = useState<AgentSkillsResponse | null>(null)
   const [agentLoading, setAgentLoading] = useState(false)
   const [equippingId, setEquippingId] = useState<string | null>(null)
-
-  const [promotionCandidates, setPromotionCandidates] = useState<SkillPromotionCandidate[]>([])
-  const [promotionLoading, setPromotionLoading] = useState(false)
-  const [promotionActionId, setPromotionActionId] = useState<string | null>(null)
-  const [promotionError, setPromotionError] = useState('')
 
   const [searchQuery, setSearchQuery] = useState('')
   const [agentDropdownOpen, setAgentDropdownOpen] = useState(false)
@@ -144,10 +126,6 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
     document.addEventListener('mousedown', handleMouseDown)
     return () => document.removeEventListener('mousedown', handleMouseDown)
   }, [agentDropdownOpen])
-
-  const [showExperienceLog, setShowExperienceLog] = useState(false)
-  const [experienceLoading, setExperienceLoading] = useState(false)
-  const [experienceContent, setExperienceContent] = useState('')
 
   // ====== 开发者模式 + 纪律编辑器（与 ToolsInventory 共用同一全局开关） ======
   const [devStatus, setDevStatus] = useState<DevModeStatus | null>(null)
@@ -310,21 +288,11 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
       return
     }
     if (selectedAgentId) {
-      void refreshAgentView(selectedAgentId)
+      void loadAgentSkills(selectedAgentId)
     }
   }, [viewMode, selectedAgentId])
 
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId)
-
-  const latestPromotionBySkill = useMemo(() => {
-    const result = new Map<string, SkillPromotionCandidate>()
-    for (const candidate of promotionCandidates) {
-      if (!result.has(candidate.skill_name)) {
-        result.set(candidate.skill_name, candidate)
-      }
-    }
-    return result
-  }, [promotionCandidates])
 
   async function loadGlobalSkills() {
     setGlobalLoading(true)
@@ -344,28 +312,6 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
     }
   }
 
-  async function loadPromotionCandidates(agentId: string) {
-    setPromotionLoading(true)
-    setPromotionError('')
-    try {
-      const data = await listSkillPromotions({ agentId })
-      setPromotionCandidates(data.candidates || [])
-    } catch (error) {
-      console.error('[SkillPanel] failed to load promotions', error)
-      setPromotionCandidates([])
-      setPromotionError('晋升候选加载失败')
-    } finally {
-      setPromotionLoading(false)
-    }
-  }
-
-  async function refreshAgentView(agentId: string) {
-    await Promise.all([
-      loadAgentSkills(agentId),
-      loadPromotionCandidates(agentId),
-    ])
-  }
-
   async function handleReload() {
     await reloadSkills()
     if (viewMode === 'global') {
@@ -373,7 +319,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
       return
     }
     if (selectedAgentId) {
-      await refreshAgentView(selectedAgentId)
+      await loadAgentSkills(selectedAgentId)
     }
   }
 
@@ -399,147 +345,12 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
     }
   }
 
-  async function handleSubmitPromotion(skillName: string) {
-    if (!selectedAgentId) return
-    setPromotionActionId(`submit:${skillName}`)
-    setPromotionError('')
-    try {
-      await submitSkillPromotion(selectedAgentId, skillName)
-      await refreshAgentView(selectedAgentId)
-    } catch (error: any) {
-      console.error('[SkillPanel] failed to submit promotion', error)
-      setPromotionError(error?.message || '提交晋升失败')
-    } finally {
-      setPromotionActionId(null)
-    }
-  }
-
-  async function handlePromotionAction(candidateId: string, action: PromotionAction) {
-    if (!selectedAgentId) return
-    setPromotionActionId(`${action}:${candidateId}`)
-    setPromotionError('')
-    try {
-      if (action === 'approve') {
-        await approveSkillPromotion(candidateId, 'Approved from skill panel')
-      } else if (action === 'reject') {
-        await rejectSkillPromotion(candidateId, 'Rejected from skill panel')
-      } else {
-        await applySkillPromotion(candidateId, 'Applied from skill panel')
-      }
-      await refreshAgentView(selectedAgentId)
-    } catch (error: any) {
-      console.error(`[SkillPanel] failed to ${action} promotion`, error)
-      setPromotionError(error?.message || `操作失败：${action}`)
-    } finally {
-      setPromotionActionId(null)
-    }
-  }
-
-  async function openExperienceLog() {
-    if (!selectedAgentId) return
-    setShowExperienceLog(true)
-    setExperienceLoading(true)
-    try {
-      const content = await getAgentFile(selectedAgentId, 'SKILL_EXPERIENCE.md')
-      setExperienceContent(content || '# SKILL_EXPERIENCE.md\n\n暂无成长记录')
-    } catch {
-      setExperienceContent('# SKILL_EXPERIENCE.md\n\n暂无成长记录')
-    } finally {
-      setExperienceLoading(false)
-    }
-  }
-
-  function getPromotionStatusLabel(status: SkillPromotionCandidate['status']) {
-    if (status === 'approved') return '已批准'
-    if (status === 'rejected') return '已驳回'
-    if (status === 'applied') return '已应用'
-    return '待审核'
-  }
-
-  function renderSkillMastery(skill: AgentSkillInfo, compact = false, candidate?: SkillPromotionCandidate) {
-    if (skill.category === 'discipline') {
-      return (
-        <div className="skill-discipline-note">
-          工作模式触发时全文挂载 · 行为护栏装备即生效，不参与 XP 等级成长
-        </div>
-      )
-    }
-
-    const progressText =
-      skill.level >= 4 ? '已达到当前最高等级' : `距离下一等级还差 ${skill.xp_to_next} XP`
-    const width = skill.level >= 4 ? 100 : Math.max(4, skill.progress_percent)
-
+  function renderSkillDisciplineNote(skill: AgentSkillInfo) {
+    if (skill.category !== 'discipline') return null
     return (
-      <div className={`skill-mastery ${compact ? 'compact' : ''}`}>
-        <div className="skill-mastery-top">
-          <span className="skill-level-badge">Lv{skill.level} {skill.level_label}</span>
-          <span className="skill-xp-text">XP {skill.xp}</span>
-          {candidate ? (
-            <span className={`skill-promotion-status-badge ${candidate.status}`}>
-              {getPromotionStatusLabel(candidate.status)}
-            </span>
-          ) : skill.promotable ? (
-            <span className="skill-promotable-badge">可晋升</span>
-          ) : null}
-        </div>
-        <div className="skill-progress-track">
-          <div className="skill-progress-fill" style={{ width: `${width}%` }} />
-        </div>
-        <div className="skill-progress-meta">
-          <span>{progressText}</span>
-          <span>实战 {skill.total_uses} 次 · 成功 {skill.successful_uses} · 失败 {skill.failed_uses}</span>
-        </div>
-        {!compact && skill.last_summary && (
-          <p className="skill-last-summary">{skill.last_summary}</p>
-        )}
+      <div className="skill-discipline-note">
+        工作模式触发时全文挂载 · 行为护栏装备即生效
       </div>
-    )
-  }
-
-  function renderPromotionButton(skill: AgentSkillInfo) {
-    if (skill.category === 'discipline' || !skill.promotable || !selectedAgentId) return null
-
-    const candidate = latestPromotionBySkill.get(skill.name)
-    const submitKey = `submit:${skill.name}`
-    const isSubmitting = promotionActionId === submitKey
-
-    if (candidate?.status === 'pending') {
-      return (
-        <button className="promotion-btn pending" disabled title="候选已提交，等待审核">
-          <ArrowUpCircle size={14} />
-          待审核
-        </button>
-      )
-    }
-
-    if (candidate?.status === 'approved') {
-      return (
-        <button className="promotion-btn approved" disabled title="候选已批准，等待应用">
-          <CheckCircle2 size={14} />
-          待应用
-        </button>
-      )
-    }
-
-    if (candidate?.status === 'applied') {
-      return (
-        <button className="promotion-btn applied" disabled title="最近一轮经验已应用到系统技能">
-          <Upload size={14} />
-          已应用
-        </button>
-      )
-    }
-
-    return (
-      <button
-        className="promotion-btn"
-        onClick={() => void handleSubmitPromotion(skill.name)}
-        disabled={isSubmitting}
-        title="把该角色的实战经验提交为系统级技能改进候选"
-      >
-        {isSubmitting ? <RefreshCw size={14} className="spin" /> : <ArrowUpCircle size={14} />}
-        提交晋升
-      </button>
     )
   }
 
@@ -667,128 +478,6 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
     )
   }
 
-  function renderPromotionCandidates() {
-    if (promotionLoading) {
-      return (
-        <div className="empty-state">
-          <RefreshCw size={24} className="spin" />
-          <p>正在读取晋升候选…</p>
-        </div>
-      )
-    }
-
-    if (promotionCandidates.length === 0) {
-      return (
-        <div className="promotion-empty">
-          当前还没有提交过系统级晋升候选。角色达到 Lv3 且至少成功使用 3 次后，就可以把实战经验上推到共享技能层。
-        </div>
-      )
-    }
-
-    return (
-      <div className="promotion-list">
-        {promotionCandidates.map((candidate) => {
-          const actionPrefix = candidate.id
-          const approveLoading = promotionActionId === `approve:${actionPrefix}`
-          const rejectLoading = promotionActionId === `reject:${actionPrefix}`
-          const applyLoading = promotionActionId === `apply:${actionPrefix}`
-          return (
-            <div key={candidate.id} className="promotion-card">
-              <div className="promotion-card-header">
-                <div>
-                  <div className="promotion-card-title">
-                    <span>{candidate.skill_name}</span>
-                    <span className={`skill-promotion-status-badge ${candidate.status}`}>
-                      {getPromotionStatusLabel(candidate.status)}
-                    </span>
-                  </div>
-                  <div className="promotion-card-meta">
-                    来源角色 {candidate.agent_name} · Lv{candidate.source_level} {candidate.source_level_label} · XP {candidate.source_xp}
-                  </div>
-                </div>
-                <div className="promotion-card-stats">
-                  <span>总计 {candidate.total_uses}</span>
-                  <span>成功 {candidate.successful_uses}</span>
-                  <span>失败 {candidate.failed_uses}</span>
-                </div>
-              </div>
-
-              {candidate.last_summary && (
-                <p className="promotion-summary">{candidate.last_summary}</p>
-              )}
-
-              {candidate.heuristics.length > 0 && (
-                <div className="promotion-lines">
-                  <span className="promotion-label">有效手感</span>
-                  <div className="promotion-chip-list">
-                    {candidate.heuristics.map((item) => (
-                      <span key={item} className="promotion-chip good">{item}</span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {candidate.pitfalls.length > 0 && (
-                <div className="promotion-lines">
-                  <span className="promotion-label">踩坑提醒</span>
-                  <div className="promotion-chip-list">
-                    {candidate.pitfalls.map((item) => (
-                      <span key={item} className="promotion-chip risk">{item}</span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {candidate.review_notes && (
-                <div className="promotion-review-note">
-                  审核备注：{candidate.review_notes}
-                </div>
-              )}
-
-              <div className="promotion-actions">
-                {candidate.status === 'pending' && (
-                  <>
-                    <button
-                      className="promotion-action approve"
-                      onClick={() => void handlePromotionAction(candidate.id, 'approve')}
-                      disabled={approveLoading || !!promotionActionId}
-                    >
-                      {approveLoading ? <RefreshCw size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                      批准
-                    </button>
-                    <button
-                      className="promotion-action reject"
-                      onClick={() => void handlePromotionAction(candidate.id, 'reject')}
-                      disabled={rejectLoading || !!promotionActionId}
-                    >
-                      {rejectLoading ? <RefreshCw size={14} className="spin" /> : <CircleSlash size={14} />}
-                      驳回
-                    </button>
-                  </>
-                )}
-
-                {candidate.status === 'approved' && (
-                  <button
-                    className="promotion-action apply"
-                    onClick={() => void handlePromotionAction(candidate.id, 'apply')}
-                    disabled={applyLoading || !!promotionActionId}
-                  >
-                    {applyLoading ? <RefreshCw size={14} className="spin" /> : <Upload size={14} />}
-                    应用到系统技能
-                  </button>
-                )}
-
-                {candidate.status === 'applied' && candidate.applied_at && (
-                  <span className="promotion-applied-text">已在 {new Date(candidate.applied_at).toLocaleString()} 写入共享技能文件</span>
-                )}
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-
   function renderAgentView() {
     if (!selectedAgentId) {
       return (
@@ -852,11 +541,8 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                   </button>
                 </div>
 
-                {renderSkillMastery(skill, false, latestPromotionBySkill.get(skill.name))}
-
-                <div className="equipped-skill-actions">
-                  {renderPromotionButton(skill)}
-                </div>
+                {skill.description && <p className="skill-desc">{skill.description}</p>}
+                {renderSkillDisciplineNote(skill)}
               </div>
             ))}
           </div>
@@ -865,14 +551,6 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             当前还没有装备专属技能，角色会继续使用共享技能池。
           </div>
         )}
-
-        <div className="skill-section-header promotion-header">
-          <span><ArrowUpCircle size={14} /> 晋升候选</span>
-          <span className="skill-count">{promotionCandidates.length} 条记录</span>
-        </div>
-
-        {promotionError && <div className="promotion-error">{promotionError}</div>}
-        {renderPromotionCandidates()}
 
         {recommended.length > 0 && (
           <>
@@ -888,7 +566,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                       <DisciplineBadge category={skill.category} isDev={isDev} />
                     </h4>
                     <p className="skill-desc">{skill.description || '暂无描述'}</p>
-                    {renderSkillMastery(skill, true, latestPromotionBySkill.get(skill.name))}
+                    {renderSkillDisciplineNote(skill)}
                   </div>
                   <button
                     className="equip-btn"
@@ -927,11 +605,10 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                     <DisciplineBadge category={skill.category} isDev={isDev} />
                   </h4>
                   <p className="skill-desc">{skill.description || '暂无描述'}</p>
-                  {renderSkillMastery(skill, true, latestPromotionBySkill.get(skill.name))}
+                  {renderSkillDisciplineNote(skill)}
                 </div>
 
                 <div className="skill-card-actions">
-                  {renderPromotionButton(skill)}
                   {viewMode === 'global' ? (
                     <button
                       className="detail-btn"
@@ -998,9 +675,9 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             className="icon-btn"
             onClick={() => void handleReload()}
             title="重新加载技能"
-            disabled={globalLoading || agentLoading || promotionLoading}
+            disabled={globalLoading || agentLoading}
           >
-            <RefreshCw size={16} className={(globalLoading || agentLoading || promotionLoading) ? 'spin' : ''} />
+            <RefreshCw size={16} className={(globalLoading || agentLoading) ? 'spin' : ''} />
           </button>
           {onClose && (
             <button className="icon-btn" onClick={onClose} title="关闭">
@@ -1048,7 +725,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             <Shield size={14} /> 全局技能池
           </button>
           <button className={`mode-btn ${viewMode === 'agent' ? 'active' : ''}`} onClick={() => setViewMode('agent')}>
-            <User size={14} /> 角色成长
+            <User size={14} /> 角色装备
           </button>
           <button className={`mode-btn ${viewMode === 'marketplace' ? 'active' : ''}`} onClick={() => setViewMode('marketplace')}>
             <Package size={14} /> 技能市场
@@ -1104,16 +781,6 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                 </div>
               )}
             </div>
-
-            <button
-              className="agent-selector-btn"
-              onClick={() => void openExperienceLog()}
-              disabled={!selectedAgentId || experienceLoading}
-              title="查看角色技能成长日志"
-            >
-              <BookOpen size={14} />
-              成长记录
-            </button>
           </>
         )}
 
@@ -1164,49 +831,11 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                     <strong>{selectedSkillDetail.path}</strong>
                   </div>
                 )}
-                {'level_label' in selectedSkillDetail && selectedSkillDetail.category !== 'discipline' && (
-                  <>
-                    <div className="skill-detail-meta-item">
-                      <span>等级</span>
-                      <strong>{selectedSkillDetail.level_label}</strong>
-                    </div>
-                    <div className="skill-detail-meta-item">
-                      <span>使用次数</span>
-                      <strong>{selectedSkillDetail.total_uses}</strong>
-                    </div>
-                  </>
-                )}
               </div>
               {selectedSkillDetail.tags && selectedSkillDetail.tags.length > 0 && (
                 <div className="skill-detail-tags">
                   {selectedSkillDetail.tags.map((tag) => <span key={tag}>{tag}</span>)}
                 </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showExperienceLog && (
-        <div className="skill-log-overlay" onClick={() => setShowExperienceLog(false)}>
-          <div className="skill-log-card" onClick={(event) => event.stopPropagation()}>
-            <div className="skill-log-header">
-              <div>
-                <div className="skill-log-title">技能成长记录</div>
-                <div className="skill-log-subtitle">{selectedAgent?.name || '当前角色'} · SKILL_EXPERIENCE.md</div>
-              </div>
-              <button className="icon-btn" onClick={() => setShowExperienceLog(false)} title="关闭">
-                <X size={16} />
-              </button>
-            </div>
-            <div className="skill-log-body">
-              {experienceLoading ? (
-                <div className="empty-state">
-                  <RefreshCw size={24} className="spin" />
-                  <p>正在加载成长日志…</p>
-                </div>
-              ) : (
-                <pre className="skill-log-pre">{experienceContent}</pre>
               )}
             </div>
           </div>

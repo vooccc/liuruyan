@@ -612,6 +612,7 @@ class WerewolfTurnContext:
     candidates: List[WerewolfPlayer]
     cancel_event: asyncio.Event
     emit_stream: Callable[[Dict[str, Any]], Awaitable[None]]
+    session_id: Optional[str] = None
 
 
 @dataclass
@@ -636,7 +637,7 @@ class LiuruyanWerewolfRunner:
     async def run_turn(self, ctx: WerewolfTurnContext) -> WerewolfTurnOutput:
         from backend.agent import _skip_memory_context_var, get_agent
         from backend.llm_call_config import resolve_call_model_config
-        from backend.llm_client import use_call_config
+        from backend.llm_client import use_accounting_session, use_call_config
 
         agent_id = ctx.player.id
         agent = get_agent(agent_id)
@@ -653,12 +654,13 @@ class LiuruyanWerewolfRunner:
             logger.warning("[werewolf_runner] model resolve fallback agent=%s: %s", agent_id, exc)
 
         virtual_sid = f"ww_{ctx.game_id}_{agent_id}"
+        accounting_sid = (ctx.session_id or "").strip() or f"ww_{ctx.game_id}"
         skip_token = _skip_memory_context_var.set(True)
         text_chunks: List[str] = []
         think_chunks: List[str] = []
 
         try:
-            with use_call_config(call_config):
+            with use_call_config(call_config), use_accounting_session(accounting_sid):
                 async for ev in agent.chat(
                     user_message=ctx.user_prompt,
                     stream=True,
@@ -1398,6 +1400,7 @@ class WerewolfGameRuntime:
                 out = await self.runner.run_turn(
                     WerewolfTurnContext(
                         game_id=self.game_id,
+                        session_id=self.session_id,
                         player=guard,
                         action_kind="guard",
                         day_no=self.day_no,
@@ -1463,6 +1466,7 @@ class WerewolfGameRuntime:
                         out = await self.runner.run_turn(
                             WerewolfTurnContext(
                                 game_id=self.game_id,
+                                session_id=self.session_id,
                                 player=w,
                                 action_kind="wolf_chat",
                                 day_no=self.day_no,
@@ -1514,6 +1518,7 @@ class WerewolfGameRuntime:
                 out = await self.runner.run_turn(
                     WerewolfTurnContext(
                         game_id=self.game_id,
+                        session_id=self.session_id,
                         player=decider,
                         action_kind="wolf_kill",
                         day_no=self.day_no,
@@ -1603,6 +1608,7 @@ class WerewolfGameRuntime:
                 out = await self.runner.run_turn(
                     WerewolfTurnContext(
                         game_id=self.game_id,
+                        session_id=self.session_id,
                         player=witch,
                         action_kind="witch",
                         day_no=self.day_no,
@@ -1682,6 +1688,7 @@ class WerewolfGameRuntime:
                 out = await self.runner.run_turn(
                     WerewolfTurnContext(
                         game_id=self.game_id,
+                        session_id=self.session_id,
                         player=seer,
                         action_kind="seer",
                         day_no=self.day_no,
@@ -1791,6 +1798,7 @@ class WerewolfGameRuntime:
             out = await self.runner.run_turn(
                 WerewolfTurnContext(
                     game_id=self.game_id,
+                    session_id=self.session_id,
                     player=dead_player,
                     action_kind="hunter_shoot",
                     day_no=self.day_no,
@@ -1921,6 +1929,7 @@ class WerewolfGameRuntime:
             out = await self.runner.run_turn(
                 WerewolfTurnContext(
                     game_id=self.game_id,
+                    session_id=self.session_id,
                     player=player,
                     action_kind=action_kind,
                     day_no=self.day_no,
@@ -1939,6 +1948,7 @@ class WerewolfGameRuntime:
                 retry_out = await self.runner.run_turn(
                     WerewolfTurnContext(
                         game_id=self.game_id,
+                        session_id=self.session_id,
                         player=player,
                         action_kind=action_kind,
                         day_no=self.day_no,
@@ -2027,6 +2037,7 @@ class WerewolfGameRuntime:
                     self.runner.run_turn(
                         WerewolfTurnContext(
                             game_id=self.game_id,
+                            session_id=self.session_id,
                             player=voter,
                             action_kind="pk_vote" if is_pk else "vote",
                             day_no=self.day_no,

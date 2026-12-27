@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -55,9 +56,28 @@ def _load_secrets() -> Dict[str, str]:
         return {}
 
 
+def _atomic_write_text(path: Path, text: str, *, secret: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if secret and os.name != "nt":
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+    tmp.replace(path)
+    if secret and os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
 def _save_secrets(secrets: Dict[str, str]) -> None:
-    _secrets_path().write_text(
-        json.dumps(secrets, ensure_ascii=False, indent=2), encoding="utf-8"
+    _atomic_write_text(
+        _secrets_path(),
+        json.dumps(secrets, ensure_ascii=False, indent=2),
+        secret=True,
     )
 
 
@@ -239,8 +259,10 @@ def save_providers_config(config: Dict[str, Any]) -> None:
     norm_translate = _normalize_translate_model(config.get("translate_model"))
     if norm_translate:
         payload["translate_model"] = norm_translate
-    _models_config_path().write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    _atomic_write_text(
+        _models_config_path(),
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        secret=False,
     )
     invalidate_providers_config_cache()
 

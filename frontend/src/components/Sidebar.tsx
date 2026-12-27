@@ -1,11 +1,11 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { memo, useState, useEffect, useMemo, useRef } from 'react'
 import {
   Plus, MessageSquare, Trash2, Edit3,
-  Search, MoreHorizontal,
+  Search, MoreHorizontal, X,
   ChevronDown, ChevronRight, Smile, Upload, FolderOpen, Users, FileArchive,
 } from 'lucide-react'
-import { Session, listSessions, deleteSession, updateSessionTitle, Agent, Template, deleteAgent as apiDeleteAgent, updateAgent as apiUpdateAgent, updateAgentBackend, fetchTemplates, createSession, applyTemplateAvatarBackend, getSession, INITIAL_SESSION_PAGE_SIZE } from '../api/chat'
-import { API_BASE, waitForBackend } from '../api/base'
+import { Session, listSessions, searchSessions, type SessionSearchHit, deleteSession, updateSessionTitle, Agent, Template, deleteAgent as apiDeleteAgent, updateAgent as apiUpdateAgent, updateAgentBackend, fetchTemplates, createSession, applyTemplateAvatarBackend, getSession, INITIAL_SESSION_PAGE_SIZE } from '../api/chat'
+import { API_BASE, appendAuthToken, waitForBackend } from '../api/base'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
@@ -38,7 +38,7 @@ interface SidebarProps {
   /** 打开角色工坊 */
   onOpenWorkshop?: (mode: 'create' | 'edit', agentId?: string) => void
   /** 打开协作会话（CollabChat） */
-  onOpenCollab?: (sessionId: string, metadata: Record<string, unknown>) => void
+  onOpenCollab?: (sessionId: string, metadata: Record<string, unknown>, title?: string) => void
   /** 打开数据导入导出弹窗 */
   onOpenExportImport?: () => void
 }
@@ -46,17 +46,7 @@ interface SidebarProps {
 /** 会话列表折叠阈值 */
 const MAX_VISIBLE_SESSIONS = 5
 
-/** 获取情感图标 */
-const EMOTION_ICONS: Record<string, string> = {
-  '平静': '😌', '开心': '😊', '兴奋': '🤩', '感动': '🥹',
-  '思念': '🌙', '担忧': '😟', '委屈': '😢', '傲娇': '😤',
-  '专注': '🎯', '疲惫': '😴',
-}
-function getEmotionIcon(emotion: string): string {
-  return EMOTION_ICONS[emotion] || '😌'
-}
-
-export default function Sidebar({
+function Sidebar({
   currentSession, currentAgentId, activeCollabSessionId,
   agents, initialSessions, onAgentsChange,
   onSelectSession, onSelectAgent,
@@ -69,6 +59,8 @@ export default function Sidebar({
   const sessionsRef = useRef<Session[]>(sessions)
   sessionsRef.current = sessions
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchHits, setSearchHits] = useState<SessionSearchHit[]>([])
+  const [searchingHits, setSearchingHits] = useState(false)
   const [expandedAgents, setExpandedAgents] = useState<Set<string>>(new Set())
   const [showAllSessions, setShowAllSessions] = useState<Set<string>>(new Set())
   const [templates, setTemplates] = useState<Template[]>([])
@@ -284,6 +276,69 @@ export default function Sidebar({
       a.description.toLowerCase().includes(q)
     )
   }, [agents, searchQuery])
+
+  // 侧栏搜索联动跨会话 FTS5 全文检索（200ms 防抖 + AbortController，空串零开销）
+  useEffect(() => {
+    const q = searchQuery.trim()
+    if (!q) {
+      setSearchHits([])
+      setSearchingHits(false)
+      return
+    }
+    const controller = new AbortController()
+    setSearchingHits(true)
+    const timer = window.setTimeout(() => {
+      searchSessions(q, { limit: 8, signal: controller.signal })
+        .then((resp) => {
+          if (!controller.signal.aborted) {
+            setSearchHits(resp.results || [])
+            setSearchingHits(false)
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setSearchingHits(false)
+        })
+    }, 200)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [searchQuery])
+
+  const localTitleMatchSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return []
+    const seen = new Set(searchHits.map((h) => h.session_id))
+    return sessions
+      .filter((s) => !seen.has(s.id) && (s.title || '').toLowerCase().includes(q))
+      .slice(0, 6)
+  }, [searchHits, searchQuery, sessions])
+
+  const agentNameLookup = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const a of agents) m.set(a.id, a.name)
+    return m
+  }, [agents])
+
+  const handleOpenSearchHit = (hit: SessionSearchHit) => {
+    setSearchQuery('')
+    const meta = (hit.metadata || {}) as Record<string, unknown>
+    if ((hit.collab_type === 'scene' || hit.collab_type === 'quick') && onOpenCollab) {
+      onOpenCollab(hit.session_id, meta, hit.title)
+      return
+    }
+    const existing = sessions.find((s) => s.id === hit.session_id)
+    onSelectSession(existing || {
+      id: hit.session_id,
+      title: hit.title,
+      agent_id: hit.agent_id || 'default',
+      messageCount: 0,
+      messages: [],
+      createdAt: hit.updated_at || '',
+      updatedAt: hit.updated_at || '',
+      metadata: meta,
+    })
+  }
 
   function isAcpSession(s: Session): boolean {
     // 外部编辑器通过 ACP server 模式接入建立的会话——
@@ -578,8 +633,25 @@ export default function Sidebar({
           placeholder="搜索"
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Escape' && searchQuery) {
+              e.stopPropagation()
+              setSearchQuery('')
+            }
+          }}
           className="search-input"
         />
+        {searchQuery && (
+          <button
+            type="button"
+            className="sidebar-search-clear"
+            onClick={() => setSearchQuery('')}
+            aria-label="清空搜索"
+            title="清空搜索"
+          >
+            <X size={13} />
+          </button>
+        )}
       </div>
 
       {/* 新建 Agent 按钮 */}
@@ -603,6 +675,56 @@ export default function Sidebar({
       {/* Agent + 会话列表（与右侧聊天区共用 macOS 悬浮自动淡隐滚动条） */}
       <div className="agent-session-list-wrapper" ref={sessionListWrapperRef}>
       <div className="agent-session-list" ref={sessionListContainerRef}>
+        {searchQuery.trim() && (searchHits.length > 0 || localTitleMatchSessions.length > 0 || searchingHits) && (
+          <div className="sidebar-search-hits">
+            <div className="sidebar-search-hits-header">
+              <span>对话与正文命中</span>
+              {searchingHits && <span className="sidebar-search-hits-loading">检索中…</span>}
+            </div>
+            {searchHits.map((hit) => {
+              const isCollab = hit.collab_type === 'scene' || hit.collab_type === 'quick'
+              const who = isCollab ? '议事厅' : (agentNameLookup.get(hit.agent_id) || hit.agent_id)
+              const snippet = hit.snippets[0]?.content
+              return (
+                <button
+                  key={`sh-${hit.session_id}`}
+                  type="button"
+                  className="sidebar-search-hit-item"
+                  onClick={() => handleOpenSearchHit(hit)}
+                >
+                  <span className="sidebar-search-hit-top">
+                    <span className="sidebar-search-hit-title">{hit.title || '未命名会话'}</span>
+                    <span className="sidebar-search-hit-who">{who}</span>
+                  </span>
+                  {snippet && <span className="sidebar-search-hit-snippet">{snippet}</span>}
+                </button>
+              )
+            })}
+            {localTitleMatchSessions.map((sess) => {
+              const meta = (sess.metadata || {}) as Record<string, unknown>
+              const isCollab = meta.collab_type === 'scene' || meta.collab_type === 'quick'
+              const who = isCollab ? '议事厅' : (agentNameLookup.get(sess.agent_id || '') || sess.agent_id || '')
+              return (
+                <button
+                  key={`sl-${sess.id}`}
+                  type="button"
+                  className="sidebar-search-hit-item"
+                  onClick={() => {
+                    setSearchQuery('')
+                    if (isCollab && onOpenCollab) onOpenCollab(sess.id, meta, sess.title)
+                    else onSelectSession(sess)
+                  }}
+                >
+                  <span className="sidebar-search-hit-top">
+                    <span className="sidebar-search-hit-title">{sess.title || '未命名会话'}</span>
+                    {who && <span className="sidebar-search-hit-who">{who}</span>}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         {filteredAgents.map(agent => {
           const agentSessions = getAgentSessions(agent.id)
           const isExpanded = expandedAgents.has(agent.id)
@@ -633,20 +755,14 @@ export default function Sidebar({
                   />
                 </div>
 
-                {/* 名称 + 描述 + 情感 */}
+                {/* 名称 + 描述 */}
                 <div className="agent-info">
                   <span className="agent-name">
                     <span className="agent-name-text">{agent.name}</span>
-                    {agent.runtime?.type === 'acp' ? (
+                    {agent.runtime?.type === 'acp' && (
                       <span className="acp-inline-tag" title={`ACP 原生引擎：${agent.runtime.engine}`}>
                         ACP
                       </span>
-                    ) : (
-                      agent.emotion && agent.emotion !== '平静' && (
-                        <span className="agent-emotion-badge" title={`情感: ${agent.emotion}`}>
-                          {getEmotionIcon(agent.emotion)}
-                        </span>
-                      )
                     )}
                     {agentSessions.length > 1 && (
                       <span className="peer-awareness-badge" title={`${agentSessions.length} 个对话`}>
@@ -800,9 +916,9 @@ export default function Sidebar({
           )
         })}
 
-        {filteredAgents.length === 0 && searchQuery.trim() && (
+        {filteredAgents.length === 0 && searchHits.length === 0 && localTitleMatchSessions.length === 0 && !searchingHits && searchQuery.trim() && (
           <div className="agents-empty">
-            <p>未找到匹配的智能体</p>
+            <p>未找到匹配的智能体或对话</p>
           </div>
         )}
       </div>
@@ -917,7 +1033,7 @@ export default function Sidebar({
                       title={tpl.name}
                     >
                       <img
-                        src={`${API_BASE}${tpl.avatar_url || `/agents/templates/${tpl.template_id}/avatar`}`}
+                        src={appendAuthToken(`${API_BASE}${tpl.avatar_url || `/agents/templates/${tpl.template_id}/avatar`}`)}
                         alt=""
                         style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'cover' }}
                       />
@@ -986,3 +1102,5 @@ export default function Sidebar({
     </div>
   )
 }
+
+export default memo(Sidebar)

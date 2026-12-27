@@ -128,13 +128,16 @@ describe('CollabChat free mode vs game scene UI', () => {
     expect(textarea?.placeholder).toBe(COLLAB_UI_TEXT.freeInputPlaceholder)
   })
 
-  it('mounts UndercoverGamePanel and hides chat composer in undercover game scenes', () => {
+  it('mounts UndercoverGamePanel and hides chat composer in undercover game scenes', async () => {
     const gameScene: SceneInfo = {
       ...makeScene('game'),
       shared_context: { game_type: 'undercover' },
     }
     const container = renderCollab(gameScene, {
       sessionTitle: '周五卧底局',
+    })
+    await act(async () => {
+      await Promise.resolve()
     })
 
     expect(container.querySelector('.collab-phase-track')).toBeNull()
@@ -144,13 +147,16 @@ describe('CollabChat free mode vs game scene UI', () => {
     expect(container.querySelector('.collab-input-textarea')).toBeNull()
   })
 
-  it('mounts WerewolfGamePanel and displays 狼人杀 seal in werewolf game scenes', () => {
+  it('mounts WerewolfGamePanel and displays 狼人杀 seal in werewolf game scenes', async () => {
     const wwScene: SceneInfo = {
       ...makeScene('game'),
       shared_context: { game_type: 'werewolf' },
     }
     const container = renderCollab(wwScene, {
       sessionTitle: '午夜狼人杀局',
+    })
+    await act(async () => {
+      await Promise.resolve()
     })
 
     expect(container.querySelector('.collab-header-title')?.textContent).toBe('午夜狼人杀局')
@@ -414,7 +420,7 @@ describe('CollabChat free mode vs game scene UI', () => {
     expect(finalChildren[4].textContent).toContain('查完了')
   })
 
-  it('holds multi-tool batch expanded during 500ms display lock, then auto-collapses even while still streaming waiting for next turn', () => {
+  it('holds multi-tool batch expanded during 700ms display lock, then auto-collapses even while still streaming waiting for next turn', () => {
     vi.useFakeTimers()
     try {
       const now = Date.now()
@@ -442,15 +448,20 @@ describe('CollabChat free mode vs game scene UI', () => {
         existingSessionId: 'collab-sess-tool-hold',
       })
 
-      // 刚完成 0ms：处于 500ms 展示停留锁内，保持展开让用户看清文件列表与完成态
+      // 刚完成 0ms 与 600ms：仍处于 700ms 展示停留锁内，保持展开让用户看清文件列表与完成态
       const groupShell = container.querySelector('.collab-chain-shell.is-tool-group')
       expect(groupShell).not.toBeNull()
       expect(groupShell?.classList.contains('is-expanded')).toBe(true)
 
-      // 超过 500ms 锁后：即使 bubble 仍在流式等待模型下一轮思考，也立即自动合上成清爽单行（绝不卡在展开态），
-      // 且底部同步亮起「整理结果中…」丝绒扫光等待态，避免空档期像卡死
       act(() => {
         vi.advanceTimersByTime(600)
+      })
+      expect(container.querySelector('.collab-chain-shell.is-tool-group')?.classList.contains('is-expanded')).toBe(true)
+
+      // 超过 700ms 锁后：即使 bubble 仍在流式等待模型下一轮思考，也立即自动合上成清爽单行（绝不卡在展开态），
+      // 且底部同步亮起「整理结果中…」丝绒扫光等待态，避免空档期像卡死
+      act(() => {
+        vi.advanceTimersByTime(200)
       })
       const closedShell = container.querySelector('.collab-chain-shell.is-tool-group')
       expect(closedShell?.classList.contains('is-expanded')).toBe(false)

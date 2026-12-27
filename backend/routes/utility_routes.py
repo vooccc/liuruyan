@@ -243,7 +243,7 @@ async def translate(req: TranslateRequest) -> TranslateResponse:
                     messages,
                     stream=False,
                     use_tools=False,
-                    agent_id=agent_id or "default",
+                    agent_id=agent_id,
                     session_id=req.session_id,
                 ):
                     et = event.get("type") if isinstance(event, dict) else None

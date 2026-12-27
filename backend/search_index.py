@@ -208,6 +208,16 @@ class SQLiteSearchIndex:
                 tokens,
                 tokenize='unicode61'
             );
+
+            CREATE TABLE IF NOT EXISTS memory_recall_stats (
+                file_path TEXT NOT NULL,
+                mem_id TEXT NOT NULL,
+                recall_count INTEGER NOT NULL DEFAULT 0,
+                last_recalled_at REAL,
+                PRIMARY KEY (file_path, mem_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_recall_stats_file
+                ON memory_recall_stats(file_path);
             """
         )
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
@@ -579,6 +589,73 @@ class SQLiteSearchIndex:
                 records = load_records_fn(file_path)
                 self._replace_memory_bucket_rows(conn, key, st.st_mtime_ns, st.st_size, records)
             return self._query_memory_bucket(conn, key, query_tokens, candidate_limit)
+
+    # ── KV 记忆召回统计（SQLite WAL 侧表：O(K) 更新，彻底消除读触发全量 JSONL 重写与 FTS5 重建）──
+
+    @staticmethod
+    def _norm_memory_key(file_path: Path) -> str:
+        return os.path.normcase(os.path.abspath(str(file_path)))
+
+    def record_memory_recall_hits(
+        self,
+        file_path: Path,
+        hit_seed_counts: Dict[str, int],
+        ts: float,
+    ) -> None:
+        """在 SQLite WAL 中以 O(K) 增量累加命中记忆的 recall_count 与 last_recalled_at。"""
+        if not hit_seed_counts:
+            return
+        key = self._norm_memory_key(file_path)
+        rows = [
+            (key, str(mid), max(0, int(seed or 0)) + 1, float(ts))
+            for mid, seed in hit_seed_counts.items()
+            if mid
+        ]
+        if not rows:
+            return
+        with self._lock:
+            conn = self._ensure_conn()
+            conn.executemany(
+                """
+                INSERT INTO memory_recall_stats (file_path, mem_id, recall_count, last_recalled_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(file_path, mem_id) DO UPDATE SET
+                    recall_count = MAX(memory_recall_stats.recall_count, excluded.recall_count - 1) + 1,
+                    last_recalled_at = excluded.last_recalled_at
+                """,
+                rows,
+            )
+            conn.commit()
+
+    def get_memory_recall_stats(
+        self,
+        file_path: Path,
+    ) -> Dict[str, Tuple[int, Optional[float]]]:
+        """批量读取单个 kv_memories.jsonl 对应的全部召回统计 {mem_id: (recall_count, last_recalled_at)}。"""
+        key = self._norm_memory_key(file_path)
+        with self._lock:
+            conn = self._ensure_conn()
+            cur = conn.execute(
+                "SELECT mem_id, recall_count, last_recalled_at FROM memory_recall_stats WHERE file_path = ?",
+                (key,),
+            )
+            return {
+                str(r["mem_id"]): (int(r["recall_count"] or 0), r["last_recalled_at"])
+                for r in cur.fetchall()
+            }
+
+    def delete_memory_recall_stat(self, file_path: Path, mem_id: str) -> None:
+        """记忆删除时同步清理 WAL 侧表统计行。"""
+        if not mem_id:
+            return
+        key = self._norm_memory_key(file_path)
+        with self._lock:
+            conn = self._ensure_conn()
+            conn.execute(
+                "DELETE FROM memory_recall_stats WHERE file_path = ? AND mem_id = ?",
+                (key, str(mem_id)),
+            )
+            conn.commit()
 
     @staticmethod
     def _fingerprint_namespace_dir(ns_dir: Path) -> Tuple[int, int]:

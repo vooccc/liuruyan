@@ -58,18 +58,79 @@ export interface StoreMessage {
  * - calls：LLM 调用次数（按"一轮 chat"计，工具循环每轮 +1）
  */
 /**
- * 上下文构成估算（本轮请求的分段 token，后端 build_messages 算好随 usage 事件下发）。
- * 全部为估算值（±5%），与 input/output 等真实计费字段区分。
+ * 历史压缩状态（与后端 memory_manager.check_conversation_overflow 同口径）。
+ */
+export interface CompactionState {
+  status: 'ok' | 'warning' | 'overflow';
+  historyTokens: number;
+  warningThreshold: number;
+  overflowThreshold: number;
+  count: number;
+  lastTokensBefore?: number;
+  lastTokensAfter?: number;
+  lastFreed?: number;
+  coveredMessages?: number;
+  lastDecisionTokens?: number;
+  lastDecisionStatus?: 'ok' | 'warning' | 'overflow';
+}
+
+export interface ToolsMeta {
+  count: number;
+  mcpCount: number;
+  deferredActive: boolean;
+}
+
+export interface BreakdownDetailItem {
+  label: string;
+  tokens: number;
+  meta?: string;
+}
+
+export type BreakdownDetailKey =
+  | 'tools'
+  | 'system'
+  | 'checkpoint'
+  | 'rulesSkills'
+  | 'memory'
+  | 'messages'
+  | 'toolResults'
+  | 'dynamic';
+
+export type BreakdownDetailsMap = Partial<Record<BreakdownDetailKey, BreakdownDetailItem[]>>;
+
+/**
+ * 上下文构成估算（v2 按稳定前缀 → 动态尾部严格互斥拆分，随每轮工具循环实时刷新）。
+ * 兼容旧版 v1 四分段（system / extra / messages / tools）。
  */
 export interface ContextBreakdown {
-  system: number;      // 主人格提示词（GENOME/IDENTITY/SOUL 等）
-  extra: number;       // 动态注入（工作模式 hint / PROJECT_NOTES 等）
-  messages: number;    // 消息历史（含 tool 消息）
-  tools: number;       // 该角色生效工具的 description+schema
+  version?: number;
+  tools: number;            // 01 工具定义（当轮实际下发的内置/MCP/已激活延迟工具）
+  system: number;           // 02 系统提示（核心人设与基础系统指令）
+  checkpoint?: number;      // 03 压缩摘要（已生效的上下文检查点）
+  rulesSkills?: number;     // 04 规则与技能（项目规则、工作流、技能清单、项目笔记）
+  memory?: number;          // 05 记忆上下文（稳定记忆 + 本轮动态记忆）
+  messages: number;         // 06 对话消息（历史与本轮 user/assistant 消息）
+  toolResults?: number;     // 07 工具结果（工具返回与读图结果）
+  dynamic?: number;         // 08 动态注入（尾部挂载的工作模式/Todo/跨会话/回忆等）
+  extra: number;            // 旧字段兼容（v2 下镜像 dynamic，绝不二次计入 total）
   total: number;
   model?: string;
-  contextLength?: number;    // 模型上下文窗口（capabilities 表/显式配置）；未知时前端隐藏进度条
-  compactThreshold?: number; // 上下文压缩触发线（窗口的 70%）
+  contextLength?: number;
+  compactThreshold?: number;
+  compactWarningThreshold?: number;
+  compaction?: CompactionState | null;
+  toolsMeta?: ToolsMeta | null;
+  details?: BreakdownDetailsMap | null;
+  round?: number;
+}
+
+/** 最近一次主对话 LLM 调用的真实单次用量（来自上游响应 usage）。 */
+export interface LastCallUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreate: number;
+  promptTokens: number;
 }
 
 export interface TokenUsageState {
@@ -80,7 +141,148 @@ export interface TokenUsageState {
   total: number;
   calls: number;
   lastCallAt?: string;
+  lastCall?: LastCallUsage | null;
   contextBreakdown?: ContextBreakdown | null;
+}
+
+/** 统一解析后端 session_token_usage SSE / listSessions 返回的 token_usage 对象。 */
+export function parseTokenUsagePayload(raw: Record<string, unknown>): TokenUsageState {
+  const cb = raw.context_breakdown as Record<string, unknown> | null | undefined;
+  const lc = raw.last_call as Record<string, unknown> | null | undefined;
+
+  let lastCall: LastCallUsage | undefined;
+  if (lc && typeof lc === 'object') {
+    const lcIn = Math.max(0, Number(lc.input) || 0);
+    const lcOut = Math.max(0, Number(lc.output) || 0);
+    const lcCr = Math.max(0, Number(lc.cache_read) || 0);
+    const lcCc = Math.max(0, Number(lc.cache_create) || 0);
+    const lcPrompt = Math.max(0, Number(lc.prompt_tokens) || lcIn + lcCr + lcCc);
+    lastCall = {
+      input: lcIn,
+      output: lcOut,
+      cacheRead: lcCr,
+      cacheCreate: lcCc,
+      promptTokens: lcPrompt,
+    };
+  }
+
+  let contextBreakdown: ContextBreakdown | undefined;
+  if (cb && typeof cb === 'object') {
+    const rawComp = cb.compaction as Record<string, unknown> | null | undefined;
+    let compaction: CompactionState | undefined;
+    if (rawComp && typeof rawComp === 'object') {
+      const rawStatus = String(rawComp.status || 'ok');
+      const status: CompactionState['status'] =
+        rawStatus === 'overflow' || rawStatus === 'warning' ? rawStatus : 'ok';
+      const rawDecisionStatus = String(rawComp.last_decision_status || '');
+      const lastDecisionStatus: CompactionState['lastDecisionStatus'] =
+        rawDecisionStatus === 'ok' || rawDecisionStatus === 'warning' || rawDecisionStatus === 'overflow'
+          ? rawDecisionStatus
+          : undefined;
+      compaction = {
+        status,
+        historyTokens: Math.max(0, Number(rawComp.history_tokens) || 0),
+        warningThreshold: Math.max(0, Number(rawComp.warning_threshold) || 0),
+        overflowThreshold: Math.max(0, Number(rawComp.overflow_threshold) || 0),
+        count: Math.max(0, Number(rawComp.count) || 0),
+        lastTokensBefore:
+          typeof rawComp.last_tokens_before === 'number' ? rawComp.last_tokens_before : undefined,
+        lastTokensAfter:
+          typeof rawComp.last_tokens_after === 'number' ? rawComp.last_tokens_after : undefined,
+        lastFreed: typeof rawComp.last_freed === 'number' ? rawComp.last_freed : undefined,
+        coveredMessages:
+          typeof rawComp.covered_messages === 'number' ? rawComp.covered_messages : undefined,
+        lastDecisionTokens:
+          typeof rawComp.last_decision_tokens === 'number' ? rawComp.last_decision_tokens : undefined,
+        lastDecisionStatus,
+      };
+    }
+
+    const rawTm = cb.tools_meta as Record<string, unknown> | null | undefined;
+    const toolsMeta: ToolsMeta | undefined =
+      rawTm && typeof rawTm === 'object'
+        ? {
+            count: Math.max(0, Number(rawTm.count) || 0),
+            mcpCount: Math.max(0, Number(rawTm.mcp_count) || 0),
+            deferredActive: Boolean(rawTm.deferred_active),
+          }
+        : undefined;
+
+    const rawDetails = cb.details as Record<string, unknown> | null | undefined;
+    let details: BreakdownDetailsMap | undefined;
+    if (rawDetails && typeof rawDetails === 'object') {
+      const keyMap: Array<[string, BreakdownDetailKey]> = [
+        ['tools', 'tools'],
+        ['system', 'system'],
+        ['checkpoint', 'checkpoint'],
+        ['rules_skills', 'rulesSkills'],
+        ['memory', 'memory'],
+        ['messages', 'messages'],
+        ['tool_results', 'toolResults'],
+        ['dynamic', 'dynamic'],
+      ];
+      const parsedDetails: BreakdownDetailsMap = {};
+      let hasAnyDetail = false;
+      for (const [srcKey, dstKey] of keyMap) {
+        const arr = rawDetails[srcKey];
+        if (!Array.isArray(arr)) continue;
+        const clean: BreakdownDetailItem[] = [];
+        for (const item of arr) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const label = typeof rec.label === 'string' ? rec.label.trim() : '';
+          const tokens = Math.max(0, Number(rec.tokens) || 0);
+          if (!label || tokens <= 0) continue;
+          const meta = typeof rec.meta === 'string' && rec.meta.trim() ? rec.meta.trim() : undefined;
+          clean.push(meta ? { label, tokens, meta } : { label, tokens });
+        }
+        if (clean.length > 0) {
+          parsedDetails[dstKey] = clean;
+          hasAnyDetail = true;
+        }
+      }
+      if (hasAnyDetail) {
+        details = parsedDetails;
+      }
+    }
+
+    const dynamicVal =
+      typeof cb.dynamic === 'number' ? Math.max(0, cb.dynamic) : Math.max(0, Number(cb.extra) || 0);
+
+    contextBreakdown = {
+      version: typeof cb.version === 'number' ? cb.version : undefined,
+      tools: Math.max(0, Number(cb.tools) || 0),
+      system: Math.max(0, Number(cb.system) || 0),
+      checkpoint: typeof cb.checkpoint === 'number' ? Math.max(0, cb.checkpoint) : undefined,
+      rulesSkills: typeof cb.rules_skills === 'number' ? Math.max(0, cb.rules_skills) : undefined,
+      memory: typeof cb.memory === 'number' ? Math.max(0, cb.memory) : undefined,
+      messages: Math.max(0, Number(cb.messages) || 0),
+      toolResults: typeof cb.tool_results === 'number' ? Math.max(0, cb.tool_results) : undefined,
+      dynamic: typeof cb.dynamic === 'number' ? dynamicVal : undefined,
+      extra: dynamicVal,
+      total: Math.max(0, Number(cb.total) || 0),
+      model: typeof cb.model === 'string' && cb.model ? cb.model : undefined,
+      contextLength: Number(cb.context_length) || undefined,
+      compactThreshold: Number(cb.compact_threshold) || undefined,
+      compactWarningThreshold: Number(cb.compact_warning_threshold) || undefined,
+      compaction,
+      toolsMeta,
+      details,
+      round: typeof cb.round === 'number' ? Math.max(0, cb.round) : undefined,
+    };
+  }
+
+  return {
+    input: Number(raw.input) || 0,
+    output: Number(raw.output) || 0,
+    cacheRead: Number(raw.cache_read) || 0,
+    cacheCreate: Number(raw.cache_create) || 0,
+    total: Number(raw.total) || 0,
+    calls: Number(raw.calls) || 0,
+    lastCallAt: typeof raw.last_call_at === 'string' ? raw.last_call_at : undefined,
+    lastCall,
+    contextBreakdown,
+  };
 }
 
 // ─────── Session slice ─────────
@@ -603,6 +805,8 @@ export const useAppStore = create<AppStore>()(
         const next = item.usage;
         const prevCb = prev?.contextBreakdown;
         const nextCb = next.contextBreakdown;
+        const prevLc = prev?.lastCall;
+        const nextLc = next.lastCall;
         const same =
           prev != null &&
           prev.input === next.input &&
@@ -612,9 +816,16 @@ export const useAppStore = create<AppStore>()(
           prev.total === next.total &&
           prev.calls === next.calls &&
           prev.lastCallAt === next.lastCallAt &&
+          (prevLc?.promptTokens ?? 0) === (nextLc?.promptTokens ?? 0) &&
+          (prevLc?.cacheRead ?? 0) === (nextLc?.cacheRead ?? 0) &&
+          (prevCb?.version ?? 0) === (nextCb?.version ?? 0) &&
           (prevCb?.total ?? 0) === (nextCb?.total ?? 0) &&
+          (prevCb?.round ?? 0) === (nextCb?.round ?? 0) &&
           (prevCb?.model ?? '') === (nextCb?.model ?? '') &&
-          (prevCb?.contextLength ?? 0) === (nextCb?.contextLength ?? 0);
+          (prevCb?.contextLength ?? 0) === (nextCb?.contextLength ?? 0) &&
+          (prevCb?.compaction?.historyTokens ?? 0) === (nextCb?.compaction?.historyTokens ?? 0) &&
+          (prevCb?.compaction?.count ?? 0) === (nextCb?.compaction?.count ?? 0) &&
+          Object.keys(prevCb?.details ?? {}).length === Object.keys(nextCb?.details ?? {}).length;
         if (!same) {
           changed.push(item);
         }

@@ -38,6 +38,7 @@ DEFAULT_GLOBAL_ALLOWED_TYPES = (
     "cron_failed",
     "cron_jobs_changed",
     "tasks_changed",
+    "daily_token_usage_updated",
 )
 
 

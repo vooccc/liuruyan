@@ -163,7 +163,7 @@ export function useAutoUpdater() {
   const [telemetry, setTelemetry] = useState<DownloadTelemetry>(EMPTY_TELEMETRY)
   const [error, setError] = useState<string | null>(null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
-  const [currentInstalledVersion, setCurrentInstalledVersion] = useState<string>('2.0.30')
+  const [currentInstalledVersion, setCurrentInstalledVersion] = useState<string>('2.0.35')
   const [versionLoaded, setVersionLoaded] = useState(false)
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null)
   const [viaProxy, setViaProxy] = useState(false)
@@ -279,6 +279,14 @@ export function useAutoUpdater() {
       return
     }
 
+    const officialSha256 = (info?.sha256 || '').trim().replace(/^sha256:/i, '').toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(officialSha256)) {
+      setError('安全校验拦截：该版本缺少官方 SHA-256 摘要，无法执行自动安装，请使用手动下载。')
+      setStatusMessage(null)
+      setPhase('ready')
+      return
+    }
+
     try {
       setPhase('installing')
       setError(null)
@@ -286,7 +294,7 @@ export function useAutoUpdater() {
       const { invoke } = await import('@tauri-apps/api/core')
       await invoke('install_downloaded_update', {
         installerPath: tel.installerPath,
-        expectedSha256: info?.sha256 || tel.sha256Actual || null,
+        expectedSha256: officialSha256,
         silent: prefsRef.current.installMode === 'silent',
         relaunch: prefsRef.current.autoRelaunch,
       })

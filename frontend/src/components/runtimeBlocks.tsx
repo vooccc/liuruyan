@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
+  ExternalLink,
   FileCode2,
   FileEdit,
   GitBranch,
@@ -20,6 +23,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Agent, ContentSegment } from '../api/chat'
+import { isToolChunkNotice } from './chatStreamMessage'
+import { openExternal } from '../lib/externalLinks'
 import { highlightCodeHtml } from './chatMarkdown'
 import { translateText } from '../api/utility'
 import SubAgentCard from './SubAgentCard'
@@ -99,6 +104,7 @@ function getRuntimeNoticeTitle(kind?: string) {
     case 'acp_steer_error': return '插话未送达'
     case 'acp_plan': return '执行计划'
     case 'acp_auth_required': return '需要官方登录'
+    case 'acp_verification_required': return '需要账号验证'
     default: return '系统通知'
   }
 }
@@ -113,6 +119,7 @@ function getRuntimeNoticeTone(kind?: string) {
     case 'llm_upstream_retry':
     case 'acp_steer_error':
     case 'acp_auth_required':
+    case 'acp_verification_required':
       return 'retry'
     default:
       return 'default'
@@ -585,6 +592,13 @@ function hasFollowingRuntimeDetail(segments: ContentSegment[], segmentIndex: num
   ))
 }
 
+function hasVisibleSegmentAfter(segments: ContentSegment[], segmentIndex: number) {
+  for (let index = segmentIndex + 1; index < segments.length; index += 1) {
+    if (!isToolChunkNotice(segments[index])) return true
+  }
+  return false
+}
+
 export function findMatchingToolResult(
   segments: ContentSegment[],
   toolCallSegment: ContentSegment,
@@ -664,10 +678,14 @@ export function RuntimeThinkingBlock({
   const [thinkingBodyMinHeight, setThinkingBodyMinHeight] = useState<number | null>(null)
   // 懒渲染优化：历史会话默认折叠的思考块在首次展开前不构建 Markdown/大段文本 DOM。
   // 一旦展开过即保留已挂载内容，再收起时仍平滑走 CSS max-height 过渡。
-  const [everExpanded, setEverExpanded] = useState(Boolean(expanded))
-  if (expanded && !everExpanded) {
-    setEverExpanded(true)
-  }
+  // 注意：避免在 render 期间同步 setState 导致双倍渲染。
+  const [everExpandedState, setEverExpanded] = useState(Boolean(expanded))
+  const everExpanded = everExpandedState || Boolean(expanded)
+  useEffect(() => {
+    if (expanded && !everExpandedState) {
+      setEverExpanded(true)
+    }
+  }, [expanded, everExpandedState])
 
   // 流式思考体验（对齐单聊与 Cascade）：思考过程中的 body 加 max-height +
   // 内部滚动 + 自动滚到底，让"思考区域"保持克制高度、实时跟底，避免把整页顶乱。
@@ -904,25 +922,74 @@ export function RuntimeThinkingBlock({
   )
 }
 
+function extractSafeHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' ? trimmed : null
+  } catch {
+    return null
+  }
+}
+
 export function RuntimeNoticeBlock({
   blockKey,
   kind,
   content,
+  payload,
   variant,
   hasFollowingDetail = false,
 }: {
   blockKey: string | number
   kind?: string
   content: string
+  payload?: Record<string, any>
   variant: RuntimeVariant
   hasFollowingDetail?: boolean
 }) {
+  const [copiedUrl, setCopiedUrl] = useState(false)
+
   if (!content.trim()) return null
 
   const normalizedContent = normalizeRuntimeNoticeText(content)
   const noticeTone = getRuntimeNoticeTone(kind)
   const compactNotice = false
   const showCompactText = !hasFollowingDetail
+  const validationUrl =
+    kind === 'acp_verification_required'
+      ? extractSafeHttpsUrl(payload?.validation_url)
+      : null
+
+  const renderVerificationActions = () => {
+    if (!validationUrl) return null
+    return (
+      <div className="chain-notice-actions">
+        <button
+          type="button"
+          className="chain-notice-action-btn is-primary"
+          onClick={() => void openExternal(validationUrl)}
+        >
+          <ExternalLink size={12} />
+          <span>前往 Google 验证</span>
+        </button>
+        <button
+          type="button"
+          className="chain-notice-action-btn"
+          onClick={() => {
+            navigator.clipboard?.writeText(validationUrl).catch(() => {})
+            setCopiedUrl(true)
+            window.setTimeout(() => setCopiedUrl(false), 1800)
+          }}
+          title="复制验证链接（适合粘贴到无痕窗口或对应账号浏览器中打开）"
+        >
+          {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
+          <span>{copiedUrl ? '已复制链接' : '复制验证链接'}</span>
+        </button>
+      </div>
+    )
+  }
 
   if (variant === 'collab') {
     return (
@@ -939,6 +1006,7 @@ export function RuntimeNoticeBlock({
         {(!compactNotice || showCompactText) && (
           <div className="collab-chain-text">{normalizedContent}</div>
         )}
+        {renderVerificationActions()}
       </div>
     )
   }
@@ -951,6 +1019,7 @@ export function RuntimeNoticeBlock({
       </div>
       <div className="chain-tool-body">
         <div className="chain-notice-text">{normalizedContent}</div>
+        {renderVerificationActions()}
       </div>
     </div>
   )
@@ -988,10 +1057,13 @@ export function RuntimeToolBlock({
 }) {
   // 懒渲染优化：钩子必须置于 variant === 'collab' 提前 return 之前。
   // 历史默认折叠的工具卡在首次展开前跳过 JSON.stringify / tryPrettyJSON / JSON.parse 与大节点挂载。
-  const [everExpanded, setEverExpanded] = useState(Boolean(expanded))
-  if (expanded && !everExpanded) {
-    setEverExpanded(true)
-  }
+  const [everExpandedState, setEverExpanded] = useState(Boolean(expanded))
+  const everExpanded = everExpandedState || Boolean(expanded)
+  useEffect(() => {
+    if (expanded && !everExpandedState) {
+      setEverExpanded(true)
+    }
+  }, [expanded, everExpandedState])
   // collab 变体在并发流式期间常有多个 read_file / codegraph 大结果先后折叠；
   // 折叠后直接跳过大文本格式化与隐藏 DOM 挂载，杜绝每来一个 token 重算 9 份大文件导致界面卡顿。
   const shouldComputeBody = variant === 'collab' ? Boolean(expanded) : everExpanded
@@ -1291,10 +1363,13 @@ function RuntimeToolGroupCard({
 }) {
   // 懒挂载优化：历史消息中默认折叠的整组工具卡，在首次展开前跳过挂载成员卡片，
   // 避免一次性为数百条历史 tool_call 跑 payload 识别与 DOM 构建；展开过即保留支持 CSS 折叠过渡。
-  const [everExpanded, setEverExpanded] = useState(Boolean(expanded))
-  if (expanded && !everExpanded) {
-    setEverExpanded(true)
-  }
+  const [everExpandedState, setEverExpanded] = useState(Boolean(expanded))
+  const everExpanded = everExpandedState || Boolean(expanded)
+  useEffect(() => {
+    if (expanded && !everExpandedState) {
+      setEverExpanded(true)
+    }
+  }, [expanded, everExpandedState])
 
   const isRunning = activeCount > 0
 
@@ -1412,9 +1487,15 @@ export function RuntimeChainSegments({
       if (isRenderableToolCall(segments[i])) {
         const members: number[] = []
         let j = i
-        while (j < segments.length && isRenderableToolCall(segments[j])) {
-          members.push(j)
-          j += 1
+        while (j < segments.length) {
+          if (isRenderableToolCall(segments[j])) {
+            members.push(j)
+            j += 1
+          } else if (isToolChunkNotice(segments[j])) {
+            j += 1
+          } else {
+            break
+          }
         }
         const memberSegs = members.map((idx) => segments[idx])
         const stages = buildExecutionStagesFromMetadata(memberSegs)
@@ -1520,10 +1601,10 @@ export function RuntimeChainSegments({
           // 加上共用 key 导致"点一个全展开"的 bug。
           if (!segment.content?.trim()) return null
 
-          // 自动折叠规则：如果这段思考后面已经有别的段（说明思考阶段结束、agent 进入下一步），
+          // 自动折叠规则：如果这段思考后面已经有别的可见段（忽略后台 command_chunk / fast_context_chunk），
           // 默认折叠 + 不再显示"思考中..."；用户点击可重新打开看历史。
           // 当前最新一段 thinking 才保持展开 + 显示流式光标。
-          const hasContentAfter = segmentIndex < segments.length - 1
+          const hasContentAfter = hasVisibleSegmentAfter(segments, segmentIndex)
           const naturalExpanded = !hasContentAfter
           const isThinkingStreaming = Boolean(streaming) && !hasContentAfter
 
@@ -1775,7 +1856,7 @@ export function RuntimeChainSegments({
             //     就够了，args/result 原始 JSON 默认不展开避免刷屏。用户点单
             //     个成员的 toggle 才展开看细节，跟 Cascade UX 一致。
             const memberHasResult = Boolean(memberResult)
-            const memberHasContentAfter = memberIdx < segments.length - 1
+            const memberHasContentAfter = hasVisibleSegmentAfter(segments, memberIdx)
             // todo_write / task_* 已有底部 InlineTasksPanel 与归档胶囊承载进度，
             // 默认保持单行紧凑（用户点击仍可展开看原始 JSON），避免 350px JSON 展开把
             // 下方 ArchivedTasksBadge 顶出视口、打断底部托盘飞入归位的 FLIP 交接动画。
@@ -1821,7 +1902,7 @@ export function RuntimeChainSegments({
               // 与 thinking 同款自动折叠：组的最后一个工具后面还有别的段说明这批做完了，默认折叠。
               // 2026-05-16：组内任一工具仍 calling 时强制展开（跟单 tool 路径一致），
               // 让本轮并发执行期间 args + 菊花一直可见。
-              const groupHasContentAfter = lastMemberIdx < segments.length - 1
+              const groupHasContentAfter = hasVisibleSegmentAfter(segments, lastMemberIdx)
               const nowMsForGroup = Date.now()
               // 用 collapse 锁（500ms）：some() 取最晚 firstSeenAt 语义——所有成员
               // 都过 collapse 锁后才一起折叠（"全部一起平滑消失"）。badge 切 done
@@ -2009,11 +2090,18 @@ export function RuntimeChainSegments({
 
         if (segment.type === 'text') {
           if (variant !== 'chat' || !segment.content?.trim()) return null
+          if (!renderMarkdown) {
+            return (
+              <div key={segmentIndex} className="message-content">
+                {segment.content}
+              </div>
+            )
+          }
           return (
             <div
               key={segmentIndex}
               className="message-content"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown ? renderMarkdown(segment.content) : segment.content }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(segment.content) }}
             />
           )
         }
@@ -2056,7 +2144,7 @@ export function RuntimeChainSegments({
           }
 
           // command_chunk / fast_context_chunk segment 不再独立渲染
-          if (segment.kind === 'command_chunk' || segment.kind === 'fast_context_chunk') {
+          if (isToolChunkNotice(segment)) {
             return null
           }
 
@@ -2066,6 +2154,7 @@ export function RuntimeChainSegments({
               blockKey={variant === 'chat' ? segmentIndex : `${messageId}-notice-${segmentIndex}`}
               kind={segment.kind}
               content={segment.content || ''}
+              payload={segment.payload}
               variant={variant}
               hasFollowingDetail={hasFollowingRuntimeDetail(segments, segmentIndex)}
             />

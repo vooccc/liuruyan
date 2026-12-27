@@ -68,6 +68,13 @@ class TTSAgentOverride(BaseModel):
     speed: Optional[float] = None
     response_format: Optional[ResponseFormat] = None
 
+    # ── 百度云 / 阿里云 / 腾讯云角色音色覆盖 ───────────────────
+    baidu_voice: Optional[int] = None
+    baidu_speed: Optional[int] = None
+    aliyun_voice: Optional[str] = None
+    aliyun_emotion: Optional[str] = None
+    tencent_voice_type: Optional[int] = None
+
     # ── GPT-SoVITS 字段 ────────────────────────────────────────
     gptsovits_base_url: Optional[str] = None
     """通常不覆盖（本地服务地址全局即可），但允许跨主机角色场景。"""

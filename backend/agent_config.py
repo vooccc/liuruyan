@@ -184,8 +184,6 @@ class AgentConfig:
         # 记忆文件路径
         self.long_term_memory_file = agent_dir / "MEMORY.md"
         self.conversation_history_file = self.memory_dir / "conversation_history.json"
-        self.skill_mastery_file = agent_dir / "SKILL_MASTERY.json"
-        self.skill_experience_file = agent_dir / "SKILL_EXPERIENCE.md"
 
     def ensure_dirs(self):
         """确保所有必要目录存在"""
@@ -481,22 +479,6 @@ class AgentManager:
             if instance_avatar_url:
                 meta["avatar_url"] = instance_avatar_url
             config.save_meta(meta)
-
-            # 社交图谱快照（2026-05-21 解耦改造）：
-            # 把模板名下的所有社交关系一次性复制到实例 id 名下，runtime 不再回查模板。
-            # 失败不阻塞创建——社交图加载未就绪时跳过，下次启动 SocialGraph 自有默认值兜底。
-            try:
-                from .social_graph import SocialGraph
-                sg = SocialGraph.get_instance()
-                if sg is not None:
-                    result = sg.snapshot_from_template(agent_id, template_name)
-                    sg.save_to_disk()
-                    logger.info(
-                        "[AGENT] snapshot social graph for %s from template '%s': %s rels, %s user_rel",
-                        agent_id, template_name, result['relationships_copied'], result['user_relation_copied'],
-                    )
-            except Exception as exc:
-                logger.warning("[AGENT] snapshot_from_template failed for %s: %s", agent_id, exc)
         else:
             # 模板不存在，用默认创建
             return self.create_agent(name, description, avatar, "default", agent_id)
@@ -626,12 +608,17 @@ class AgentManager:
         except Exception:
             tmpl_meta["order"] = 999
 
-        # 4. 归一化 charm_layers：实例存的是 dict-of-lists，模板要求 4 元素 list
-        #    （历史遗留：前端 AttrTab 用 dict 形态编辑，模板 schema 用平 list；这里转一次）
+        # 4. 历史兼容：若实例仍带 charm_layers / spectrum，空壳直接移除，非空则归一化保留
         if "charm_layers" in tmpl_meta:
-            tmpl_meta["charm_layers"] = _normalize_charm_layers_to_template_format(
-                tmpl_meta["charm_layers"]
-            )
+            normalized_cl = _normalize_charm_layers_to_template_format(tmpl_meta["charm_layers"])
+            if isinstance(normalized_cl, list) and not any(isinstance(x, str) and x.strip() for x in normalized_cl):
+                tmpl_meta.pop("charm_layers", None)
+            elif not normalized_cl:
+                tmpl_meta.pop("charm_layers", None)
+            else:
+                tmpl_meta["charm_layers"] = normalized_cl
+        if isinstance(tmpl_meta.get("spectrum"), dict) and not tmpl_meta["spectrum"]:
+            tmpl_meta.pop("spectrum", None)
 
         # 5. v2 schema 校验（要 raise 在写盘前）
         meta_errors = _validate_template_meta(tmpl_meta)
@@ -1103,11 +1090,13 @@ _REQUIRED_SPECTRUM_DIMS = frozenset({
 })
 
 # Schema v2 必填顶层字段（不含 meta 子字段；meta 单独校验）
-# 注：one_line 早期设计为"角色宣传口号"，但前后端都无展示位 / 不进 LLM 提示词，
-# 于 2026-05 清理从必填中移除；老模板 meta.json 里保留字段文本不受影响。
+# 注：
+# - one_line 于 2026-05 清理从必填中移除；
+# - charm_layers / spectrum 在下线 emotion_updater & mask_system 后不再参与运行时注入，
+#   于 2026-12 从人设工坊与模板必填中移除；老模板保留该字段时仍做向后兼容校验。
 _REQUIRED_TEMPLATE_TOP_FIELDS = (
     "name", "prototype", "gender", "description",
-    "core", "avatar", "charm_layers", "spectrum",
+    "core", "avatar",
 )
 
 # template_id 格式：以小写字母开头，仅含小写字母 / 数字 / 下划线，2-32 字符
@@ -1179,17 +1168,17 @@ def _validate_template_meta(meta: Dict[str, Any]) -> list:
     if gender and gender not in ("female", "male", "other"):
         errors.append(f"gender 必须是 female/male/other 之一（当前：{gender}）")
 
-    # charm_layers 必须 4 元素字符串数组
+    # charm_layers（可选遗留字段）：若非空则校验为 4 元素非空字符串数组
     cl = meta.get("charm_layers")
-    if cl is not None:
+    if cl is not None and not (isinstance(cl, list) and not any(isinstance(x, str) and x.strip() for x in cl)):
         if not isinstance(cl, list) or len(cl) != 4:
             errors.append(f"charm_layers 必须是 4 元素数组（当前长度：{len(cl) if isinstance(cl, list) else 'N/A'}）")
         elif not all(isinstance(x, str) and x.strip() for x in cl):
             errors.append("charm_layers 每一层必须是非空字符串")
 
-    # spectrum 必须含且仅含 7 维
+    # spectrum（可选遗留字段）：若非空则校验含且仅含 7 维
     spec = meta.get("spectrum")
-    if spec is not None:
+    if spec is not None and spec != {}:
         if not isinstance(spec, dict):
             errors.append("spectrum 必须是对象（含 7 个数值维度）")
         else:

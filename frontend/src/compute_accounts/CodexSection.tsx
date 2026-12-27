@@ -4,7 +4,7 @@
  *
  * 拆除方式：删除本文件并移除 ComputeAccountsPanel.tsx 中的条件挂载即可。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Check,
@@ -26,6 +26,7 @@ import {
 } from 'lucide-react'
 import { API_BASE } from '../api/base'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
+import { formatContextWindowShort } from '../components/reasoningEffort'
 import { getRuntime } from '../runtime'
 import {
   deleteAccount,
@@ -152,6 +153,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [quotaMap, setQuotaMap] = useState<Record<string, AccountQuotaResult>>({})
   const [quotaLoadingId, setQuotaLoadingId] = useState<string | null>(null)
+  const autoSyncedRef = useRef(false)
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg)
@@ -197,6 +199,23 @@ export function CodexSection({ onAccountsChanged }: Props) {
         if (a.quota) nextQuota[a.id] = a.quota
       }
       setQuotaMap((prev) => ({ ...prev, ...nextQuota }))
+
+      // 兼容旧版缓存目录：若已有账号且目录缺失多档上下文窗口或默认思考强度字段，后台静默同步一次（不覆盖用户已勾选的模型）
+      const hasWindowMeta = nextModels.some(
+        (m) => Array.isArray(m.context_windows) && m.context_windows.length >= 2
+      )
+      const hasDefaultEffort = nextModels.some((m) => Boolean(m.default_reasoning_effort))
+      if (nextAccounts.length > 0 && (!hasWindowMeta || !hasDefaultEffort) && !autoSyncedRef.current) {
+        autoSyncedRef.current = true
+        void syncChannelModels('codex')
+          .then((synced) => {
+            if (synced.ok && Array.isArray(synced.models) && synced.models.length > 0) {
+              setModels(synced.models)
+              window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
+            }
+          })
+          .catch(() => {})
+      }
     } finally {
       if (!quiet) setLoading(false)
     }
@@ -1121,7 +1140,11 @@ export function CodexSection({ onAccountsChanged }: Props) {
                     </div>
                     <div className="ca-model-row-right">
                       <span className="ca-spec-pill">
-                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
+                        {Array.isArray(m.context_windows) && m.context_windows.length >= 2
+                          ? m.context_windows.map((w) => formatContextWindowShort(w)).join(' / ')
+                          : m.context_window
+                            ? formatContextWindowShort(m.context_window)
+                            : '默认'}
                       </span>
                       {m.vision && <span className="ca-spec-pill">多模态</span>}
                       {m.reasoning && <span className="ca-spec-pill">推理</span>}

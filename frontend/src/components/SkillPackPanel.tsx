@@ -1,3 +1,4 @@
+import './SkillPackPanel.css'
 /**
  * Skill Pack Marketplace UI（柳如烟兼容 Anthropic Claude Code Plugin 协议）。
  *

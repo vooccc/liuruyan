@@ -1,11 +1,11 @@
+import '../styles/characterWorkshop.css'
 /**
- * CharacterWorkshop — 角色人设工坊（4 页签正交架构）
+ * CharacterWorkshop — 角色人设工坊（3 页签正交架构）
  *
- * 4 个正交页签（零重叠、渐进披露）：
- *   1. 档案（profile）   — 头像/姓名/简介/核心字/原型标签 + 自我名片定位 + 默认模型 + 专属声线抽屉 + USER.md 跳转
- *   2. 灵魂（soul）      — SOUL.md 单一真相源（老角色有 PERSONALITY.md 时提供一键合并）
- *   3. 能力（capability）— 工具能力档位 + 工作纪律（去假 Lv/XP）+ 专长技能快览
- *   4. 调校（tuning）    — Schema v2 7 维情绪光谱 + 4 层递进魅力 + 页底出厂基因锁（GENOME.md）
+ * 3 个正交页签（零重叠、渐进披露）：
+ *   1. 档案（profile）   — 融合名片头（头像/姓名/简介 + 可折叠原型/底色/标签）+ 大脑与声线 + 记忆资产直达
+ *   2. 灵魂（soul）      — SOUL.md 单一真相源 + 折叠抽屉（名片定位 / 表达短指令 / 语感示范 / 境遇词条 / 出厂基因锁）
+ *   3. 能力（capability）— 工具能力档位 + 工作纪律 + 专长技能快览 + 行为准则
  */
 import { useState, useEffect, useCallback, useRef } from 'react'
 import {
@@ -20,7 +20,6 @@ import {
   BookmarkPlus,
   Contact,
   Wrench,
-  SlidersHorizontal,
   Lock,
   Unlock,
   BookOpen,
@@ -35,10 +34,10 @@ import {
 import type { LucideIcon } from 'lucide-react'
 
 import MarkdownEditor from './workshop/MarkdownEditor'
-import SpectrumSlider, { DEFAULT_SPECTRUM } from './workshop/SpectrumSlider'
 import SaveAsTemplateDialog from './workshop/SaveAsTemplateDialog'
 import VoiceSummaryCard from './workshop/VoiceSummaryCard'
-import CapabilityTab, { type WorkshopToolPresetChoice } from './workshop/CapabilityTab'
+import CapabilityTab, { type InitialLessonDraft, type WorkshopToolPresetChoice } from './workshop/CapabilityTab'
+import type { MemoryPanelTab } from './MemoryPanel'
 import {
   DialogueExample,
   LoreEntry,
@@ -47,7 +46,6 @@ import {
   getGeneEditorFeatureStatus,
   loadAgentPersona,
   loadTemplatePersona,
-  normalizeCharmLayers,
   parseIdentityMd,
   removeAgentAvatar,
   saveAgentPersona,
@@ -55,12 +53,16 @@ import {
   uploadAgentAvatar,
 } from '../api/workshop'
 import {
+  Agent,
   Template,
   applyTemplateAvatarBackend,
   clearAgentSessionModelOverrides,
   createAgentBackend,
+  createReflectionLesson,
   fetchTemplates,
   listSessions,
+  syncAgentsFromBackend,
+  updatePeerImpression,
   CLEAR_SESSION_MODEL_OVERRIDES_EVENT,
 } from '../api/chat'
 import {
@@ -71,7 +73,7 @@ import {
   setActiveModel,
 } from '../api/providers'
 import { setAgentToolPreset } from '../api/toolsInventory'
-import { API_BASE } from '../api/base'
+import { API_BASE, appendAuthToken } from '../api/base'
 import AgentAvatar from './AgentAvatar'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import { AGENT_ACTIVE_MODEL_CHANGED_EVENT } from './useChatModelManager'
@@ -79,8 +81,11 @@ import { AGENT_ACTIVE_MODEL_CHANGED_EVENT } from './useChatModelManager'
 /** 计算模板的真实头像 URL（avatar_url 优先，fallback 到后端默认插槽） */
 function templateAvatarSrc(tpl: Template | null | undefined): string | null {
   if (!tpl || tpl.template_id === 'custom') return null
-  if (tpl.avatar_url) return `${API_BASE}${tpl.avatar_url}`
-  return `${API_BASE}/agents/templates/${tpl.template_id}/avatar`
+  if (tpl.avatar_url) {
+    if (/^(?:data:|https?:|blob:)/i.test(tpl.avatar_url)) return tpl.avatar_url
+    return appendAuthToken(`${API_BASE}${tpl.avatar_url}`)
+  }
+  return appendAuthToken(`${API_BASE}/agents/templates/${tpl.template_id}/avatar`)
 }
 
 function resolveToolPresetChoice(meta: {
@@ -99,6 +104,11 @@ function resolveToolPresetChoice(meta: {
 
 export type WorkshopMode = 'create' | 'edit'
 
+interface InitialPeerDraft {
+  peerId: string
+  initialNote: string
+}
+
 interface CharacterWorkshopProps {
   open: boolean
   onClose: () => void
@@ -111,13 +121,15 @@ interface CharacterWorkshopProps {
   /** 侧边栏的 agents 列表（用于创建/更新后刷新） */
   onAgentCreated?: (agentId: string) => void
   onAgentUpdated?: () => void
-  /** 可选：从「档案」页跳转到记忆浏览器查看该角色的 USER.md */
-  onOpenMemoryBrowser?: (agentId: string) => void
+  /** 可选：跳转到记忆浏览器查看该角色的指定页签（默认 user） */
+  onOpenMemoryBrowser?: (agentId: string, tab?: MemoryPanelTab) => void
+  /** 可选：跳转到主窗口设置页指定页签（独立 Tauri 窗口通过 IPC 转发给主窗口） */
+  onOpenSettings?: (tab: 'skills' | 'tools' | 'aux', agentId: string, auxSubTab?: 'tts') => void
 }
 
-// ====== 4 个正交页签定义 ======
+// ====== 3 个正交页签定义 ======
 
-type TabId = 'profile' | 'soul' | 'capability' | 'tuning'
+type TabId = 'profile' | 'soul' | 'capability'
 
 type WorkshopTab = {
   id: TabId
@@ -129,7 +141,6 @@ const TABS: WorkshopTab[] = [
   { id: 'profile',    label: '档案', Icon: Contact },
   { id: 'soul',       label: '灵魂', Icon: Sparkles },
   { id: 'capability', label: '能力', Icon: Wrench },
-  { id: 'tuning',     label: '调校', Icon: SlidersHorizontal },
 ]
 
 // ====== 主组件 ======
@@ -143,6 +154,7 @@ export default function CharacterWorkshop({
   onAgentCreated,
   onAgentUpdated,
   onOpenMemoryBrowser,
+  onOpenSettings,
 }: CharacterWorkshopProps) {
   const [activeTab, setActiveTab] = useState<TabId>('profile')
   const [geneEditorEnabled, setGeneEditorEnabled] = useState(false)
@@ -159,8 +171,6 @@ export default function CharacterWorkshop({
     prototype: '',
     core: '',
     tags: [],
-    spectrum: {},
-    charm_layers: ['', '', '', ''],
     response_directive: '',
     dialogue_examples: [],
     discipline_stance: null,
@@ -208,6 +218,10 @@ export default function CharacterWorkshop({
   const [avatarVer, setAvatarVer] = useState(0)
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [panelPosition, setPanelPosition] = useState<{ x: number; y: number } | null>(null)
+  // 创建新角色时的可选初始沉淀（置顶行为准则 + 与已有伙伴的初始渊源）
+  const [existingAgents, setExistingAgents] = useState<Agent[]>([])
+  const [initialLessons, setInitialLessons] = useState<InitialLessonDraft[]>([])
+  const [initialPeers, setInitialPeers] = useState<InitialPeerDraft[]>([])
 
   const handleResetSessionModels = useCallback(async () => {
     if (mode !== 'edit' || !agentId) return
@@ -262,7 +276,12 @@ export default function CharacterWorkshop({
     if (mode === 'edit' && agentId) {
       void loadFullPersona(agentId)
     } else if (mode === 'create') {
+      setInitialLessons([])
+      setInitialPeers([])
       void loadTemplateList()
+      void syncAgentsFromBackend()
+        .then(list => setExistingAgents(list || []))
+        .catch(() => setExistingAgents([]))
     }
   }, [open, mode, agentId])
 
@@ -496,6 +515,33 @@ export default function CharacterWorkshop({
         }
       }
 
+      // 落盘预置的置顶行为准则（非致命，失败不影响新角色创建）
+      for (const draft of initialLessons) {
+        const trigger = draft.trigger.trim()
+        const rule = draft.rule.trim()
+        if (trigger.length < 2 || rule.length < 4) continue
+        try {
+          await createReflectionLesson(
+            { category: draft.category, trigger, rule, pinned: true },
+            newAgent.id,
+          )
+        } catch (e) {
+          console.warn('写入初始行为准则失败（非致命）:', e)
+        }
+      }
+
+      // 落盘与已有伙伴的初始渊源（非致命）
+      for (const peerDraft of initialPeers) {
+        const pid = peerDraft.peerId.trim()
+        const note = peerDraft.initialNote.trim()
+        if (!pid || !note || pid === newAgent.id) continue
+        try {
+          await updatePeerImpression(pid, { initial_note: note }, newAgent.id)
+        } catch (e) {
+          console.warn('写入初始伙伴渊源失败（非致命）:', e)
+        }
+      }
+
       onAgentCreated?.(newAgent.id)
       onClose()
     } catch (err: any) {
@@ -587,8 +633,6 @@ export default function CharacterWorkshop({
         prototype: '',
         core: '',
         tags: [],
-        spectrum: { ...DEFAULT_SPECTRUM },
-        charm_layers: ['', '', '', ''],
         response_directive: '',
         dialogue_examples: [],
         discipline_stance: null,
@@ -611,8 +655,6 @@ export default function CharacterWorkshop({
           prototype: tplData.prototype || prev.prototype,
           core: tplData.core || prev.core,
           tags: tplData.tags || prev.tags,
-          spectrum: Object.keys(tplData.spectrum || {}).length > 0 ? tplData.spectrum : { ...DEFAULT_SPECTRUM },
-          charm_layers: normalizeCharmLayers(tplData.charm_layers),
           response_directive: tplData.response_directive || '',
           dialogue_examples: tplData.dialogue_examples || [],
           discipline_stance: null,
@@ -633,23 +675,59 @@ export default function CharacterWorkshop({
 
   // ====== 跨面板导航辅助 ======
 
-  function jumpToSettings(tab: 'skills' | 'tools') {
+  function jumpToSettings(tab: 'skills' | 'tools' | 'aux', auxSubTab?: 'tts') {
     if (!agentId) return
+    if (onOpenSettings) {
+      onOpenSettings(tab, agentId, auxSubTab)
+      if (!standalone) onClose()
+      return
+    }
+    if (standalone && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      void (async () => {
+        try {
+          const { emitTo } = await import('@tauri-apps/api/event')
+          await emitTo('main', 'liuruyan://open-settings', { tab, agentId, auxSubTab })
+          const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+          const mainWin = await WebviewWindow.getByLabel('main')
+          if (mainWin) {
+            await mainWin.show().catch(() => {})
+            await mainWin.setFocus().catch(() => {})
+          }
+        } catch (err) {
+          console.warn('[Workshop] jumpToSettings IPC failed:', err)
+        }
+      })()
+      return
+    }
     window.dispatchEvent(new CustomEvent('lry:open-settings', {
-      detail: { tab, agentId },
+      detail: { tab, agentId, auxSubTab },
     }))
     if (!standalone) onClose()
   }
 
-  function handleJumpToMemoryBrowser() {
+  function handleJumpToMemoryBrowser(tab: MemoryPanelTab = 'user') {
     if (!agentId) return
     if (onOpenMemoryBrowser) {
-      onOpenMemoryBrowser(agentId)
+      onOpenMemoryBrowser(agentId, tab)
       if (!standalone) onClose()
       return
     }
-    // 独立窗口兜底：打开记忆浏览器路由
-    window.open(`/#memory-browser?agentId=${encodeURIComponent(agentId)}`, '_blank')
+    if (standalone && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      void (async () => {
+        try {
+          const { emitTo } = await import('@tauri-apps/api/event')
+          await emitTo('main', 'liuruyan://open-memory-browser', { agentId, tab })
+        } catch (err) {
+          console.warn('[Workshop] handleJumpToMemoryBrowser IPC failed:', err)
+        }
+      })()
+      return
+    }
+    // 纯浏览器独立标签页兜底：打开记忆浏览器路由并带入目标页签
+    window.open(
+      `/#memory-browser?agentId=${encodeURIComponent(agentId)}&tab=${encodeURIComponent(tab)}`,
+      '_blank',
+    )
   }
 
   // ====== 面板拖拽 ======
@@ -896,8 +974,12 @@ export default function CharacterWorkshop({
       case 'profile': {
         let resolvedAvatarUrl: string | null = null
         if (mode === 'edit' && data.avatar_url) {
-          const sep = data.avatar_url.includes('?') ? '&' : '?'
-          resolvedAvatarUrl = `${API_BASE}${data.avatar_url}${sep}vv=${avatarVer}`
+          if (/^(?:data:|https?:|blob:)/i.test(data.avatar_url)) {
+            resolvedAvatarUrl = data.avatar_url
+          } else {
+            const sep = data.avatar_url.includes('?') ? '&' : '?'
+            resolvedAvatarUrl = appendAuthToken(`${API_BASE}${data.avatar_url}${sep}vv=${avatarVer}`)
+          }
         } else if (mode === 'create' && selectedTemplateId && selectedTemplateId !== 'custom') {
           resolvedAvatarUrl = templateAvatarSrc(templates.find(t => t.template_id === selectedTemplateId))
         }
@@ -920,6 +1002,10 @@ export default function CharacterWorkshop({
             onApplyTemplateAvatar={mode === 'edit' && agentId ? handleApplyTemplateAvatar : undefined}
             onEnsureTemplatesLoaded={mode === 'edit' ? ensureTemplatesLoaded : undefined}
             onOpenMemoryBrowser={mode === 'edit' && agentId ? handleJumpToMemoryBrowser : undefined}
+            onOpenGlobalVoiceSettings={mode === 'edit' && agentId ? () => jumpToSettings('aux', 'tts') : undefined}
+            existingAgents={mode === 'create' ? existingAgents : undefined}
+            initialPeers={mode === 'create' ? initialPeers : undefined}
+            onInitialPeersChange={mode === 'create' ? setInitialPeers : undefined}
           />
         )
       }
@@ -928,15 +1014,22 @@ export default function CharacterWorkshop({
         return (
           <SoulTab
             value={data.soul_md || ''}
+            identityMd={data.identity_md || ''}
             legacyPersonality={data.personality_md || ''}
             responseDirective={data.response_directive || ''}
             dialogueExamples={data.dialogue_examples || []}
             loreEntries={data.lore_entries || []}
+            genomeMd={data.genome_md || ''}
+            geneEditorEnabled={geneEditorEnabled}
+            geneEditorDevRuntime={geneEditorDevRuntime}
             agentName={data.name}
             onChange={v => updateData({ soul_md: v })}
+            onIdentityMdChange={v => updateData({ identity_md: v })}
             onResponseDirectiveChange={v => updateData({ response_directive: v })}
             onDialogueExamplesChange={v => updateData({ dialogue_examples: v })}
             onLoreEntriesChange={v => updateData({ lore_entries: v })}
+            onGenomeChange={v => updateData({ genome_md: v })}
+            onRequestUnlockGenome={handleUnlockGeneEditor}
             onMergeLegacyPersonality={() => {
               const legacy = (data.personality_md || '').trim()
               if (!legacy) return
@@ -957,6 +1050,8 @@ export default function CharacterWorkshop({
             toolPresetChoice={pendingToolPreset}
             customToolCount={customToolCount}
             disciplineStance={data.discipline_stance ?? null}
+            initialLessons={mode === 'create' ? initialLessons : undefined}
+            onInitialLessonsChange={mode === 'create' ? setInitialLessons : undefined}
             onToolPresetChange={choice => setPendingToolPreset(choice)}
             onDisciplineStanceChange={stance => {
               setData(prev => ({ ...prev, discipline_stance: stance }))
@@ -964,38 +1059,7 @@ export default function CharacterWorkshop({
             }}
             onOpenSkillPanel={mode === 'edit' && agentId ? () => jumpToSettings('skills') : undefined}
             onOpenToolsInventory={mode === 'edit' && agentId ? () => jumpToSettings('tools') : undefined}
-          />
-        )
-
-      case 'tuning':
-        return (
-          <TuningTab
-            spectrum={data.spectrum || {}}
-            charmLayers={normalizeCharmLayers(data.charm_layers)}
-            genomeMd={data.genome_md || ''}
-            geneEditorEnabled={geneEditorEnabled}
-            geneEditorDevRuntime={geneEditorDevRuntime}
-            onSpectrumChange={(key, val) => {
-              updateData({ spectrum: { ...(data.spectrum || {}), [key]: val } })
-            }}
-            onSpectrumBatchChange={next => updateData({ spectrum: next })}
-            onResetSpectrum={() => {
-              void confirm(
-                '恢复默认平衡光谱？',
-                '将 7 维情绪反应光谱重置为默认平衡值，不清空魅力层与基因。',
-                'warning',
-                '恢复默认',
-              ).then(ok => {
-                if (ok) updateData({ spectrum: { ...DEFAULT_SPECTRUM } })
-              })
-            }}
-            onCharmLayerChange={(index, value) => {
-              const next = normalizeCharmLayers(data.charm_layers)
-              next[index] = value
-              updateData({ charm_layers: next })
-            }}
-            onGenomeChange={v => updateData({ genome_md: v })}
-            onRequestUnlockGenome={handleUnlockGeneEditor}
+            onOpenReflectionsBrowser={mode === 'edit' && agentId ? () => handleJumpToMemoryBrowser('reflections') : undefined}
           />
         )
 
@@ -1005,7 +1069,7 @@ export default function CharacterWorkshop({
   }
 }
 
-// ====== 子组件：档案 Tab（外在名片 + 自我定位 + 大脑与声线 + USER.md 边界衔接）======
+// ====== 子组件：档案 Tab（融合身份头 + 大脑与声线 + 记忆资产直达）======
 
 function ProfileTab({
   data,
@@ -1025,6 +1089,10 @@ function ProfileTab({
   onApplyTemplateAvatar,
   onEnsureTemplatesLoaded,
   onOpenMemoryBrowser,
+  onOpenGlobalVoiceSettings,
+  existingAgents = [],
+  initialPeers = [],
+  onInitialPeersChange,
 }: {
   data: PersonaData
   onChange: (p: Partial<PersonaData>) => void
@@ -1042,13 +1110,18 @@ function ProfileTab({
   onRemoveAvatar?: () => Promise<void> | void
   onApplyTemplateAvatar?: (templateId: string) => Promise<void> | void
   onEnsureTemplatesLoaded?: () => Promise<void> | void
-  onOpenMemoryBrowser?: () => void
+  onOpenMemoryBrowser?: (tab?: MemoryPanelTab) => void
+  onOpenGlobalVoiceSettings?: () => void
+  existingAgents?: Agent[]
+  initialPeers?: InitialPeerDraft[]
+  onInitialPeersChange?: (next: InitialPeerDraft[]) => void
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [tplPickerOpen, setTplPickerOpen] = useState(false)
   const [dragHover, setDragHover] = useState(false)
   const [newTagInput, setNewTagInput] = useState('')
-  const [extraNoteOpen, setExtraNoteOpen] = useState(false)
+  const [metaAttrsOpen, setMetaAttrsOpen] = useState(false)
+  const [peerSeedsOpen, setPeerSeedsOpen] = useState(false)
 
   const canUpload = !!onUploadAvatar
   const canApplyTpl = !!onApplyTemplateAvatar
@@ -1056,11 +1129,10 @@ function ProfileTab({
 
   const parsedIdentity = parseIdentityMd(data.identity_md || '')
 
-  function updateIdentityField(patch: Partial<typeof parsedIdentity>, nextName?: string) {
-    const merged = { ...parsedIdentity, ...patch }
+  function handleNameChange(nextName: string) {
     onChange({
-      ...(nextName !== undefined ? { name: nextName } : {}),
-      identity_md: composeIdentityMd(nextName ?? data.name, merged),
+      name: nextName,
+      identity_md: composeIdentityMd(nextName, parsedIdentity),
     })
   }
 
@@ -1079,300 +1151,343 @@ function ProfileTab({
   }
 
   const tags = data.tags || []
+  const hasMetaSummary = Boolean((data.prototype || '').trim() || (data.core || '').trim() || tags.length > 0)
 
   return (
     <div className="tab-basic tab-profile">
-      {/* === 1. 头像 + 姓名（Notion 无边框横排）=== */}
-      <div className="ws-identity-row">
-        <div className="ws-avatar-wrap">
-          <div
-            className={`ws-avatar-display ${dragHover ? 'drag-hover' : ''} ${canUpload ? 'can-upload' : ''}`}
-            onClick={canUpload ? () => fileInputRef.current?.click() : undefined}
-            onDragOver={e => {
-              if (!canUpload) return
-              e.preventDefault()
-              setDragHover(true)
-            }}
-            onDragLeave={() => setDragHover(false)}
-            onDrop={handleDrop}
-            title={canUpload
-              ? '点击或拖拽图片上传'
-              : (mode === 'create' ? '创建角色后可上传自定义头像' : undefined)}
-          >
-            <AgentAvatar
-              name={data.name}
-              src={avatarUrl || null}
-              imageClassName="ws-avatar-display-img"
-              plainClassName="ws-avatar-display-initial"
+      {/* === 1. 融合身份头卡（头像 + 姓名 + 简介 + 轻量元数据胶囊）=== */}
+      <div className="ws-hero-card">
+        <div className="ws-hero-main">
+          <div className="ws-avatar-wrap ws-avatar-wrap--compact">
+            <div
+              className={`ws-avatar-display ws-avatar-display--compact ${dragHover ? 'drag-hover' : ''} ${canUpload ? 'can-upload' : ''}`}
+              onClick={canUpload ? () => fileInputRef.current?.click() : undefined}
+              onDragOver={e => {
+                if (!canUpload) return
+                e.preventDefault()
+                setDragHover(true)
+              }}
+              onDragLeave={() => setDragHover(false)}
+              onDrop={handleDrop}
+              title={canUpload
+                ? '点击或拖拽图片上传头像'
+                : (mode === 'create' ? '创建角色后可上传自定义头像' : undefined)}
+            >
+              <AgentAvatar
+                name={data.name}
+                src={avatarUrl || null}
+                imageClassName="ws-avatar-display-img"
+                plainClassName="ws-avatar-display-initial"
+              />
+              {canUpload && (
+                <div className={`ws-avatar-overlay ${avatarBusy ? 'busy' : ''}`}>
+                  {avatarBusy ? <Loader2 size={16} className="spin" /> : <span>更换</span>}
+                </div>
+              )}
+            </div>
+            {canUpload && onRemoveAvatar && data.avatar_url && (
+              <button
+                type="button"
+                className="ws-avatar-remove"
+                onClick={e => { e.stopPropagation(); void onRemoveAvatar() }}
+                disabled={avatarBusy}
+                title="移除自定义头像，回到默认显示"
+                aria-label="移除自定义头像"
+              >
+                <X size={11} strokeWidth={2.5} />
+              </button>
+            )}
+          </div>
+
+          <div className="ws-hero-fields">
+            <div className="ws-hero-name-row">
+              <input
+                className="form-input ws-hero-name-input"
+                type="text"
+                value={data.name}
+                onChange={e => handleNameChange(e.target.value)}
+                placeholder="角色名称 *"
+                aria-label="角色姓名"
+                autoFocus
+              />
+              {showCreateAvatarLinks && (
+                <button
+                  type="button"
+                  className="ws-link-btn ws-hero-tpl-btn"
+                  onClick={() => {
+                    setTplPickerOpen(s => !s)
+                    if (!tplPickerOpen) void onEnsureTemplatesLoaded?.()
+                  }}
+                >
+                  换模板头像
+                </button>
+              )}
+            </div>
+            <input
+              className="form-input ws-hero-desc-input"
+              type="text"
+              value={data.description}
+              onChange={e => onChange({ description: e.target.value })}
+              placeholder="一句话简介（用于侧边栏与卡片展示）…"
+              aria-label="一句话简介"
             />
-            {canUpload && (
-              <div className={`ws-avatar-overlay ${avatarBusy ? 'busy' : ''}`}>
-                {avatarBusy ? <Loader2 size={18} className="spin" /> : <span>更换</span>}
+            {canUpload && !data.avatar_url && (
+              <p className="ws-identity-hint">点击左侧头像或拖拽图片即可上传</p>
+            )}
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={handleFileSelect}
+          />
+        </div>
+
+        {showCreateAvatarLinks && tplPickerOpen && (
+          <div className="ws-avatar-tpl-picker inline">
+            {templates.length === 0 ? (
+              <div className="ws-avatar-tpl-empty">加载模板列表中…</div>
+            ) : (
+              <div className="ws-avatar-tpl-grid">
+                {templates
+                  .filter(t => t.template_id !== 'custom')
+                  .map(tpl => {
+                    const src = templateAvatarSrc(tpl)
+                    return (
+                      <button
+                        key={tpl.template_id}
+                        type="button"
+                        className="ws-avatar-tpl-item"
+                        onClick={() => {
+                          void onApplyTemplateAvatar?.(tpl.template_id)
+                          setTplPickerOpen(false)
+                        }}
+                        disabled={avatarBusy}
+                        title={tpl.name}
+                      >
+                        <AgentAvatar
+                          name={tpl.name}
+                          src={src}
+                          imageClassName="ws-avatar-tpl-img"
+                          plainClassName="ws-avatar-tpl-initial"
+                        />
+                      </button>
+                    )
+                  })}
               </div>
             )}
           </div>
-          {canUpload && onRemoveAvatar && data.avatar_url && (
-            <button
-              type="button"
-              className="ws-avatar-remove"
-              onClick={e => { e.stopPropagation(); void onRemoveAvatar() }}
-              disabled={avatarBusy}
-              title="移除自定义头像，回到默认显示"
-              aria-label="移除自定义头像"
-            >
-              <X size={11} strokeWidth={2.5} />
-            </button>
-          )}
-        </div>
+        )}
 
-        <div className="ws-identity-fields">
-          <label className="form-label">姓名 <span className="ws-req">*</span></label>
-          <input
-            className="form-input"
-            type="text"
-            value={data.name}
-            onChange={e => updateIdentityField({}, e.target.value)}
-            placeholder="角色名称"
-            autoFocus
-          />
-          {showCreateAvatarLinks && (
-            <p className="ws-identity-hint">
-              当前使用模板头像；
-              <button
-                type="button"
-                className="ws-link-btn"
-                onClick={() => {
-                  setTplPickerOpen(s => !s)
-                  if (!tplPickerOpen) void onEnsureTemplatesLoaded?.()
-                }}
-              >
-                换一个模板头像
-              </button>
-            </p>
-          )}
-          {canUpload && !data.avatar_url && (
-            <p className="ws-identity-hint">点击头像或拖拽图片即可上传</p>
-          )}
-        </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          style={{ display: 'none' }}
-          onChange={handleFileSelect}
-        />
-      </div>
-
-      {showCreateAvatarLinks && tplPickerOpen && (
-        <div className="ws-avatar-tpl-picker inline">
-          {templates.length === 0 ? (
-            <div className="ws-avatar-tpl-empty">加载模板列表中…</div>
-          ) : (
-            <div className="ws-avatar-tpl-grid">
-              {templates
-                .filter(t => t.template_id !== 'custom')
-                .map(tpl => {
-                  const src = templateAvatarSrc(tpl)
-                  return (
-                    <button
-                      key={tpl.template_id}
-                      type="button"
-                      className="ws-avatar-tpl-item"
-                      onClick={() => {
-                        void onApplyTemplateAvatar?.(tpl.template_id)
-                        setTplPickerOpen(false)
-                      }}
-                      disabled={avatarBusy}
-                      title={tpl.name}
-                    >
-                      <AgentAvatar
-                        name={tpl.name}
-                        src={src}
-                        imageClassName="ws-avatar-tpl-img"
-                        plainClassName="ws-avatar-tpl-initial"
-                      />
-                    </button>
-                  )
-                })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 核心字 + 原型（紧凑双列） */}
-      <div className="ws-profile-grid-2">
-        <div className="form-group">
-          <label className="form-label">核心底色</label>
-          <input
-            className="form-input"
-            type="text"
-            value={data.core || ''}
-            onChange={e => onChange({ core: e.target.value })}
-            placeholder="如：归——万界漂泊后的唯一锚点"
-          />
-        </div>
-        <div className="form-group">
-          <label className="form-label">角色原型</label>
-          <input
-            className="form-input"
-            type="text"
-            value={data.prototype || ''}
-            onChange={e => onChange({ prototype: e.target.value })}
-            placeholder="如：万界型、冷傲型、睿智型…"
-          />
-        </div>
-      </div>
-
-      <div className="form-group">
-        <label className="form-label">一句话简介</label>
-        <textarea
-          className="form-input form-textarea-sm"
-          value={data.description}
-          onChange={e => onChange({ description: e.target.value })}
-          placeholder="卡片与列表展示用的一句话简介…"
-          rows={2}
-        />
-      </div>
-
-      {/* === 2. 自我名片定位（Self-Facing，自动同步 IDENTITY.md，不与 USER.md 冲突）=== */}
-      <div className="ws-profile-card">
-        <div className="ws-profile-card-head">
-          <span className="ws-profile-card-title">名片定位 (IDENTITY.md)</span>
-          <span className="ws-profile-card-hint">角色对自我的简短认知</span>
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">身份定位</label>
-          <input
-            className="form-input"
-            type="text"
-            value={parsedIdentity.role}
-            onChange={e => updateIdentityField({ role: e.target.value })}
-            placeholder="如：万界如烟——穿越无数故事的同一个人"
-          />
-        </div>
-
-        <div className="ws-profile-grid-2">
-          <div className="form-group">
-            <label className="form-label">外在风格</label>
-            <input
-              className="form-input"
-              type="text"
-              value={parsedIdentity.style}
-              onChange={e => updateIdentityField({ style: e.target.value })}
-              placeholder="如：温婉如水，千面归一"
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label">个性签名</label>
-            <input
-              className="form-input"
-              type="text"
-              value={parsedIdentity.signature}
-              onChange={e => updateIdentityField({ signature: e.target.value })}
-              placeholder="一句代表性签名…"
-            />
-          </div>
-        </div>
-
-        {/* 仅当存在历史名片附注或用户主动展开时显示自由附注 */}
-        {(parsedIdentity.extraBody || extraNoteOpen) ? (
-          <div className="form-group">
-            <div className="ws-inline-label-row">
-              <label className="form-label">名片附注（可选）</label>
-              <button
-                type="button"
-                className="ws-link-btn"
-                onClick={() => setExtraNoteOpen(s => !s)}
-              >
-                {extraNoteOpen ? '收起' : '编辑附注'}
-              </button>
-            </div>
-            {extraNoteOpen ? (
-              <textarea
-                className="form-input form-textarea-sm"
-                rows={3}
-                value={parsedIdentity.extraBody}
-                onChange={e => updateIdentityField({ extraBody: e.target.value })}
-                placeholder="极短的自我背景补白（长篇核心人设建议写在「灵魂」页签）"
-              />
-            ) : (
-              <p className="ws-identity-extra-preview" onClick={() => setExtraNoteOpen(true)}>
-                {parsedIdentity.extraBody}
-              </p>
+        {/* 角色原型 / 核心底色 / 标签：平时收成轻量摘要条，点击展开编辑 */}
+        <div className="ws-hero-meta-bar">
+          <div className="ws-hero-meta-pills">
+            {(data.prototype || '').trim() && (
+              <span className="ws-meta-pill is-primary">{data.prototype}</span>
+            )}
+            {(data.core || '').trim() && (
+              <span className="ws-meta-pill" title="核心底色">{data.core}</span>
+            )}
+            {tags.map((tag, i) => (
+              <span key={i} className="ws-meta-pill is-tag">#{tag}</span>
+            ))}
+            {!hasMetaSummary && (
+              <span className="ws-hero-meta-empty">尚未设置原型、底色或标签</span>
             )}
           </div>
-        ) : (
           <button
             type="button"
-            className="ws-link-btn ws-add-note-btn"
-            onClick={() => setExtraNoteOpen(true)}
+            className="ws-link-btn ws-hero-meta-toggle"
+            onClick={() => setMetaAttrsOpen(v => !v)}
           >
-            + 添加名片附注
+            <span>{metaAttrsOpen ? '收起属性' : (hasMetaSummary ? '编辑属性' : '补充属性')}</span>
+            {metaAttrsOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           </button>
+        </div>
+
+        {metaAttrsOpen && (
+          <div className="ws-hero-meta-editor">
+            <div className="ws-profile-grid-2">
+              <div className="form-group">
+                <label className="form-label">核心底色</label>
+                <input
+                  className="form-input"
+                  type="text"
+                  value={data.core || ''}
+                  onChange={e => onChange({ core: e.target.value })}
+                  placeholder="如：归——万界漂泊后的唯一锚点"
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">角色原型</label>
+                <input
+                  className="form-input"
+                  type="text"
+                  value={data.prototype || ''}
+                  onChange={e => onChange({ prototype: e.target.value })}
+                  placeholder="如：万界型、冷傲型、睿智型…"
+                />
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">标签</label>
+              <div className="tag-list-editor">
+                {tags.map((tag, i) => (
+                  <span key={i} className="tag-chip">
+                    #{tag}
+                    <button
+                      className="tag-remove"
+                      onClick={() => onChange({ tags: tags.filter((_, j) => j !== i) })}
+                      type="button"
+                    >×</button>
+                  </span>
+                ))}
+                <input
+                  className="tag-input"
+                  type="text"
+                  value={newTagInput}
+                  onChange={e => setNewTagInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && newTagInput.trim()) {
+                      e.preventDefault()
+                      onChange({ tags: [...tags, newTagInput.trim()] })
+                      setNewTagInput('')
+                    }
+                  }}
+                  placeholder="+ 输入标签后回车"
+                />
+              </div>
+            </div>
+          </div>
         )}
       </div>
 
-      {/* 标签 */}
-      <div className="form-group">
-        <label className="form-label">标签</label>
-        <div className="tag-list-editor">
-          {tags.map((tag, i) => (
-            <span key={i} className="tag-chip">
-              #{tag}
-              <button
-                className="tag-remove"
-                onClick={() => onChange({ tags: tags.filter((_, j) => j !== i) })}
-                type="button"
-              >×</button>
-            </span>
-          ))}
-          <input
-            className="tag-input"
-            type="text"
-            value={newTagInput}
-            onChange={e => setNewTagInput(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && newTagInput.trim()) {
-                e.preventDefault()
-                onChange({ tags: [...tags, newTagInput.trim()] })
-                setNewTagInput('')
-              }
-            }}
-            placeholder="+ 添加标签"
-          />
-        </div>
+      {/* === 2. 大脑与声线（高频运行配置，稳居首屏黄金位）=== */}
+      <div className="ws-runtime-stack">
+        {providers.length > 0 && (
+          <div className="ws-runtime-card">
+            <AgentModelSelector
+              providers={providers}
+              value={activeModel}
+              onChange={onActiveModelChange}
+              onResetSessionModels={onResetSessionModels}
+              resetting={!!resettingSessionModels}
+            />
+          </div>
+        )}
+
+        <VoiceSummaryCard
+          mode={mode}
+          agentId={agentId}
+          agentName={data.name}
+          onOpenGlobalSettings={onOpenGlobalVoiceSettings}
+        />
       </div>
 
-      {/* === 3. 大脑与声线 === */}
-      {providers.length > 0 && (
-        <AgentModelSelector
-          providers={providers}
-          value={activeModel}
-          onChange={onActiveModelChange}
-          onResetSessionModels={onResetSessionModels}
-          resetting={!!resettingSessionModels}
-        />
-      )}
-
-      <VoiceSummaryCard mode={mode} agentId={agentId} agentName={data.name} />
-
-      {/* === 4. 与记忆浏览器 USER.md 的边界衔接 === */}
+      {/* === 4. 记忆资产直达（编辑态） / 初始伙伴渊源（新建态折叠可选）=== */}
       {mode === 'edit' && onOpenMemoryBrowser && (
         <div className="ws-user-memory-bridge">
           <div className="ws-user-memory-bridge-left">
             <BookOpen size={14} className="ws-voice-card-icon" />
-            <span>对你的称呼与深度印象（USER.md）由日常相处自动沉淀</span>
+            <span>记忆资产直达（由日常相处按需自主沉淀）</span>
           </div>
-          <button
-            type="button"
-            className="ws-link-btn"
-            onClick={onOpenMemoryBrowser}
-          >
-            <span>查看记忆浏览器</span>
-            <ExternalLink size={11} />
-          </button>
+          <div className="ws-memory-bridge-links">
+            <button type="button" className="ws-link-btn" onClick={() => onOpenMemoryBrowser('user')}>
+              <span>用户画像</span>
+              <ExternalLink size={10} />
+            </button>
+            <button type="button" className="ws-link-btn" onClick={() => onOpenMemoryBrowser('peers')}>
+              <span>伙伴印象</span>
+              <ExternalLink size={10} />
+            </button>
+            <button type="button" className="ws-link-btn" onClick={() => onOpenMemoryBrowser('reflections')}>
+              <span>行为准则</span>
+              <ExternalLink size={10} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === 'create' && existingAgents.length > 0 && onInitialPeersChange && (
+        <div className="ws-peer-seed-card">
+          <div className="ws-peer-seed-head">
+            <div className="ws-user-memory-bridge-left">
+              <BookOpen size={14} className="ws-voice-card-icon" />
+              <span>与已有伙伴的初始渊源（可选）</span>
+            </div>
+            <button
+              type="button"
+              className="ws-link-btn"
+              onClick={() => setPeerSeedsOpen(v => !v)}
+            >
+              <span>{peerSeedsOpen ? '收起' : (initialPeers.length > 0 ? `已设 ${initialPeers.length} 位` : '展开设定')}</span>
+              {peerSeedsOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+          </div>
+          {peerSeedsOpen && (
+            <div className="ws-seed-box" style={{ marginTop: 8 }}>
+              <p className="ws-cap-desc" style={{ margin: 0 }}>
+                给新角色预置对已有伙伴的初始认识（落盘到 peers.json，跳过从零陌生磨合）。
+              </p>
+              {initialPeers.map((row, idx) => (
+                <div key={idx} className="ws-seed-row-top">
+                  <select
+                    className="ws-seed-select"
+                    value={row.peerId}
+                    onChange={e => {
+                      const next = initialPeers.map((it, i) =>
+                        i === idx ? { ...it, peerId: e.target.value } : it,
+                      )
+                      onInitialPeersChange(next)
+                    }}
+                  >
+                    {existingAgents.map(ag => (
+                      <option key={ag.id} value={ag.id}>{ag.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    className="ws-seed-input"
+                    value={row.initialNote}
+                    maxLength={120}
+                    placeholder="初始渊源（如：老架构搭档，擅长边界排查与审查）"
+                    onChange={e => {
+                      const next = initialPeers.map((it, i) =>
+                        i === idx ? { ...it, initialNote: e.target.value } : it,
+                      )
+                      onInitialPeersChange(next)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="ws-seed-del"
+                    title="移除"
+                    onClick={() => onInitialPeersChange(initialPeers.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+              {initialPeers.length < Math.min(3, existingAgents.length) && (
+                <button
+                  type="button"
+                  className="ws-seed-add-btn"
+                  onClick={() => {
+                    const used = new Set(initialPeers.map(p => p.peerId))
+                    const nextAgent = existingAgents.find(a => !used.has(a.id)) || existingAgents[0]
+                    if (!nextAgent) return
+                    onInitialPeersChange([...initialPeers, { peerId: nextAgent.id, initialNote: '' }])
+                  }}
+                >
+                  <Plus size={12} />
+                  <span>添加伙伴渊源</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -1545,32 +1660,62 @@ function LoreEntryCard({
 
 function SoulTab({
   value,
+  identityMd,
   legacyPersonality,
   responseDirective,
   dialogueExamples,
   loreEntries,
+  genomeMd,
+  geneEditorEnabled,
+  geneEditorDevRuntime,
   agentName,
   onChange,
+  onIdentityMdChange,
   onResponseDirectiveChange,
   onDialogueExamplesChange,
   onLoreEntriesChange,
+  onGenomeChange,
+  onRequestUnlockGenome,
   onMergeLegacyPersonality,
 }: {
   value: string
+  identityMd: string
   legacyPersonality: string
   responseDirective: string
   dialogueExamples: DialogueExample[]
   loreEntries: LoreEntry[]
+  genomeMd: string
+  geneEditorEnabled: boolean
+  geneEditorDevRuntime: boolean
   agentName?: string
   onChange: (v: string) => void
+  onIdentityMdChange: (v: string) => void
   onResponseDirectiveChange: (v: string) => void
   onDialogueExamplesChange: (v: DialogueExample[]) => void
   onLoreEntriesChange: (v: LoreEntry[]) => void
+  onGenomeChange: (v: string) => void
+  onRequestUnlockGenome: () => Promise<void>
   onMergeLegacyPersonality: () => void
 }) {
+  const [identityOpen, setIdentityOpen] = useState(false)
   const [directiveOpen, setDirectiveOpen] = useState(false)
   const [examplesOpen, setExamplesOpen] = useState(false)
   const [loreOpen, setLoreOpen] = useState(false)
+  const [genomeOpen, setGenomeOpen] = useState(false)
+
+  const parsedIdentity = parseIdentityMd(identityMd || '')
+  const hasIdentityContent = Boolean(
+    parsedIdentity.role.trim()
+    || parsedIdentity.style.trim()
+    || parsedIdentity.signature.trim()
+    || parsedIdentity.extraBody.trim(),
+  )
+  const identityPreview = (parsedIdentity.role || parsedIdentity.style || parsedIdentity.signature || '').trim()
+
+  function updateIdentityField(patch: Partial<typeof parsedIdentity>) {
+    const merged = { ...parsedIdentity, ...patch }
+    onIdentityMdChange(composeIdentityMd(agentName || '', merged))
+  }
 
   const hasLegacy = legacyPersonality.trim().length > 0
   const directiveLen = responseDirective.trim().length
@@ -1641,6 +1786,79 @@ function SoulTab({
           onChange={onChange}
           placeholder={`# SOUL.md\n\n## 核心底色\n...\n\n## 性格与说话风格\n- 说话节奏：\n- 口癖与表达习惯：\n\n## 情感规则与边界\n- 绝对不做的事：\n- 关键境遇反应：`}
         />
+      </div>
+
+      {/* === 折叠抽屉 0：名片定位（IDENTITY.md 静态自我定位，从档案页迁入统一归口）=== */}
+      <div className={`ws-soul-drawer ${identityOpen ? 'open' : ''}`}>
+        <button
+          type="button"
+          className="ws-soul-drawer-toggle"
+          onClick={() => setIdentityOpen(s => !s)}
+        >
+          <span className="ws-soul-drawer-left">
+            <Contact size={13} className="ws-voice-card-icon" />
+            <span className="ws-soul-drawer-title">名片定位</span>
+            <span className="ws-soul-drawer-badge">
+              {hasIdentityContent ? 'IDENTITY.md' : '未设置'}
+            </span>
+          </span>
+          <span className="ws-soul-drawer-right">
+            <span className="ws-soul-drawer-hint ws-soul-drawer-hint--ellipsis">
+              {identityPreview || '角色对自我的简短认知与签名'}
+            </span>
+            {identityOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </span>
+        </button>
+
+        {identityOpen && (
+          <div className="ws-soul-drawer-body">
+            <p className="ws-soul-drawer-desc">
+              写入静态前缀缓存的自我名片（IDENTITY.md），用于锚定角色的第一人称身份认知、外在气质与代表签名。
+            </p>
+            <div className="form-group">
+              <label className="form-label">身份定位</label>
+              <textarea
+                className="form-input form-textarea-sm"
+                rows={2}
+                value={parsedIdentity.role}
+                onChange={e => updateIdentityField({ role: e.target.value })}
+                placeholder="如：万界如烟——穿越无数故事的同一个人"
+              />
+            </div>
+            <div className="ws-profile-grid-2">
+              <div className="form-group">
+                <label className="form-label">外在风格</label>
+                <textarea
+                  className="form-input form-textarea-sm"
+                  rows={2}
+                  value={parsedIdentity.style}
+                  onChange={e => updateIdentityField({ style: e.target.value })}
+                  placeholder="如：温婉如水，千面归一"
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">个性签名</label>
+                <textarea
+                  className="form-input form-textarea-sm"
+                  rows={2}
+                  value={parsedIdentity.signature}
+                  onChange={e => updateIdentityField({ signature: e.target.value })}
+                  placeholder="一句代表性签名…"
+                />
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">名片附注（可选）</label>
+              <textarea
+                className="form-input form-textarea-sm"
+                rows={4}
+                value={parsedIdentity.extraBody}
+                onChange={e => updateIdentityField({ extraBody: e.target.value })}
+                placeholder="简短的自我背景补白（长篇核心人设建议直接写在上方 SOUL.md 中）"
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* === 折叠抽屉 1：表达短指令（陪伴态近因尾注）=== */}
@@ -1819,79 +2037,8 @@ function SoulTab({
           </div>
         )}
       </div>
-    </div>
-  )
-}
 
-// ====== 子组件：调校 Tab（Schema v2 7 维光谱 + 4 层魅力 + 页底出厂基因保护）======
-
-const CHARM_LAYER_LABELS = [
-  { title: 'L1 表层印象', placeholder: '初见时的第一印象与气质…' },
-  { title: 'L2 熟稔隐藏', placeholder: '熟悉之后才露出的反差或温柔…' },
-  { title: 'L3 亲密深层', placeholder: '建立深度信任后展现的内核…' },
-  { title: 'L4 灵魂共振', placeholder: '最打动人心的终极底色…' },
-]
-
-function TuningTab({
-  spectrum,
-  charmLayers,
-  genomeMd,
-  geneEditorEnabled,
-  geneEditorDevRuntime,
-  onSpectrumChange,
-  onSpectrumBatchChange,
-  onResetSpectrum,
-  onCharmLayerChange,
-  onGenomeChange,
-  onRequestUnlockGenome,
-}: {
-  spectrum: Record<string, number>
-  charmLayers: string[]
-  genomeMd: string
-  geneEditorEnabled: boolean
-  geneEditorDevRuntime: boolean
-  onSpectrumChange: (key: string, value: number) => void
-  onSpectrumBatchChange: (next: Record<string, number>) => void
-  onResetSpectrum: () => void
-  onCharmLayerChange: (index: number, value: string) => void
-  onGenomeChange: (v: string) => void
-  onRequestUnlockGenome: () => Promise<void>
-}) {
-  const [genomeOpen, setGenomeOpen] = useState(false)
-
-  return (
-    <div className="tab-attributes tab-tuning">
-      {/* === 1. Schema v2 7 维情绪反应光谱 === */}
-      <SpectrumSlider
-        values={spectrum}
-        onChange={onSpectrumChange}
-        onBatchChange={onSpectrumBatchChange}
-        onResetDefault={onResetSpectrum}
-      />
-
-      {/* === 2. 4 层递进魅力（统一 4 元素字符串数组）=== */}
-      <div className="charm-layers-section">
-        <div className="charm-header">
-          <span className="charm-title">递进魅力层</span>
-          <span className="spectrum-hint">表 → 里 4 阶段（同时作为 Schema v2 模板字段）</span>
-        </div>
-        <div className="ws-charm-grid">
-          {CHARM_LAYER_LABELS.map((meta, idx) => (
-            <div key={meta.title} className="ws-charm-row">
-              <label className="ws-charm-row-label">{meta.title}</label>
-              <input
-                className="form-input ws-charm-row-input"
-                type="text"
-                value={charmLayers[idx] || ''}
-                onChange={e => onCharmLayerChange(idx, e.target.value)}
-                placeholder={meta.placeholder}
-              />
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* === 3. 出厂基因与绝对红线（页底安静折叠锁栏 — Decision 3A）=== */}
+      {/* === 折叠抽屉 4：出厂基因与绝对红线（GENOME.md，页底安静保护锁栏）=== */}
       <div className={`ws-genome-lock-card ${genomeOpen ? 'open' : ''}`}>
         <div className="ws-genome-lock-row">
           <div className="ws-genome-lock-left">

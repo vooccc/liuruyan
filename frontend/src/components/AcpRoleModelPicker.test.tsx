@@ -4,7 +4,9 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '../api/chat'
 import * as acpApi from '../api/acp'
+import * as externalLinks from '../lib/externalLinks'
 import AcpRoleModelPicker from './AcpRoleModelPicker'
+import { RuntimeNoticeBlock } from './runtimeBlocks'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -299,5 +301,83 @@ describe('AcpRoleModelPicker', () => {
     // Low quota (< 15%) surfaces subtle dot on trigger pill
     const lowDot = container.querySelector('.acp-mp-low-quota-dot')
     expect(lowDot).not.toBeNull()
+  })
+
+  it('surfaces clickable verification action in picker and chat notice when verification_required is true', async () => {
+    const verifyUrl = 'https://accounts.google.com/v3/signin/continue?plt=UI_TEST&scc=1'
+    const openSpy = vi.spyOn(externalLinks, 'openExternal').mockResolvedValue(undefined)
+    const verifyAgent: Agent = {
+      ...AGY_AGENT,
+      id: 'acp_antigravity_verify_test',
+      name: 'Jeanq2026',
+    }
+    vi.spyOn(acpApi, 'getAcpRoleOptions').mockResolvedValue({
+      ...MOCK_OPTIONS,
+      agent_id: verifyAgent.id,
+      status: {
+        ...MOCK_OPTIONS.status,
+        account_label: 'jeanq2026@gmail.com',
+        account_tier: 'Antigravity Starter Quota',
+        quota_buckets: [],
+        verification_required: true,
+        verification_message: 'Google 要求验证该账号身份，完成验证后刷新即可恢复额度显示与对话',
+        verification_url: verifyUrl,
+      },
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    dispose = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    await act(async () => {
+      root.render(
+        <div>
+          <AcpRoleModelPicker agent={verifyAgent} onOpenAcpSettings={() => {}} />
+          <RuntimeNoticeBlock
+            blockKey="v1"
+            kind="acp_verification_required"
+            content="Google 要求验证该 Antigravity 账号身份"
+            payload={{ validation_url: verifyUrl }}
+            variant="chat"
+          />
+          <RuntimeNoticeBlock
+            blockKey="v2"
+            kind="acp_verification_required"
+            content="非法链接应被拦截"
+            payload={{ validation_url: 'javascript:alert(1)' }}
+            variant="collab"
+          />
+        </div>,
+      )
+    })
+
+    // Trigger pill shows warning dot
+    expect(container.querySelector('.acp-mp-low-quota-dot')).not.toBeNull()
+
+    // Open picker → clickable verify button opens Google URL
+    const trigger = container.querySelector('.model-selector') as HTMLElement
+    await act(async () => {
+      trigger.click()
+    })
+    const verifyBar = document.body.querySelector('[data-testid="acp-mp-verify-bar"]') as HTMLElement
+    expect(verifyBar).not.toBeNull()
+    const pickerVerifyBtn = verifyBar.querySelector('.acp-mp-verify-btn') as HTMLButtonElement
+    expect(pickerVerifyBtn.textContent).toContain('前往验证')
+    await act(async () => {
+      pickerVerifyBtn.click()
+    })
+    expect(openSpy).toHaveBeenCalledWith(verifyUrl)
+
+    // Chat RuntimeNoticeBlock renders clickable button for https URL and rejects javascript: URL
+    const chatNoticeBtns = container.querySelectorAll('.chain-notice-action-btn.is-primary')
+    expect(chatNoticeBtns.length).toBe(1)
+    await act(async () => {
+      ;(chatNoticeBtns[0] as HTMLButtonElement).click()
+    })
+    expect(openSpy).toHaveBeenCalledTimes(2)
   })
 })

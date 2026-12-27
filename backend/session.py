@@ -15,6 +15,7 @@ import uuid
 import shutil
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
 from pathlib import Path
@@ -359,6 +360,20 @@ class Session:
             raw_cb = raw_usage.get("context_breakdown")
             if isinstance(raw_cb, dict):
                 session.token_usage["context_breakdown"] = raw_cb
+            # 最近一次主对话调用的真实单次用量（用于单次缓存命中率 & 真实输入总量锚点）
+            raw_lc = raw_usage.get("last_call")
+            if isinstance(raw_lc, dict):
+                lc_in = max(int(raw_lc.get("input", 0) or 0), 0)
+                lc_out = max(int(raw_lc.get("output", 0) or 0), 0)
+                lc_cr = max(int(raw_lc.get("cache_read", 0) or 0), 0)
+                lc_cc = max(int(raw_lc.get("cache_create", 0) or 0), 0)
+                session.token_usage["last_call"] = {
+                    "input": lc_in,
+                    "output": lc_out,
+                    "cache_read": lc_cr,
+                    "cache_create": lc_cc,
+                    "prompt_tokens": lc_in + lc_cr + lc_cc,
+                }
         # 会话工作区绑定：优先读取 workspace_path；老 meta 仅含历史 pinned_scope 时做一次兼容提取
         raw_ws = data.get("workspace_path")
         if isinstance(raw_ws, str) and raw_ws.strip():
@@ -473,11 +488,14 @@ class Session:
         return DEFAULT_EMOTION.copy()
 
     def save_emotion(self, emotion: Dict) -> None:
-        """保存情感状态到 session 目录"""
+        """原子保存情感状态到 session 目录（防崩溃写坏 JSON）。"""
+        from liuruyan.persistence.atomic import atomic_write_text
+
         self.emotion_state = emotion
-        self.session_dir.mkdir(parents=True, exist_ok=True)
-        self.emotion_path.write_text(
-            json.dumps(emotion, ensure_ascii=False, indent=2), encoding='utf-8'
+        atomic_write_text(
+            self.emotion_path,
+            json.dumps(emotion, ensure_ascii=False, indent=2),
+            encoding='utf-8',
         )
 
     def load_mask_state(self, transcript_fallback: Any = _UNSET) -> Optional[Dict]:
@@ -498,11 +516,14 @@ class Session:
         return None
 
     def save_mask_state(self, mask_state: Dict) -> None:
-        """保存面具状态到 session 目录"""
+        """原子保存面具状态到 session 目录（防崩溃写坏 JSON）。"""
+        from liuruyan.persistence.atomic import atomic_write_text
+
         self.mask_state = mask_state
-        self.session_dir.mkdir(parents=True, exist_ok=True)
-        self.mask_state_path.write_text(
-            json.dumps(mask_state, ensure_ascii=False, indent=2), encoding='utf-8'
+        atomic_write_text(
+            self.mask_state_path,
+            json.dumps(mask_state, ensure_ascii=False, indent=2),
+            encoding='utf-8',
         )
 
     def save_meta(self) -> None:
@@ -917,6 +938,7 @@ class Session:
         output_tokens: int = 0,
         cache_read: int = 0,
         cache_create: int = 0,
+        record_last_call: bool = False,
     ) -> Dict:
         """纯累加。返回累加后的 token_usage dict 副本（写盘 / SSE 由编排层负责）。"""
         if not isinstance(self.token_usage, dict):
@@ -941,6 +963,14 @@ class Session:
         )
         self.token_usage["calls"] = int(self.token_usage.get("calls", 0) or 0) + 1
         self.token_usage["last_call_at"] = datetime.now().isoformat()
+        if record_last_call:
+            self.token_usage["last_call"] = {
+                "input": delta_input,
+                "output": delta_output,
+                "cache_read": delta_cache_read,
+                "cache_create": delta_cache_create,
+                "prompt_tokens": delta_input + delta_cache_read + delta_cache_create,
+            }
         return dict(self.token_usage)
 
 
@@ -1054,17 +1084,23 @@ class SessionManager:
     def __init__(self, base_dir: Path = None, agents_dir: Path = None):
         self._base_dir = (base_dir or DEFAULT_SESSION_BASE_DIR).resolve()
         self._sessions: Dict[str, Session] = {}
+        self._hydrated_order: List[str] = []  # 最近水合（加载了完整对话历史）的 session LRU 顺序
+        self._max_hydrated_sessions: int = 64
         self._profiles: Dict[str, AgentProfile] = {}
         self._session_locks: Dict[str, asyncio.Lock] = {}
         self._global_lock = asyncio.Lock()
+        self._home_loop: Optional[asyncio.AbstractEventLoop] = None
         self._agents_dir = (agents_dir or DEFAULT_AGENTS_DIR).resolve()
+        self._agents_dir_explicit = agents_dir is not None
         self._invalid_sessions: Dict[str, Dict] = {}
-        # 会话 → 最近一次 build_messages 的上下文构成估算（内存态，不落盘）。
-        # agent.build_messages 写入；record_token_usage 发 SSE 时附带。
+        # 会话 → 最近一次 build_messages / tool_loop 的上下文构成估算（内存态，不落盘）。
+        # agent.build_messages / tool_loop_runner 写入；record_token_usage 发 SSE 时附带。
         self._latest_breakdown: Dict[str, Dict] = {}
+        # 会话 → build_messages 产出的静态分段与压缩上下文元信息（供 tool_loop_runner 每轮精准重算）
+        self._breakdown_context: Dict[str, Dict] = {}
 
     def set_latest_context_breakdown(self, session_id: str, breakdown: Optional[Dict[str, Any]]) -> None:
-        """记录会话最近一次构建的上下文构成（system/messages/tools/extra 分段 token）。"""
+        """记录会话最近一次构建的上下文构成（分段 token + 压缩水位）。"""
         if not session_id or not isinstance(breakdown, dict):
             return
         try:
@@ -1078,10 +1114,41 @@ class SessionManager:
         except Exception:
             return None
 
+    def set_context_breakdown_context(self, session_id: str, meta: Optional[Dict[str, Any]]) -> None:
+        """记录本轮 build_messages 产出的 prompt 分段与 checkpoint 元信息，供工具循环每轮刷新。"""
+        if not session_id or not isinstance(meta, dict):
+            return
+        try:
+            self._breakdown_context[session_id] = meta
+        except Exception:
+            pass
+
+    def get_context_breakdown_context(self, session_id: str) -> Optional[Dict[str, Any]]:
+        try:
+            return self._breakdown_context.get(session_id)
+        except Exception:
+            return None
+
+    def update_context_breakdown_prompt_segment(
+        self, session_id: str, key: str, value: Any
+    ) -> None:
+        """在 v2 before_model 注入阶段增量补充 prompt_segments 字段（如精确的 turn_memory_tail_text）。"""
+        if not session_id or not key:
+            return
+        try:
+            meta = self._breakdown_context.get(session_id)
+            if isinstance(meta, dict):
+                pseg = meta.get("prompt_segments")
+                if isinstance(pseg, dict):
+                    pseg[key] = value
+        except Exception:
+            pass
+
     def _drop_context_breakdown(self, session_id: str) -> None:
-        """会话从内存移除时同步清理 breakdown（防无界增长）。"""
+        """会话从内存移除时同步清理 breakdown 及分段上下文（防无界增长）。"""
         try:
             self._latest_breakdown.pop(session_id, None)
+            self._breakdown_context.pop(session_id, None)
         except Exception:
             pass
 
@@ -1125,6 +1192,8 @@ class SessionManager:
 
         # 默认：单角色归属
         owner = session.owner_id or session.agent_id
+        if self._agents_dir_explicit:
+            return self._agents_dir / owner / "sessions" / session.id
         return paths.agent_session_dir(owner, session.id)
 
     def _probe_session_location(self, session_id: str) -> Optional[Path]:
@@ -1428,6 +1497,39 @@ class SessionManager:
         """同步获取内存中的会话（若未加载到内存返回 None）。"""
         return self._sessions.get(session_id)
 
+    def _touch_hydrated(self, session_id: str) -> None:
+        """更新水合会话 LRU 队列，并异步/安全卸载超出上限的最久未访问会话的大内存对话历史与文件句柄。"""
+        try:
+            self._hydrated_order.remove(session_id)
+        except ValueError:
+            pass
+        self._hydrated_order.append(session_id)
+        if len(self._hydrated_order) <= self._max_hydrated_sessions:
+            return
+        for old_sid in list(self._hydrated_order):
+            if len(self._hydrated_order) <= self._max_hydrated_sessions:
+                break
+            if old_sid == session_id:
+                continue
+            lk = self._session_locks.get(old_sid)
+            if lk is not None and lk.locked():
+                continue
+            s = self._sessions.get(old_sid)
+            if s is None:
+                self._hydrated_order.remove(old_sid)
+                continue
+            # 仅卸重型对话历史与打开句柄，保留轻量元数据桩以便 list_sessions O(1) 响应；
+            # 再次访问时 get_session 会按需从 transcript.jsonl 无感恢复。
+            if s._transcript_writer is not None:
+                try:
+                    s._transcript_writer._close_handle_sync()
+                except Exception:
+                    pass
+                s._transcript_writer = None
+            s.conversation_history = []
+            s._details_loaded = False
+            self._hydrated_order.remove(old_sid)
+
     async def get_session(self, session_id: str) -> Optional[Session]:
         """获取会话（优先内存，回退磁盘；首次访问时按需加载 transcript 与状态）"""
         session = self._sessions.get(session_id)
@@ -1437,10 +1539,14 @@ class SessionManager:
                 async with lock:
                     if not session._details_loaded:
                         await _run_session_io(session.ensure_details_loaded)
+            self._touch_hydrated(session_id)
             return session
 
         # 尝试从磁盘恢复
-        return await self._recover_session(session_id, load_details=True)
+        recovered = await self._recover_session(session_id, load_details=True)
+        if recovered is not None:
+            self._touch_hydrated(recovered.id)
+        return recovered
 
     async def _recover_session(
         self,
@@ -1922,99 +2028,241 @@ class SessionManager:
 
     async def record_token_usage(
         self,
-        session_id: str,
+        session_id: Optional[str] = None,
         *,
         input_tokens: int = 0,
         output_tokens: int = 0,
         cache_read: int = 0,
         cache_create: int = 0,
+        agent_id: Optional[str] = None,
+        model: Optional[str] = None,
+        update_context_breakdown: bool = True,
+        interrupted: bool = False,
     ) -> Optional[Dict]:
-        """LLM 调用层入口：累加 token usage、写盘 meta、发 SSE 事件。
+        """统一 Token 用量记账入口：严格故障隔离的「正式会话层 + 全局统计层」。
 
-        - session 不存在时静默返回 None（不抛错，避免污染 LLM 调用主流程）
-        - 全 0 输入直接 no-op，避免空 calls 累加
-        - SSE event type: `session_token_usage`，payload 是累加后的完整 dict
+        架构保障：
+        1. **故障隔离**：正式会话读写（`session.json` / `session_token_usage` SSE）与
+           全局统计落盘（`prompt_cache_stats.jsonl` / `daily_token_usage_updated`）各自独立
+           `try/except` 并留下 warning 日志，任何一方失败都不阻断另一方，也不影响模型回复。
+        2. **先落盘后广播**：仅当 `record_cache_stat` 明确返回落盘成功（含单调 `seq` 与
+           唯一 `record_id`）时才向 EventBus 推送 `daily_token_usage_updated`，杜绝写盘失败
+           却虚报增量。
+        3. **精确归因**：`None` 表示未提供角色，显式传入的 `"default"` 视为真实默认智能体 ID，
+           不再在议事厅被错误覆盖为父会话拥有者。
+           - `model`：显式实跑模型 > `_active_call_config_var` > `session.model` > `context_breakdown.model_id`
+           - `agent_id`：显式角色 > `_current_agent_id_var` > `session.agent_id`
         """
-        if not session_id:
+        d_in = max(int(input_tokens or 0), 0)
+        d_out = max(int(output_tokens or 0), 0)
+        d_cr = max(int(cache_read or 0), 0)
+        d_cc = max(int(cache_create or 0), 0)
+        if not (d_in or d_out or d_cr or d_cc):
             return None
-        if not (input_tokens or output_tokens or cache_read or cache_create):
-            return None
-        session = await self.get_session(session_id)
-        if not session:
-            return None
-        lock = self._get_session_lock(session_id)
-        async with lock:
-            usage = session.add_token_usage(
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cache_read=cache_read,
-                cache_create=cache_create,
-            )
-            # 上下文构成（估算）随 token_usage 一起持久化：/sessions 列表回填时
-            # 才有数据，否则前端"SSE 显示一会儿 → 列表刷新又覆盖回旧样式"。
-            breakdown = self.get_latest_context_breakdown(session_id)
-            if isinstance(breakdown, dict):
-                session.token_usage["context_breakdown"] = breakdown
-                usage = dict(session.token_usage)
-            await _run_session_io(session.save_meta)
-        try:
-            from .sse_manager import get_sse_manager
-            sse = get_sse_manager()
-            await sse.send_event(
-                session_id,
-                {"type": "session_token_usage", "payload": dict(usage)},
-            )
-        except Exception:
-            pass  # SSE 失败不影响累加 + 落盘
 
-        # 追加到 prompt_cache_stats.jsonl 用于历史命中率分析
-        # 优先取本次调用真实路由模型（session.model 为空时回落 active_call_config / breakdown），
-        # 解决过去 60% 统计行 model='' 的盲区。
+        clean_sid = str(session_id or "").strip()
+        if clean_sid and (d_cr > 0 or d_cc > 0):
+            try:
+                from .living_session_memory import record_cache_activity
+                record_cache_activity(clean_sid)
+            except Exception:
+                pass
+
+        # 先在当前线程/任务上下文内读取 ContextVar 归因信息，防止跨线程转发到主事件循环后丢失。
+        explicit_model = str(model or "").strip()
+        if not explicit_model:
+            try:
+                from .llm_client import _active_call_config_var
+                _cc = _active_call_config_var.get()
+                explicit_model = str(getattr(_cc, "model", "") or "").strip() if _cc is not None else ""
+            except Exception:
+                explicit_model = ""
+
+        explicit_agent = str(agent_id).strip() if agent_id is not None and str(agent_id).strip() else ""
+        ctx_agent = ""
+        try:
+            from .llm_client import _current_agent_id_var
+            raw_ctx_agent = _current_agent_id_var.get()
+            ctx_agent = str(raw_ctx_agent).strip() if raw_ctx_agent is not None and str(raw_ctx_agent).strip() else ""
+        except Exception:
+            ctx_agent = ""
+
+        # 跨事件循环安全：若在后台线程的临时事件循环中（如同步 chat_completion()），
+        # 转发到主 FastAPI 事件循环执行，确保 session lock、SSE 与 EventBus 队列均线程安全。
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        home_loop = self._home_loop
+        if home_loop is None or home_loop.is_closed():
+            try:
+                from liuruyan.buses import get_event_bus
+                _bus_obj = get_event_bus()
+                _bus_loop = getattr(_bus_obj, "_loop", None) if _bus_obj is not None else None
+                if _bus_loop is not None and not _bus_loop.is_closed() and _bus_loop.is_running():
+                    home_loop = _bus_loop
+            except Exception:
+                home_loop = None
+        if (
+            home_loop is not None
+            and not home_loop.is_closed()
+            and home_loop.is_running()
+            and running_loop is not None
+            and running_loop is not home_loop
+        ):
+            forwarded_agent = explicit_agent or ctx_agent or None
+            fut = asyncio.run_coroutine_threadsafe(
+                self.record_token_usage(
+                    clean_sid or None,
+                    input_tokens=d_in,
+                    output_tokens=d_out,
+                    cache_read=d_cr,
+                    cache_create=d_cc,
+                    agent_id=forwarded_agent,
+                    model=explicit_model or None,
+                    update_context_breakdown=update_context_breakdown,
+                    interrupted=interrupted,
+                ),
+                home_loop,
+            )
+            try:
+                return await asyncio.to_thread(fut.result, 3.0)
+            except Exception as exc:
+                logger.warning("[SESSION] cross-loop record_token_usage failed sid=%s: %s", clean_sid, exc)
+                return None
+
+        # 1. 正式会话层（独立异常隔离：session.json 损坏/锁冲突绝不阻断后续全局统计）
+        session: Optional[Session] = None
+        usage: Optional[Dict] = None
+        breakdown: Optional[Dict] = None
+        if clean_sid:
+            try:
+                session = await self.get_session(clean_sid)
+            except Exception as exc:
+                logger.warning("[SESSION] get_session failed during record_token_usage sid=%s: %s", clean_sid, exc)
+                session = None
+
+        if session is not None:
+            session_saved = False
+            try:
+                lock = self._get_session_lock(clean_sid)
+                async with lock:
+                    usage = session.add_token_usage(
+                        input_tokens=d_in,
+                        output_tokens=d_out,
+                        cache_read=d_cr,
+                        cache_create=d_cc,
+                        record_last_call=bool(update_context_breakdown),
+                    )
+                    # 仅在主会话常规轮次附带最新 context_breakdown，避免虚拟会话/后台辅助调用覆盖主窗口占比。
+                    if update_context_breakdown:
+                        breakdown = self.get_latest_context_breakdown(clean_sid)
+                        if isinstance(breakdown, dict):
+                            session.token_usage["context_breakdown"] = breakdown
+                            usage = dict(session.token_usage)
+                    await _run_session_io(session.save_meta)
+                    session_saved = True
+            except Exception as exc:
+                logger.warning(
+                    "[SESSION] formal session token_usage save failed sid=%s (global accounting will continue): %s",
+                    clean_sid,
+                    exc,
+                )
+
+            if session_saved and usage is not None:
+                try:
+                    from .sse_manager import get_sse_manager
+                    sse = get_sse_manager()
+                    await sse.send_event(
+                        clean_sid,
+                        {"type": "session_token_usage", "payload": dict(usage)},
+                    )
+                except Exception as exc:
+                    logger.warning("[SESSION] session_token_usage SSE push failed sid=%s: %s", clean_sid, exc)
+
+        # 2. 归因解析（None = 未指定角色，显式 "default" 视为真实默认智能体，不再被父会话拥有者覆盖）
+        effective_model = explicit_model
+        if not effective_model and session is not None:
+            effective_model = str(session.model or "").strip()
+        if not effective_model and clean_sid:
+            bd_fallback = breakdown if isinstance(breakdown, dict) else self.get_latest_context_breakdown(clean_sid)
+            if isinstance(bd_fallback, dict):
+                effective_model = str(bd_fallback.get("model") or bd_fallback.get("model_id") or "").strip()
+
+        session_agent = str(getattr(session, "agent_id", "") or "").strip() if session is not None else ""
+        effective_agent_id = explicit_agent or ctx_agent or session_agent or ""
+
+        # 3. 全局统计层（独立异常隔离；仅在账本持久化成功后才广播实时增量事件）
         try:
             from .prompt_cache_stats import record_cache_stat
-            effective_model = session.model
-            if not effective_model:
-                try:
-                    from .llm_client import _active_call_config_var
-                    _cc = _active_call_config_var.get()
-                    effective_model = getattr(_cc, "model", None) if _cc is not None else None
-                except Exception:
-                    effective_model = None
-            if not effective_model and isinstance(breakdown, dict):
-                effective_model = breakdown.get("model_id") or None
-            await record_cache_stat(
-                session_id=session_id,
-                agent_id=session.agent_id,
+            persisted = await record_cache_stat(
+                session_id=clean_sid,
+                agent_id=effective_agent_id,
                 model=effective_model,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cache_read=cache_read,
-                cache_create=cache_create,
+                input_tokens=d_in,
+                output_tokens=d_out,
+                cache_read=d_cr,
+                cache_create=d_cc,
+                interrupted=interrupted,
             )
-        except Exception:
-            pass  # 统计失败不影响主流程
+            if persisted is not None:
+                try:
+                    from liuruyan.buses import AgentEvent, get_event_bus
+                    bus = get_event_bus()
+                    if bus is not None:
+                        ev_date = datetime.fromtimestamp(float(persisted.get("ts") or time.time())).strftime("%Y-%m-%d")
+                        payload: Dict[str, Any] = {
+                            "date": ev_date,
+                            "seq": persisted.get("seq"),
+                            "record_id": persisted.get("record_id"),
+                            "input_tokens": d_in,
+                            "output_tokens": d_out,
+                            "cache_read": d_cr,
+                            "cache_create": d_cc,
+                            "total_tokens": d_in + d_out + d_cr + d_cc,
+                            "model": effective_model,
+                            "agent_id": effective_agent_id,
+                            "session_id": clean_sid,
+                        }
+                        if interrupted:
+                            payload["interrupted"] = True
+                        await bus.publish(AgentEvent(
+                            type="daily_token_usage_updated",
+                            trace_id="",
+                            session_id=clean_sid,
+                            agent_id=effective_agent_id,
+                            user_id="local",
+                            payload=payload,
+                        ))
+                except Exception as exc:
+                    logger.warning("[SESSION] daily_token_usage_updated publish failed sid=%s: %s", clean_sid, exc)
+        except Exception as exc:
+            logger.warning("[SESSION] global token accounting failed sid=%s: %s", clean_sid, exc)
         return usage
 
     # ---- 情感/面具状态 ----
 
     async def update_emotion(self, session_id: str, emotion: Dict) -> None:
-        """更新会话情感状态"""
+        """更新会话情感状态（持会话锁 + IO 线程落盘）"""
         session = await self.get_session(session_id)
         if not session:
             return
-        session.save_emotion(emotion)
-        # 同时写入 transcript
-        writer = await session.init_transcript_writer()
-        await writer.append_emotion(emotion)
+        lock = self._get_session_lock(session_id)
+        async with lock:
+            await _run_session_io(session.save_emotion, emotion)
+            writer = await session.init_transcript_writer()
+            await writer.append_emotion(emotion)
 
     async def update_mask_state(self, session_id: str, mask_state: Dict) -> None:
-        """更新会话面具状态"""
+        """更新会话面具状态（持会话锁 + IO 线程落盘）"""
         session = await self.get_session(session_id)
         if not session:
             return
-        session.save_mask_state(mask_state)
-        writer = await session.init_transcript_writer()
-        await writer.append_mask(mask_state)
+        lock = self._get_session_lock(session_id)
+        async with lock:
+            await _run_session_io(session.save_mask_state, mask_state)
+            writer = await session.init_transcript_writer()
+            await writer.append_mask(mask_state)
 
     # ---- 跨会话感知 ----
 
@@ -2030,6 +2278,10 @@ class SessionManager:
 
     async def recover_all_sessions(self) -> int:
         """启动时恢复所有会话，返回恢复数量"""
+        try:
+            self._home_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         count_before = len(self._sessions)
         await self._load_all_sessions()
         count = len(self._sessions) - count_before

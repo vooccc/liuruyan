@@ -10,6 +10,8 @@ import json
 import logging
 import os
 import asyncio
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
@@ -61,30 +63,86 @@ def extract_text_content(content: str) -> str:
     return content
 
 
+_MAX_OPEN_WRITERS = 64
+_OPEN_WRITERS_LOCK = threading.Lock()
+_OPEN_WRITERS: "OrderedDict[int, TranscriptWriter]" = OrderedDict()
+
+
+def _register_open_writer(writer: "TranscriptWriter") -> None:
+    """将已打开文件句柄的 writer 登记进全局有界 LRU 池，超过 64 个自动关闭最旧空闲句柄，根除 FD 耗尽（Errno 24）。"""
+    wid = id(writer)
+    to_close: List["TranscriptWriter"] = []
+    with _OPEN_WRITERS_LOCK:
+        _OPEN_WRITERS[wid] = writer
+        _OPEN_WRITERS.move_to_end(wid)
+        while len(_OPEN_WRITERS) > _MAX_OPEN_WRITERS:
+            _, oldest = _OPEN_WRITERS.popitem(last=False)
+            if oldest is not writer:
+                to_close.append(oldest)
+    for oldest in to_close:
+        oldest._close_handle_sync()
+
+
+def _unregister_open_writer(writer: "TranscriptWriter") -> None:
+    with _OPEN_WRITERS_LOCK:
+        _OPEN_WRITERS.pop(id(writer), None)
+
+
+def _close_writers_for_path(target_path: Path) -> None:
+    """在 Reader backfill 执行 os.replace 前关闭指向同一 transcript 的所有 open append 句柄，防止 Windows PermissionError。"""
+    norm_target = os.path.normcase(os.path.abspath(str(target_path)))
+    matches: List["TranscriptWriter"] = []
+    with _OPEN_WRITERS_LOCK:
+        for wid, w in list(_OPEN_WRITERS.items()):
+            if os.path.normcase(os.path.abspath(str(w._path))) == norm_target:
+                _OPEN_WRITERS.pop(wid, None)
+                matches.append(w)
+    for w in matches:
+        w._close_handle_sync()
+
+
 class TranscriptWriter:
-    """JSONL 追加写入器"""
+    """JSONL 追加写入器（带全局有界 FD LRU 池 + IO 线程池卸载）"""
 
     def __init__(self, file_path: Path):
         self._path = file_path
         self._lock = asyncio.Lock()
+        self._file_guard = threading.Lock()
         self._file = None
+
+    def _close_handle_sync(self) -> None:
+        with self._file_guard:
+            if self._file is not None:
+                try:
+                    self._file.close()
+                except Exception:
+                    pass
+                self._file = None
+        _unregister_open_writer(self)
 
     async def _ensure_open(self):
         """确保文件已打开（追加模式）"""
-        if self._file is None:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._file = open(self._path, 'a', encoding='utf-8')
+        def _open_sync() -> None:
+            with self._file_guard:
+                if self._file is None:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    self._file = open(self._path, 'a', encoding='utf-8')
+            _register_open_writer(self)
+
+        await _run_transcript_io(_open_sync)
 
     async def append(self, entry: Dict) -> None:
         """追加一条记录（线程安全，写入走 IO 线程池避免阻塞事件循环）"""
         line = json.dumps(entry, ensure_ascii=False) + '\n'
         async with self._lock:
             def _write_sync() -> None:
-                if self._file is None:
-                    self._path.parent.mkdir(parents=True, exist_ok=True)
-                    self._file = open(self._path, 'a', encoding='utf-8')
-                self._file.write(line)
-                self._file.flush()
+                with self._file_guard:
+                    if self._file is None:
+                        self._path.parent.mkdir(parents=True, exist_ok=True)
+                        self._file = open(self._path, 'a', encoding='utf-8')
+                    self._file.write(line)
+                    self._file.flush()
+                _register_open_writer(self)
 
             await _run_transcript_io(_write_sync)
 
@@ -284,13 +342,7 @@ class TranscriptWriter:
     async def close(self) -> None:
         """关闭文件句柄"""
         async with self._lock:
-            if self._file:
-                def _close_sync() -> None:
-                    if self._file:
-                        self._file.close()
-                        self._file = None
-
-                await _run_transcript_io(_close_sync)
+            await _run_transcript_io(self._close_handle_sync)
 
     async def edit_message(
         self,
@@ -346,119 +398,114 @@ class TranscriptWriter:
             return {"edited": False, "reason": "visible_index 必须 ≥ 0"}
 
         async with self._lock:
-            # 1) 关掉 append 句柄（Windows 不能 replace 被占用文件，与 truncate_after 同理）
-            if self._file is not None:
-                self._file.close()
-                self._file = None
+            def _edit_sync() -> Dict[str, Any]:
+                # 1) 关掉 append 句柄（Windows 不能 replace 被占用文件，与 truncate_after 同理）
+                self._close_handle_sync()
 
-            if not self._path.exists():
-                return {"edited": False, "reason": "transcript 文件不存在"}
+                if not self._path.exists():
+                    return {"edited": False, "reason": "transcript 文件不存在"}
 
-            with open(self._path, 'r', encoding='utf-8') as f:
-                raw_lines = f.readlines()
+                with open(self._path, 'r', encoding='utf-8') as f:
+                    raw_lines = f.readlines()
 
-            # 2) 扫描定位 visible_index 对应的物理行；artifact 行不计数但保留
-            target_line_idx: Optional[int] = None
-            visible = 0
-            for idx, raw in enumerate(raw_lines):
-                stripped = raw.strip()
-                if not stripped:
-                    continue
-                try:
-                    entry = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if entry.get("type") != "message":
-                    continue
-                role = entry.get("role")
-                content = entry.get("content")
-                is_artifact = (
-                    (role == "user" and isinstance(content, list))
-                    or role == "tool"
-                )
-                if is_artifact:
-                    continue
-                if visible == visible_index:
-                    target_line_idx = idx
-                    break
-                visible += 1
+                # 2) 扫描定位 visible_index 对应的物理行；artifact 行不计数但保留
+                target_line_idx: Optional[int] = None
+                visible = 0
+                for idx, raw in enumerate(raw_lines):
+                    stripped = raw.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        entry = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        continue
+                    if entry.get("type") != "message":
+                        continue
+                    role = entry.get("role")
+                    content = entry.get("content")
+                    is_artifact = (
+                        (role == "user" and isinstance(content, list))
+                        or role == "tool"
+                    )
+                    if is_artifact:
+                        continue
+                    if visible == visible_index:
+                        target_line_idx = idx
+                        break
+                    visible += 1
 
-            if target_line_idx is None:
-                return {"edited": False, "reason": f"visible_index={visible_index} 越界（共 {visible} 条可见消息）"}
+                if target_line_idx is None:
+                    return {"edited": False, "reason": f"visible_index={visible_index} 越界（共 {visible} 条可见消息）"}
 
-            # 3) 解析目标条目并按 role 应用编辑
-            target_entry = json.loads(raw_lines[target_line_idx].strip())
-            role = target_entry.get("role")
-            fields_changed = 0
+                # 3) 解析目标条目并按 role 应用编辑
+                target_entry = json.loads(raw_lines[target_line_idx].strip())
+                role = target_entry.get("role")
+                fields_changed = 0
 
-            if role == "user":
-                # user 消息：content 必须原本就是字符串才允许编辑
-                if not isinstance(target_entry.get("content"), str):
-                    return {"edited": False, "reason": "user 消息 content 不是字符串（疑似 artifact，不应被定位到）"}
-                new_content = payload.get("content")
-                if not isinstance(new_content, str):
-                    raise ValueError("user 消息编辑需 payload.content 为字符串")
-                if new_content != target_entry["content"]:
-                    target_entry["content"] = new_content
-                    fields_changed = 1
+                if role == "user":
+                    if not isinstance(target_entry.get("content"), str):
+                        return {"edited": False, "reason": "user 消息 content 不是字符串（疑似 artifact，不应被定位到）"}
+                    new_content = payload.get("content")
+                    if not isinstance(new_content, str):
+                        raise ValueError("user 消息编辑需 payload.content 为字符串")
+                    if new_content != target_entry["content"]:
+                        target_entry["content"] = new_content
+                        fields_changed = 1
 
-            elif role == "assistant":
-                # assistant 消息：content 必须是 list[block]；按 block_patches 逐项打补丁
-                blocks = target_entry.get("content")
-                if not isinstance(blocks, list):
-                    return {"edited": False, "reason": "assistant content 不是 list（非 v3 格式）"}
-                patches = payload.get("block_patches")
-                if not isinstance(patches, list):
-                    raise ValueError("assistant 消息编辑需 payload.block_patches 为 list")
-                for patch in patches:
-                    if not isinstance(patch, dict):
-                        raise ValueError("block_patches 元素必须是 dict")
-                    bidx = patch.get("block_index")
-                    btype = patch.get("type")
-                    bcontent = patch.get("content")
-                    if not isinstance(bidx, int) or bidx < 0 or bidx >= len(blocks):
-                        raise ValueError(f"block_index={bidx} 越界（共 {len(blocks)} 块）")
-                    if btype not in ("text", "thinking"):
-                        raise ValueError(f"只支持编辑 text/thinking 块，不支持 type={btype!r}")
-                    if not isinstance(bcontent, str):
-                        raise ValueError("block_patches[].content 必须是字符串")
-                    target_block = blocks[bidx]
-                    if not isinstance(target_block, dict):
-                        raise ValueError(f"目标块 #{bidx} 不是 dict")
-                    orig_type = target_block.get("type")
-                    if orig_type != btype:
-                        raise ValueError(f"block #{bidx} 原类型为 {orig_type!r}，与 patch.type={btype!r} 不匹配（防错位）")
-                    # Anthropic content block 字段名跟 type 同名：text→"text"，thinking→"thinking"
-                    field_key = btype  # "text" or "thinking"
-                    if target_block.get(field_key) != bcontent:
-                        target_block[field_key] = bcontent
-                        fields_changed += 1
-                # 写回 blocks（已就地修改，赋值是冗余的，但显式更稳）
-                target_entry["content"] = blocks
+                elif role == "assistant":
+                    blocks = target_entry.get("content")
+                    if not isinstance(blocks, list):
+                        return {"edited": False, "reason": "assistant content 不是 list（非 v3 格式）"}
+                    patches = payload.get("block_patches")
+                    if not isinstance(patches, list):
+                        raise ValueError("assistant 消息编辑需 payload.block_patches 为 list")
+                    for patch in patches:
+                        if not isinstance(patch, dict):
+                            raise ValueError("block_patches 元素必须是 dict")
+                        bidx = patch.get("block_index")
+                        btype = patch.get("type")
+                        bcontent = patch.get("content")
+                        if not isinstance(bidx, int) or bidx < 0 or bidx >= len(blocks):
+                            raise ValueError(f"block_index={bidx} 越界（共 {len(blocks)} 块）")
+                        if btype not in ("text", "thinking"):
+                            raise ValueError(f"只支持编辑 text/thinking 块，不支持 type={btype!r}")
+                        if not isinstance(bcontent, str):
+                            raise ValueError("block_patches[].content 必须是字符串")
+                        target_block = blocks[bidx]
+                        if not isinstance(target_block, dict):
+                            raise ValueError(f"目标块 #{bidx} 不是 dict")
+                        orig_type = target_block.get("type")
+                        if orig_type != btype:
+                            raise ValueError(f"block #{bidx} 原类型为 {orig_type!r}，与 patch.type={btype!r} 不匹配（防错位）")
+                        field_key = btype
+                        if target_block.get(field_key) != bcontent:
+                            target_block[field_key] = bcontent
+                            fields_changed += 1
+                    target_entry["content"] = blocks
 
-            else:
-                return {"edited": False, "reason": f"role={role!r} 不支持编辑"}
+                else:
+                    return {"edited": False, "reason": f"role={role!r} 不支持编辑"}
 
-            if fields_changed == 0:
-                return {"edited": False, "reason": "内容无变化"}
+                if fields_changed == 0:
+                    return {"edited": False, "reason": "内容无变化"}
 
-            # 4) 写回目标行；保留其它行不变
-            if isinstance(history_revision, int) and history_revision > 0:
-                target_entry["history_revision"] = history_revision
-            raw_lines[target_line_idx] = json.dumps(target_entry, ensure_ascii=False) + '\n'
+                if isinstance(history_revision, int) and history_revision > 0:
+                    target_entry["history_revision"] = history_revision
+                raw_lines[target_line_idx] = json.dumps(target_entry, ensure_ascii=False) + '\n'
 
-            # 5) 原子替换（与 truncate_after 同手法）
-            tmp_path = self._path.with_suffix(self._path.suffix + '.tmp')
-            with open(tmp_path, 'w', encoding='utf-8', newline='') as f:
-                f.writelines(raw_lines)
-            os.replace(tmp_path, self._path)
+                tmp_path = self._path.with_suffix(self._path.suffix + '.tmp')
+                with open(tmp_path, 'w', encoding='utf-8', newline='') as f:
+                    f.writelines(raw_lines)
+                os.replace(tmp_path, self._path)
 
-            return {
-                "edited": True,
-                "role": role,
-                "fields_changed": fields_changed,
-                "visible_index": visible_index,
-            }
+                return {
+                    "edited": True,
+                    "role": role,
+                    "fields_changed": fields_changed,
+                    "visible_index": visible_index,
+                }
+
+            return await _run_transcript_io(_edit_sync)
 
     async def delete_visible_message(self, visible_index: int) -> Dict[str, Any]:
         """原子删除单条"用户视角"消息（v5 2026-05-26 引入，对齐 Cherry "选哪条删哪条"）。
@@ -493,89 +540,80 @@ class TranscriptWriter:
             return {"deleted": False, "reason": "visible_index 必须 ≥ 0"}
 
         async with self._lock:
-            # 1) 关掉 append 句柄（Windows 不能 replace 被占用文件）
-            if self._file is not None:
-                self._file.close()
-                self._file = None
+            def _delete_sync() -> Dict[str, Any]:
+                self._close_handle_sync()
 
-            if not self._path.exists():
-                return {"deleted": False, "reason": "transcript 文件不存在"}
+                if not self._path.exists():
+                    return {"deleted": False, "reason": "transcript 文件不存在"}
 
-            with open(self._path, 'r', encoding='utf-8') as f:
-                raw_lines = f.readlines()
+                with open(self._path, 'r', encoding='utf-8') as f:
+                    raw_lines = f.readlines()
 
-            def _classify(raw: str) -> Tuple[str, Optional[str]]:
-                """分类一行：('non_message', None) / ('artifact', role) / ('visible', role) / ('skip', None)"""
-                stripped = raw.strip()
-                if not stripped:
-                    return ('skip', None)
-                try:
-                    entry = json.loads(stripped)
-                except json.JSONDecodeError:
-                    return ('skip', None)
-                if entry.get("type") != "message":
-                    return ('non_message', None)
-                role = entry.get("role")
-                content = entry.get("content")
-                is_artifact = (
-                    (role == "user" and isinstance(content, list))
-                    or role == "tool"
-                )
-                if is_artifact:
-                    return ('artifact', role)
-                return ('visible', role)
+                def _classify(raw: str) -> Tuple[str, Optional[str]]:
+                    stripped = raw.strip()
+                    if not stripped:
+                        return ('skip', None)
+                    try:
+                        entry = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        return ('skip', None)
+                    if entry.get("type") != "message":
+                        return ('non_message', None)
+                    role = entry.get("role")
+                    content = entry.get("content")
+                    is_artifact = (
+                        (role == "user" and isinstance(content, list))
+                        or role == "tool"
+                    )
+                    if is_artifact:
+                        return ('artifact', role)
+                    return ('visible', role)
 
-            # 2) 扫一遍：定位 X = 第 visible_index 条 visible 消息行；
-            #    确定其 role；累计 visible 总数用于错误信息
-            target_line_idx: Optional[int] = None
-            target_role: Optional[str] = None
-            visible = 0
-            for idx, raw in enumerate(raw_lines):
-                kind, role = _classify(raw)
-                if kind == 'visible':
-                    if visible == visible_index:
-                        target_line_idx = idx
-                        target_role = role
-                        # 找到后继续往下扫一遍统计 visible 总数（错误信息友好）
-                    visible += 1
+                target_line_idx: Optional[int] = None
+                target_role: Optional[str] = None
+                visible = 0
+                for idx, raw in enumerate(raw_lines):
+                    kind, role = _classify(raw)
+                    if kind == 'visible':
+                        if visible == visible_index:
+                            target_line_idx = idx
+                            target_role = role
+                        visible += 1
 
-            if target_line_idx is None:
+                if target_line_idx is None:
+                    return {
+                        "deleted": False,
+                        "reason": f"visible_index={visible_index} 越界（共 {visible} 条可见消息）",
+                    }
+
+                lines_to_delete: List[int] = [target_line_idx]
+                for idx in range(target_line_idx + 1, len(raw_lines)):
+                    kind, _ = _classify(raw_lines[idx])
+                    if kind == 'visible':
+                        break
+                    if kind == 'non_message':
+                        continue
+                    lines_to_delete.append(idx)
+
+                if not lines_to_delete:
+                    return {"deleted": False, "reason": "未找到可删除的行"}
+
+                delete_set = set(lines_to_delete)
+                kept_lines = [raw for idx, raw in enumerate(raw_lines) if idx not in delete_set]
+
+                tmp_path = self._path.with_suffix(self._path.suffix + '.tmp')
+                with open(tmp_path, 'w', encoding='utf-8', newline='') as f:
+                    f.writelines(kept_lines)
+                os.replace(tmp_path, self._path)
+
                 return {
-                    "deleted": False,
-                    "reason": f"visible_index={visible_index} 越界（共 {visible} 条可见消息）",
+                    "deleted": True,
+                    "role": target_role,
+                    "removed_lines": len(lines_to_delete),
+                    "visible_index": visible_index,
                 }
 
-            # 3) 第二遍：从 X 开始扫到下一条 visible（exclusive），收集要删的行号；
-            #    artifact 行删，message 类无关行（empty/corrupted）也删（前向归属本轮），
-            #    non_message 行（emotion/mask/worker）保留。
-            lines_to_delete: List[int] = [target_line_idx]
-            for idx in range(target_line_idx + 1, len(raw_lines)):
-                kind, _ = _classify(raw_lines[idx])
-                if kind == 'visible':
-                    break  # 撞到下一条 visible 消息，停
-                if kind == 'non_message':
-                    continue  # 保留 emotion/mask/worker
-                # artifact / skip（empty 或 corrupted）→ 删（属于本轮副产物）
-                lines_to_delete.append(idx)
-
-            if not lines_to_delete:
-                return {"deleted": False, "reason": "未找到可删除的行"}
-
-            delete_set = set(lines_to_delete)
-            kept_lines = [raw for idx, raw in enumerate(raw_lines) if idx not in delete_set]
-
-            # 4) 原子重写
-            tmp_path = self._path.with_suffix(self._path.suffix + '.tmp')
-            with open(tmp_path, 'w', encoding='utf-8', newline='') as f:
-                f.writelines(kept_lines)
-            os.replace(tmp_path, self._path)
-
-            return {
-                "deleted": True,
-                "role": target_role,
-                "removed_lines": len(lines_to_delete),
-                "visible_index": visible_index,
-            }
+            return await _run_transcript_io(_delete_sync)
 
     async def truncate_after(self, keep_count: int) -> Dict[str, int]:
         """原子截断：保留前 ``keep_count`` 条"用户视角" message，其后所有行删除。
@@ -610,72 +648,67 @@ class TranscriptWriter:
         if keep_count < 0:
             keep_count = 0
         async with self._lock:
-            # 1) 关掉 append 句柄，让 os.replace 在 Windows 上安全
-            #    （Windows 不能 replace 一个被另一个句柄占用的文件）
-            if self._file is not None:
-                self._file.close()
-                self._file = None
+            def _truncate_sync() -> Dict[str, int]:
+                self._close_handle_sync()
 
-            if not self._path.exists():
-                return {"removed_lines": 0, "kept_visible": 0}
+                if not self._path.exists():
+                    return {"removed_lines": 0, "kept_visible": 0}
 
-            with open(self._path, 'r', encoding='utf-8') as f:
-                raw_lines = f.readlines()
+                with open(self._path, 'r', encoding='utf-8') as f:
+                    raw_lines = f.readlines()
 
-            visible = 0
-            keep_until_line = 0  # exclusive
-            stopped = False
-            for idx, raw in enumerate(raw_lines):
-                stripped = raw.strip()
-                if not stripped:
-                    if not stopped:
-                        keep_until_line = idx + 1
-                    continue
-                try:
-                    entry = json.loads(stripped)
-                except json.JSONDecodeError:
-                    if not stopped:
-                        keep_until_line = idx + 1
-                    continue
-
-                if entry.get("type") != "message":
-                    if not stopped:
-                        keep_until_line = idx + 1
-                    continue
-
-                role = entry.get("role")
-                content = entry.get("content")
-                is_artifact = (
-                    (role == "user" and isinstance(content, list))
-                    or role == "tool"
-                )
-
-                if is_artifact:
-                    if stopped:
+                visible = 0
+                keep_until_line = 0
+                stopped = False
+                for idx, raw in enumerate(raw_lines):
+                    stripped = raw.strip()
+                    if not stripped:
+                        if not stopped:
+                            keep_until_line = idx + 1
                         continue
+                    try:
+                        entry = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        if not stopped:
+                            keep_until_line = idx + 1
+                        continue
+
+                    if entry.get("type") != "message":
+                        if not stopped:
+                            keep_until_line = idx + 1
+                        continue
+
+                    role = entry.get("role")
+                    content = entry.get("content")
+                    is_artifact = (
+                        (role == "user" and isinstance(content, list))
+                        or role == "tool"
+                    )
+
+                    if is_artifact:
+                        if stopped:
+                            continue
+                        keep_until_line = idx + 1
+                        continue
+
+                    if visible >= keep_count:
+                        stopped = True
+                        continue
+                    visible += 1
                     keep_until_line = idx + 1
-                    continue
 
-                # 用户视角消息
-                if visible >= keep_count:
-                    stopped = True
-                    continue
-                visible += 1
-                keep_until_line = idx + 1
+                removed = len(raw_lines) - keep_until_line
+                if removed <= 0:
+                    return {"removed_lines": 0, "kept_visible": visible}
 
-            removed = len(raw_lines) - keep_until_line
-            if removed <= 0:
-                return {"removed_lines": 0, "kept_visible": visible}
+                tmp_path = self._path.with_suffix(self._path.suffix + '.tmp')
+                with open(tmp_path, 'w', encoding='utf-8', newline='') as f:
+                    f.writelines(raw_lines[:keep_until_line])
+                os.replace(tmp_path, self._path)
 
-            # 2) 原子重写：先写 tmp 再 os.replace
-            #    用 'w' newline='' 避免 Windows 把 \n 翻成 \r\n（原 jsonl 写入时
-            #    走的是默认 'a' 模式 ↔ 此处保持纯 \n 一致）
-            tmp_path = self._path.with_suffix(self._path.suffix + '.tmp')
-            with open(tmp_path, 'w', encoding='utf-8', newline='') as f:
-                f.writelines(raw_lines[:keep_until_line])
-            os.replace(tmp_path, self._path)
+                return {"removed_lines": removed, "kept_visible": visible}
 
-            return {"removed_lines": removed, "kept_visible": visible}
+            return await _run_transcript_io(_truncate_sync)
 
 
 class TranscriptReader:
@@ -783,6 +816,7 @@ class TranscriptReader:
                 messages.append(entry)
 
         if apply_backfill and changed:
+            _close_writers_for_path(self._path)
             tmp_path = self._path.with_suffix(self._path.suffix + ".tmp")
             with open(tmp_path, "w", encoding="utf-8", newline="") as file_obj:
                 for raw_line, message_entry in rewrite_items:

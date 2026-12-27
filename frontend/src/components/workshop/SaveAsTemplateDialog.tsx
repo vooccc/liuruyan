@@ -201,7 +201,7 @@ export default function SaveAsTemplateDialog({
                       ))}
                     </ul>
                     <div className="save-as-template-error__hint">
-                      请关闭本弹窗，回到工坊 <strong>📋 基础</strong> / <strong>📊 属性</strong> Tab 补全这些字段后再保存。
+                      请关闭本弹窗，回到工坊 <strong>档案</strong> / <strong>灵魂</strong> 页签补全这些字段后再保存。
                     </div>
                   </>
                 )}

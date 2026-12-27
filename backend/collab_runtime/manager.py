@@ -191,7 +191,25 @@ class CollabRunManager:
             rt.pause_reason = "服务重启后已自动暂停，点击「继续」可从断点无缝恢复。"
             rt._persist_state()
         self._runs[clean_id] = rt
+        self._evict_idle_runs()
         return rt
+
+    def _evict_idle_runs(self, max_cached: int = 32) -> None:
+        """按最旧优先驱逐无活跃驱动任务且无订阅者的历史协作运行，避免 list_runs 撑爆内存。"""
+        if len(self._runs) <= max_cached:
+            return
+        candidates = []
+        for rid, rt in list(self._runs.items()):
+            driver_active = rt._driver_task is not None and not rt._driver_task.done()
+            if rt.phase == "running" or driver_active or getattr(rt, "_subscribers", None):
+                continue
+            candidates.append((float(getattr(rt, "updated_at", 0.0) or 0.0), rid))
+        candidates.sort(key=lambda x: x[0])
+        for _, rid in candidates:
+            if len(self._runs) <= max_cached:
+                break
+            self._runs.pop(rid, None)
+            self._crystallized_seq.pop(rid, None)
 
     def list_runs(
         self,

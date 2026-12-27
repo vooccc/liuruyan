@@ -360,4 +360,113 @@ describe('Cascade ChatModelPicker tuning (thinking effort + conditional context 
       vi.useRealTimers()
     }
   })
+
+  it('keeps dual-section flyout open for adjusting effort & context in one pass, while single-section closes immediately', async () => {
+    const CODEX_DUAL_ASTRA: Model = {
+      ...ASTRA_MODEL,
+      context_length: 872000,
+      context_windows: [272000, 872000],
+      default_context_window: 272000,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const modelBtnRef = createRef<HTMLDivElement>()
+    const pickerPanelRef = createRef<HTMLDivElement>()
+    const onTogglePicker = vi.fn()
+
+    await act(async () => {
+      root.render(
+        <ChatModelPicker
+          currentModelMeta={CODEX_DUAL_ASTRA}
+          customModels={[CODEX_DUAL_ASTRA]}
+          selectedModel={CODEX_DUAL_ASTRA.id}
+          selectedProvider={CODEX_DUAL_ASTRA.provider || ''}
+          showModelPicker
+          modelBtnRef={modelBtnRef}
+          pickerPanelRef={pickerPanelRef}
+          getModelProvider={(m) => m?.provider || ''}
+          onTogglePicker={onTogglePicker}
+          onSelectCustomModel={() => {}}
+          onOpenModelSettings={() => {}}
+        />,
+      )
+    })
+    dispose = () => {
+      act(() => {
+        root.unmount()
+      })
+      container.remove()
+    }
+
+    const rows = Array.from(document.body.querySelectorAll('.lr-model-row'))
+    const dualBtn = rows[0].querySelector('.lr-model-row__tuning-btn') as HTMLButtonElement
+    await act(async () => {
+      dualBtn.click()
+    })
+
+    const flyout = document.body.querySelector('[data-testid="model-tuning-flyout"]') as HTMLElement
+    expect(flyout).not.toBeNull()
+    const doneBtn = flyout.querySelector('.lr-model-flyout__done-btn') as HTMLButtonElement
+    expect(doneBtn).not.toBeNull()
+
+    // Click reasoning effort -> applies & saves, does NOT close picker
+    const highBtn = Array.from(flyout.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('高') && !b.textContent?.includes('极高'),
+    ) as HTMLButtonElement
+    await act(async () => {
+      highBtn.click()
+    })
+    expect(onTogglePicker).not.toHaveBeenCalled()
+    expect(loadModelReasoningEffort('codex', 'gpt-6.3-astra', getModelReasoningEffortOptions(CODEX_DUAL_ASTRA))).toBe('high')
+
+    // Click context window right after in the same open flyout -> applies & saves, still open
+    const ctx872Btn = Array.from(flyout.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('872K'),
+    ) as HTMLButtonElement
+    await act(async () => {
+      ctx872Btn.click()
+    })
+    expect(onTogglePicker).not.toHaveBeenCalled()
+    expect(loadModelContextWindow('codex', 'gpt-6.3-astra', getModelContextWindowOptions(CODEX_DUAL_ASTRA))).toBe(872000)
+
+    // Clicking 完成 closes the picker
+    await act(async () => {
+      doneBtn.click()
+    })
+    expect(onTogglePicker).toHaveBeenCalledTimes(1)
+
+    // Single-section model (no context_windows) still closes immediately on 1 click
+    onTogglePicker.mockClear()
+    await act(async () => {
+      root.render(
+        <ChatModelPicker
+          currentModelMeta={ASTRA_MODEL}
+          customModels={[ASTRA_MODEL]}
+          selectedModel={ASTRA_MODEL.id}
+          selectedProvider={ASTRA_MODEL.provider || ''}
+          showModelPicker
+          modelBtnRef={modelBtnRef}
+          pickerPanelRef={pickerPanelRef}
+          getModelProvider={(m) => m?.provider || ''}
+          onTogglePicker={onTogglePicker}
+          onSelectCustomModel={() => {}}
+          onOpenModelSettings={() => {}}
+        />,
+      )
+    })
+    const singleRowBtn = document.body.querySelector('.lr-model-row__tuning-btn') as HTMLButtonElement
+    await act(async () => {
+      singleRowBtn.click()
+    })
+    const singleFlyout = document.body.querySelector('[data-testid="model-tuning-flyout"]') as HTMLElement
+    expect(singleFlyout.querySelector('.lr-model-flyout__done-btn')).toBeNull()
+    const xhighBtn = Array.from(singleFlyout.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('极高'),
+    ) as HTMLButtonElement
+    await act(async () => {
+      xhighBtn.click()
+    })
+    expect(onTogglePicker).toHaveBeenCalledTimes(1)
+  })
 })

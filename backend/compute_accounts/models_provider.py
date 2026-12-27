@@ -23,7 +23,9 @@ def _is_catalog_schema_stale(provider_id: str, synced: Optional[List[Dict[str, A
         has_def_eff = any(bool(m.get("default_reasoning_effort")) for m in synced)
         return not (has_windows or has_def_eff)
     if provider_id == "codex":
-        return not any(bool(m.get("default_reasoning_effort")) for m in synced)
+        has_windows = any(isinstance(m.get("context_windows"), list) and len(m["context_windows"]) >= 2 for m in synced)
+        has_def_eff = any(bool(m.get("default_reasoning_effort")) for m in synced)
+        return not (has_windows and has_def_eff)
     return False
 
 

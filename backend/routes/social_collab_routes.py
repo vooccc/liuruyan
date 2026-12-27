@@ -4,7 +4,7 @@
 流式深度耦合（多角色协作流式引擎 + 副流合并 + 关系/游戏化收尾联动），是 social
 域最后迁出的部分。依赖均可直接 import，不反向依赖 main.py：
 - 流式：runtime_protocol / runtime_segments / sse_manager / llm_client
-- 社交/游戏化：social_service（affinity helper、关系更新、状态落盘）
+- 会话收尾结算：social_service（参与者记忆收尾结算）
 - 编排/会话/角色/记忆：orchestrator / session / agent / agent_config / memory_manager
 
 引擎 _stream_collab_agent_turn 与 consult/collab 的持久化 helper 仅这三条端点使用，
@@ -51,10 +51,6 @@ from backend.runtime_segments import (
 )
 from backend.session import get_session_manager
 from backend.social_service import (
-    apply_pair_affinity_update as _apply_pair_affinity_update,
-    classify_collab_event as _classify_collab_event,
-    ensure_social_graph as _ensure_social_graph,
-    flush_social_and_game_state as _flush_social_and_game_state,
     notify_session_end_for_participants as _notify_session_end_for_participants,
 )
 from backend.sse_manager import (
@@ -235,6 +231,12 @@ class ConsultRequest(BaseModel):
     question: str = ""
     reason: str = ""
     stream: bool = False
+    persist_user_message: bool = False
+    raw_user_message: Optional[str] = None
+    user_client_id: Optional[str] = None
+    assistant_client_id: Optional[str] = None
+    permission_mode: Optional[str] = None
+    attachments: Optional[List[str]] = None
 
 class CollabChatRequest(BaseModel):
     scene_id: str                           # 场景 ID
@@ -1047,7 +1049,24 @@ async def consult_agent(body: ConsultRequest):
         raise HTTPException(status_code=404, detail=f"角色 {body.to_agent} 不存在")
 
     from_agent_info = agent_mgr.get_agent(body.from_agent) or {}
+    from_agent_name = str(from_agent_info.get("name") or body.from_agent)
+    consulted_name = str(to_agent_info.get("name") or body.to_agent)
     consult_question = (body.question or body.reason or "").strip() or "请基于当前对话，补充你最值得参考的一点意见。"
+
+    clean_attachments = [str(p).strip() for p in (body.attachments or []) if str(p).strip()]
+
+    # @ 召唤路径：把用户的 `@角色 问题` 原样落盘到当前会话，确保刷新后对话完整可回溯
+    if body.persist_user_message:
+        raw_user_text = (body.raw_user_message or "").strip() or f"@{consulted_name} {consult_question}"
+        if clean_attachments:
+            raw_user_text = _format_agent_message_with_attachments(raw_user_text, clean_attachments, None)
+        await session_mgr.append_message(
+            session.id,
+            "user",
+            raw_user_text,
+            client_id=body.user_client_id,
+        )
+        session = await session_mgr.get_session(body.from_session) or session
 
     normalized_history = []
     for item in session.conversation_history:
@@ -1057,6 +1076,10 @@ async def consult_agent(body: ConsultRequest):
             content = _extract_assistant_text(content)
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
             normalized_history.append({"role": role, "content": content})
+
+    # 若刚刚落盘了本次 @ 用户消息，避免在 conversation_history 与 consult_prompt 里重复两份
+    if body.persist_user_message and normalized_history and normalized_history[-1].get("role") == "user":
+        normalized_history = normalized_history[:-1]
 
     consulted_agent = _resolve_collab_agent(body.to_agent)
     if not consulted_agent:
@@ -1074,18 +1097,48 @@ async def consult_agent(body: ConsultRequest):
     except ModelResolutionError as exc:
         logger.warning("[CONSULT-RESOLVE-FAIL] agent=%s err=%s", body.to_agent, exc)
 
-    system_extra = (
-        "## 征求意见任务\n"
-        f"你现在不是来接管主聊天，而是被 {from_agent_info.get('name', body.from_agent)} 临时征求意见。\n"
-        "请基于已有对话上下文，给出一次性、直接可用的补充建议。\n"
-        "不要假装自己已经加入长期多人协作，也不要要求切换模式。"
+    # 注入被召唤角色对主聊角色的第一人称伙伴印象（陌生 / 初识 / 熟络 / 默契）
+    peer_section = ""
+    try:
+        from backend.peer_impressions import format_collab_peers_section
+
+        peer_section = format_collab_peers_section(
+            body.to_agent,
+            [body.from_agent],
+            peer_names={body.from_agent: from_agent_name},
+            clean_blind=False,
+            allow_peer_notes=True,
+        )
+    except Exception as exc:
+        logger.debug("[CONSULT] peer_impressions skipped: %s", exc)
+
+    system_extra_parts = [
+        "## 临时召唤 · 征求意见任务\n"
+        f"你现在不是来接管主聊天，而是用户在与 {from_agent_name} 的单聊中通过 @{consulted_name} 临时喊你进来说一句。\n"
+        "请基于已有对话上下文和工作区事实，以你自己的性格给出直接、有价值的补充意见或独立判断。\n"
+        "不要假装自己已经接管整个对话，也不要要求切换模式。",
+    ]
+    if peer_section:
+        system_extra_parts.append(peer_section)
+    system_extra = "\n\n".join(system_extra_parts)
+
+    formatted_question = (
+        _format_agent_message_with_attachments(consult_question, clean_attachments, consult_call_config)
+        if clean_attachments
+        else consult_question
     )
     consult_prompt = (
-        f"当前主聊角色 {from_agent_info.get('name', body.from_agent)} 想听听你的看法。\n"
-        f"征求意见：{consult_question}"
+        f"用户在与主聊角色 {from_agent_name} 的对话中 @{consulted_name} 征求你的看法：\n"
+        f"{formatted_question}"
     )
-    consulted_name = to_agent_info.get("name", body.to_agent)
     display_prefix = f"【征求意见 · {consulted_name}】\n"
+
+    consult_ws = getattr(session, "workspace_path", None)
+    if isinstance(consult_ws, str):
+        consult_ws = consult_ws.strip() or None
+    else:
+        consult_ws = None
+    consult_scene_topic = str(getattr(session, "title", None) or consult_question[:40]).strip()[:40]
 
     async def persist_consult_response(
         response_text: str,
@@ -1099,13 +1152,41 @@ async def consult_agent(body: ConsultRequest):
             timestamp=timestamp,
             runtime_events=runtime_events,
         )
-        # 协作场景的 consult 响应也走 OpenAI std 写盘
+        # 协作场景的 consult 响应也走 OpenAI std 写盘（带 client_id 供前端乐观气泡一对一对账）
         await session_mgr.append_assistant_structured(
             session.id,
             segments=message_payload.get("segments", []),
             text=message_payload["content"],
+            client_id=body.assistant_client_id,
             agent_id=body.to_agent,
         )
+        # 0 Token 确定性共事骨架：同一会话内的 @ 召唤去重计 1 次共事
+        try:
+            from backend.peer_impressions import record_collab_encounter
+
+            if hasattr(agent_mgr, "get_agent_config"):
+                if agent_mgr.get_agent_config(body.to_agent) is not None:
+                    await asyncio.to_thread(
+                        record_collab_encounter,
+                        body.to_agent,
+                        body.from_agent,
+                        scene_id=f"consult_{session.id}",
+                        peer_name=from_agent_name,
+                        topic=consult_scene_topic,
+                        peer_role="主聊伙伴",
+                    )
+                if agent_mgr.get_agent_config(body.from_agent) is not None:
+                    await asyncio.to_thread(
+                        record_collab_encounter,
+                        body.from_agent,
+                        body.to_agent,
+                        scene_id=f"consult_{session.id}",
+                        peer_name=consulted_name,
+                        topic=consult_scene_topic,
+                        peer_role="临时顾问",
+                    )
+        except Exception as exc:
+            logger.debug("[CONSULT] record_collab_encounter skipped: %s", exc)
         return message_payload
 
     def build_success_response(response_text: str, message_payload: Dict) -> Dict:
@@ -1159,9 +1240,55 @@ async def consult_agent(body: ConsultRequest):
             payload["retry_after_ms"] = retry_after_ms
         return status_code, payload
 
+    from backend.tools.builtin.peer_impression_tool import bind_peer_impression_scope
+
+    def _enter_consult_runtime_context():
+        wd_tok = None
+        perm_tok = None
+        if consult_ws:
+            try:
+                from backend.tools.builtin.file_tools import _current_working_directory_var
+                wd_tok = _current_working_directory_var.set(consult_ws)
+            except Exception:
+                wd_tok = None
+        if body.permission_mode:
+            try:
+                from backend.tools.defense.permission_gate import (
+                    EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR,
+                    normalize_permission_mode as _norm_perm,
+                )
+                perm_tok = _PERM_MODE_VAR.set(_norm_perm(body.permission_mode))
+            except Exception:
+                perm_tok = None
+        return wd_tok, perm_tok
+
+    def _exit_consult_runtime_context(wd_tok, perm_tok):
+        if perm_tok is not None:
+            try:
+                from backend.tools.defense.permission_gate import EXECUTION_PERMISSION_MODE as _PERM_MODE_VAR
+                _PERM_MODE_VAR.reset(perm_tok)
+            except Exception:
+                pass
+        if wd_tok is not None:
+            try:
+                from backend.tools.builtin.file_tools import _current_working_directory_var
+                _current_working_directory_var.reset(wd_tok)
+            except Exception:
+                pass
+
     if not body.stream:
+        wd_tok, perm_tok = _enter_consult_runtime_context()
         try:
-            with use_call_config(consult_call_config):
+            with (
+                use_call_config(consult_call_config),
+                bind_peer_impression_scope(
+                    body.to_agent,
+                    [body.from_agent],
+                    peer_names={body.from_agent: from_agent_name},
+                    scene_topic=consult_scene_topic,
+                    allow_note=True,
+                ),
+            ):
                 run_result = await consulted_agent.run_collected(
                     user_message=consult_prompt,
                     session_id=body.from_session,
@@ -1187,6 +1314,8 @@ async def consult_agent(body: ConsultRequest):
         except Exception as e:
             status_code, payload = build_error_payload(e)
             return JSONResponse(status_code=status_code, content=payload)
+        finally:
+            _exit_consult_runtime_context(wd_tok, perm_tok)
 
     def encode_sse(payload: Dict) -> str:
         return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -1195,6 +1324,7 @@ async def consult_agent(body: ConsultRequest):
         response_text = ""
         runtime_events: List[Dict[str, Any]] = []
         start_timestamp = datetime.now().isoformat()
+        wd_tok, perm_tok = _enter_consult_runtime_context()
         try:
             yield encode_sse({
                 "type": "consult_start",
@@ -1206,26 +1336,35 @@ async def consult_agent(body: ConsultRequest):
                 "timestamp": start_timestamp,
             })
 
-            with use_call_config(consult_call_config):
-              async for event in consulted_agent.chat(
-                user_message=consult_prompt,
-                stream=True,
-                session_id=body.from_session,
-                conversation_history=normalized_history,
-                system_extra=system_extra,
-              ):
-                etype = event.get("type", "content")
-                payload = _build_runtime_transport_event(
-                    event,
-                    agent_id=body.to_agent,
-                    session_id=session.id,
-                )
-                if payload is None:
-                    continue
-                runtime_events.append(dict(event))
-                if etype == "content":
-                    response_text += event.get("text", "")
-                yield encode_sse(payload)
+            with (
+                use_call_config(consult_call_config),
+                bind_peer_impression_scope(
+                    body.to_agent,
+                    [body.from_agent],
+                    peer_names={body.from_agent: from_agent_name},
+                    scene_topic=consult_scene_topic,
+                    allow_note=True,
+                ),
+            ):
+                async for event in consulted_agent.chat(
+                    user_message=consult_prompt,
+                    stream=True,
+                    session_id=body.from_session,
+                    conversation_history=normalized_history,
+                    system_extra=system_extra,
+                ):
+                    etype = event.get("type", "content")
+                    payload = _build_runtime_transport_event(
+                        event,
+                        agent_id=body.to_agent,
+                        session_id=session.id,
+                    )
+                    if payload is None:
+                        continue
+                    runtime_events.append(dict(event))
+                    if etype == "content":
+                        response_text += event.get("text", "")
+                    yield encode_sse(payload)
 
             response_text_stripped = response_text.strip()
             if not response_text_stripped:
@@ -1252,6 +1391,8 @@ async def consult_agent(body: ConsultRequest):
             payload["type"] = "error"
             yield encode_sse(payload)
             yield "data: [DONE]\n\n"
+        finally:
+            _exit_consult_runtime_context(wd_tok, perm_tok)
 
     return StreamingResponse(
         generate(),
@@ -1400,34 +1541,30 @@ async def collab_chat(body: CollabChatRequest):
             read_only_guard: bool = False,
             worktree_info: Optional[Dict[str, Any]] = None,
         ) -> str:
-            other_info = {}
-            graph = _ensure_social_graph()
+            from backend.peer_impressions import build_collab_peer_info
+
+            peer_names: Dict[str, str] = {}
             for other_id in scene.participants:
                 if other_id != agent_id:
                     other_agents = agent_mgr.get_agent(other_id)
-                    other_name = other_agents.get("name", other_id) if other_agents else other_id
-                    rel = graph.get_relationship(agent_id, other_id)
-                    other_info[other_id] = {
-                        "name": other_name,
-                        "bond_type": ", ".join(rel.bond_types) if rel else "未知",
-                        "affinity": rel.affinity if rel else 0,
-                        "what_you_know": "、".join(rel.get_knowledge(agent_id)) if rel else "",
-                    }
-            if blind_parallel:
-                prompt_text = orch.build_scene_system_prompt(
-                    scene=scene,
-                    agent_id=agent_id,
-                    agent_name=agent_name,
-                    other_agents_info=other_info,
-                    blind_parallel=True,
-                )
-            else:
-                prompt_text = orch.build_scene_system_prompt(
-                    scene=scene,
-                    agent_id=agent_id,
-                    agent_name=agent_name,
-                    other_agents_info=other_info,
-                )
+                    peer_names[other_id] = other_agents.get("name", other_id) if other_agents else other_id
+
+            other_info = build_collab_peer_info(
+                agent_id,
+                scene.participants,
+                peer_names=peer_names,
+                clean_blind=bool(body.clean_blind),
+            )
+            allow_peer_notes = bool(not body.clean_blind and not blind_parallel and len(peer_names) > 0)
+            prompt_text = orch.build_scene_system_prompt(
+                scene=scene,
+                agent_id=agent_id,
+                agent_name=agent_name,
+                other_agents_info=other_info,
+                blind_parallel=blind_parallel,
+                clean_blind=bool(body.clean_blind),
+                allow_peer_notes=allow_peer_notes,
+            )
             if blind_parallel and worktree_info and worktree_info.get("worktree_path"):
                 wt_path = worktree_info["worktree_path"]
                 wt_branch = worktree_info.get("branch") or ""
@@ -2059,17 +2196,40 @@ async def collab_chat(body: CollabChatRequest):
                         turn_state: Dict[str, Any] = {}
                         _mode_tok = _collab_turn_mode_var.set("sequential")
                         _att_tok = _collab_turn_attachments_var.set(tuple(clean_attachments))
+                        from backend.tools.builtin.peer_impression_tool import bind_peer_impression_scope
+
+                        peer_names_for_scope = {
+                            pid: (agent_mgr.get_agent(pid) or {}).get("name", pid)
+                            for pid in scene.participants
+                            if pid != agent_id
+                        }
+                        scene_shared_ctx = getattr(scene, "shared_context", None)
+                        if not isinstance(scene_shared_ctx, dict):
+                            scene_shared_ctx = {}
+                        scene_topic = str(
+                            getattr(scene, "title", None)
+                            or scene_shared_ctx.get("playbook_label")
+                            or getattr(scene, "trigger", "")
+                            or ""
+                        )[:40]
                         try:
-                            async for chunk in _stream_collab_agent_turn(
-                                agent=agent,
-                                agent_id=agent_id,
-                                user_message=full_message,
-                                session_id=session_id,
-                                system_extra=scene_prompt,
-                                requested_model=body.model,
-                                turn_state=turn_state,
+                            with bind_peer_impression_scope(
+                                agent_id,
+                                scene.participants,
+                                peer_names=peer_names_for_scope,
+                                scene_topic=scene_topic,
+                                allow_note=not bool(body.clean_blind),
                             ):
-                                yield chunk
+                                async for chunk in _stream_collab_agent_turn(
+                                    agent=agent,
+                                    agent_id=agent_id,
+                                    user_message=full_message,
+                                    session_id=session_id,
+                                    system_extra=scene_prompt,
+                                    requested_model=body.model,
+                                    turn_state=turn_state,
+                                ):
+                                    yield chunk
                         finally:
                             _collab_turn_mode_var.reset(_mode_tok)
                             _collab_turn_attachments_var.reset(_att_tok)
@@ -2158,15 +2318,45 @@ async def collab_chat(body: CollabChatRequest):
                 try:
                     spoke_ids = {aid for aid, _, _ in accumulated_turns}
                     participants = [pid for pid in scene.participants if pid in spoke_ids]
-                    if len(participants) >= 2:
-                        event_type = _classify_collab_event(scene.scene_type)
-                        description = (effective_base_message or "")[:80]
-                        for i, agent_a in enumerate(participants):
-                            for agent_b in participants[i + 1:]:
-                                _apply_pair_affinity_update(agent_a, agent_b, event_type, description)
-                        _flush_social_and_game_state()
+                    if len(participants) >= 2 and not body.clean_blind:
+                        # 0 Token 确定性共事骨架：按 scene_id 去重记录同台共事次数与视角（纯净盲审跳过）
+                        from backend.peer_impressions import record_collab_encounter
+
+                        scene_shared_ctx = getattr(scene, "shared_context", None)
+                        if not isinstance(scene_shared_ctx, dict):
+                            scene_shared_ctx = {}
+                        role_assignments = scene_shared_ctx.get("role_assignments")
+                        if not isinstance(role_assignments, dict):
+                            role_assignments = {}
+                        topic_title = str(
+                            getattr(scene, "title", None)
+                            or scene_shared_ctx.get("playbook_label")
+                            or (effective_base_message or "")[:40]
+                        ).strip()
+                        for agent_a in participants:
+                            if not hasattr(agent_mgr, "get_agent_config") or agent_mgr.get_agent_config(agent_a) is None:
+                                continue
+                            for agent_b in participants:
+                                if agent_a == agent_b:
+                                    continue
+                                b_info = agent_mgr.get_agent(agent_b) or {}
+                                b_role_obj = role_assignments.get(agent_b)
+                                b_role = (
+                                    str(b_role_obj.get("role") or "").strip()
+                                    if isinstance(b_role_obj, dict)
+                                    else ""
+                                )
+                                await asyncio.to_thread(
+                                    record_collab_encounter,
+                                    agent_a,
+                                    agent_b,
+                                    scene_id=scene_id,
+                                    peer_name=str(b_info.get("name") or agent_b),
+                                    topic=topic_title,
+                                    peer_role=b_role,
+                                )
                 except Exception as e:
-                    logger.error("[collab_chat] 关系/状态更新失败: %s", e, exc_info=True)
+                    logger.error("[collab_chat] 伙伴共事记账失败: %s", e, exc_info=True)
 
             # 推进场景（用 local scene_id；body.scene_id 在续聊时可能为空）
             # 并行盲答 / 独立泳道阶段不把单人回复写入 scene.shared_context["dialogue_history"]，

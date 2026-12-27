@@ -204,6 +204,19 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     }
   }
 
+  if (name === 'note_peer_impression') {
+    const peer = asStr(args.peer_id) || item.argsPreview
+    return {
+      ...base,
+      category: 'comms',
+      verb: '记下伙伴印象',
+      summary: peer ? `→ ${clip(peer, 28)}` : '更新私人印象本',
+      artifactChips: [],
+      muted: true,
+      highlight: false,
+    }
+  }
+
   if (name === 'collab_send') {
     const toRaw = args.to
     const toTxt = Array.isArray(toRaw) ? toRaw.join('、') : asStr(toRaw)

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
 import { Check, ChevronDown, ChevronRight, CornerDownLeft, Loader2, Square } from 'lucide-react'
 import type { Agent, Model } from '../api/chat'
 import ChatModelPicker, { type ModelTuningPatch } from './ChatModelPicker'
-import AcpRoleModelPicker from './AcpRoleModelPicker'
+const AcpRoleModelPicker = lazy(() => import('./AcpRoleModelPicker'))
 import { SessionTokenUsageBadge } from './SessionTokenUsageBadge'
 import type { ReasoningEffortSelection } from './reasoningEffort'
 // voice 孤岛模块：流式语音输入（项目里唯一的语音输入入口）。
@@ -130,10 +130,12 @@ export default function ChatInputBottomToolbar({
       {leftActions}
 
       {currentAgent?.runtime?.type === 'acp' ? (
-        <AcpRoleModelPicker
-          agent={currentAgent}
-          onOpenAcpSettings={() => window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))}
-        />
+        <Suspense fallback={null}>
+          <AcpRoleModelPicker
+            agent={currentAgent}
+            onOpenAcpSettings={() => window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))}
+          />
+        </Suspense>
       ) : (
         <ChatModelPicker
           currentModelMeta={currentModelMeta}

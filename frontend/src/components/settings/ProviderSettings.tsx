@@ -1,3 +1,4 @@
+import '../../styles/settingsWorkbench.css'
 /**
  * 新 Provider 设置页（对应新 /providers API）。
  *
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react'
 
 import {
-  deleteProvider, listProviders, reorderProviders, setActiveModel, updateProvider,
+  deleteProvider, getProviderSecret, listProviders, reorderProviders, setActiveModel, updateProvider,
   type ProviderView,
 } from '../../api/providers'
 import {
@@ -699,9 +700,10 @@ function ProviderDetail({
   onConnInvalidate: (id: string) => void
   onChanged: () => Promise<void>
 }) {
-  // 前端直接持有明文 key（通用规范）。用户输入时走 localKey，debounce 700ms PUT 到后端。
+  // GET /providers 返回脱敏掩码；仅在用户显式点击查看/复制时按需拉取明文。
   const [localKey, setLocalKey] = useState(provider.api_key)
-  const [keyVisible, setKeyVisible] = useState(false)  // 眼睛按钮：input type 本地切换
+  const [keyVisible, setKeyVisible] = useState(false)  // 眼睛按钮：按需明文切换
+  const [revealedSecret, setRevealedSecret] = useState<string | null>(null)
   const [hostDraft, setHostDraft] = useState(provider.base_url)
   const { copiedId, copyContent } = useCopyFeedback<'baseUrl' | 'apiKey'>()
   const [hostUnlocked, setHostUnlocked] = useState(false)
@@ -787,6 +789,7 @@ function ProviderDetail({
   useEffect(() => {
     setLocalKey(provider.api_key)
     setKeyVisible(false)
+    setRevealedSecret(null)
     setHostDraft(provider.base_url)
     setHostUnlocked(false)
     setConn({ kind: 'idle' })
@@ -802,11 +805,25 @@ function ProviderDetail({
 
   const baseUrlLocked = provider.freeze_url && provider.is_builtin && !hostUnlocked
 
+  const resolveRealKeyForAction = useCallback(async (): Promise<string> => {
+    if (isDirtyRef.current) return localKey
+    if (revealedSecret !== null) return revealedSecret
+    if (!provider.has_api_key) return ''
+    if (!provider.api_key_masked && !localKey.includes('••••')) return localKey
+    try {
+      const res = await getProviderSecret(provider.id)
+      setRevealedSecret(res.api_key)
+      return res.api_key
+    } catch {
+      return localKey
+    }
+  }, [localKey, provider.api_key_masked, provider.has_api_key, provider.id, revealedSecret])
+
   /* ── debounced auto-save：key / host 改动 700ms 后自动 PUT（通用规范） ── */
   const saveTimerRef = useRef<number | null>(null)
   useEffect(() => {
     const payload: Record<string, unknown> = {}
-    if (localKey !== provider.api_key) payload.api_key = localKey
+    if (localKey !== provider.api_key && !localKey.includes('••••')) payload.api_key = localKey
     if (!baseUrlLocked && hostDraft !== provider.base_url) payload.base_url = hostDraft
     if (Object.keys(payload).length === 0) return
     // 仅当用户**主动**改过（dirty）才认为旧检测过期。
@@ -1219,7 +1236,7 @@ function ProviderDetail({
                   id={`provider-${provider.id}-api-key`}
                   name="api-key"
                   type={keyVisible ? 'text' : 'password'}
-                  value={localKey}
+                  value={keyVisible && revealedSecret !== null && !isDirtyRef.current ? revealedSecret : localKey}
                   autoComplete="off"
                   spellCheck={false}
                   aria-describedby={conn.kind === 'failed' ? `provider-${provider.id}-connection-error` : undefined}
@@ -1228,8 +1245,19 @@ function ProviderDetail({
                       ? `以 ${provider.api_key_prefix} 开头…`
                       : '输入或粘贴 API Key…'
                   }
+                  onFocus={() => {
+                    if (!isDirtyRef.current && localKey.includes('••••')) {
+                      setLocalKey('')
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!isDirtyRef.current && localKey === '' && provider.has_api_key) {
+                      setLocalKey(provider.api_key)
+                    }
+                  }}
                   onChange={(e) => {
                     isDirtyRef.current = true
+                    setRevealedSecret(null)
                     setLocalKey(e.target.value)
                     if (conn.kind !== 'idle') setConn({ kind: 'idle' })
                   }}
@@ -1237,7 +1265,13 @@ function ProviderDetail({
                 <button
                   type="button"
                   className="settings-conn-eye"
-                  onClick={() => setKeyVisible((v) => !v)}
+                  onClick={() => {
+                    if (!keyVisible) {
+                      void resolveRealKeyForAction().then(() => setKeyVisible(true))
+                    } else {
+                      setKeyVisible(false)
+                    }
+                  }}
                   title={keyVisible ? '隐藏' : '显示'}
                   aria-label={keyVisible ? '隐藏 API Key' : '显示 API Key'}
                 >
@@ -1246,8 +1280,12 @@ function ProviderDetail({
                 <button
                   type="button"
                   className={`settings-conn-copy${copiedId === 'apiKey' ? ' is-copied' : ''}`}
-                  onClick={() => { void copyContent('apiKey', localKey) }}
-                  disabled={!localKey.trim()}
+                  onClick={() => {
+                    void resolveRealKeyForAction().then((realKey) => {
+                      if (realKey.trim()) void copyContent('apiKey', realKey)
+                    })
+                  }}
+                  disabled={!localKey.trim() && !provider.has_api_key}
                   title={copiedId === 'apiKey' ? 'API Key 已复制' : '复制 API Key'}
                   aria-label={copiedId === 'apiKey' ? 'API Key 已复制' : '复制 API Key'}
                 >

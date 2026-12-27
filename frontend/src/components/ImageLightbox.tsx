@@ -1,6 +1,71 @@
-import { useEffect, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
+import {
+  formatFileSize,
+  getCachedUploadedFileMeta,
+  probeLocalFileMeta,
+  type UploadedFileMeta,
+} from '../api/uploadMeta'
+
+export const LIGHTBOX_MIN_ZOOM = 0.25
+export const LIGHTBOX_MAX_ZOOM = 6
+export const LIGHTBOX_WHEEL_STEP = 1.15
+const LIGHTBOX_BUTTON_STEP = 1.25
+const LIGHTBOX_DOUBLE_CLICK_ZOOM = 2
+
+export interface LightboxViewState {
+  scale: number
+  x: number
+  y: number
+}
+
+export function clampLightboxZoom(scale: number): number {
+  if (!Number.isFinite(scale)) return 1
+  const clamped = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, scale))
+  // 滚轮来回微调接近 100% 时吸附到精确 1.0，避免停在 99%/101%
+  if (Math.abs(clamped - 1) < 0.015) return 1
+  return clamped
+}
+
+export function computeWheelZoomFactor(deltaY: number, deltaMode = 0): number {
+  const normalizedY = deltaMode === 1
+    ? deltaY * 32
+    : deltaMode === 2
+      ? deltaY * 300
+      : deltaY
+  if (!Number.isFinite(normalizedY) || normalizedY === 0) return 1
+  if (Math.abs(normalizedY) >= 50) {
+    return normalizedY < 0 ? LIGHTBOX_WHEEL_STEP : 1 / LIGHTBOX_WHEEL_STEP
+  }
+  return Math.min(1.35, Math.max(0.74, Math.exp(-normalizedY * 0.005)))
+}
+
+export function zoomLightboxAroundPoint(
+  prev: LightboxViewState,
+  factor: number,
+  clientX: number,
+  clientY: number,
+  stageRect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'> | null,
+): LightboxViewState {
+  const nextScale = clampLightboxZoom(prev.scale * factor)
+  if (nextScale === prev.scale) return prev
+  if (!stageRect || stageRect.width <= 0 || stageRect.height <= 0) {
+    return { scale: nextScale, x: prev.x, y: prev.y }
+  }
+  const cx = stageRect.left + stageRect.width / 2
+  const cy = stageRect.top + stageRect.height / 2
+  const dx = clientX - cx
+  const dy = clientY - cy
+  const ratio = nextScale / prev.scale
+  const nextX = dx - (dx - prev.x) * ratio
+  const nextY = dy - (dy - prev.y) * ratio
+  return {
+    scale: nextScale,
+    x: Math.abs(nextX) < 0.01 ? 0 : nextX,
+    y: Math.abs(nextY) < 0.01 ? 0 : nextY,
+  }
+}
 
 interface ImageLightboxProps {
   src: string
@@ -15,20 +80,87 @@ interface ImageLightboxProps {
 /**
  * 通用图片大图预览组件。微信 / Cascade 风格：
  *  - 全屏暗背景蒙层，图片 contain 居中
+ *  - 鼠标滚轮以指针为中心平滑放大/缩小（25% ~ 600%），放大后支持拖拽平移
+ *  - 双击图片切换 200% / 100%，支持键盘 + / - / 0 与底部缩放工具条
  *  - 点击蒙层 / Esc / 右上角 X 关闭
- *  - 点击图片本身不关（防误触）
  *  - 通过 React portal 挂到 document.body，规避祖先 stacking context
- *
- * 复用点：除输入框附件缩略图外，未来历史消息里的图片块、
- * computer_use 截图卡片等都可以套这个。
  */
 export default function ImageLightbox({ src, alt, caption, subCaption, onClose }: ImageLightboxProps) {
-  // Esc 关闭
+  const [view, setView] = useState<LightboxViewState>({ scale: 1, x: 0, y: 0 })
+  const [dragging, setDragging] = useState(false)
+  const [probedMeta, setProbedMeta] = useState<UploadedFileMeta | null>(() =>
+    subCaption ? null : getCachedUploadedFileMeta(src),
+  )
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null)
+
+  const overlayRef = useRef<HTMLDivElement | null>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const backdropPointerDownRef = useRef(false)
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    originX: number
+    originY: number
+  } | null>(null)
+
+  const resetView = useCallback(() => {
+    setView({ scale: 1, x: 0, y: 0 })
+  }, [])
+
+  const zoomByFactorAtCenter = useCallback((factor: number) => {
+    setView((prev) => {
+      const nextScale = clampLightboxZoom(prev.scale * factor)
+      if (nextScale === prev.scale) return prev
+      const ratio = nextScale / prev.scale
+      return { scale: nextScale, x: prev.x * ratio, y: prev.y * ratio }
+    })
+  }, [])
+
+  // 切换图片时重置缩放、平移与元信息
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    resetView()
+    setNaturalSize(null)
+  }, [src, resetView])
+
+  // 当调用方未显式传 subCaption（例如已发送消息气泡里的图片）时，自动补齐文件大小与 MIME
+  useEffect(() => {
+    if (subCaption) {
+      setProbedMeta(null)
+      return
+    }
+    const cached = getCachedUploadedFileMeta(src)
+    setProbedMeta(cached)
+    if (cached) return
+
+    let active = true
+    void probeLocalFileMeta(src).then((meta) => {
+      if (active && meta) setProbedMeta(meta)
+    })
+    return () => {
+      active = false
+    }
+  }, [src, subCaption])
+
+  // Esc 关闭，+ / - / 0 快捷键缩放与重置
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose()
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault()
+        zoomByFactorAtCenter(LIGHTBOX_BUTTON_STEP)
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault()
+        zoomByFactorAtCenter(1 / LIGHTBOX_BUTTON_STEP)
+      } else if (e.key === '0') {
+        e.preventDefault()
+        resetView()
+      }
+    }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, resetView, zoomByFactorAtCenter])
 
   // 弹窗期间锁 body 滚动，避免背景滚走
   useEffect(() => {
@@ -37,38 +169,189 @@ export default function ImageLightbox({ src, alt, caption, subCaption, onClose }
     return () => { document.body.style.overflow = prev }
   }, [])
 
+  // 非 passive 滚轮监听：在弹层任意位置滚轮均可围绕指针缩放，且阻止底层页面滚动
+  useEffect(() => {
+    const el = overlayRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const factor = computeWheelZoomFactor(e.deltaY, e.deltaMode)
+      if (factor === 1) return
+      const stageRect = stageRef.current?.getBoundingClientRect() ?? null
+      setView((prev) => zoomLightboxAroundPoint(prev, factor, e.clientX, e.clientY, stageRect))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  // 放大后拖拽平移
+  useEffect(() => {
+    if (!dragging) return
+    const onMove = (e: globalThis.PointerEvent) => {
+      const active = dragRef.current
+      if (!active || e.pointerId !== active.pointerId) return
+      const dx = e.clientX - active.startX
+      const dy = e.clientY - active.startY
+      setView((prev) => ({ ...prev, x: active.originX + dx, y: active.originY + dy }))
+    }
+    const onUp = (e: globalThis.PointerEvent) => {
+      const active = dragRef.current
+      if (!active || e.pointerId !== active.pointerId) return
+      dragRef.current = null
+      setDragging(false)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+  }, [dragging])
+
+  const handleImgPointerDown = (e: PointerEvent<HTMLImageElement>) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    backdropPointerDownRef.current = false
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: view.x,
+      originY: view.y,
+    }
+    setDragging(true)
+  }
+
+  const handleImgDoubleClick = (e: MouseEvent<HTMLImageElement>) => {
+    e.stopPropagation()
+    if (Math.abs(view.scale - 1) > 0.05 || view.x !== 0 || view.y !== 0) {
+      resetView()
+      return
+    }
+    const stageRect = stageRef.current?.getBoundingClientRect() ?? null
+    setView((prev) => zoomLightboxAroundPoint(prev, LIGHTBOX_DOUBLE_CLICK_ZOOM, e.clientX, e.clientY, stageRect))
+  }
+
+  const handleBackdropMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    backdropPointerDownRef.current = e.target === e.currentTarget
+  }
+
+  const handleBackdropClick = (e: MouseEvent<HTMLDivElement>) => {
+    const shouldClose = e.target === e.currentTarget && backdropPointerDownRef.current
+    backdropPointerDownRef.current = false
+    if (shouldClose) onClose()
+  }
+
+  const handleImgLoad = (e: SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight })
+    }
+  }
+
   const stop = (e: MouseEvent) => e.stopPropagation()
+  const isModified = view.scale !== 1 || view.x !== 0 || view.y !== 0
+  const zoomPercent = Math.round(view.scale * 100)
+
+  const resolvedBaseSubCaption = subCaption
+    || (probedMeta
+      ? `${formatFileSize(probedMeta.size)}${probedMeta.mime ? ` · ${probedMeta.mime}` : ''}`
+      : '')
+  const dimsLabel = naturalSize ? `${naturalSize.width} × ${naturalSize.height}` : ''
+  const effectiveSubCaption = [resolvedBaseSubCaption, dimsLabel].filter(Boolean).join(' · ')
 
   const node = (
     <div
-      className="lr-image-lightbox"
+      ref={overlayRef}
+      className={`lr-image-lightbox lr-image-lightbox--zoomable${dragging ? ' is-dragging' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label={caption || alt || 'image preview'}
-      onClick={onClose}
+      onMouseDown={handleBackdropMouseDown}
+      onClick={handleBackdropClick}
     >
-      <figure className="lr-image-lightbox-figure" onClick={stop}>
-        {/* img-wrap 是 inline-block + position:relative：宽高紧贴 <img> 实际尺寸
-            （非 figure 整列宽，figure 列宽会被下方 figcaption 撑开），
-            close 按钮 absolute 到 wrap 的右上角才能精准贴在图片角上。 */}
-        <div className="lr-image-lightbox-img-wrap">
-          <img src={src} alt={alt || caption || ''} className="lr-image-lightbox-img" />
+      <button
+        type="button"
+        className="lr-image-lightbox-close lr-image-lightbox-close--fixed"
+        onClick={(e) => {
+          e.stopPropagation()
+          onClose()
+        }}
+        onMouseDown={stop}
+        aria-label="关闭预览"
+        title="关闭 (Esc)"
+      >
+        <X size={16} />
+      </button>
+
+      <div ref={stageRef} className="lr-image-lightbox-stage">
+        <img
+          src={src}
+          alt={alt || caption || ''}
+          draggable={false}
+          className={`lr-image-lightbox-img lr-image-lightbox-img--zoomable${dragging ? ' is-dragging' : ''}`}
+          style={{
+            transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})`,
+          }}
+          onLoad={handleImgLoad}
+          onMouseDown={stop}
+          onClick={stop}
+          onPointerDown={handleImgPointerDown}
+          onDoubleClick={handleImgDoubleClick}
+        />
+      </div>
+
+      <div className="lr-image-lightbox-dock" onMouseDown={stop} onClick={stop}>
+        {(caption || effectiveSubCaption) && (
+          <div className="lr-image-lightbox-caption">
+            {caption && <span className="lr-image-lightbox-caption-title">{caption}</span>}
+            {effectiveSubCaption && <span className="lr-image-lightbox-caption-sub">{effectiveSubCaption}</span>}
+          </div>
+        )}
+        <div className="lr-image-lightbox-toolbar" role="toolbar" aria-label="图片缩放控制">
           <button
             type="button"
-            className="lr-image-lightbox-close"
-            onClick={onClose}
-            aria-label="关闭预览"
+            className="lr-image-lightbox-tool-btn"
+            onClick={() => zoomByFactorAtCenter(1 / LIGHTBOX_BUTTON_STEP)}
+            disabled={view.scale <= LIGHTBOX_MIN_ZOOM}
+            aria-label="缩小"
+            title="缩小 (-)"
           >
-            <X size={14} />
+            <ZoomOut size={14} />
+          </button>
+          <button
+            type="button"
+            className="lr-image-lightbox-zoom-readout"
+            onClick={resetView}
+            title="点击重置为 100% (0)"
+            aria-label={`当前缩放 ${zoomPercent}%，点击重置`}
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            type="button"
+            className="lr-image-lightbox-tool-btn"
+            onClick={() => zoomByFactorAtCenter(LIGHTBOX_BUTTON_STEP)}
+            disabled={view.scale >= LIGHTBOX_MAX_ZOOM}
+            aria-label="放大"
+            title="放大 (+)"
+          >
+            <ZoomIn size={14} />
+          </button>
+          <button
+            type="button"
+            className="lr-image-lightbox-tool-btn"
+            onClick={resetView}
+            disabled={!isModified}
+            aria-label="重置缩放"
+            title="重置缩放 (0)"
+          >
+            <RotateCcw size={13} />
           </button>
         </div>
-        {(caption || subCaption) && (
-          <figcaption className="lr-image-lightbox-caption">
-            {caption && <span className="lr-image-lightbox-caption-title">{caption}</span>}
-            {subCaption && <span className="lr-image-lightbox-caption-sub">{subCaption}</span>}
-          </figcaption>
-        )}
-      </figure>
+      </div>
     </div>
   )
 

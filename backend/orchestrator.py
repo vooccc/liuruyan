@@ -412,6 +412,8 @@ class Orchestrator:
         other_agents_info: Dict[str, Dict],
         user_relation_info: Optional[Dict] = None,
         blind_parallel: bool = False,
+        clean_blind: bool = False,
+        allow_peer_notes: bool = False,
     ) -> str:
         """为议事厅协作中的角色构建 system prompt 附加段。"""
         role_assignments = scene.shared_context.get("role_assignments")
@@ -422,10 +424,49 @@ class Orchestrator:
             name = info.get("name", aid)
             assigned = role_assignments.get(aid)
             role_label = str(assigned.get("role") or "").strip() if isinstance(assigned, dict) else ""
+            if clean_blind or info.get("clean_blind"):
+                return f"{name}（负责「{role_label}」）" if role_label else name
+            stage_label = str(info.get("stage_label") or "").strip()
+            if stage_label:
+                co = int(info.get("co_sessions") or 0)
+                parts = []
+                if role_label:
+                    parts.append(f"负责「{role_label}」")
+                parts.append(stage_label if co <= 0 else f"{stage_label}·共事{co}次")
+                return f"{name}（{'，'.join(parts)}）"
+            # 兼容旧调用方（如历史测试仍传 bond_type / affinity）
             role_part = f"负责「{role_label}」、" if role_label else ""
-            return f"{name}（{role_part}{info.get('bond_type', '未知')}，好感度{info.get('affinity', 0):.1f}）"
+            return f"{name}（{role_part}{info.get('bond_type', '初识')}）"
 
         others_str = "、".join(_format_other(aid, info) for aid, info in other_agents_info.items())
+
+        peers_impression_section = ""
+        if not clean_blind and other_agents_info:
+            peer_lines: List[str] = []
+            for aid, info in other_agents_info.items():
+                if info.get("clean_blind") or "stage" not in info:
+                    continue
+                pname = info.get("name", aid)
+                stage = info.get("stage", "stranger")
+                stage_label = info.get("stage_label", "陌生")
+                co = int(info.get("co_sessions") or 0)
+                if stage == "stranger":
+                    peer_lines.append(f"- **{pname}**（`{aid}` · 陌生）：你此前从未与 TA 共事过，还不了解对方风格。")
+                    continue
+                meta = f"`{aid}` · {stage_label}" + (f" · 共事{co}次" if co > 0 else "")
+                parts: List[str] = []
+                if info.get("initial_note"):
+                    parts.append(f"渊源：{info['initial_note']}")
+                if info.get("impression"):
+                    parts.append(str(info["impression"]))
+                elif info.get("recent_topics"):
+                    parts.append(f"曾一起处理过：{'、'.join(info['recent_topics'][-2:])}")
+                if info.get("strengths"):
+                    parts.append(f"特点：{'、'.join(info['strengths'])}")
+                summary = "；".join(parts) if parts else "有过初步交集，仍在了解中。"
+                peer_lines.append(f"- **{pname}**（{meta}）：{summary}")
+            if peer_lines:
+                peers_impression_section = "\n## 你对本场同台伙伴的印象\n" + "\n".join(peer_lines) + "\n"
 
         playbook_label = str(scene.shared_context.get("playbook_label") or "").strip()
         playbook_instruction = str(scene.shared_context.get("playbook_instruction") or "").strip()
@@ -449,7 +490,7 @@ class Orchestrator:
                 role_section = "\n" + "\n".join(r_lines) + "\n"
 
         user_relation_str = ""
-        if user_relation_info:
+        if user_relation_info and not clean_blind:
             line = user_relation_info.get("current_line", "羁绊线")
             depth = user_relation_info.get("bond_depth", 0)
             user_relation_str = f"""
@@ -488,17 +529,25 @@ class Orchestrator:
             else ""
         )
 
+        peer_note_rule = (
+            "\n- 【私人印象本（完全自愿）】若某位同台伙伴本轮的表现真正刷新了你对 TA 的认知"
+            "（如突出的长板/盲区、尖锐交锋或关键兜底），可按自己意愿调用 `note_peer_impression` "
+            "以第一人称精修你对 TA 的印象卡；平淡配合无需记录，禁止凑流水账或客套话"
+            if (allow_peer_notes and not clean_blind and not blind_parallel)
+            else ""
+        )
+
         return f"""## 当前场景
 你正处于「{scene.label}」场景中，与{others_str}共处。
 场景描述：{scene.trigger}
-{stage_line}{playbook_section}{role_section}
+{stage_line}{playbook_section}{role_section}{peers_impression_section}
 {dialogue_context}
 {user_relation_str}
 ## 场景规则
 - 你可以感知其他角色的发言
 - 你的回复会被其他角色看到
-- 保持角色一致性，按你的性格和关系做出反应
-- 不要读心——你只知道对方说了什么，不知道对方在想什么{parallel_rules}
+- 保持角色一致性，按你的性格和真实熟悉度做出反应
+- 不要读心——你只知道对方说了什么，不知道对方在想什么{parallel_rules}{peer_note_rule}
 - 当前轮到你发言，请以{agent_name}的身份回应"""
 
     def _auto_trigger_desc(self, scene_type: str, participants: List[str]) -> str:

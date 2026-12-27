@@ -138,6 +138,8 @@ def _build_model_entry(
     name: str,
     *,
     context_window: int = 272000,
+    context_windows: Optional[List[int]] = None,
+    default_context_window: Optional[int] = None,
     max_tokens: Optional[int] = 128000,
     vision: bool = True,
     tools: bool = True,
@@ -169,6 +171,21 @@ def _build_model_entry(
         "supports_search_tool": bool(supports_search_tool),
         "tags": tags,
     }
+    if context_windows:
+        uniq_wins = sorted({
+            int(w) for w in context_windows
+            if isinstance(w, (int, float)) and not isinstance(w, bool) and int(w) > 0
+        })
+        if len(uniq_wins) >= 2:
+            entry["context_windows"] = uniq_wins
+            def_win = (
+                int(default_context_window)
+                if isinstance(default_context_window, (int, float))
+                and not isinstance(default_context_window, bool)
+                and int(default_context_window) in uniq_wins
+                else uniq_wins[0]
+            )
+            entry["default_context_window"] = def_win
     if audio_input:
         entry["audio_input"] = True
     if reasoning_efforts:
@@ -181,14 +198,14 @@ def _build_model_entry(
 
 
 CODEX_FALLBACK_MODELS: List[Dict[str, Any]] = [
-    _build_model_entry("gpt-6.3-astra", "GPT-6.3-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, audio_input=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
-    _build_model_entry("gpt-6.2-astra", "GPT-6.2-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
-    _build_model_entry("gpt-6.2-sol", "GPT-6.2-Sol", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
-    _build_model_entry("gpt-6.1-terra", "GPT-6.1 Terra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
-    _build_model_entry("gpt-6.1-sol", "GPT-6.1-Sol", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
-    _build_model_entry("gpt-6-astra", "GPT-6-Astra", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
-    _build_model_entry("gpt-6-sol", "GPT-6-Sol", context_window=400000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
-    _build_model_entry("gpt-6-luna", "GPT-6-Luna", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high"]),
+    _build_model_entry("gpt-6.3-astra", "GPT-6.3-Astra", context_window=872000, context_windows=[272000, 872000], default_context_window=272000, max_tokens=128000, vision=True, reasoning=True, audio_input=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.2-astra", "GPT-6.2-Astra", context_window=872000, context_windows=[272000, 872000], default_context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.2-sol", "GPT-6.2-Sol", context_window=872000, context_windows=[500000, 872000], default_context_window=500000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.1-terra", "GPT-6.1 Terra", context_window=872000, context_windows=[500000, 872000], default_context_window=500000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6.1-sol", "GPT-6.1-Sol", context_window=872000, context_windows=[500000, 872000], default_context_window=500000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6-astra", "GPT-6-Astra", context_window=872000, context_windows=[272000, 872000], default_context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6-sol", "GPT-6-Sol", context_window=872000, context_windows=[272000, 872000], default_context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
+    _build_model_entry("gpt-6-luna", "GPT-6-Luna", context_window=872000, context_windows=[272000, 872000], default_context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high"]),
     _build_model_entry("gpt-5.4", "GPT-5.4", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
     _build_model_entry("gpt-5.4-mini", "GPT-5.4 Mini", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high"]),
     _build_model_entry("gpt-5.3-codex", "GPT-5.3-Codex", context_window=272000, max_tokens=128000, vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high", "xhigh"]),
@@ -496,12 +513,51 @@ def _parse_codex_models(body: Any) -> List[Dict[str, Any]]:
         seen.add(slug)
 
         display_name = str(item.get("display_name") or item.get("displayName") or item.get("name") or slug).strip()
-        ctx_raw = item.get("context_window") or item.get("max_context_window") or item.get("context_length") or 272000
+
+        def _parse_ctx_int(val: Any) -> Optional[int]:
+            if isinstance(val, bool) or val is None:
+                return None
+            try:
+                iv = int(val)
+                return iv if iv >= 1024 else None
+            except (TypeError, ValueError):
+                return None
+
+        default_ctx = _parse_ctx_int(
+            item.get("context_window")
+            or item.get("contextWindow")
+            or item.get("context_length")
+            or item.get("contextLength")
+        )
+        max_ctx = _parse_ctx_int(
+            item.get("max_context_window")
+            or item.get("maxContextWindow")
+        )
+        win_set: set[int] = set()
+        if default_ctx is not None:
+            win_set.add(default_ctx)
+        if max_ctx is not None and (default_ctx is None or max_ctx > default_ctx):
+            win_set.add(max_ctx)
+        raw_extra_wins = item.get("context_windows") or item.get("contextWindows")
+        if isinstance(raw_extra_wins, list):
+            for w in raw_extra_wins:
+                wi = _parse_ctx_int(w)
+                if wi is not None:
+                    win_set.add(wi)
+
+        sorted_wins = sorted(win_set)
+        if len(sorted_wins) >= 2:
+            ctx_windows: Optional[List[int]] = sorted_wins
+            default_ctx_window: Optional[int] = (
+                default_ctx if default_ctx in sorted_wins else sorted_wins[0]
+            )
+            ctx_window = sorted_wins[-1]
+        else:
+            ctx_windows = None
+            default_ctx_window = None
+            ctx_window = sorted_wins[0] if sorted_wins else 272000
+
         max_out_raw = item.get("max_output_tokens") or item.get("max_completion_tokens") or 128000
-        try:
-            ctx_window = max(1024, int(ctx_raw))
-        except (TypeError, ValueError):
-            ctx_window = 272000
         try:
             max_tokens = int(max_out_raw) if max_out_raw is not None else 128000
         except (TypeError, ValueError):
@@ -556,6 +612,8 @@ def _parse_codex_models(body: Any) -> List[Dict[str, Any]]:
             slug,
             display_name,
             context_window=ctx_window,
+            context_windows=ctx_windows,
+            default_context_window=default_ctx_window,
             max_tokens=max_tokens,
             vision=vision,
             tools=True,
@@ -2091,6 +2149,23 @@ def get_codex_pro_providers(manager: Any) -> List[Dict[str, Any]]:
             entry["reasoning_efforts"] = list(model["reasoning_efforts"])
         if model.get("default_reasoning_effort"):
             entry["default_reasoning_effort"] = model["default_reasoning_effort"]
+        wins = model.get("context_windows")
+        if isinstance(wins, list) and len(wins) >= 2:
+            clean_wins = sorted({
+                int(w) for w in wins
+                if isinstance(w, (int, float)) and not isinstance(w, bool) and int(w) > 0
+            })
+            if len(clean_wins) >= 2:
+                entry["context_windows"] = clean_wins
+                def_win = model.get("default_context_window")
+                if (
+                    isinstance(def_win, (int, float))
+                    and not isinstance(def_win, bool)
+                    and int(def_win) in clean_wins
+                ):
+                    entry["default_context_window"] = int(def_win)
+                else:
+                    entry["default_context_window"] = clean_wins[0]
         entries.append(entry)
 
     return [{

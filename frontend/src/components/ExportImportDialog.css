@@ -1,0 +1,227 @@
+/* ====== 数据导入/导出弹窗 ====== */
+.export-import-dialog {
+  max-width: 560px;
+  width: 92vw;
+}
+.eid-close-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 4px;
+  border-radius: 6px;
+  transition: background 0.12s, color 0.12s;
+}
+.eid-close-btn:hover { background: var(--bg-tertiary); color: var(--text-color); }
+.eid-close-btn:disabled { cursor: not-allowed; opacity: 0.4; }
+
+.eid-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 14px;
+}
+.eid-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  padding: 9px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.eid-tab:hover { color: var(--text-color); }
+.eid-tab.active {
+  color: var(--primary-color);
+  border-bottom-color: var(--primary-color);
+}
+
+.eid-body {
+  min-height: 260px;
+  max-height: 420px;
+  overflow-y: auto;
+  color: var(--text-color);
+}
+.eid-empty { color: var(--text-muted); font-size: 13px; }
+
+.eid-list-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.eid-toolbar-actions {
+  display: flex;
+  gap: 6px;
+}
+.eid-mini-btn {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-color);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.eid-mini-btn:hover {
+  background: var(--bg-secondary);
+  border-color: var(--primary-color);
+}
+
+.eid-agent-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.eid-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-color);
+  transition: background 0.12s, border-color 0.12s;
+}
+.eid-agent-row:hover { background: var(--bg-tertiary); }
+.eid-agent-row.selected {
+  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
+  border-color: var(--primary-color);
+}
+.eid-agent-row input[type="checkbox"] { pointer-events: none; }
+.eid-agent-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.eid-agent-name {
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--text-color);
+}
+.eid-agent-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.eid-agent-id {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eid-info-pane {
+  padding: 6px 4px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-color);
+}
+.eid-info-pane ul { padding-left: 18px; margin: 6px 0; color: var(--text-secondary); }
+.eid-info-pane .eid-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-top: 8px;
+}
+
+.eid-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 16px;
+  border: 1.5px dashed var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  background: var(--bg-secondary);
+  color: var(--text-color);
+  transition: border-color 0.12s, background 0.12s;
+}
+.eid-dropzone:hover { border-color: var(--primary-color); background: var(--bg-tertiary); }
+.eid-dropzone.busy { cursor: wait; opacity: 0.7; }
+.eid-dropzone-title { font-size: 14px; }
+.eid-dropzone-sub { font-size: 12px; color: var(--text-muted); }
+.eid-dropzone-icon { color: var(--text-secondary); }
+
+.eid-report-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  border: 1px solid;
+}
+.eid-report-banner.ok {
+  background: color-mix(in srgb, #4bb383 12%, transparent);
+  border-color: color-mix(in srgb, #4bb383 40%, transparent);
+  color: var(--text-color);
+}
+.eid-report-banner.err {
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-red) 40%, transparent);
+  color: var(--text-color);
+}
+.eid-report-stat {
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--text-color);
+}
+.eid-report-stat.dim { color: var(--text-muted); }
+.eid-report-stat strong { color: var(--text-color); font-weight: 500; }
+
+.eid-success-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary-color) 40%, transparent);
+  color: var(--text-color);
+}
+.eid-success-banner code {
+  font-size: 12px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.eid-error-text {
+  color: var(--accent-red);
+  font-size: 13px;
+  margin-top: 12px;
+}
+
+.eid-spin { animation: eid-spin 0.9s linear infinite; }
+@keyframes eid-spin { to { transform: rotate(360deg); } }
+
+
+/* 数据导入/导出按钮：跟"新建 Agent"按钮的上下间距对齐到 4px。
+   .new-agent-btn 默认 margin: 4px 12px 8px（上 4 / 下 8）。
+   想让"数据导入/导出"到"新建 Agent"的间距 = "新建 Agent"到搜索框的 4px。
+   把上一个按钮已有的 margin-bottom 8px 视作中间间距的下半，新按钮自己
+   margin-top: -4px 抵掉一半，最终视觉间距 = 4px。 */
+.eid-trigger-btn {
+  margin-top: -4px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+.eid-trigger-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-color);
+}

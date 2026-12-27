@@ -1,3 +1,4 @@
+import './ExportImportDialog.css'
 /**
  * ExportImportDialog — 数据导入/导出弹窗
  *
@@ -403,13 +404,8 @@ function ExportAgentsPane({
 function ExportMemoryPane() {
   return (
     <div className="eid-info-pane">
-      <p>把全局记忆数据打包成 ZIP，包括：</p>
-      <ul>
-        <li>社交关系图（角色间情感、互动历史）</li>
-        <li>游戏化机制（成就、嫉妒、注意力等）</li>
-        <li>跨角色全局日记</li>
-      </ul>
-      <p className="eid-hint">提示：单个角色的对话记录请从「导出角色」拿。</p>
+      <p>把全局系统记忆目录打包成 ZIP（含历史备份兼容目录）。</p>
+      <p className="eid-hint">提示：单个角色的对话记录、用户画像、项目档案与伙伴印象都会随「导出角色」一并导出。</p>
     </div>
   )
 }

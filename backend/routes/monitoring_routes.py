@@ -14,9 +14,11 @@
 """
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 router = APIRouter(tags=["monitoring"])
 
@@ -93,12 +95,71 @@ async def get_prompt_cache_stats(
     """
     from backend.prompt_cache_stats import load_recent_rows, compute_summary
     last_n_clamped = max(1, min(int(last_n or 1000), 5000))
-    rows = load_recent_rows(limit=last_n_clamped)
+    rows = await asyncio.to_thread(load_recent_rows, last_n_clamped)
     summary = compute_summary(rows)
     resp: Dict[str, Any] = {"summary": summary}
     if include_rows:
         resp["rows"] = rows
     return resp
+
+
+_TOKEN_USAGE_RANGE_DAYS: Dict[str, Optional[int]] = {
+    "today": 1,
+    "7d": 7,
+    "14d": 14,
+    "30d": 30,
+    "all": None,
+}
+
+
+@router.get("/stats/token_usage")
+async def get_token_usage_stats(
+    range: str = Query("14d", pattern="^(today|7d|14d|30d|all)$"),
+):
+    """每日 Token 消耗与分布统计（基于 prompt_cache_stats.jsonl）。
+
+    参数:
+    - range: today | 7d | 14d | 30d | all（默认 14d）
+    """
+    from backend.prompt_cache_stats import load_rows_since, compute_token_usage_summary
+
+    days = _TOKEN_USAGE_RANGE_DAYS.get(range, 14)
+
+    def _compute() -> Dict[str, Any]:
+        now_dt = datetime.now()
+        today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        # 无论选 today 还是更长窗口，都至少覆盖昨天 0 点以计算「较昨日变化」
+        since_ts: Optional[float] = None
+        if days is not None:
+            lookback_days = max(days, 2)
+            since_ts = (today_start - timedelta(days=lookback_days - 1)).timestamp()
+        rows = load_rows_since(
+            since_ts=since_ts,
+            max_rows=None if range == "today" else 200_000,
+            raise_on_error=True,
+        )
+        return compute_token_usage_summary(rows, days=days, range_key=range)
+
+    try:
+        return await asyncio.to_thread(_compute)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Token 用量账本暂时不可读: {exc}",
+        ) from exc
+
+
+@router.get("/stats/token_usage/today")
+async def get_token_usage_today():
+    """轻量获取今日实时 Token 消耗（供顶栏实时徽章初始化与跨午夜校准）。"""
+    from backend.prompt_cache_stats import get_today_token_usage
+    try:
+        return await asyncio.to_thread(get_today_token_usage)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Token 用量账本暂时不可读: {exc}",
+        ) from exc
 
 
 @router.get("/debug/flags")

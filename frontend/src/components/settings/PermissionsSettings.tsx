@@ -105,22 +105,24 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
 
   return (
     <div className="settings-permissions">
-      {/* ======= 顶部 hero ======= */}
+      {/* ======= 紧凑单行顶栏 ======= */}
       <header className="settings-permissions-hero">
         <div className="settings-permissions-hero-icon">
-          <ShieldCheck size={20} />
+          <ShieldCheck size={17} />
         </div>
         <div className="settings-permissions-hero-text">
           <h2>权限管理</h2>
           <p>
-            为每个角色细化「读隐私 / 写其他角色 / 删除 / 执行命令 / 写后端代码」5 条规则。
-            <br />
-            每个角色自己的工作目录始终可读可写，规则只约束跨角色与系统级动作。
+            约束跨角色与系统级动作；每个角色自己的工作目录始终可读可写。
           </p>
         </div>
         <div className="settings-permissions-hero-stats">
-          <Stat label="可配角色" value={serverState?.agents.length ?? '—'} />
-          <Stat label="已自定义" value={overrideAgentCount > 0 ? `${overrideAgentCount} 个` : '0'} active={overrideAgentCount > 0} />
+          <span className="settings-permissions-pill">
+            <strong>{serverState?.agents.length ?? '—'}</strong> 角色
+          </span>
+          <span className={`settings-permissions-pill ${overrideAgentCount > 0 ? 'active' : ''}`}>
+            <strong>{overrideAgentCount}</strong> 已自定义
+          </span>
         </div>
       </header>
 
@@ -194,15 +196,6 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
           <CheckCircle2 size={14} /> 已保存，下次工具调用立即生效
         </div>
       )}
-    </div>
-  )
-}
-
-function Stat({ label, value, active }: { label: string; value: number | string; active?: boolean }) {
-  return (
-    <div className={`settings-permissions-stat ${active ? 'active' : ''}`}>
-      <span className="settings-permissions-stat-value">{value}</span>
-      <span className="settings-permissions-stat-label">{label}</span>
     </div>
   )
 }

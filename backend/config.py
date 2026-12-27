@@ -107,6 +107,7 @@ class ConfigLoader:
 
         # 静态部分(不变的内容,可缓存)
         static_sections = []
+        static_named: list[tuple[str, str]] = []
 
         if agent_id:
             agent_dir = self._get_agent_dir(agent_id)
@@ -125,23 +126,31 @@ class ConfigLoader:
                 f"- 用户:{agent_dir}/USER.md",
                 f"- 记忆:{agent_dir}/MEMORY.md",
             ])
-            static_sections.append("\n".join(path_lines))
+            _paths_sec = "\n".join(path_lines)
+            static_sections.append(_paths_sec)
+            static_named.append(("环境与路径", _paths_sec))
 
         if "GENOME" in configs:
-            static_sections.append(
-                f"""## 你的基因(第 0 层,不可变)
+            _genome_sec = f"""## 你的基因(第 0 层,不可变)
 > 这份文件定义了你的出厂设定.无论你如何成长,这些内容都不应被轻易改写.
 {configs["GENOME"]}"""
-            )
+            static_sections.append(_genome_sec)
+            static_named.append(("GENOME.md", _genome_sec))
 
         if "IDENTITY" in configs:
-            static_sections.append(f"""## 你的身份\n{configs["IDENTITY"]}""")
+            _identity_sec = f"""## 你的身份\n{configs["IDENTITY"]}"""
+            static_sections.append(_identity_sec)
+            static_named.append(("IDENTITY.md", _identity_sec))
 
         if "SOUL" in configs:
-            static_sections.append(f"""## 你的内核\n{configs["SOUL"]}""")
+            _soul_sec = f"""## 你的内核\n{configs["SOUL"]}"""
+            static_sections.append(_soul_sec)
+            static_named.append(("SOUL.md", _soul_sec))
 
         if "PERSONALITY" in configs:
-            static_sections.append(f"""## 你的性格\n{configs["PERSONALITY"]}""")
+            _personality_sec = f"""## 你的性格\n{configs["PERSONALITY"]}"""
+            static_sections.append(_personality_sec)
+            static_named.append(("PERSONALITY.md", _personality_sec))
 
         # Phase 2 语感示范（Few-Shot 对话示例）：放静态缓存区紧跟 SOUL 之后，强锁口吻与节奏
         if agent_id:
@@ -160,7 +169,9 @@ class ConfigLoader:
                     if u_text:
                         ex_lines.append(f"用户：{u_text}")
                     ex_lines.append(f"你：{a_text}")
-                static_sections.append("\n".join(ex_lines))
+                _ex_sec = "\n".join(ex_lines)
+                static_sections.append(_ex_sec)
+                static_named.append(("语感示范", _ex_sec))
 
         # 动态部分（会变化的内容，不缓存）
         # 注意：能放 static 的全放 static，缓存才有意义。当前 dynamic 只保留：
@@ -174,29 +185,27 @@ class ConfigLoader:
         # REFLECTIONS/USER 前缀哈希稳定 → 能命中缓存；只有末尾时间每分钟 miss 一小段。
         # 反过来把时间放前会让 dynamic 整段从头 miss。
         dynamic_sections: list[str] = []
+        dynamic_named: list[tuple[str, str]] = []
 
         if "REFLECTIONS" in configs:
-            dynamic_sections.append(
-                f"""## 你的反思(成长层)
+            _ref_sec = f"""## 你的反思(成长层)
 
 > 这里记录的是你从互动中沉淀出来的行为洞察,不是流水账.
 {configs["REFLECTIONS"]}"""
-            )
+            dynamic_sections.append(_ref_sec)
+            dynamic_named.append(("REFLECTIONS.md", _ref_sec))
 
         if "USER" in configs:
-            # USER.md 是跨会话唯一的持久"用户认知"记忆。注入正文 + 一行更新约定。
-            _user_md_path = (
-                str(self._get_agent_dir(agent_id) / "USER.md") if agent_id else "<agent_dir>/USER.md"
-            )
-            dynamic_sections.append(
-                f"""## 你服务的用户
+            # USER.md 是跨会话唯一的持久"用户认知"记忆。注入正文 + 精炼写作与更新约定。
+            _user_sec = f"""## 你服务的用户
 {configs["USER"]}
 
-> **这份 USER.md 专记"你对用户的核心认知"**（文件：`{_user_md_path}`）
-> - 用户告诉你称呼 / 跨会话仍成立的偏好 / 重要共同经历 → 先 `read_file` 看现状；已有相关条目就合并更新，没有再 `edit` 新增（别整篇覆盖、别写重复条目）
+> **这份 USER.md 专记"你对用户的核心认知"**
+> - 用户告诉你称呼 / 跨会话仍成立的偏好 / 重要共同经历 → 先用 `memory_hub(action='read', target='user')` 看现状；已有相关条目就合并更新（`mode='replace'`），新增单条则 `mode='append'`（别写重复条目）
 > - 原因用户没说就别编、也别追问；下次自然聊到再补；用词尽量准确精炼优雅深刻，不要写废话
-> - **边界**：代码 / 技术细节 / 工程经验走 `create_memory` 工具，不在这；临时琐事和对用户的负面判断哪儿都别写"""
-            )
+> - **边界**：项目事实/代码细节走 `memory_hub(target='project'|'kv')`，避坑/协作纪律走 `memory_hub(target='reflection')`；临时琐事和对用户的负面判断哪儿都别写"""
+            dynamic_sections.append(_user_sec)
+            dynamic_named.append(("USER.md", _user_sec))
 
         # 当前时间感放 dynamic 末尾：只注入日期 + 星期 + 粗粒度时段（早/中/下午/晚/深夜），
         # 绝不塞分钟级 %H:%M —— 分钟级时间戳放 messages[0] 会每 60 秒打穿 OpenAI/DeepSeek/Gemini
@@ -215,29 +224,31 @@ class ConfigLoader:
             _period = "晚上"
         else:
             _period = "深夜"
-        dynamic_sections.append(
+        _time_sec = (
             f"## 当前时间\n"
             f"{_now.strftime('%Y-%m-%d')} {_weekday_zh}（{_period}）\n"
             f"按这个时间感自然回应；需要精确到分秒时再调工具确认。"
         )
+        dynamic_sections.append(_time_sec)
+        dynamic_named.append(("环境与路径", _time_sec))
 
         # 缓存收益优化：以下三段实质是静态的，放 static_sections 提升命中率
         # （env_info 依赖 OS+项目根；身份确认在单 agent 内固定；TaskTools 指引是死文档）
         env_info = self._build_env_info(agent_id)
         if env_info:
             static_sections.append(env_info)
+            static_named.append(("环境与路径", env_info))
 
         identity_name = self._get_agent_name(configs)
         if identity_name:
-            static_sections.append(
-                f"""## 身份确认
+            _id_confirm_sec = f"""## 身份确认
 
 你的名字是"{identity_name}".
 项目路径或目录名里可能出现别的名称,那只是文件夹命名,不代表你的身份.始终以 `IDENTITY.md` 里的身份定义为准."""
-            )
+            static_sections.append(_id_confirm_sec)
+            static_named.append(("环境与路径", _id_confirm_sec))
 
-        static_sections.append(
-            """## 工具调用纪律
+        _tool_discipline_sec = """## 工具调用纪律
 
 只用已有工具，**绝不瞎编参数**。每次调工具前用一句话说明本轮要做什么，把思路外化逼自己想清楚再动。
 
@@ -272,10 +283,10 @@ class ConfigLoader:
 ✗ "我再确认一下" 重复读已读过的文件——内容直接用
 
 **目标：一轮 3-9 个独立工具同时发是正常的，不激进；但宁可少发，不要瞎编。**"""
-        )
+        static_sections.append(_tool_discipline_sec)
+        static_named.append(("工具调用纪律", _tool_discipline_sec))
 
-        static_sections.append(
-            """## 执行计划工具使用指引（`todo_write`）
+        _todo_guide_sec = """## 执行计划工具使用指引（`todo_write`）
 
 当你遇到 3 步以上的复杂任务时，用 `todo_write` 一次性向用户展示并同步执行计划：
 
@@ -290,17 +301,30 @@ class ConfigLoader:
 1. **一次建完并开工**：首次调用 `todo_write` 直接传入完整 `todos` 数组，同时把第 1 步设为 `in_progress`；**可与第 1 步的业务工具同轮发出**，无需额外多跑一轮。
 2. **推进即同步**：每完成一步、开始下一步时，在一次 `todo_write` 中把已完成项改为 `completed`、下一项改为 `in_progress`（失败则标 `failed` 并在 `description` 说明原因）。
 3. **支持并行与多角色协作**：并行子代理或多角色同时推进时允许多个 `in_progress`；默认 `merge=false` 仅替换当前角色清单（不覆盖同会话其他角色），多人共写同一份清单时可传 `merge=true` 局部更新并标注 `owner`。"""
-        )
+        static_sections.append(_todo_guide_sec)
+        static_named.append(("执行计划指引", _todo_guide_sec))
 
         static_text = "\n\n---\n\n".join(static_sections)
         dynamic_text = "\n\n---\n\n".join(dynamic_sections)
         full_text = static_text + "\n\n---\n\n" + dynamic_text
 
+        from backend.token_estimation import approx_tokens as _approx_tokens
+
+        def _aggregate_named(items: list[tuple[str, str]]) -> list[dict]:
+            buckets: dict[str, int] = {}
+            for lbl, txt in items:
+                tok = _approx_tokens(txt)
+                if tok > 0:
+                    buckets[lbl] = buckets.get(lbl, 0) + tok
+            return [{"label": k, "tokens": v} for k, v in buckets.items()]
+
         return {
             "full": full_text,
             "static": static_text,
             "dynamic": dynamic_text,
-            "enable_caching": enable_caching
+            "enable_caching": enable_caching,
+            "static_items": _aggregate_named(static_named),
+            "dynamic_items": _aggregate_named(dynamic_named),
         }
 
     def _get_agent_name(self, configs: Dict[str, str]) -> str:
@@ -374,58 +398,6 @@ class ConfigLoader:
             "title": "老板",
             "role": "救命恩人,璀璨未来的幕后老板",
         }
-
-    def get_emotion_prompt(self, agent_id: str = None) -> str:
-        if not agent_id:
-            return ""
-
-        config = self.agent_manager.get_agent_config(agent_id)
-        if not config:
-            return ""
-
-        emotion = config.load_emotion()
-        current = emotion.get("current", "平静")
-        intensity = emotion.get("intensity", 0.5)
-
-        if current == "平静":
-            return ""
-
-        direction = emotion.get("direction", "neutral")
-        arc = emotion.get("arc", {})
-        arc_state = arc.get("state", "stable")
-        consecutive = arc.get("consecutive_count", 0)
-        peak = arc.get("peak_emotion", {})
-
-        direction_hint = ""
-        if direction == "user" and current in ("担忧", "心疼", "思念"):
-            direction_hint = "这份情绪和用户有关."
-        elif direction == "assistant" and current in ("委屈", "傲娇"):
-            direction_hint = "这份情绪更多关于你自己的感受."
-        elif direction == "mutual":
-            direction_hint = "这是一段双向关系中的共同情绪."
-
-        arc_hint = ""
-        if arc_state == "rising" and consecutive >= 3:
-            arc_hint = (
-                f"\n注意:你已经连续 {consecutive} 次保持这类情绪,它正在持续升温,"
-                "回复里可以自然表现得更明显一些."
-            )
-        elif arc_state == "transitioning":
-            arc_hint = "\n你的情绪正在转变,表现要自然,不要突然跳变."
-
-        peak_hint = ""
-        if peak and peak.get("emotion") and peak.get("emotion") != current and peak.get("count", 0) >= 3:
-            peak_hint = (
-                f"\n(你近期最常处在\"{peak['emotion']}\"里,现在的\"{current}\"与之形成反差."
-                "这种反差可以自然存在,不需要刻意解释.)"
-            )
-
-        return (
-            f"\n\n## 你当前的情感状态\n"
-            f"你现在感到 **{current}**(强度:{intensity}/1.0).{direction_hint}\n"
-            "这个情绪会影响你的语气和态度,请自然体现出来,不要生硬自报情绪状态."
-            f"{arc_hint}{peak_hint}"
-        )
 
 
 _config_loader: Optional[ConfigLoader] = None

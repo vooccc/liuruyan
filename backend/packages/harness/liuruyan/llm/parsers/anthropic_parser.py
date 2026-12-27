@@ -40,7 +40,7 @@ from __future__ import annotations
 
 from typing import Any, AsyncIterator, Awaitable, Callable
 
-from ..context import ParseContext
+from ..context import ParseContext, record_stream_usage_snapshot
 from ..events import (
     ContentDelta,
     FinalAssistantContent,
@@ -52,6 +52,58 @@ from ..events import (
     Usage,
 )
 from ..plugins import apply_plugins
+
+
+_ANTHROPIC_USAGE_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+)
+
+
+def _merge_anthropic_stream_usage(
+    prev: dict[str, int] | None,
+    usage_obj: Any,
+) -> dict[str, int] | None:
+    """合并 Anthropic message_start / message_delta 中的真实累计 usage（不重复相加，不伪造）。"""
+    if usage_obj is None:
+        return prev
+    merged = dict(prev) if prev is not None else {}
+    found_any = False
+    for key in _ANTHROPIC_USAGE_KEYS:
+        raw = usage_obj.get(key) if isinstance(usage_obj, dict) else getattr(usage_obj, key, None)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if val < 0:
+            continue
+        found_any = True
+        # message_delta 的 output_tokens 为累计值而非增量，取最新有效值；
+        # 避免缺省/0 覆盖前序 message_start 已给的 input/cache 字段
+        if key not in merged or val > 0:
+            merged[key] = val
+    if not found_any:
+        return prev
+    return merged
+
+
+def _anthropic_usage_has_positive(usage_obj: Any) -> bool:
+    if usage_obj is None:
+        return False
+    for key in _ANTHROPIC_USAGE_KEYS:
+        raw = usage_obj.get(key) if isinstance(usage_obj, dict) else getattr(usage_obj, key, None)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            if int(raw) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 async def _raw_anthropic_events(
@@ -76,12 +128,21 @@ async def _raw_anthropic_events(
         - 流末（如 getter 不提供）：仅 RoundEnd
     """
     finish_reason: str | None = None
+    stream_usage: dict[str, int] | None = None
 
     async for event in sdk_stream:
         try:
             ev_type = getattr(event, "type", None)
 
-            if ev_type == "content_block_start":
+            if ev_type == "message_start":
+                msg = getattr(event, "message", None)
+                msg_usage = getattr(msg, "usage", None) if msg is not None else None
+                if msg_usage is not None:
+                    stream_usage = _merge_anthropic_stream_usage(stream_usage, msg_usage)
+                    if _anthropic_usage_has_positive(stream_usage):
+                        record_stream_usage_snapshot(ctx.provider, dict(stream_usage))
+
+            elif ev_type == "content_block_start":
                 cb = getattr(event, "content_block", None)
                 if cb is None:
                     continue
@@ -120,8 +181,13 @@ async def _raw_anthropic_events(
                     sr = getattr(delta, "stop_reason", None)
                     if sr is not None:
                         finish_reason = sr
+                ev_usage = getattr(event, "usage", None)
+                if ev_usage is not None:
+                    stream_usage = _merge_anthropic_stream_usage(stream_usage, ev_usage)
+                    if _anthropic_usage_has_positive(stream_usage):
+                        record_stream_usage_snapshot(ctx.provider, dict(stream_usage))
 
-            # 其他 event types（如 message_start / message_stop）不需要翻译
+            # 其他 event types（如 message_stop）不需要翻译
         except Exception as exc:
             yield ParseError(
                 message=f"event parse failed: {type(exc).__name__}: {exc}",
@@ -139,14 +205,22 @@ async def _raw_anthropic_events(
                 detail={"provider": ctx.provider, "model": ctx.model},
             )
 
+    emitted_usage = False
     if final_message is not None:
         yield FinalAssistantContent(final_message=final_message)
         usage_obj = getattr(final_message, "usage", None)
         if usage_obj is not None:
+            if _anthropic_usage_has_positive(usage_obj):
+                record_stream_usage_snapshot(ctx.provider, usage_obj)
             yield Usage(provider=ctx.provider, payload=usage_obj)
+            emitted_usage = True
         # finish_reason fallback：流中没拿到 → 用 final_message.stop_reason
         if finish_reason is None:
             finish_reason = getattr(final_message, "stop_reason", None)
+
+    # 若 final_message 未提供有效 usage（或 getter 失败），但流中已收到真实 usage，兜底产出一次
+    if not emitted_usage and _anthropic_usage_has_positive(stream_usage):
+        yield Usage(provider=ctx.provider, payload=dict(stream_usage))
 
     yield RoundEnd(finish_reason=finish_reason)
 

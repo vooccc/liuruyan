@@ -1,27 +1,30 @@
+import '../styles/memoryPanelV6.css'
 import { useState, useEffect, useRef } from 'react'
 import {
   BookOpen, RefreshCw,
-  Save, X, ChevronRight, Eye, Sparkles,
-  ChevronDown, Plus, Trash2, MessageSquare, User, FolderKanban
+  X, ChevronRight, Eye, Sparkles,
+  ChevronDown, MessageSquare, User, FolderKanban, Users
 } from 'lucide-react'
 import {
-  getReflections,
-  saveReflections, deleteReflectionItem,
   listSessionsByAgent, getSession,
   listNamespaces, setSessionProject,
+  getPeerImpressions, getReflectionLessons,
   Session, Message, ProjectNamespace,
 } from '../api/chat'
 import { Agent } from '../api/chat'
-import { useAlertDialog, useConfirmDialog } from './ConfirmDialog'
+import { useAlertDialog } from './ConfirmDialog'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
 import UserProfileView from './UserProfileView'
 import NamespaceProjectsView from './NamespaceProjectsView'
 import MemoryDreamHubView from './MemoryDreamHubView'
+import PeerImpressionsView from './PeerImpressionsView'
+import ReflectionLessonsView from './ReflectionLessonsView'
 
 // v6: 移除已废弃的 'longterm' (MEMORY.md 归档) tab，
 // 并将旧 'stats' 升级为 'hub'（记忆中枢：观测遥测 + AutoDream 睡眠整理 + 一键回滚 + 存储容量）。
-type Tab = 'user' | 'sessions' | 'projects' | 'reflections' | 'hub'
+export type MemoryPanelTab = 'user' | 'sessions' | 'projects' | 'peers' | 'reflections' | 'hub'
+type Tab = MemoryPanelTab
 
 interface MemoryPanelProps {
   onClose: () => void
@@ -29,6 +32,8 @@ interface MemoryPanelProps {
   agents?: Agent[]
   standalone?: boolean
   currentSessionId?: string
+  initialTab?: MemoryPanelTab
+  initialTabNonce?: number
 }
 
 export default function MemoryPanel({
@@ -37,13 +42,17 @@ export default function MemoryPanel({
   agents,
   standalone = false,
   currentSessionId,
+  initialTab,
+  initialTabNonce,
 }: MemoryPanelProps) {
-  const [activeTab, setActiveTab] = useState<Tab>('sessions')
+  const [activeTab, setActiveTab] = useState<Tab>(initialTab || 'sessions')
   const [viewAgentId, setViewAgentId] = useState(initialAgentId || 'default')
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const [nsActive, setNsActive] = useState(false)
   const [namespaces, setNamespaces] = useState<ProjectNamespace[]>([])
+  const [knownPeersCount, setKnownPeersCount] = useState(0)
+  const [lessonsCount, setLessonsCount] = useState(0)
   const [sessionProjectFilter, setSessionProjectFilter] = useState<string>('all')
   const [bindingSession, setBindingSession] = useState(false)
   // 会话浏览器
@@ -52,18 +61,16 @@ export default function MemoryPanel({
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
   const [selectedSessionMessages, setSelectedSessionMessages] = useState<Message[]>([])
   const [selectedSessionLoading, setSelectedSessionLoading] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [reflections, setReflections] = useState('')
-  const [editingR, setEditingR] = useState(false)
-  const [editRContent, setEditRContent] = useState('')
-  const [addingInsight, setAddingInsight] = useState(false)
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
-  const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
-  // 当 App 侧切换角色时同步
+  // 当 App 侧切换角色或指定跳转页签时同步
   useEffect(() => {
     if (initialAgentId) setViewAgentId(initialAgentId)
   }, [initialAgentId])
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab)
+  }, [initialTab, initialTabNonce])
 
   // 点击外部关闭下拉
   useEffect(() => {
@@ -83,15 +90,17 @@ export default function MemoryPanel({
 
   async function loadAll() {
     try {
-      const [ref, sessions, nsList] = await Promise.all([
-        getReflections(viewAgentId),
+      const [sessions, nsList, peerResp, lessonsResp] = await Promise.all([
         listSessionsByAgent(viewAgentId),
         listNamespaces(viewAgentId).catch(() => null),
+        getPeerImpressions(viewAgentId, false).catch(() => null),
+        getReflectionLessons(viewAgentId).catch(() => null),
       ])
-      setReflections(ref.content)
       setSessionList(sessions)
       setNsActive(Boolean(nsList?.active))
       setNamespaces(nsList?.namespaces || [])
+      setKnownPeersCount(peerResp?.known_count ?? 0)
+      setLessonsCount(lessonsResp?.total ?? 0)
       // 切换角色时重置选中 session
       setSelectedSessionId(currentSessionId && sessions.some(s => s.id === currentSessionId) ? currentSessionId : null)
       setSelectedSessionMessages([])
@@ -157,52 +166,16 @@ export default function MemoryPanel({
     setSelectedSessionLoading(false)
   }
 
-  async function saveReflectionsFn() {
-    setSaving(true)
-    try {
-      await saveReflections(editRContent, viewAgentId)
-      setReflections(editRContent)
-      setEditingR(false)
-    } catch { await alertAction('保存失败') }
-    setSaving(false)
-  }
-
-  async function deleteReflectionItemFn(index: number) {
-    const confirmed = await confirm('确定要删除这条洞察吗？', '删除后不可恢复')
-    if (!confirmed) return
-    try {
-      const result = await deleteReflectionItem(index, viewAgentId)
-      // 刷新
-      const r = await getReflections(viewAgentId)
-      setReflections(r.content)
-      setEditRContent(r.content)
-      await alertAction(result.message)
-    } catch (e: any) {
-      await alertAction(`删除失败: ${e.message || e}`)
-    }
-  }
-
-  function addNewInsight() {
-    const now = new Date().toLocaleString('zh-CN')
-    const template = `\n\n## [${now}] 新洞察\n\n**关于用户**：在此填写你的观察...\n`
-    const newContent = editRContent + template
-    setEditRContent(newContent)
-    setAddingInsight(true)
-    setEditingR(true)
-  }
-
   function handleTabChange(tab: Tab) {
     setActiveTab(tab)
-    if (tab === 'reflections') {
-      getReflections(viewAgentId).then(r => setReflections(r.content)).catch(() => {})
-    }
   }
 
   const tabs: { key: Tab; label: string; icon: typeof MessageSquare; badge?: number; accent?: boolean }[] = [
     { key: 'user', label: '用户画像', icon: User },
+    { key: 'peers', label: '伙伴印象', icon: Users, badge: knownPeersCount > 0 ? knownPeersCount : undefined },
     { key: 'sessions', label: '会话', icon: MessageSquare, badge: sessionList.length > 0 ? sessionList.length : undefined },
     { key: 'projects', label: '项目档案', icon: FolderKanban, badge: activeNamespaces.length > 0 ? activeNamespaces.length : undefined },
-    { key: 'reflections', label: '反思', icon: Eye },
+    { key: 'reflections', label: '行为准则', icon: Eye, badge: lessonsCount > 0 ? lessonsCount : undefined },
     { key: 'hub', label: '记忆中枢', icon: Sparkles, accent: true },
   ]
 
@@ -420,72 +393,20 @@ export default function MemoryPanel({
           )}
 
           {activeTab === 'reflections' && (
-            <div className="memory-section">
-              <div className="section-toolbar">
-                <h3><Eye size={16} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 6 }} />行为洞察</h3>
-                <div className="edit-actions" style={{ gap: '6px' }}>
-                  {!editingR ? (
-                    <>
-                      <button className="text-btn" onClick={addNewInsight} title="新增洞察">
-                        <Plus size={13} style={{ display: 'inline', marginRight: 3 }} />新增
-                      </button>
-                      <button className="text-btn" onClick={() => { setEditRContent(reflections); setEditingR(true) }} title="编辑全部">
-                        编辑
-                      </button>
-                      <button className="text-btn" onClick={() => getReflections(viewAgentId).then(r => { setReflections(r.content); setEditRContent(r.content) }).catch(() => {})}>
-                        <RefreshCw size={12} style={{ display: 'inline', marginRight: 3 }} />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button className="icon-btn-sm success" onClick={saveReflectionsFn} disabled={saving}>
-                        <Save size={14} /> {saving ? '...' : '保存'}
-                      </button>
-                      <button className="icon-btn-sm" onClick={() => { setEditingR(false); setAddingInsight(false); setEditRContent(reflections) }}>
-                        取消
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
+            <ReflectionLessonsView
+              agentId={viewAgentId}
+              agentName={currentAgentName}
+              onCountChange={setLessonsCount}
+            />
+          )}
 
-              {/* 编辑模式：textarea */}
-              {editingR ? (
-                <textarea
-                  className="memory-editor"
-                  value={editRContent}
-                  onChange={e => setEditRContent(e.target.value)}
-                  rows={16}
-                  autoFocus={addingInsight}
-                />
-              ) : reflections && reflections.trim() ? (
-                /* 非编辑模式：分段显示，每条带删除按钮 */
-                <div className="reflections-list">
-                  {parseReflectionSections(reflections).map((sec, idx) => (
-                    <div key={idx} className="reflection-item-card">
-                      <div className="reflection-item-header">
-                        <span className="reflection-item-title">{sec.header || `洞察 #${idx + 1}`}</span>
-                        <button
-                          className="icon-btn-sm danger"
-                          onClick={() => deleteReflectionItemFn(idx)}
-                          title="删除此洞察"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                      <pre className="reflection-item-body">{sec.body}</pre>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty-state">
-                  <Eye size={32} />
-                  <p>暂无行为洞察</p>
-                  <p className="hint">角色在聊天中会自动积累对互动的反思</p>
-                  <p className="hint">你也可以手动添加洞察</p>
-                </div>
-              )}
-            </div>
+          {activeTab === 'peers' && (
+            <PeerImpressionsView
+              agentId={viewAgentId}
+              agentName={currentAgentName}
+              agents={agents}
+              onKnownCountChange={setKnownPeersCount}
+            />
           )}
 
           {activeTab === 'hub' && (
@@ -496,35 +417,12 @@ export default function MemoryPanel({
           )}
         </div>
       </div>
-      {confirmDialog}
       {alertDialog}
     </div>
   )
 }
 
 // ===== v4 (2026-05-22): Session 浏览器辅助 =====
-
-/** 将 REFLECTIONS.md 按 `## ` 二级标题拆成独立洞察卡片（修复末条漏显）。 */
-function parseReflectionSections(content: string): { header: string; body: string }[] {
-  const sections: { header: string; body: string }[] = []
-  let currentLines: string[] = []
-  let currentHeader = ''
-  for (const line of content.split('\n')) {
-    if (line.startsWith('## ')) {
-      if (currentLines.length > 0 && currentLines.join('\n').trim()) {
-        sections.push({ header: currentHeader, body: currentLines.join('\n').trim() })
-      }
-      currentHeader = line.slice(3).trim()
-      currentLines = [line]
-    } else {
-      currentLines.push(line)
-    }
-  }
-  if (currentLines.length > 0 && currentLines.join('\n').trim()) {
-    sections.push({ header: currentHeader, body: currentLines.join('\n').trim() })
-  }
-  return sections
-}
 
 /** 格式化 ISO 时间戳为短形式：今天 → HH:mm；本年 → MM-DD HH:mm；否则 → YYYY-MM-DD。 */
 function formatTimeStamp(iso?: string): string {

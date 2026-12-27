@@ -107,8 +107,22 @@ async def get_status() -> StatusResponse:
 
 @router.get("/admin/config", dependencies=[Depends(_require_loopback)])
 async def get_admin_config() -> Dict[str, Any]:
-    """loopback-only。返完整配置。"""
-    return _config.load_config().to_public_dict()
+    """loopback-only。返完整配置（启用远程访问时附带持久化远程访问令牌供桌面端复制）。"""
+    from backend.security_auth import load_or_create_remote_auth_token
+
+    cfg = _config.load_config()
+    data = cfg.to_public_dict()
+    data["remote_auth_token"] = load_or_create_remote_auth_token() if cfg.enabled else ""
+    return data
+
+
+@router.post("/admin/rotate-token", dependencies=[Depends(_require_loopback)])
+async def rotate_admin_token() -> Dict[str, Any]:
+    """loopback-only。立即轮换远程访问令牌（旧令牌立刻失效）。"""
+    from backend.security_auth import rotate_remote_auth_token
+
+    token = rotate_remote_auth_token()
+    return {"remote_auth_token": token}
 
 
 @router.put("/admin/config", dependencies=[Depends(_require_loopback)])

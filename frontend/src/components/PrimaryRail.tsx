@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { Settings } from 'lucide-react'
+import { memo, useEffect, useRef, useState } from 'react'
+import { Moon, Settings, Sun } from 'lucide-react'
+import type { Theme } from '../theme'
 import FeedbackModal from './FeedbackModal'
 
 /**
@@ -14,6 +15,9 @@ interface PrimaryRailProps {
   onChange: (next: PrimaryView) => void
   /** 进行中的协作数量（小徽标） */
   roundtableRunningCount?: number
+  /** 当前主题与全局亮暗切换回调（显示在底部偏好区） */
+  theme?: Theme
+  onToggleTheme?: () => void
   onTopMouseDown?: (e: React.MouseEvent) => void
 }
 
@@ -28,14 +32,16 @@ interface PrimaryRailProps {
  *   · 非激活 = 中性灰，hover 暖金柔光
  *   · 顶部 Logo 槽高度对齐全局顶栏（38px），可拖拽窗口
  */
-export default function PrimaryRail({
+function PrimaryRail({
   view,
   onChange,
   roundtableRunningCount = 0,
+  theme = 'dark',
+  onToggleTheme,
   onTopMouseDown,
 }: PrimaryRailProps) {
   // 悬浮提示气泡（自实现、轻盈，不依赖 title 默认延迟）
-  const [hovered, setHovered] = useState<PrimaryView | 'feedback' | null>(null)
+  const [hovered, setHovered] = useState<PrimaryView | 'theme' | 'feedback' | null>(null)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   // 记住进入设置前的视图，再次点击底部设置图标或按 Ctrl+, 可平滑退回
   const lastNonSettingsViewRef = useRef<PrimaryView>('companions')
@@ -105,6 +111,16 @@ export default function PrimaryRail({
       </nav>
 
       <div className="rail-footer">
+        {onToggleTheme && (
+          <RailButton
+            active={false}
+            onClick={onToggleTheme}
+            onHover={(h) => setHovered(h ? 'theme' : null)}
+            showTip={hovered === 'theme'}
+            label={theme === 'dark' ? '切换亮色模式' : '切换暗色模式'}
+            icon={<ThemeIcon theme={theme} />}
+          />
+        )}
         <RailButton
           active={feedbackOpen}
           onClick={() => setFeedbackOpen(true)}
@@ -280,6 +296,15 @@ function FeedbackIcon({ active }: { active: boolean }) {
   )
 }
 
+/* ========== 图标：亮暗主题（线宽与底部偏好图标统一） ========== */
+function ThemeIcon({ theme }: { theme: Theme }) {
+  return theme === 'dark' ? (
+    <Sun size={19} strokeWidth={1.65} aria-hidden="true" />
+  ) : (
+    <Moon size={18.5} strokeWidth={1.65} aria-hidden="true" />
+  )
+}
+
 /* ========== 图标：设置（线宽与主导航图标统一） ========== */
 function SettingsIcon({ active }: { active: boolean }) {
   return (
@@ -290,3 +315,5 @@ function SettingsIcon({ active }: { active: boolean }) {
     />
   )
 }
+
+export default memo(PrimaryRail)

@@ -22,6 +22,7 @@ RED_ZONE_STATIC: tuple[str, ...] = (
     "backend/guardian.py",                     # 兼容 shim
     "backend/guardian_config.py",              # 配置 IO 模块
     "backend/guardian_routes.py",              # HTTP 路由
+    "backend/security_auth.py",                # 全局安全鉴权与跨站拦截中间件
     "backend/tools/builtin/clean_registry.py", # ToolRegistry 拦截调用点
     "backend/tools/builtin/registry_core.py",  # ToolRegistry 实际 Guardian 拦截内核
     "backend/paths.py",                        # 路径模块（被改可换 data_dir）
@@ -35,7 +36,15 @@ RED_ZONE_STATIC: tuple[str, ...] = (
 # 参考 hermes/agent/file_safety.py，覆盖凭证/shell rc/系统配置。
 SENSITIVE_FILES_STATIC: tuple[str, ...] = (
     ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.staging",
+    ".env.secret",
     "models.secrets.json",
+    "gateway_tokens.json",
+    "compute_accounts.json",
+    "remote_auth_token",
     ".bashrc",
     ".zshrc",
     ".profile",
@@ -54,6 +63,41 @@ SENSITIVE_FILES_STATIC: tuple[str, ...] = (
     "/etc/passwd",
     "/etc/shadow",
     "/etc/hosts",
+)
+
+# 敏感凭证文件（禁止 Agent 读取——防止密钥、OAuth 令牌与私钥被工具读出外泄）。
+# 注意：.env.example / .env.sample / .env.template 等模板文件不在此列，仍可正常阅读。
+SENSITIVE_READ_FILES_STATIC: tuple[str, ...] = (
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.staging",
+    ".env.secret",
+    "models.secrets.json",
+    "gateway_tokens.json",
+    "compute_accounts.json",
+    "remote_auth_token",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "/etc/shadow",
+)
+
+# 敏感凭证目录前缀（禁止 Agent 读取）
+SENSITIVE_READ_PREFIXES_STATIC: tuple[str, ...] = (
+    "~/.ssh/",
+    "~/.aws/",
+    "~/.gnupg/",
+    "~/.kube/",
+    "~/.docker/",
+    "~/.azure/",
+    "~/.config/gh/",
 )
 
 # 敏感目录前缀（startswith 匹配）。~ 展开在 provider 实例化时处理。
@@ -75,4 +119,6 @@ __all__ = [
     "RED_ZONE_STATIC",
     "SENSITIVE_FILES_STATIC",
     "SENSITIVE_PREFIXES_STATIC",
+    "SENSITIVE_READ_FILES_STATIC",
+    "SENSITIVE_READ_PREFIXES_STATIC",
 ]

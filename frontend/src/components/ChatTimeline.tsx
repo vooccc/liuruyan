@@ -544,6 +544,14 @@ function ChatTimeline({
           if (distanceFromBottom <= 80) {
             userScrolledUpRef.current = false
             setShowScrollBottom(false)
+            // 用户滚回底部时回收此前翻看旧历史/大纲跳转撑开的超量离屏 DOM 窗口，保持长会话 DOM 轻盈
+            if (pendingJumpMsgIdRef.current === null && visibleCount > INITIAL_VISIBLE_COUNT * 2) {
+              setWindowState({
+                sessionId,
+                visibleCount: INITIAL_VISIBLE_COUNT,
+                showScrollBottom: false,
+              })
+            }
             return
           }
 

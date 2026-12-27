@@ -115,4 +115,10 @@ async def update_rules(body: Dict[str, str]) -> Dict[str, Any]:
 
 @router.websocket("/ws")
 async def stream_ws(ws: WebSocket) -> None:
+    from backend.security_auth import verify_websocket_auth
+
+    ok, close_code, reason = verify_websocket_auth(ws)
+    if not ok:
+        await ws.close(code=close_code, reason=reason)
+        return
     await VoiceStreamSession(ws).run()

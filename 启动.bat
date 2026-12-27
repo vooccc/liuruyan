@@ -21,6 +21,10 @@ rem Dev and installed builds run side by side: dev uses 8002, prod keeps 8001.
 set "LIURUYAN_DEV_PORT=8002"
 set "VITE_API_BASE=http://127.0.0.1:%LIURUYAN_DEV_PORT%"
 
+rem Generate per-launch random API auth token for local backend <-> frontend protection
+for /f "usebackq delims=" %%T in (`powershell -NoProfile -Command "$b=New-Object byte[] 32;[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b);($b|ForEach-Object{$_.ToString('x2')})-join''"`) do set "LIURUYAN_API_TOKEN=%%T"
+set "VITE_API_TOKEN=%LIURUYAN_API_TOKEN%"
+
 rem --- [0/3] 前置环境检查与秒级初始化 ---
 if not exist "backend\venv\Scripts\python.exe" (
     if exist "..\柳如烟\backend\venv\Scripts\python.exe" (
@@ -92,7 +96,7 @@ if errorlevel 1 (
 
 echo [2/3] 正在启动后端服务 (FastAPI / Port %LIURUYAN_DEV_PORT%)...
 cd /d "%~dp0"
-start "柳如烟-后端服务-Dev-%LIURUYAN_DEV_PORT%" cmd /k "set "LIURUYAN_DATA_DIR=%LIURUYAN_DATA_DIR%" && set "LIURUYAN_V2_CHANNELS=%LIURUYAN_V2_CHANNELS%" && set "LIURUYAN_MCP=%LIURUYAN_MCP%" && backend\venv\Scripts\python.exe -m backend.main --host 127.0.0.1 --port %LIURUYAN_DEV_PORT%"
+start "柳如烟-后端服务-Dev-%LIURUYAN_DEV_PORT%" cmd /k "set "LIURUYAN_DATA_DIR=%LIURUYAN_DATA_DIR%" && set "LIURUYAN_V2_CHANNELS=%LIURUYAN_V2_CHANNELS%" && set "LIURUYAN_MCP=%LIURUYAN_MCP%" && set "LIURUYAN_API_TOKEN=%LIURUYAN_API_TOKEN%" && backend\venv\Scripts\python.exe -m backend.main --host 127.0.0.1 --port %LIURUYAN_DEV_PORT%"
 
 echo [3/3] 正在启动桌面端界面 (Tauri Dev)...
 rem Frontend waitForBackend() polls /health until the new backend is ready.

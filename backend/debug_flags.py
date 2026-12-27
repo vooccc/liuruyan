@@ -28,9 +28,9 @@ DEBUG flag 统一入口
 
 可用通道
 --------
-- dispatch: route_stream / sse_manager 镜像
+- dispatch: sse_manager / 长连接事件分发调试
 - sse: SSE 编码 / yield / 客户端连接
-- chat: /chat 请求处理 / 双总线合流
+- chat: /chat 请求处理 / 流式输出调试
 - tool_loop: LLM 工具调用循环（json 修复、配对自愈）
 - guardian: Guardian 拦截判定
 - backup: 写前备份 / 审计 jsonl

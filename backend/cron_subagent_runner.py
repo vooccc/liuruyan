@@ -104,11 +104,13 @@ async def _append_result_to_session(
             session_id,
             {
                 "type": "message_added",
-                "role": "assistant",
-                "client_id": client_id,
-                "agent_id": agent_id,
-                "content": content,
-                "source": "cron_subagent",
+                "payload": {
+                    "role": "assistant",
+                    "client_id": client_id,
+                    "agent_id": agent_id,
+                    "content": content,
+                    "source": "cron_subagent",
+                },
             },
         )
     except Exception as exc:

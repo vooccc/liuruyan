@@ -2,6 +2,25 @@ import type { ContentSegment, Message as MessageType, ToolCallItem } from '../ap
 import { formatChatStreamErrorMessage } from './chatUiText'
 import type { ChatStreamLikeEvent } from './chatExternalHandle'
 
+const TOOL_CHUNK_NOTICE_KINDS = new Set(['command_chunk', 'fast_context_chunk'])
+
+/**
+ * 判断事件或 segment 是否为不可见的工具增量流片（如后台命令 stdout/stderr 或 fast_context 进度）。
+ * 这类事件通过 sse_manager 旁路并发到达，不参与正文/思考时间线分段。
+ */
+export function isToolChunkNotice(
+  item?: { type?: string; kind?: string } | null,
+): boolean {
+  return item?.type === 'system_notice' && typeof item.kind === 'string' && TOOL_CHUNK_NOTICE_KINDS.has(item.kind)
+}
+
+function findLastVisibleSegmentIndex(segments: ContentSegment[]): number {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (!isToolChunkNotice(segments[index])) return index
+  }
+  return -1
+}
+
 
 export function extractTextFromSegments(segments?: ContentSegment[]) {
   return (segments || [])
@@ -97,12 +116,14 @@ function stripToolCallEchoFromTextSegments(segments: ContentSegment[], toolName:
 export function finalizeLastThinkingSegment(message: MessageType, completedAt: number = Date.now()): MessageType {
   const segments = message.segments
   if (!segments || segments.length === 0) return message
-  const lastSegment = segments[segments.length - 1]
+  const lastVisibleIdx = findLastVisibleSegmentIndex(segments)
+  if (lastVisibleIdx < 0) return message
+  const lastSegment = segments[lastVisibleIdx]
   if (lastSegment?.type !== 'thinking') return message
   if (typeof lastSegment.firstSeenAt !== 'number') return message
   if (typeof lastSegment.completedAt === 'number') return message
   const nextSegments = [...segments]
-  nextSegments[nextSegments.length - 1] = { ...lastSegment, completedAt }
+  nextSegments[lastVisibleIdx] = { ...lastSegment, completedAt }
   return {
     ...message,
     segments: nextSegments,
@@ -129,15 +150,16 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
     // backend 持久化，留在 cache 里会让 buildMessageSignature 漂移，触发
     // in-flight assistant 累积（"发 N 条回 N 条"）。
     if (!textChunk) return updated
-    const lastSegment = segments[segments.length - 1]
+    const lastVisibleIdx = findLastVisibleSegmentIndex(segments)
+    const lastSegment = lastVisibleIdx >= 0 ? segments[lastVisibleIdx] : undefined
     const now = Date.now()
 
     if (lastSegment && lastSegment.type === 'thinking' && typeof lastSegment.firstSeenAt === 'number' && typeof lastSegment.completedAt !== 'number') {
-      segments[segments.length - 1] = { ...lastSegment, completedAt: now }
+      segments[lastVisibleIdx] = { ...lastSegment, completedAt: now }
     }
 
     if (lastSegment && lastSegment.type === 'text' && !lastSegment.content?.endsWith('\n```')) {
-      segments[segments.length - 1] = {
+      segments[lastVisibleIdx] = {
         ...lastSegment,
         content: (lastSegment.content || '') + textChunk,
         agent_id: lastSegment.agent_id || agentId,
@@ -149,11 +171,12 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
     const thinkingChunk = event.content || ''
     // 空 chunk noop：理由同 content 分支，避免空 thinking 段污染 cache。
     if (!thinkingChunk) return updated
-    const lastSegment = segments[segments.length - 1]
+    const lastVisibleIdx = findLastVisibleSegmentIndex(segments)
+    const lastSegment = lastVisibleIdx >= 0 ? segments[lastVisibleIdx] : undefined
     const now = Date.now()
 
     if (lastSegment && lastSegment.type === 'thinking') {
-      segments[segments.length - 1] = {
+      segments[lastVisibleIdx] = {
         ...lastSegment,
         content: (lastSegment.content || '') + thinkingChunk,
         agent_id: lastSegment.agent_id || agentId,
@@ -174,9 +197,10 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
     // 事件到达时按 tool_use_id 配对、就地覆盖 input/name 与权威调度元数据。
     const toolName = event.name || 'execute_command'
     stripToolCallEchoFromTextSegments(segments, toolName)
-    const lastSegment = segments[segments.length - 1]
+    const lastVisibleIdx = findLastVisibleSegmentIndex(segments)
+    const lastSegment = lastVisibleIdx >= 0 ? segments[lastVisibleIdx] : undefined
     if (lastSegment && lastSegment.type === 'thinking' && typeof lastSegment.firstSeenAt === 'number' && typeof lastSegment.completedAt !== 'number') {
-      segments[segments.length - 1] = { ...lastSegment, completedAt: Date.now() }
+      segments[lastVisibleIdx] = { ...lastSegment, completedAt: Date.now() }
     }
     const toolUseId = event.id || event.tool_use_id || `tcu_${segments.length}`
 
@@ -206,9 +230,10 @@ export function applyStreamEventToMessage(message: MessageType, event: ChatStrea
   } else if (event.type === 'tool_call') {
     const toolName = event.name || 'execute_command'
     stripToolCallEchoFromTextSegments(segments, toolName)
-    const lastSegment = segments[segments.length - 1]
+    const lastVisibleIdx = findLastVisibleSegmentIndex(segments)
+    const lastSegment = lastVisibleIdx >= 0 ? segments[lastVisibleIdx] : undefined
     if (lastSegment && lastSegment.type === 'thinking' && typeof lastSegment.firstSeenAt === 'number' && typeof lastSegment.completedAt !== 'number') {
-      segments[segments.length - 1] = { ...lastSegment, completedAt: Date.now() }
+      segments[lastVisibleIdx] = { ...lastSegment, completedAt: Date.now() }
     }
 
     const toolUseId = event.id || event.tool_use_id || `tcu_${segments.length}`

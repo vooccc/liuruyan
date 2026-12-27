@@ -335,20 +335,9 @@ export async function loadAgentPersona(agentId: string): Promise<PersonaData> {
     fullMeta = (metaJson.agent && typeof metaJson.agent === 'object') ? metaJson.agent : metaJson
   }
 
-  // 如果实例缺少新字段（旧数据或旧光谱键被过滤后为空），从源模板补充
-  const currentSpectrum = normalizeSpectrum(fullMeta.spectrum)
-  const currentCharm = normalizeCharmLayers(fullMeta.charm_layers)
-  const hasAnyCharm = currentCharm.some(Boolean)
-
+  // 如果实例缺少原型/核心底色，从源模板补充
   let mergedMeta = { ...fullMeta }
-  let resolvedSpectrum = currentSpectrum
-  let resolvedCharm = currentCharm
-
-  const needsTemplateMerge =
-    !fullMeta.prototype ||
-    !fullMeta.core ||
-    Object.keys(currentSpectrum).length === 0 ||
-    !hasAnyCharm
+  const needsTemplateMerge = !fullMeta.prototype || !fullMeta.core
 
   if (needsTemplateMerge) {
     try {
@@ -363,12 +352,6 @@ export async function loadAgentPersona(agentId: string): Promise<PersonaData> {
             prototype: mergedMeta.prototype || tpl.prototype || '',
             core: mergedMeta.core || tpl.core || '',
             tags: mergedMeta.tags || [],
-          }
-          if (Object.keys(resolvedSpectrum).length === 0) {
-            resolvedSpectrum = normalizeSpectrum(tpl.spectrum)
-          }
-          if (!hasAnyCharm) {
-            resolvedCharm = normalizeCharmLayers(tpl.charm_layers)
           }
         }
       }
@@ -385,8 +368,6 @@ export async function loadAgentPersona(agentId: string): Promise<PersonaData> {
     prototype: mergedMeta.prototype || '',
     core: mergedMeta.core || '',
     tags: mergedMeta.tags || [],
-    spectrum: resolvedSpectrum,
-    charm_layers: resolvedCharm,
     response_directive: typeof mergedMeta.response_directive === 'string' ? mergedMeta.response_directive : '',
     dialogue_examples: normalizeDialogueExamples(mergedMeta.dialogue_examples),
     discipline_stance: typeof mergedMeta.discipline_stance === 'string' ? mergedMeta.discipline_stance : null,
@@ -421,7 +402,10 @@ export async function saveAgentPersona(
     }
   }
   if (data.charm_layers !== undefined) {
-    metaUpdates.charm_layers = normalizeCharmLayers(data.charm_layers)
+    const cleanCharm = normalizeCharmLayers(data.charm_layers)
+    if (cleanCharm.some(Boolean)) {
+      metaUpdates.charm_layers = cleanCharm
+    }
   }
   if (data.response_directive !== undefined) {
     metaUpdates.response_directive = data.response_directive.trim()

@@ -10,11 +10,12 @@ v1 routes 仍直接在 main.py 上 ``@app.post/@app.get``。
 from .agent_state_routes import router as agent_state_router
 from .agents_routes import router as agents_router
 from .channels_web import router as channels_web_router
+from .chat_io_routes import router as chat_io_router
 from .cron_routes import router as cron_router
 from .debug_routes import router as debug_router
 from .embedding_routes import router as embedding_router
+from .events_routes import router as events_router
 from .export_import_routes import router as export_import_router
-from .game_routes import router as game_router
 from .git_routes import router as git_router
 from .lry_routes import router as lry_router
 from .memory_routes import router as memory_router
@@ -23,10 +24,9 @@ from .monitoring_routes import router as monitoring_router
 from .providers_routes import router as providers_router
 from .fast_context_routes import router as fast_context_router
 from .search_routes import router as search_router
+from .sessions_routes import router as sessions_router
 from .skills_routes import router as skills_router
 from .social_collab_routes import router as social_collab_router
-from .social_graph_routes import router as social_graph_router
-from .social_messages_routes import router as social_messages_router
 from .social_scenes_routes import router as social_scenes_router
 from .task_routes import router as task_router
 from .user_profile_routes import router as user_profile_router
@@ -37,11 +37,12 @@ __all__ = [
     "agent_state_router",
     "agents_router",
     "channels_web_router",
+    "chat_io_router",
     "cron_router",
     "debug_router",
     "embedding_router",
+    "events_router",
     "export_import_router",
-    "game_router",
     "git_router",
     "lry_router",
     "memory_router",
@@ -50,10 +51,9 @@ __all__ = [
     "providers_router",
     "fast_context_router",
     "search_router",
+    "sessions_router",
     "skills_router",
     "social_collab_router",
-    "social_graph_router",
-    "social_messages_router",
     "social_scenes_router",
     "task_router",
     "tts_router",

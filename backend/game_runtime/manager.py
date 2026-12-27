@@ -150,7 +150,24 @@ class GameRunManager:
                 state_path=fp,
             )
         self._games[clean] = game
+        self._evict_idle_games()
         return game
+
+    def _evict_idle_games(self, max_cached: int = 32) -> None:
+        """驱逐已结束或无活跃循环的历史游戏运行实例，避免 list_game_runtimes 无限常驻内存。"""
+        if len(self._games) <= max_cached:
+            return
+        candidates = []
+        for gid, g in list(self._games.items()):
+            loop_active = getattr(g, "_loop_task", None) is not None and not g._loop_task.done()
+            if getattr(g, "status", "") == "running" or loop_active or getattr(g, "_subscribers", None):
+                continue
+            candidates.append((float(getattr(g, "updated_at", 0.0) or 0.0), gid))
+        candidates.sort(key=lambda x: x[0])
+        for _, gid in candidates:
+            if len(self._games) <= max_cached:
+                break
+            self._games.pop(gid, None)
 
     def list_game_runtimes(
         self,

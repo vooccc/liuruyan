@@ -1,4 +1,5 @@
 import type { CollabChatEvent } from '../api/chat'
+import { isToolChunkNotice } from './chatStreamMessage'
 
 /**
  * 议事厅按角色隔离的 P4 平滑流调度器（对齐单聊 useChatSubmitFlow.ts P4 Smooth Streaming）。
@@ -27,7 +28,7 @@ interface SmoothBuffer {
   config: SmoothConfig
   text: string
   template: CollabChatEvent | null
-  timeoutId: ReturnType<typeof setTimeout> | null
+  dueAt: number
   lastFlushAt: number
 }
 
@@ -35,6 +36,10 @@ interface AgentBuffers {
   thinking: SmoothBuffer
   content: SmoothBuffer
 }
+
+// 跨角色共享合并窗口：4~6 角色并行流式时把相近 24ms 内到期的 buffer 合并到同一个宏任务吐出，
+// 让 React 18 自动批处理把多次 Zustand 更新合并为单帧 1 次渲染，减少 4~6 倍重绘。
+const SHARED_COALESCE_WINDOW_MS = 24
 
 const CONTENT_CONFIG: SmoothConfig = {
   eventType: 'agent_content',
@@ -65,7 +70,7 @@ function makeBuffer(config: SmoothConfig): SmoothBuffer {
     config,
     text: '',
     template: null,
-    timeoutId: null,
+    dueAt: 0,
     lastFlushAt: 0,
   }
 }
@@ -74,6 +79,8 @@ export function createCollabSmoothDispatcher(
   onEmit: (event: CollabChatEvent) => void,
 ): CollabSmoothDispatcher {
   const byAgent = new Map<string, AgentBuffers>()
+  let sharedTimerId: ReturnType<typeof setTimeout> | null = null
+  let sharedTimerTargetAt = 0
 
   const getBuffers = (agentId: string): AgentBuffers => {
     let entry = byAgent.get(agentId)
@@ -87,11 +94,16 @@ export function createCollabSmoothDispatcher(
     return entry
   }
 
-  const cancelTimer = (buf: SmoothBuffer) => {
-    if (buf.timeoutId !== null) {
-      clearTimeout(buf.timeoutId)
-      buf.timeoutId = null
+  const clearSharedTimer = () => {
+    if (sharedTimerId !== null) {
+      clearTimeout(sharedTimerId)
+      sharedTimerId = null
+      sharedTimerTargetAt = 0
     }
+  }
+
+  const cancelBufferDue = (buf: SmoothBuffer) => {
+    buf.dueAt = 0
   }
 
   const flushBuffer = (buf: SmoothBuffer, mode: 'throttle' | 'timeout' | 'force'): boolean => {
@@ -125,7 +137,7 @@ export function createCollabSmoothDispatcher(
     buf.text = buf.text.slice(cutAt)
     buf.lastFlushAt = now
     if (!buf.text) {
-      cancelTimer(buf)
+      buf.dueAt = 0
     }
     onEmit({
       ...buf.template,
@@ -135,15 +147,51 @@ export function createCollabSmoothDispatcher(
     return true
   }
 
-  const scheduleTimer = (buf: SmoothBuffer, delayMs: number) => {
-    if (!buf.text || buf.timeoutId !== null) return
-    buf.timeoutId = setTimeout(() => {
-      buf.timeoutId = null
-      flushBuffer(buf, 'timeout')
-      if (buf.text) {
-        scheduleTimer(buf, buf.config.minIntervalMs)
+  const rescheduleSharedTimer = () => {
+    let earliest = 0
+    for (const entry of byAgent.values()) {
+      for (const buf of [entry.thinking, entry.content]) {
+        if (buf.text && buf.dueAt > 0) {
+          if (earliest === 0 || buf.dueAt < earliest) {
+            earliest = buf.dueAt
+          }
+        }
       }
-    }, delayMs)
+    }
+    if (earliest === 0) {
+      clearSharedTimer()
+      return
+    }
+    if (sharedTimerId !== null && sharedTimerTargetAt <= earliest) {
+      return
+    }
+    clearSharedTimer()
+    const delay = Math.max(0, earliest - Date.now())
+    sharedTimerTargetAt = earliest
+    sharedTimerId = setTimeout(() => {
+      sharedTimerId = null
+      sharedTimerTargetAt = 0
+      const now = Date.now()
+      const horizon = now + SHARED_COALESCE_WINDOW_MS
+      for (const entry of Array.from(byAgent.values())) {
+        for (const buf of [entry.thinking, entry.content]) {
+          if (buf.text && buf.dueAt > 0 && buf.dueAt <= horizon) {
+            buf.dueAt = 0
+            flushBuffer(buf, 'timeout')
+            if (buf.text) {
+              buf.dueAt = Date.now() + buf.config.minIntervalMs
+            }
+          }
+        }
+      }
+      rescheduleSharedTimer()
+    }, delay)
+  }
+
+  const scheduleBuffer = (buf: SmoothBuffer, delayMs: number) => {
+    if (!buf.text || buf.dueAt > 0) return
+    buf.dueAt = Date.now() + delayMs
+    rescheduleSharedTimer()
   }
 
   const feedBuffer = (buf: SmoothBuffer, event: CollabChatEvent) => {
@@ -153,14 +201,14 @@ export function createCollabSmoothDispatcher(
     buf.template = event
     const flushed = flushBuffer(buf, 'throttle')
     if (flushed && !buf.text) {
-      cancelTimer(buf)
+      cancelBufferDue(buf)
     } else {
-      scheduleTimer(buf, flushed ? buf.config.minIntervalMs : buf.config.flushTimeoutMs)
+      scheduleBuffer(buf, flushed ? buf.config.minIntervalMs : buf.config.flushTimeoutMs)
     }
   }
 
   const forceFlushBuffer = (buf: SmoothBuffer) => {
-    cancelTimer(buf)
+    cancelBufferDue(buf)
     if (buf.text) {
       flushBuffer(buf, 'force')
     }
@@ -174,16 +222,14 @@ export function createCollabSmoothDispatcher(
   }
 
   const flushAll = () => {
+    clearSharedTimer()
     for (const agentId of Array.from(byAgent.keys())) {
       forceFlushAgent(agentId)
     }
   }
 
   const dispose = () => {
-    for (const entry of byAgent.values()) {
-      cancelTimer(entry.thinking)
-      cancelTimer(entry.content)
-    }
+    clearSharedTimer()
     byAgent.clear()
   }
 
@@ -205,16 +251,18 @@ export function createCollabSmoothDispatcher(
       return
     }
 
+    // 异步旁路工具流片不参与正文/思考分段，直接透传，不打断任意角色平滑缓冲。
+    if (isToolChunkNotice(event)) {
+      onEmit(event)
+      return
+    }
+
     if (agentId) {
       forceFlushAgent(agentId)
       onEmit(event)
       if (event.type === 'agent_end' || event.type === 'agent_error') {
-        const entry = byAgent.get(agentId)
-        if (entry) {
-          cancelTimer(entry.thinking)
-          cancelTimer(entry.content)
-          byAgent.delete(agentId)
-        }
+        byAgent.delete(agentId)
+        rescheduleSharedTimer()
       }
       return
     }

@@ -37,6 +37,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -185,15 +186,56 @@ _KV_RECORDS_CACHE: Dict[str, tuple[int, int, List[Dict[str, Any]]]] = {}
 _KV_CACHE_MAX_ENTRIES = 64
 
 
+def _overlay_recall_stats(p: Path, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """将 SQLite WAL 侧表中的 recall_count / last_recalled_at / 自动升温叠加到内存记录副本上。"""
+    if not records:
+        return records
+    try:
+        from backend.search_index import get_search_index
+        stats = get_search_index(hint_dir=p.parent).get_memory_recall_stats(p)
+    except Exception:
+        return records
+    if not stats:
+        return records
+    for rec in records:
+        mid = rec.get("id")
+        if not mid or mid not in stats:
+            continue
+        db_count, db_last = stats[mid]
+        base_count = int(rec.get("recall_count", 0) or 0)
+        eff_count = max(base_count, db_count)
+        rec["recall_count"] = eff_count
+        if db_last is not None:
+            base_last = rec.get("last_recalled_at")
+            if base_last is None or float(db_last) > float(base_last):
+                rec["last_recalled_at"] = db_last
+        if not rec.get("temp_user_set"):
+            cur = rec.get("temp", _TEMP_COLD) or _TEMP_COLD
+            target = _auto_temp_from_count(eff_count)
+            if target > cur:
+                rec["temp"] = target
+    return records
+
+
+def _norm_kv_path_key(p: Path) -> str:
+    """稳定规范化 KV 文件路径键：避免 Windows Path.resolve() 在并发 os.replace 瞬间抖动返回 \\\\?\\ 前缀导致锁分裂。"""
+    raw = os.path.abspath(str(p))
+    if raw.startswith("\\\\?\\UNC\\"):
+        raw = "\\\\" + raw[8:]
+    elif raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    return os.path.normcase(raw)
+
+
 def _load_records(p: Path) -> List[Dict[str, Any]]:
     if not p.exists():
         return []
     try:
         st = p.stat()
-        cache_key = str(p.resolve())
+        cache_key = _norm_kv_path_key(p)
         cached = _KV_RECORDS_CACHE.get(cache_key)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            return [dict(r) for r in cached[2]]
+            return _overlay_recall_stats(p, [dict(r) for r in cached[2]])
     except OSError:
         st = None
         cache_key = ""
@@ -219,20 +261,31 @@ def _load_records(p: Path) -> List[Dict[str, Any]]:
         if len(_KV_RECORDS_CACHE) >= _KV_CACHE_MAX_ENTRIES:
             _KV_RECORDS_CACHE.clear()
         _KV_RECORDS_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, [dict(r) for r in out])
-    return out
+    return _overlay_recall_stats(p, out)
 
 
 import threading as _threading
 
 _KV_FILE_LOCKS: Dict[str, _threading.RLock] = {}
 _KV_LOCKS_GUARD = _threading.Lock()
+_KV_LOCKS_MAX_ENTRIES = 256
 
 
 def _get_kv_lock(p: Path) -> _threading.RLock:
-    key = str(p.resolve())
+    key = _norm_kv_path_key(p)
     with _KV_LOCKS_GUARD:
         lk = _KV_FILE_LOCKS.get(key)
         if lk is None:
+            if len(_KV_FILE_LOCKS) >= _KV_LOCKS_MAX_ENTRIES:
+                # 仅清理当前未被持有的旧锁，防多路径测试/多角色长运行锁表膨胀
+                for old_k, old_lk in list(_KV_FILE_LOCKS.items()):
+                    if old_lk.acquire(blocking=False):
+                        try:
+                            _KV_FILE_LOCKS.pop(old_k, None)
+                        finally:
+                            old_lk.release()
+                        if len(_KV_FILE_LOCKS) < _KV_LOCKS_MAX_ENTRIES:
+                            break
             lk = _threading.RLock()
             _KV_FILE_LOCKS[key] = lk
         return lk
@@ -247,7 +300,7 @@ def _save_records(p: Path, records: List[Dict[str, Any]]) -> None:
             for rec in records
         )
         atomic_write_text(p, content, encoding="utf-8")
-        _KV_RECORDS_CACHE.pop(str(p.resolve()), None)
+        _KV_RECORDS_CACHE.pop(_norm_kv_path_key(p), None)
 
 
 # ============================================================================
@@ -290,56 +343,59 @@ def save_memory_tool(
         })
 
     p = _resolve_kv_path(agent_id, scope=scope)
-    records = _load_records(p)
+    # 读-改-写全链路持锁，根除并发 save_memory 的 TOCTOU 丢失更新竞争
+    with _get_kv_lock(p):
+        records = _load_records(p)
 
-    now_ts = time.time()
-    if memory_id:
-        # 更新现有
-        existing = next((r for r in records if r.get("id") == memory_id), None)
-        if existing is None:
-            return json.dumps({"error": f"memory not found: {memory_id}"})
-        existing["content"] = content
-        existing["tags"] = norm_tags or existing.get("tags", [])
-        if norm_title is not None:
-            existing["title"] = norm_title
-        if isinstance(user_triggered, bool):
-            existing["user_triggered"] = user_triggered
-        if norm_temp is not None:
-            existing["temp"] = norm_temp
-            existing["temp_user_set"] = True  # 用户显式设过 → 后续 auto-promote 不动
-        if isinstance(locked, bool):
-            existing["locked"] = locked
-        existing["updated_at"] = now_ts
-        rec = existing
-        action = "updated"
-    else:
-        rec = {
-            "id": uuid.uuid4().hex[:12],
-            "ts": now_ts,
-            "content": content,
-            "tags": norm_tags,
-            "temp": norm_temp if norm_temp is not None else _TEMP_COLD,
-            "recall_count": 0,
-            "last_recalled_at": None,
-            "locked": bool(locked) if locked is not None else False,
-        }
-        if norm_temp is not None:
-            rec["temp_user_set"] = True
-        if norm_title is not None:
-            rec["title"] = norm_title
-        if isinstance(user_triggered, bool):
-            rec["user_triggered"] = user_triggered
-        records.append(rec)
-        action = "created"
+        now_ts = time.time()
+        if memory_id:
+            # 更新现有
+            existing = next((r for r in records if r.get("id") == memory_id), None)
+            if existing is None:
+                return json.dumps({"error": f"memory not found: {memory_id}"})
+            existing["content"] = content
+            existing["tags"] = norm_tags or existing.get("tags", [])
+            if norm_title is not None:
+                existing["title"] = norm_title
+            if isinstance(user_triggered, bool):
+                existing["user_triggered"] = user_triggered
+            if norm_temp is not None:
+                existing["temp"] = norm_temp
+                existing["temp_user_set"] = True  # 用户显式设过 → 后续 auto-promote 不动
+            if isinstance(locked, bool):
+                existing["locked"] = locked
+            existing["updated_at"] = now_ts
+            rec = existing
+            action = "updated"
+        else:
+            rec = {
+                "id": uuid.uuid4().hex[:12],
+                "ts": now_ts,
+                "content": content,
+                "tags": norm_tags,
+                "temp": norm_temp if norm_temp is not None else _TEMP_COLD,
+                "recall_count": 0,
+                "last_recalled_at": None,
+                "locked": bool(locked) if locked is not None else False,
+            }
+            if norm_temp is not None:
+                rec["temp_user_set"] = True
+            if norm_title is not None:
+                rec["title"] = norm_title
+            if isinstance(user_triggered, bool):
+                rec["user_triggered"] = user_triggered
+            records.append(rec)
+            action = "created"
 
-    soft_warning = None
-    if len(records) > _SOFT_LIMIT:
-        soft_warning = (
-            f"You have {len(records)} memories — exceeds soft limit {_SOFT_LIMIT}. "
-            "Consider deleting stale entries via create_memory(action='delete', id=...)."
-        )
+        soft_warning = None
+        if len(records) > _SOFT_LIMIT:
+            soft_warning = (
+                f"You have {len(records)} memories — exceeds soft limit {_SOFT_LIMIT}. "
+                "Consider deleting stale entries via create_memory(action='delete', id=...)."
+            )
 
-    _save_records(p, records)
+        _save_records(p, records)
+        total_after = len(records)
 
     return json.dumps({
         "success": True,
@@ -347,7 +403,7 @@ def save_memory_tool(
         "memory": rec,
         "store": str(p),
         "scope": scope,
-        "total": len(records),
+        "total": total_after,
         "warning": soft_warning,
     }, ensure_ascii=False)
 
@@ -585,35 +641,42 @@ def _record_recall_hits(
         mid = r.get("id")
         if not mid:
             continue
-        by_scope.setdefault(s, set()).add(mid)
+        by_scope.setdefault(s, {})[mid] = int(r.get("recall_count", 0) or 0)
 
-    for scope_name, hit_ids in by_scope.items():
+    for scope_name, hit_seed_counts in by_scope.items():
         path = bucket_paths.get(scope_name)
-        if not path:
+        if not path or not hit_seed_counts:
             continue
+        # 优先写入 SQLite WAL 侧表（O(K) < 0.5ms）：零 JSONL 重写、零缓存失效、零 FTS5 重建
         try:
-            records = _load_records(path)
-        except Exception as exc:
-            logger.warning("load records for recall hit update failed (%s): %s", path, exc)
+            from backend.search_index import get_search_index
+
+            idx = get_search_index(hint_dir=path.parent)
+            idx.record_memory_recall_hits(path, hit_seed_counts, now)
             continue
-        changed = False
-        for rec in records:
-            if rec.get("id") not in hit_ids:
-                continue
-            rec["recall_count"] = int(rec.get("recall_count", 0) or 0) + 1
-            rec["last_recalled_at"] = now
-            # 自动升温（用户显式 set 过的不动）
-            if not rec.get("temp_user_set"):
-                cur = rec.get("temp", _TEMP_COLD) or _TEMP_COLD
-                target = _auto_temp_from_count(rec["recall_count"])
-                if target > cur:
-                    rec["temp"] = target
-            changed = True
-        if changed:
-            try:
-                _save_records(path, records)
-            except Exception as exc:
-                logger.warning("save records for recall hit update failed (%s): %s", path, exc)
+        except Exception as exc:
+            logger.debug("SQLite recall stats write failed, falling back to JSONL (%s): %s", path, exc)
+
+        # 兜底：SQLite 不可用时再退回持锁 JSONL 写回
+        try:
+            with _get_kv_lock(path):
+                records = _load_records(path)
+                changed = False
+                for rec in records:
+                    if rec.get("id") not in hit_seed_counts:
+                        continue
+                    rec["recall_count"] = int(rec.get("recall_count", 0) or 0) + 1
+                    rec["last_recalled_at"] = now
+                    if not rec.get("temp_user_set"):
+                        cur = rec.get("temp", _TEMP_COLD) or _TEMP_COLD
+                        target = _auto_temp_from_count(rec["recall_count"])
+                        if target > cur:
+                            rec["temp"] = target
+                    changed = True
+                if changed:
+                    _save_records(path, records)
+        except Exception as exc:
+            logger.warning("save records for recall hit update failed (%s): %s", path, exc)
 
 
 def _decay_cold_records(
@@ -692,6 +755,8 @@ def recall_memory_tool(
                 records = idx.sync_and_search_memory_file(
                     p, fts_terms, load_records_fn=_load_records
                 )
+                if records is not None:
+                    records = _overlay_recall_stats(p, records)
         except Exception as exc:
             logger.warning("recall_memory FTS5 fallback: %s", exc)
             records = None
@@ -769,12 +834,21 @@ def delete_memory_tool(
     last_err = None
     for s in scopes_to_try:
         p = _resolve_kv_path(agent_id, scope=s)
-        records = _load_records(p)
-        new_records = [r for r in records if r.get("id") != memory_id]
-        if len(new_records) == len(records):
-            last_err = f"memory not found in scope={s}: {memory_id}"
-            continue
-        _save_records(p, new_records)
+        with _get_kv_lock(p):
+            records = _load_records(p)
+            new_records = [r for r in records if r.get("id") != memory_id]
+            if len(new_records) == len(records):
+                last_err = f"memory not found in scope={s}: {memory_id}"
+                continue
+            _save_records(p, new_records)
+            remaining_count = len(new_records)
+
+        # 同步清理 SQLite WAL 召回统计侧表
+        try:
+            from backend.search_index import get_search_index
+            get_search_index(hint_dir=p.parent).delete_memory_recall_stat(p, memory_id)
+        except Exception:
+            pass
 
         # 同步清理 embedding 索引（如果启用了）
         try:
@@ -790,7 +864,7 @@ def delete_memory_tool(
             "success": True,
             "deleted_id": memory_id,
             "scope": s,
-            "remaining": len(new_records),
+            "remaining": remaining_count,
         }, ensure_ascii=False)
 
     return json.dumps({"error": last_err or f"memory not found: {memory_id}"})
@@ -1167,6 +1241,8 @@ def _prepare_recall_candidates_sync(
                 fts_hits = sidx.sync_and_search_memory_file(
                     p, fts_terms, load_records_fn=_load_records
                 )
+                if fts_hits is not None:
+                    fts_hits = _overlay_recall_stats(p, fts_hits)
             except Exception as exc:
                 logger.warning("recall_memory_async KV FTS5 fallback: %s", exc)
                 fts_hits = None

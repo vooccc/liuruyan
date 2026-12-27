@@ -48,7 +48,7 @@ interface ChatInputComposerProps {
   onDropFiles?: (files: File[]) => void
   /** 托盘顶部左侧插槽（工作区切换及后续 Git 分支栏） */
   trayLeftSlot?: ReactNode
-  /** 托盘顶部最右侧插槽（如走廊传话轻协作入口） */
+  /** 托盘顶部最右侧可选扩展插槽 */
   trayRightSlot?: ReactNode
   /** 新建空会话准备态：为贴底输入框叠加悬浮质感与极轻氛围衔接带 */
   isEmptyStage?: boolean

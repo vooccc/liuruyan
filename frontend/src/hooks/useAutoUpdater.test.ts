@@ -198,4 +198,41 @@ describe('useAutoUpdater stability', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+
+  it('refuses auto-install when official release sha256 is missing even if sha256Actual exists', async () => {
+    vi.mocked(getVersion).mockResolvedValueOnce('2.0.34')
+    const url = 'https://github.com/vooccc/liuruyan/releases/download/v2.0.35/liuruyan_2.0.35_x64-setup.exe'
+    const json = (value: unknown) => ({ ok: true, json: async () => value }) as Response
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('/check_update?')) {
+        return json({
+          success: true,
+          latest_version: '2.0.35',
+          download_url: url,
+          html_url: 'https://github.com/vooccc/liuruyan/releases/tag/v2.0.35',
+          asset_name: 'liuruyan_2.0.35_x64-setup.exe',
+          asset_size: 118657579,
+          sha256: null,
+          cached_ready: true,
+          cached_installer_path: '~\\AppData\\Local\\liuruyan-updates\\liuruyan_2.0.35_x64-setup.exe',
+          cached_sha256_verified: false,
+        })
+      }
+      return json({ state: 'idle' })
+    })
+
+    let updater!: ReturnType<typeof useAutoUpdater>
+    function Harness() {
+      updater = useAutoUpdater()
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    unmount = () => act(() => root.unmount())
+    await act(async () => { root.render(createElement(Harness)) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+
+    await act(async () => { await updater.installNow() })
+    expect(invoke).not.toHaveBeenCalledWith('install_downloaded_update', expect.anything())
+    expect(updater.error).toContain('SHA-256')
+  })
 })

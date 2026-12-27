@@ -1,20 +1,10 @@
 /**
- * Gateway 用量统计面板（M4-C）。
+ * Gateway 用量统计面板。
  *
- * 设计文档：docs/GATEWAY.md
- *
- * 用户故事：
- *   - 想看清"上周哪个 provider 调最多 / 哪个 token 用得凶 / 错误率多少"
- *   - 想看"最近 N 次 fallback 切换都是为啥"——直接读 audit log 不现实
- *   - 不想引图表库（recharts/echarts 体积大），自己画极简水平柱状图
- *
- * 实现：
- *   - 后端每次请求扫一遍 jsonl 内存聚合，前端只是 view
- *   - 时间范围按天预设：今天 / 7天 / 30天 / 自定义
- *   - 维度切换：provider / model / token / day / endpoint
+ * 展示时间范围与多维度聚合 KPI、分布柱状图、延迟/流式详情表以及近期 Fallback 切换记录。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, Activity, BarChart3, ChevronDown, ChevronRight, Loader2, RefreshCw } from 'lucide-react'
+import { AlertCircle, ArrowRight, BarChart3, Loader2, RefreshCw } from 'lucide-react'
 import {
   type GatewayFallbackJumpEvent,
   type GatewayUsage,
@@ -30,8 +20,6 @@ interface Props {
 type RangeKey = 'today' | '7d' | '30d' | 'all'
 
 export default function GatewayUsagePanel({ enabled }: Props) {
-  // 默认展开——进这个 tab 就是为了看数据，还要点一下是多余一步
-  const [open, setOpen] = useState(true)
   const [usage, setUsage] = useState<GatewayUsage | null>(null)
   const [jumps, setJumps] = useState<GatewayFallbackJumpEvent[]>([])
   const [loading, setLoading] = useState(false)
@@ -60,167 +48,212 @@ export default function GatewayUsagePanel({ enabled }: Props) {
   }, [enabled, groupBy, dateRange.start, dateRange.end])
 
   useEffect(() => {
-    if (open) void refresh()
-  }, [open, refresh])
+    void refresh()
+  }, [refresh])
 
   if (!enabled) return null
 
   const totalCalls = usage?.total_calls ?? 0
+  const totalErrors = usage?.total_errors ?? 0
   const errorRate = usage?.error_rate ?? 0
+  const totalPrompt = usage?.total_prompt_tokens ?? 0
+  const totalCompletion = usage?.total_completion_tokens ?? 0
   const totalTokens = usage?.total_tokens ?? 0
   const buckets = usage?.buckets ?? []
   const maxCalls = buckets.length ? Math.max(...buckets.map((b) => b.calls)) : 1
+  const streamCalls = buckets.reduce((acc, b) => acc + b.stream_calls, 0)
+  const streamPct = totalCalls > 0 ? Math.round((streamCalls / totalCalls) * 100) : 0
+  const successRate = totalCalls > 0 ? ((1 - errorRate) * 100).toFixed(1) : null
 
   return (
-    <section style={cardStyle}>
-      <div style={sectionHeadStyle}>
-        <button type="button" style={collapseHeadStyle} onClick={() => setOpen((v) => !v)}>
-          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <span style={{ marginLeft: 4 }}>
-            <BarChart3 size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-            用量统计
-            {open && usage && (
-              <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-tertiary, #888)', marginLeft: 6 }}>
-                · {totalCalls} 次调用 · 错误率 {(errorRate * 100).toFixed(1)}%
-              </span>
-            )}
-          </span>
-        </button>
-        {open && (
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" style={btnGhostStyle} onClick={() => void refresh()} disabled={loading}>
-              {loading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
-              <span style={{ marginLeft: 4 }}>刷新</span>
+    <>
+      {/* 控制栏：时间范围分段切换 + 分组维度 + 刷新 */}
+      <div className="gw-section-head">
+        <div className="gw-seg-track is-sm" role="group" aria-label="统计时间范围">
+          {(['today', '7d', '30d', 'all'] as RangeKey[]).map((k) => (
+            <button
+              key={k}
+              type="button"
+              className={`gw-seg-btn ${rangeKey === k ? 'is-active' : ''}`}
+              onClick={() => setRangeKey(k)}
+            >
+              {labelOfRange(k)}
             </button>
-          </div>
-        )}
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <select
+            value={groupBy}
+            onChange={(e) => setGroupBy(e.target.value as GatewayUsageGroupBy)}
+            className="gw-select"
+            style={{ width: 'auto', minWidth: 126 }}
+            aria-label="统计分组维度"
+          >
+            <option value="provider">按服务商</option>
+            <option value="model">按模型</option>
+            <option value="token">按令牌</option>
+            <option value="day">按日期</option>
+            <option value="endpoint">按端点</option>
+            <option value="client_ip">按客户端 IP</option>
+          </select>
+          <button
+            type="button"
+            className="gw-btn-icon is-bordered"
+            onClick={() => void refresh()}
+            disabled={loading}
+            title="刷新用量统计"
+            aria-label="刷新用量统计"
+          >
+            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+          </button>
+        </div>
       </div>
 
-      {open && (
-        <>
-          {/* 控制栏：时间范围 + 分组维度 */}
-          <div style={controlBarStyle}>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {(['today', '7d', '30d', 'all'] as RangeKey[]).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  style={rangeKey === k ? btnActiveStyle : btnGhostStyle}
-                  onClick={() => setRangeKey(k)}
-                >
-                  {labelOfRange(k)}
-                </button>
-              ))}
-            </div>
-            <select
-              value={groupBy}
-              onChange={(e) => setGroupBy(e.target.value as GatewayUsageGroupBy)}
-              style={selectStyle}
-            >
-              <option value="provider">按 Provider</option>
-              <option value="model">按 Model</option>
-              <option value="token">按 Token</option>
-              <option value="day">按天</option>
-              <option value="endpoint">按 Endpoint</option>
-              <option value="client_ip">按 客户端 IP</option>
-            </select>
+      {error && (
+        <div className="gw-alert is-error">
+          <AlertCircle size={14} />
+          <span className="gw-alert-text">{error}</span>
+          <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label="关闭错误">
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* KPI 四联概览卡 */}
+      {usage && (
+        <div className="gw-kpi-grid">
+          <div className="gw-card gw-kpi-card">
+            <span className="gw-kpi-label">总调用</span>
+            <span className="gw-kpi-value">{totalCalls.toLocaleString()}</span>
+            <span className="gw-kpi-sub">
+              {totalCalls > 0 ? `流式请求占比 ${streamPct}%` : `${labelOfRange(rangeKey)}暂无请求`}
+            </span>
           </div>
 
-          {error && (
-            <div style={errBoxStyle}>
-              <AlertCircle size={13} />
-              <span style={{ flex: 1 }}>{error}</span>
-              <button type="button" style={btnGhostStyle} onClick={() => setError(null)}>×</button>
-            </div>
-          )}
+          <div className="gw-card gw-kpi-card">
+            <span className="gw-kpi-label">成功率</span>
+            <span
+              className={`gw-kpi-value ${
+                successRate == null ? '' : errorRate > 0.05 ? 'is-warn' : 'is-ok'
+              }`}
+            >
+              {successRate != null ? `${successRate}%` : '—'}
+            </span>
+            <span className="gw-kpi-sub">{totalErrors.toLocaleString()} 次异常请求</span>
+          </div>
 
-          {/* 顶部 KPI */}
-          {usage && (
-            <div style={kpiRowStyle}>
-              <Kpi label="总调用" value={totalCalls.toLocaleString()} />
-              <Kpi label="错误率" value={`${(errorRate * 100).toFixed(2)}%`} tone={errorRate > 0.05 ? 'warn' : 'ok'} />
-              <Kpi label="Prompt tokens" value={(usage.total_prompt_tokens || 0).toLocaleString()} />
-              <Kpi label="Completion tokens" value={(usage.total_completion_tokens || 0).toLocaleString()} />
-              <Kpi label="总 tokens" value={totalTokens.toLocaleString()} />
-            </div>
-          )}
+          <div className="gw-card gw-kpi-card" title={`精确值：${totalPrompt.toLocaleString()}`}>
+            <span className="gw-kpi-label">输入 Tokens</span>
+            <span className="gw-kpi-value">{formatCompact(totalPrompt)}</span>
+            <span className="gw-kpi-sub">Prompt 消耗</span>
+          </div>
 
-          {/* 柱状图 */}
-          {buckets.length === 0 && !loading && (
-            <div style={emptyStyle}>
-              该时间范围内没有调用记录。可能：Gateway 还没被外部客户端用过；或当前范围太窄。
+          <div className="gw-card gw-kpi-card" title={`总计：${totalTokens.toLocaleString()} · 输出：${totalCompletion.toLocaleString()}`}>
+            <span className="gw-kpi-label">输出 Tokens</span>
+            <span className="gw-kpi-value">{formatCompact(totalCompletion)}</span>
+            <span className="gw-kpi-sub">总计 {formatCompact(totalTokens)}</span>
+          </div>
+        </div>
+      )}
+
+      {/* 分布柱状图 + 可展开详细表 */}
+      <section className="gw-section">
+        <div className="gw-section-head">
+          <span className="gw-section-title">调用分布</span>
+          <span className="gw-section-hint">
+            {labelOfRange(rangeKey)} · {labelOfDim(groupBy)}
+          </span>
+        </div>
+
+        {loading && !usage ? (
+          <div className="gw-card gw-loading">
+            <Loader2 size={14} className="spin" />
+            <span>正在聚合用量数据…</span>
+          </div>
+        ) : buckets.length === 0 ? (
+          <div className="gw-card gw-empty-card">
+            <div className="gw-empty-icon">
+              <BarChart3 size={18} />
             </div>
-          )}
-          {buckets.length > 0 && (
-            <div style={chartStyle}>
+            <div className="gw-empty-title">该时间范围内暂无调用记录</div>
+            <p className="gw-empty-desc">外部客户端通过网关发起请求后，调用量与 Token 统计将在此实时聚合展示。</p>
+          </div>
+        ) : (
+          <div className="gw-card gw-chart-card">
+            <div className="gw-chart-list">
               {buckets.map((b) => {
                 const pct = (b.calls / maxCalls) * 100
-                const errorPct = b.calls ? (b.errors / b.calls) * 100 : 0
+                const errWidth = b.errors > 0 ? (b.errors / maxCalls) * 100 : 0
                 return (
-                  <div key={b.key} style={barRowStyle}>
-                    <div style={{ ...barLabelStyle, color: 'var(--text-color)' }} title={b.key}>
-                      {b.key}
+                  <div key={b.key} className="gw-bar-item">
+                    <div className="gw-bar-item-head">
+                      <span className="gw-bar-key" title={b.key}>
+                        {b.key}
+                      </span>
+                      <span className="gw-bar-stat">
+                        {b.calls.toLocaleString()} 次
+                        {b.total_tokens > 0 && (
+                          <span style={{ color: 'var(--gw-text-3)' }}>
+                            {' '}· {formatCompact(b.total_tokens)} tok
+                          </span>
+                        )}
+                        {b.errors > 0 && (
+                          <span style={{ color: 'var(--gw-danger)', marginLeft: 6 }}>
+                            ({b.errors} 异常)
+                          </span>
+                        )}
+                      </span>
                     </div>
-                    <div style={barTrackStyle}>
-                      <div style={{ ...barFillStyle, width: `${pct}%` }} />
-                      {errorPct > 0 && (
+                    <div className="gw-bar-track-lg">
+                      <div className="gw-bar-fill-main" style={{ width: `${pct}%` }} />
+                      {errWidth > 0 && (
                         <div
-                          style={{
-                            ...barErrFillStyle,
-                            width: `${(b.errors / maxCalls) * 100}%`,
-                          }}
-                          title={`${b.errors} 错误`}
+                          className="gw-bar-fill-err"
+                          style={{ width: `${errWidth}%` }}
+                          title={`${b.errors} 次异常`}
                         />
-                      )}
-                    </div>
-                    <div style={barCountStyle}>
-                      {b.calls.toLocaleString()}
-                      {b.errors > 0 && (
-                        <span style={{ color: '#e5484d', marginLeft: 4 }}>({b.errors} err)</span>
                       )}
                     </div>
                   </div>
                 )
               })}
             </div>
-          )}
 
-          {/* 详细表 */}
-          {buckets.length > 0 && (
-            <details style={{ marginTop: 12 }}>
-              <summary style={{ cursor: 'pointer', fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                展开详细数据（P50/P95 延迟 / 流式比例 / fallback 跳转）
-              </summary>
-              <div style={{ overflowX: 'auto', marginTop: 8 }}>
-                <table style={tableStyle}>
+            <details className="gw-details">
+              <summary>展开详细指标（P50 / P95 延迟、流式比例与故障切换）</summary>
+              <div className="gw-table-wrap">
+                <table className="gw-table">
                   <thead>
                     <tr>
-                      <th style={thStyle}>{labelOfDim(groupBy)}</th>
-                      <th style={thStyle}>调用</th>
-                      <th style={thStyle}>错误</th>
-                      <th style={thStyle}>P50 ms</th>
-                      <th style={thStyle}>P95 ms</th>
-                      <th style={thStyle}>流式</th>
-                      <th style={thStyle}>Tokens</th>
-                      {groupBy === 'provider' && <th style={thStyle}>Fallback ↗ ↘</th>}
+                      <th>{labelOfDim(groupBy)}</th>
+                      <th>调用</th>
+                      <th>异常</th>
+                      <th>P50 ms</th>
+                      <th>P95 ms</th>
+                      <th>流式</th>
+                      <th>Tokens</th>
+                      {groupBy === 'provider' && <th>Fallback ↗ ↘</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {buckets.map((b) => (
                       <tr key={b.key}>
-                        <td style={{ ...tdStyle, fontFamily: 'monospace' }}>{b.key}</td>
-                        <td style={tdStyle}>{b.calls}</td>
-                        <td style={{ ...tdStyle, color: b.errors ? '#e5484d' : undefined }}>{b.errors}</td>
-                        <td style={tdStyle}>{b.p50_latency_ms ?? '—'}</td>
-                        <td style={tdStyle}>{b.p95_latency_ms ?? '—'}</td>
-                        <td style={tdStyle}>
+                        <td className="gw-mono">{b.key}</td>
+                        <td>{b.calls.toLocaleString()}</td>
+                        <td style={{ color: b.errors ? 'var(--gw-danger)' : undefined }}>
+                          {b.errors}
+                        </td>
+                        <td>{b.p50_latency_ms ?? '—'}</td>
+                        <td>{b.p95_latency_ms ?? '—'}</td>
+                        <td>
                           {b.stream_calls}/{b.calls}
                         </td>
-                        <td style={tdStyle}>{b.total_tokens.toLocaleString()}</td>
+                        <td>{b.total_tokens.toLocaleString()}</td>
                         {groupBy === 'provider' && (
-                          <td style={tdStyle}>
-                            <span style={{ color: '#3b9eff' }}>↗{b.fallback_jumps_in}</span>{' '}
-                            <span style={{ color: '#e5484d' }}>↘{b.fallback_jumps_out}</span>
+                          <td>
+                            <span style={{ color: 'var(--gw-blue)' }}>↗{b.fallback_jumps_in}</span>{' '}
+                            <span style={{ color: 'var(--gw-danger)' }}>↘{b.fallback_jumps_out}</span>
                           </td>
                         )}
                       </tr>
@@ -229,74 +262,51 @@ export default function GatewayUsagePanel({ enabled }: Props) {
                 </table>
               </div>
             </details>
-          )}
-
-          {/* 最近 fallback 跳转 */}
-          <div style={{ marginTop: 14 }}>
-            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--text-color)' }}>
-              <Activity size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-              最近 Fallback 跳转 {jumps.length > 0 && <span style={{ fontWeight: 400, color: 'var(--text-tertiary, #888)', fontSize: 11 }}>· {jumps.length} 次</span>}
-            </div>
-            {jumps.length === 0 ? (
-              <div style={{ ...subHintStyle, padding: '8px 0' }}>
-                没有切换记录。所有调用都直达首选 provider，链路健康。
-              </div>
-            ) : (
-              <ul style={{ margin: 0, paddingLeft: 0, listStyle: 'none' }}>
-                {jumps.map((j, i) => (
-                  <li key={`${j.ts}-${i}`} style={jumpRowStyle}>
-                    <code style={{ ...codeStyle, fontSize: 10.5, color: 'var(--text-tertiary, #888)' }}>
-                      {formatTs(j.ts)}
-                    </code>
-                    <span style={{ marginLeft: 6, fontFamily: 'monospace', fontSize: 11 }}>
-                      <code style={candCodeStyle}>{j.from_provider}</code>
-                      <span style={{ margin: '0 4px', color: 'var(--text-tertiary, #888)' }}>→</span>
-                      <code style={{ ...candCodeStyle, background: 'rgba(59,158,255,0.12)', color: '#3b9eff' }}>
-                        {j.to_provider}
-                      </code>
-                    </span>
-                    <span style={{ marginLeft: 8, fontSize: 11, color: '#e5484d' }}>
-                      {j.from_status ? `${j.from_status} · ` : ''}
-                      {j.from_result || ''}
-                    </span>
-                    <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--text-tertiary, #888)' }}>
-                      {j.model_requested}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
           </div>
+        )}
+      </section>
 
-          <p style={{ ...hintStyle, marginTop: 12 }}>
-            数据源：<code style={codeStyle}>~/.liuruyan/gateway_audit.jsonl</code>。每次刷新都重扫一遍 jsonl 内存聚合，
-            不存数据库。本地网关流量 &lt; 100k/月时性能足够；体量更大时考虑 SQLite 后端（M5+）。
-          </p>
-        </>
-      )}
-    </section>
-  )
-}
+      {/* 最近故障切换记录 */}
+      <section className="gw-section">
+        <div className="gw-section-head">
+          <div className="gw-section-title-group">
+            <span className="gw-section-title">最近故障切换记录</span>
+            {jumps.length > 0 && <span className="gw-count-pill">{jumps.length}</span>}
+          </div>
+        </div>
 
-/* ─────────── 子组件 ─────────── */
-
-function Kpi({ label, value, tone }: { label: string; value: string; tone?: 'ok' | 'warn' }) {
-  return (
-    <div style={kpiBoxStyle}>
-      <div style={{ fontSize: 10.5, letterSpacing: 0.5, color: 'var(--text-tertiary, #888)' }}>{label}</div>
-      <div
-        style={{
-          fontSize: 20,
-          fontWeight: 600,
-          letterSpacing: 0.2,
-          fontVariantNumeric: 'tabular-nums',
-          color: tone === 'warn' ? '#e5484d' : 'var(--text-color)',
-          marginTop: 3,
-        }}
-      >
-        {value}
-      </div>
-    </div>
+        <div className="gw-card is-clipped gw-divider-y">
+          {jumps.length === 0 ? (
+            <div style={{ padding: '14px 16px', fontSize: 12.5, color: 'var(--gw-text-3)' }}>
+              暂无切换记录，所有请求均稳定命中首选服务商。
+            </div>
+          ) : (
+            jumps.map((j, i) => (
+              <div key={`${j.ts}-${i}`} className="gw-jump-row">
+                <code className="gw-inline-code" style={{ color: 'var(--gw-text-3)' }}>
+                  {formatTs(j.ts)}
+                </code>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <code className="gw-inline-code">{j.from_provider}</code>
+                  <ArrowRight size={12} style={{ color: 'var(--gw-text-3)' }} />
+                  <code className="gw-meta-chip is-mono is-ip">{j.to_provider}</code>
+                </span>
+                {(j.from_status || j.from_result) && (
+                  <span className="gw-pill-danger">
+                    {j.from_status ? `${j.from_status}` : ''}
+                    {j.from_status && j.from_result ? ' · ' : ''}
+                    {j.from_result || ''}
+                  </span>
+                )}
+                <span className="gw-mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: 'var(--gw-text-3)' }}>
+                  {j.model_requested}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+    </>
   )
 }
 
@@ -310,11 +320,9 @@ function computeRange(key: RangeKey): { start?: string; end?: string } {
   if (key === 'today') {
     start = end
   } else if (key === '7d') {
-    const d = new Date(now.getTime() - 6 * 24 * 3600 * 1000)
-    start = formatYmd(d)
+    start = formatYmd(new Date(now.getTime() - 6 * 24 * 3600 * 1000))
   } else {
-    const d = new Date(now.getTime() - 29 * 24 * 3600 * 1000)
-    start = formatYmd(d)
+    start = formatYmd(new Date(now.getTime() - 29 * 24 * 3600 * 1000))
   }
   return { start, end: `${end}T23:59:59` }
 }
@@ -331,234 +339,23 @@ function formatTs(ts: string): string {
   return ts.slice(0, 16).replace('T', ' ')
 }
 
+function formatCompact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 1 : 2)}M`
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`
+  return n.toLocaleString()
+}
+
 function labelOfRange(k: RangeKey): string {
   return { today: '今天', '7d': '近 7 天', '30d': '近 30 天', all: '全部' }[k]
 }
 
 function labelOfDim(d: GatewayUsageGroupBy): string {
-  return { provider: 'Provider', model: 'Model', token: 'Token', day: '日期', endpoint: 'Endpoint', client_ip: '客户端 IP' }[d]
-}
-
-/* ─────────── styles ─────────── */
-
-const cardStyle: React.CSSProperties = {
-  background: 'var(--card-bg, rgba(0,0,0,0.02))',
-  border: '1px solid var(--border-color, rgba(0,0,0,0.08))',
-  borderRadius: 12,
-  padding: '14px 18px',
-  boxShadow: '0 1px 2px rgba(0,0,0,0.04), 0 8px 24px -12px rgba(0,0,0,0.10)',
-}
-
-const sectionHeadStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  fontSize: 12.5,
-  fontWeight: 600,
-  color: 'var(--text-color)',
-  marginBottom: 8,
-  gap: 8,
-  flexWrap: 'wrap',
-  // 锁定行高 = 按钮（4px*2 padding + ~13px 文字 + 1px*2 border ≈ 28px）；这样
-  // 按钮在 collapsed/expanded 之间出现/消失时，标题文字垂直位置保持不变。
-  minHeight: 28,
-}
-
-const collapseHeadStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 6,
-  background: 'transparent',
-  border: 'none',
-  cursor: 'pointer',
-  padding: 0,
-  font: 'inherit',
-  color: 'inherit',
-}
-
-const btnBaseStyle: React.CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  padding: '4px 10px',
-  border: '1px solid var(--border-color, rgba(0,0,0,0.12))',
-  borderRadius: 5,
-  background: 'var(--card-bg, transparent)',
-  fontSize: 11.5,
-  cursor: 'pointer',
-  color: 'var(--text-color)',
-}
-
-const btnGhostStyle: React.CSSProperties = { ...btnBaseStyle }
-const btnActiveStyle: React.CSSProperties = {
-  ...btnBaseStyle,
-  background: 'var(--primary-color, #5e6ad2)',
-  color: '#fff',
-  borderColor: 'transparent',
-}
-
-const controlBarStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  marginBottom: 10,
-  gap: 6,
-  flexWrap: 'wrap',
-}
-
-const selectStyle: React.CSSProperties = {
-  padding: '4px 8px',
-  borderRadius: 5,
-  border: '1px solid var(--border-color, rgba(0,0,0,0.12))',
-  background: 'var(--card-bg, transparent)',
-  fontSize: 11.5,
-  color: 'var(--text-color)',
-  cursor: 'pointer',
-}
-
-const kpiRowStyle: React.CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
-  gap: 8,
-  marginBottom: 12,
-}
-
-const kpiBoxStyle: React.CSSProperties = {
-  padding: '11px 14px',
-  background: 'var(--bg-secondary, rgba(0,0,0,0.03))',
-  borderRadius: 10,
-  border: '1px solid var(--border-color, rgba(0,0,0,0.06))',
-}
-
-const chartStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 4,
-}
-
-const barRowStyle: React.CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: '180px 1fr 120px',
-  gap: 8,
-  alignItems: 'center',
-  fontSize: 11,
-  padding: '2px 0',
-}
-
-const barLabelStyle: React.CSSProperties = {
-  whiteSpace: 'nowrap',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  fontFamily: 'ui-monospace, SF Mono, Menlo, Consolas, monospace',
-  fontSize: 11,
-}
-
-const barTrackStyle: React.CSSProperties = {
-  position: 'relative',
-  background: 'rgba(0,0,0,0.04)',
-  borderRadius: 3,
-  height: 14,
-  overflow: 'hidden',
-}
-
-const barFillStyle: React.CSSProperties = {
-  position: 'absolute',
-  left: 0,
-  top: 0,
-  bottom: 0,
-  background: 'var(--primary-color, #5e6ad2)',
-  borderRadius: 3,
-}
-
-const barErrFillStyle: React.CSSProperties = {
-  position: 'absolute',
-  left: 0,
-  top: 0,
-  bottom: 0,
-  background: 'rgba(229,72,77,0.6)',
-  borderRadius: 3,
-}
-
-const barCountStyle: React.CSSProperties = {
-  fontSize: 11,
-  color: 'var(--text-secondary)',
-  textAlign: 'right',
-  fontVariantNumeric: 'tabular-nums',
-}
-
-const tableStyle: React.CSSProperties = {
-  width: '100%',
-  fontSize: 11,
-  borderCollapse: 'collapse',
-}
-
-const thStyle: React.CSSProperties = {
-  textAlign: 'left',
-  padding: '4px 8px',
-  borderBottom: '1px solid var(--border-color, rgba(0,0,0,0.1))',
-  fontWeight: 600,
-  color: 'var(--text-secondary)',
-  fontSize: 10.5,
-}
-
-const tdStyle: React.CSSProperties = {
-  padding: '4px 8px',
-  borderBottom: '1px solid var(--border-color, rgba(0,0,0,0.04))',
-  color: 'var(--text-color)',
-  fontVariantNumeric: 'tabular-nums',
-}
-
-const jumpRowStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  padding: '4px 0',
-  borderBottom: '1px solid var(--border-color, rgba(0,0,0,0.04))',
-}
-
-const candCodeStyle: React.CSSProperties = {
-  fontFamily: 'ui-monospace, SF Mono, Menlo, Consolas, monospace',
-  fontSize: 10.5,
-  background: 'rgba(0,0,0,0.05)',
-  padding: '1px 5px',
-  borderRadius: 3,
-}
-
-const codeStyle: React.CSSProperties = {
-  fontFamily: 'ui-monospace, SF Mono, Menlo, Consolas, monospace',
-  fontSize: 10.5,
-  background: 'rgba(0,0,0,0.05)',
-  padding: '1px 4px',
-  borderRadius: 3,
-}
-
-const errBoxStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 6,
-  padding: 8,
-  fontSize: 11.5,
-  color: '#e5484d',
-  background: 'rgba(229,72,77,0.08)',
-  borderRadius: 6,
-  marginBottom: 8,
-}
-
-const emptyStyle: React.CSSProperties = {
-  padding: '12px',
-  fontSize: 12,
-  color: 'var(--text-secondary)',
-  background: 'rgba(0,0,0,0.02)',
-  borderRadius: 6,
-  lineHeight: 1.6,
-}
-
-const hintStyle: React.CSSProperties = {
-  margin: 0,
-  fontSize: 11,
-  color: 'var(--text-tertiary, #888)',
-  lineHeight: 1.6,
-}
-
-const subHintStyle: React.CSSProperties = {
-  fontSize: 11,
-  color: 'var(--text-tertiary, #888)',
+  return {
+    provider: '服务商',
+    model: '模型',
+    token: '令牌',
+    day: '日期',
+    endpoint: '端点',
+    client_ip: '客户端 IP',
+  }[d]
 }

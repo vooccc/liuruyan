@@ -7,6 +7,7 @@
  */
 import type { VoiceStreamClientControl, VoiceStreamServerEvent } from './types'
 import { VOICE_STREAM_WS_URL } from './types'
+import { appendAuthToken } from '../api/base'
 
 export interface VoiceStreamClientCallbacks {
   onEvent: (ev: VoiceStreamServerEvent) => void
@@ -31,7 +32,7 @@ export class VoiceStreamClient {
         reject(new Error('client already closed'))
         return
       }
-      const ws = new WebSocket(this.url)
+      const ws = new WebSocket(appendAuthToken(this.url))
       ws.binaryType = 'arraybuffer'
       this._ws = ws
 

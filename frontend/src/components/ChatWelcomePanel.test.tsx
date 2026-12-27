@@ -94,13 +94,13 @@ describe('Option C empty stage welcome panel, starters & placeholders', () => {
 
   it('provides distinct empty-stage placeholders per permission mode and preserves active-chat placeholders', () => {
     expect(getChatInputPlaceholder('auto', { isEmpty: true, agentName: '如烟大帝' })).toBe(
-      '向如烟大帝下达任务，输入 @ 引用文件，/ 调用指令或工作流...',
+      '向如烟大帝下达任务，输入 @ 引用文件或召唤伙伴，/ 调用指令或工作流...',
     )
     expect(getChatInputPlaceholder('readonly', { isEmpty: true, agentName: '韩清雪' })).toBe(
-      '当前为只读分析，向韩清雪提问或梳理代码，@ 引用文件...',
+      '当前为只读分析，向韩清雪提问或梳理代码，@ 引用文件或召唤伙伴...',
     )
     expect(getChatInputPlaceholder('confirm', { isEmpty: true, agentName: '沈微澜' })).toBe(
-      '变更前将征询你的确认，向沈微澜下达任务，@ 引用文件，/ 调用指令...',
+      '变更前将征询你的确认，向沈微澜下达任务，@ 引用文件或召唤伙伴，/ 调用指令...',
     )
     expect(getChatInputPlaceholder('auto')).toBe('继续在主聊天工作台输入消息...')
   })

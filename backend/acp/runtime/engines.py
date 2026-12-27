@@ -28,12 +28,14 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
 
 from .accounts import (
     DEFAULT_ACCOUNT_ID,
     build_account_launch_overrides,
     build_account_usage_env,
     get_account_profile,
+    get_antigravity_log_dir,
     normalize_account_id,
 )
 from .translator import AcpConfigCatalog, extract_config_catalog
@@ -633,6 +635,9 @@ class EngineProbeSnapshot:
     account_tier: Optional[str] = None
     quota_buckets: List[Dict[str, Any]] = field(default_factory=list)
     quota_updated_at: float = 0.0
+    verification_required: bool = False
+    verification_message: Optional[str] = None
+    verification_url: Optional[str] = None
     capabilities: Dict[str, Any] = field(default_factory=dict)
     catalog: AcpConfigCatalog = field(default_factory=AcpConfigCatalog)
     error: Optional[str] = None
@@ -658,6 +663,9 @@ class EngineProbeSnapshot:
             "quota_buckets": self.quota_buckets,
             "quota_updated_at": self.quota_updated_at,
             "quota_refreshing": is_quota_refreshing(self.engine_id, self.account_id),
+            "verification_required": self.verification_required,
+            "verification_message": self.verification_message,
+            "verification_url": self.verification_url,
             "capabilities": self.capabilities,
             "catalog": self.catalog.to_dict(),
             "error": self.error,
@@ -704,6 +712,9 @@ class EngineProbeSnapshot:
             account_tier=raw.get("account_tier") or None,
             quota_buckets=quota_buckets,
             quota_updated_at=float(raw.get("quota_updated_at") or 0.0),
+            verification_required=bool(raw.get("verification_required", False)),
+            verification_message=raw.get("verification_message") or None,
+            verification_url=_sanitize_google_verification_url(raw.get("verification_url")),
             capabilities=capabilities,
             catalog=AcpConfigCatalog.from_dict(raw.get("catalog")),
             error=raw.get("error") or None,
@@ -715,6 +726,14 @@ _PROBE_CACHE: Dict[Tuple[str, str], EngineProbeSnapshot] = {}
 _PROBE_CACHE_LOADED_PATH: Optional[str] = None
 _QUOTA_BG_TASKS: Dict[Tuple[str, str], asyncio.Task] = {}
 _QUOTA_LAST_FETCHED_AT: Dict[Tuple[str, str], float] = {}
+
+# 快速安装态内存缓存，避免 `/acp/overview` 与 2.5s 额度轮询反复全量扫描几十项 Windows PATH
+# key: (engine_id, launch_candidates, PATH_env) -> (monotonic_ts, installed, resolved_command, using_fallback_npx)
+_QUICK_INSTALL_CACHE: Dict[
+    Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...], str],
+    Tuple[float, bool, Optional[str], bool],
+] = {}
+QUICK_INSTALL_CACHE_TTL_SEC = 60.0
 
 # `agy usage --json` 每次执行会解包运行环境并耗时 ~10-15s，默认 5 分钟节流避免高频触发
 QUOTA_REFRESH_THROTTLE_SEC = 300.0
@@ -779,12 +798,81 @@ def _persist_probe_cache() -> None:
         logger.debug("[ACP-PROBE] persist disk cache skipped: %s", exc)
 
 
+def _invalidate_quick_install_cache(engine_id: Optional[str] = None) -> None:
+    if engine_id is None:
+        _QUICK_INSTALL_CACHE.clear()
+        return
+    for key in [k for k in _QUICK_INSTALL_CACHE if k[0] == engine_id]:
+        _QUICK_INSTALL_CACHE.pop(key, None)
+
+
+def _store_quick_install_cache(
+    spec: AcpEngineSpec,
+    installed: bool,
+    resolved: Optional[str],
+    using_fallback: bool,
+) -> None:
+    cache_key = (spec.id, spec.launch_candidates, os.environ.get("PATH", ""))
+    _QUICK_INSTALL_CACHE[cache_key] = (time.monotonic(), installed, resolved, using_fallback)
+
+
+def _resolve_engine_install_quick(
+    spec: AcpEngineSpec,
+    *,
+    cached: Optional[EngineProbeSnapshot] = None,
+) -> Tuple[bool, Optional[str], bool]:
+    """快速判断引擎 CLI 安装状态，尽量避免扫描完整 PATH 与 `.cmd` 垫片解包。
+
+    优先级：
+    1. 已有磁盘/内存探测快照且记录了非 npx 的 `resolved_command`：仅做单次 `is_file()` 快验（<0.1ms），
+       对 Antigravity 额外比较 `~/.gemini/bin/agy[.exe]` 新旧，绝不触发 `shutil.which` 扫慢盘。
+    2. 命中进程内 60s TTL 缓存（按 `PATH` 签名隔离）且目标文件仍在：直接返回。
+    3. 冷未命中时才顺序调用 `resolve_cli_executable`（不解包 `.cmd`，免除多余的 `which("node")`）。
+    """
+    # 1. 快照快路径（重启后直接命中 acp_probe_cache.json，无需扫 PATH）
+    if cached is not None and cached.installed and cached.resolved_command and not cached.using_fallback_npx:
+        cached_path = Path(cached.resolved_command)
+        cached_exists = cached_path.is_file()
+        if spec.id == "antigravity":
+            managed = _managed_agy_binary_path()
+            if managed is not None:
+                if not cached_exists or _binary_freshness_score(managed) >= _binary_freshness_score(cached_path):
+                    resolved_str = str(managed)
+                    _store_quick_install_cache(spec, True, resolved_str, False)
+                    return True, resolved_str, False
+        if cached_exists:
+            _store_quick_install_cache(spec, True, cached.resolved_command, False)
+            return True, cached.resolved_command, False
+
+    # 2. 进程内 TTL 缓存
+    now_mono = time.monotonic()
+    cache_key = (spec.id, spec.launch_candidates, os.environ.get("PATH", ""))
+    entry = _QUICK_INSTALL_CACHE.get(cache_key)
+    if entry is not None:
+        ts, inst, res_cmd, fb = entry
+        if (now_mono - ts) < QUICK_INSTALL_CACHE_TTL_SEC:
+            if not inst or (res_cmd and Path(res_cmd).is_file()):
+                return inst, res_cmd, fb
+            _QUICK_INSTALL_CACHE.pop(cache_key, None)
+
+    # 3. 冷未命中：只解析命令本身，不做 unwrap_windows_cmd_shim（省掉额外的 which("node")）
+    for idx, (cmd, _base_args) in enumerate(spec.launch_candidates):
+        resolved = resolve_cli_executable(cmd)
+        if resolved:
+            _store_quick_install_cache(spec, True, resolved, idx > 0)
+            return True, resolved, idx > 0
+
+    _store_quick_install_cache(spec, False, None, False)
+    return False, None, False
+
+
 def _clear_engine_probe_caches(engine_id: str) -> None:
     _ensure_probe_cache_loaded()
     for key in [k for k in _PROBE_CACHE if k[0] == engine_id]:
         _PROBE_CACHE.pop(key, None)
     for key in [k for k in _QUOTA_LAST_FETCHED_AT if k[0] == engine_id]:
         _QUOTA_LAST_FETCHED_AT.pop(key, None)
+    _invalidate_quick_install_cache(engine_id)
     _persist_probe_cache()
 
 
@@ -887,13 +975,13 @@ def update_probe_catalog_from_live_session(
     key = _probe_key(engine_id, account_id)
     spec = get_engine_spec(engine_id)
     prev = _PROBE_CACHE.get(key)
-    argv, resolved, fallback = (
-        resolve_engine_argv(spec, account_id=key[1]) if spec else (None, None, False)
+    installed, resolved, fallback = (
+        _resolve_engine_install_quick(spec, cached=prev) if spec else (False, None, False)
     )
     _PROBE_CACHE[key] = EngineProbeSnapshot(
         engine_id=engine_id,
         account_id=key[1],
-        installed=bool(argv),
+        installed=installed,
         using_fallback_npx=fallback,
         resolved_command=resolved or (prev.resolved_command if prev else None),
         cli_version=(prev.cli_version if prev else None) or agent_version,
@@ -909,6 +997,9 @@ def update_probe_catalog_from_live_session(
         account_tier=prev.account_tier if prev else None,
         quota_buckets=prev.quota_buckets if prev else [],
         quota_updated_at=prev.quota_updated_at if prev else 0.0,
+        verification_required=prev.verification_required if prev else False,
+        verification_message=prev.verification_message if prev else None,
+        verification_url=prev.verification_url if prev else None,
         capabilities=capabilities,
         catalog=catalog,
         error=None,
@@ -925,10 +1016,15 @@ async def _run_readonly_cli(
     """仅调用官方只读状态子命令（如 `agy usage --json` / `claude auth status` / `codex login status`）。
     绝不触碰任何 OAuth 凭据文件。
     """
-    resolved = resolve_cli_executable(cmd)
-    if not resolved:
+    def _resolve_argv() -> Optional[List[str]]:
+        resolved = resolve_cli_executable(cmd)
+        if not resolved:
+            return None
+        return unwrap_windows_cmd_shim(resolved) + list(args)
+
+    argv = await asyncio.to_thread(_resolve_argv)
+    if not argv:
         return None
-    argv = unwrap_windows_cmd_shim(resolved) + list(args)
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -1250,7 +1346,11 @@ def _schedule_codex_quota_refresh(
         if not buckets and not acc_tier:
             spec = get_engine_spec(engine_id)
             if spec is not None:
-                argv, _resolved, _fallback = resolve_engine_argv(spec, account_id=key[1])
+                argv, _resolved, _fallback = await asyncio.to_thread(
+                    resolve_engine_argv,
+                    spec,
+                    account_id=key[1],
+                )
                 if argv:
                     probe_client = _ProbeOnlyClient()
                     _, extra_env = build_account_launch_overrides(spec.id, key[1])
@@ -1311,6 +1411,200 @@ def _schedule_codex_quota_refresh(
 
 
 _AGY_LOGIN_STATUS_RE = re.compile(r"Signed\s+in\s+as\s+([^\s()]+)", re.IGNORECASE)
+_VALIDATION_URL_JSON_RE = re.compile(r'"(?:validation_url|verification_url)"\s*:\s*"([^"]+)"')
+_AGY_TRUSTED_VERIFY_HOSTS = frozenset({
+    "accounts.google.com",
+    "myaccount.google.com",
+})
+
+
+def _sanitize_google_verification_url(raw_url: Any) -> Optional[str]:
+    """仅接受官方 Google HTTPS 验证链接，拒绝任意非 https 或第三方域名。"""
+    if not isinstance(raw_url, str):
+        return None
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return None
+    if "\\u" in cleaned or "\\/" in cleaned:
+        try:
+            cleaned = json.loads(f'"{cleaned}"')
+        except Exception:
+            cleaned = cleaned.replace("\\u0026", "&").replace("\\/", "/")
+    try:
+        parsed = urlparse(cleaned)
+    except Exception:
+        return None
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
+        return None
+    if host not in _AGY_TRUSTED_VERIFY_HOSTS and not host.endswith(".google.com"):
+        return None
+    low = cleaned.lower()
+    if "/docs/" in low or "request-license" in low or host == "support.google.com":
+        return None
+    return cleaned
+
+
+def extract_validation_url_from_text(text: Any) -> Optional[str]:
+    """从原始 JSON/日志片段中提取最近一条合法的 Google 账号验证链接。"""
+    if not text:
+        return None
+    blob = str(text)
+    matches = list(_VALIDATION_URL_JSON_RE.finditer(blob))
+    for m in reversed(matches):
+        url = _sanitize_google_verification_url(m.group(1))
+        if url:
+            return url
+    return None
+
+
+def extract_latest_agy_validation_url(
+    account_id: Optional[str] = None,
+    *,
+    max_age_sec: float = 600.0,
+    max_files: int = 4,
+    tail_bytes: int = 65536,
+) -> Optional[str]:
+    """从指定 Antigravity 账号最近的官方 CLI 诊断日志（cli-*.log / acp-worker-*.log）中只读提取
+    Google 返回的 `validation_url`。仅读取非敏感错误日志，绝不触碰任何凭据文件。
+    """
+    log_dir = get_antigravity_log_dir(account_id)
+    if log_dir is None or not log_dir.is_dir():
+        return None
+
+    now = time.time()
+    candidates: List[Tuple[float, Path]] = []
+    try:
+        for entry in log_dir.iterdir():
+            if not entry.is_file() or entry.suffix.lower() != ".log":
+                continue
+            name_l = entry.name.lower()
+            if not (name_l.startswith("cli-") or name_l.startswith("acp-worker-")):
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if max_age_sec > 0 and (now - mtime) > max_age_sec:
+                continue
+            candidates.append((mtime, entry))
+    except OSError:
+        return None
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    for _mtime, path in candidates[:max_files]:
+        try:
+            size = path.stat().st_size
+            with open(path, "rb") as fh:
+                if size > tail_bytes:
+                    fh.seek(size - tail_bytes)
+                raw = fh.read().decode("utf-8", errors="ignore")
+        except OSError:
+            continue
+        url = extract_validation_url_from_text(raw)
+        if url:
+            return url
+    return None
+
+
+def parse_agy_usage_error(raw_output: Optional[str]) -> Optional[Tuple[str, str]]:
+    """识别 `agy usage --json` 失败时的官方错误类别（如 VALIDATION_REQUIRED / TOS_VIOLATION）。"""
+    if not raw_output:
+        return None
+    text = str(raw_output).strip()
+    if not text:
+        return None
+    low = text.lower()
+    if any(
+        marker in low
+        for marker in (
+            "validation_required",
+            "verify your account",
+            "verification required",
+        )
+    ):
+        return (
+            "VALIDATION_REQUIRED",
+            "Google 要求验证该账号身份，完成验证后刷新即可恢复额度显示与对话",
+        )
+    if any(
+        marker in low
+        for marker in (
+            "tos_violation",
+            "violation of terms of service",
+            "account has been disabled",
+            "account has been suspended",
+            "account has been banned",
+        )
+    ):
+        return (
+            "TOS_VIOLATION",
+            "该账号已被 Google 停用 Antigravity 服务 (TOS_VIOLATION)",
+        )
+    return None
+
+
+def _is_agy_usage_clean_success(raw_output: Optional[str]) -> bool:
+    if not raw_output:
+        return False
+    text = str(raw_output)
+    start = text.find("{")
+    if start < 0:
+        return False
+    try:
+        data = json.loads(text[start:])
+        return isinstance(data, dict) and str(data.get("status") or "").upper() == "SUCCESS"
+    except Exception:
+        return False
+
+
+def record_account_verification_required(
+    engine_id: str,
+    account_id: Optional[str] = None,
+    *,
+    message: Optional[str] = None,
+    validation_url: Optional[str] = None,
+) -> bool:
+    """将检测到的 Google 账号验证拦截态与验证链接写入探测缓存并落盘，供前端直接展示一键验证入口。"""
+    _ensure_probe_cache_loaded()
+    key = _probe_key(engine_id, account_id)
+    snap = _PROBE_CACHE.get(key)
+    if snap is None:
+        return False
+    clean_url = _sanitize_google_verification_url(validation_url)
+    msg = (message or "").strip() or "Google 要求验证该账号身份，完成验证后刷新即可恢复额度显示与对话"
+    changed = (
+        not snap.verification_required
+        or snap.verification_message != msg
+        or (clean_url is not None and snap.verification_url != clean_url)
+    )
+    snap.verification_required = True
+    snap.verification_message = msg
+    if clean_url:
+        snap.verification_url = clean_url
+    if snap.quota_buckets:
+        snap.quota_buckets = []
+        changed = True
+    if changed:
+        _persist_probe_cache()
+    return changed
+
+
+def clear_account_verification_required(
+    engine_id: str,
+    account_id: Optional[str] = None,
+) -> bool:
+    """账号验证通过并恢复正常后，清除探测缓存中的验证拦截标记。"""
+    _ensure_probe_cache_loaded()
+    key = _probe_key(engine_id, account_id)
+    snap = _PROBE_CACHE.get(key)
+    if snap is None or not (snap.verification_required or snap.verification_message or snap.verification_url):
+        return False
+    snap.verification_required = False
+    snap.verification_message = None
+    snap.verification_url = None
+    _persist_probe_cache()
+    return True
 
 
 def parse_agy_login_status(raw_output: Optional[str]) -> Optional[str]:
@@ -1358,13 +1652,48 @@ def _schedule_agy_quota_refresh(
         if not raw_usage:
             return
         buckets = _parse_agy_usage_buckets(raw_usage)
+        usage_err = None if buckets else parse_agy_usage_error(raw_usage)
         snap = _PROBE_CACHE.get(key)
         if snap is not None:
             changed = False
             if buckets:
                 snap.quota_buckets = buckets
                 snap.quota_updated_at = time.time()
+                if snap.verification_required or snap.verification_message or snap.verification_url:
+                    snap.verification_required = False
+                    snap.verification_message = None
+                    snap.verification_url = None
+                if snap.error and "TOS_VIOLATION" in snap.error:
+                    snap.error = None
                 changed = True
+            elif usage_err is not None:
+                err_code, err_msg = usage_err
+                if err_code == "VALIDATION_REQUIRED":
+                    v_url = (
+                        extract_validation_url_from_text(raw_usage)
+                        or await asyncio.to_thread(extract_latest_agy_validation_url, key[1])
+                    )
+                    snap.verification_required = True
+                    snap.verification_message = err_msg
+                    if v_url:
+                        snap.verification_url = v_url
+                    if snap.quota_buckets:
+                        snap.quota_buckets = []
+                    changed = True
+                elif err_code == "TOS_VIOLATION":
+                    snap.verification_required = False
+                    snap.verification_message = None
+                    snap.verification_url = None
+                    snap.error = err_msg
+                    if snap.quota_buckets:
+                        snap.quota_buckets = []
+                    changed = True
+            elif _is_agy_usage_clean_success(raw_usage):
+                if snap.verification_required or snap.verification_message or snap.verification_url:
+                    snap.verification_required = False
+                    snap.verification_message = None
+                    snap.verification_url = None
+                    changed = True
             if not snap.account_label or "@" not in snap.account_label:
                 raw_login = await _run_readonly_cli(
                     "agy",
@@ -1477,10 +1806,16 @@ async def _detect_official_account_info(
 async def detect_cli_version(spec: AcpEngineSpec, timeout_sec: float = 4.0) -> Optional[str]:
     """轻量读取 CLI 版本号（不阻塞事件循环，超时即忽略）。"""
     cmd, args = spec.version_command
-    resolved = resolve_cli_executable(cmd)
-    if not resolved:
+
+    def _resolve_argv() -> Optional[List[str]]:
+        resolved = resolve_cli_executable(cmd)
+        if not resolved:
+            return None
+        return unwrap_windows_cmd_shim(resolved) + list(args)
+
+    argv = await asyncio.to_thread(_resolve_argv)
+    if not argv:
         return None
-    argv = unwrap_windows_cmd_shim(resolved) + list(args)
     _, extra_env = build_account_launch_overrides(spec.id, DEFAULT_ACCOUNT_ID)
     proc = None
     try:
@@ -1505,13 +1840,18 @@ def inspect_engine_quick(
     spec: AcpEngineSpec,
     *,
     account_id: Optional[str] = None,
+    _install_state: Optional[Tuple[bool, Optional[str], bool]] = None,
 ) -> EngineProbeSnapshot:
-    """同步轻量检查：只查 PATH 安装状态 + 返回已缓存（含磁盘恢复）的探测结果，绝不起子进程。"""
+    """同步轻量检查：优先用快照单文件校验 + TTL 缓存确认安装状态，返回已有探测缓存，绝不起子进程。"""
     _ensure_probe_cache_loaded()
     key = _probe_key(spec.id, account_id)
     cached = _PROBE_CACHE.get(key)
-    argv, resolved, fallback = resolve_engine_argv(spec, account_id=key[1])
-    installed = bool(argv)
+    if _install_state is not None:
+        installed, resolved, fallback = _install_state
+    else:
+        # 优先拿当前账号快照；若是非默认隔离账号尚未探测，则复用同引擎默认快照里的已解析命令
+        hint_snap = cached if (cached is not None and cached.resolved_command) else _PROBE_CACHE.get((spec.id, DEFAULT_ACCOUNT_ID))
+        installed, resolved, fallback = _resolve_engine_install_quick(spec, cached=hint_snap)
     if cached is not None:
         cached.installed = installed
         cached.resolved_command = resolved
@@ -1659,11 +1999,13 @@ async def probe_engine(
             error=f"未知引擎: {engine_id}",
         )
 
-    argv, resolved, using_fallback = resolve_engine_argv(
+    argv, resolved, using_fallback = await asyncio.to_thread(
+        resolve_engine_argv,
         spec,
         include_default_customizations=False,
         account_id=key[1],
     )
+    _store_quick_install_cache(spec, bool(argv), resolved, using_fallback)
     snap = EngineProbeSnapshot(
         engine_id=spec.id,
         account_id=key[1],
@@ -1756,6 +2098,7 @@ async def probe_engine(
                     if not codex_rpc_buckets and client.pushed_quota_payload is not None:
                         codex_rpc_buckets = parse_acp_quota_status(client.pushed_quota_payload)
 
+                prev_snap = _PROBE_CACHE.get(key)
                 acc_label, acc_tier, q_buckets, q_updated = await _detect_official_account_info(
                     spec,
                     sess_resp,
@@ -1775,6 +2118,10 @@ async def probe_engine(
                 snap.account_tier = acc_tier
                 snap.quota_buckets = q_buckets
                 snap.quota_updated_at = q_updated
+                if prev_snap is not None and prev_snap.verification_required and not q_buckets:
+                    snap.verification_required = True
+                    snap.verification_message = prev_snap.verification_message
+                    snap.verification_url = prev_snap.verification_url
             except RequestError as rerr:
                 msg = str(rerr)
                 if rerr.code == -32000 or "auth" in msg.lower() or "login" in msg.lower():

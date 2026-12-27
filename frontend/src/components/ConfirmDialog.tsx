@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { AlertTriangle, Trash2, Info } from 'lucide-react'
 
 /** 对话框类型 */
@@ -106,11 +106,11 @@ export function useConfirmDialog() {
     open: false, title: '', message: '', type: 'danger', confirmText: '确认', resolver: null
   })
 
-  const confirm = (title: string, message: string, type: ConfirmType = 'danger', confirmText = '确认') => {
+  const confirm = useCallback((title: string, message: string, type: ConfirmType = 'danger', confirmText = '确认') => {
     return new Promise<boolean>(resolve => {
       setState({ open: true, title, message, type, confirmText, resolver: resolve })
     })
-  }
+  }, [])
 
   const handleConfirm = () => {
     state.resolver?.(true)
@@ -145,11 +145,11 @@ export function useAlertDialog() {
     resolver: ((value: void) => void) | null
   }>({ open: false, message: '', resolver: null })
 
-  const alert = (message: string) => {
+  const alert = useCallback((message: string) => {
     return new Promise<void>(resolve => {
       setState({ open: true, message, resolver: resolve })
     })
-  }
+  }, [])
 
   const handleClose = () => {
     state.resolver?.()

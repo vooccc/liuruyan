@@ -156,18 +156,44 @@ class LiuruyanAgentRunner(AgentTurnRunner):
         cached = self._static_system_cache.get(key)
         if cached is not None:
             return cached
-        extra = (
-            f"{ctx.static_protocol_prompt}\n\n"
-            f"{ctx.roster_text}\n\n"
-            f"## 本次协作总目标\n{ctx.spec.goal}"
-        )
+        peer_block = ""
+        if not ctx.spec.clean_blind:
+            try:
+                from backend.peer_impressions import format_collab_peers_section
+
+                other_ids = [
+                    m.agent_id for m in ctx.spec.members if m.agent_id != ctx.member.spec.agent_id
+                ]
+                peer_names = {
+                    m.agent_id: m.name or m.agent_id
+                    for m in ctx.spec.members
+                    if m.agent_id != ctx.member.spec.agent_id
+                }
+                peer_block = format_collab_peers_section(
+                    ctx.member.spec.agent_id,
+                    other_ids,
+                    peer_names=peer_names,
+                    clean_blind=False,
+                    allow_peer_notes=True,
+                )
+            except Exception as exc:
+                logger.debug("[collab_runner] peer_impressions block skipped: %s", exc)
+
+        parts = [
+            ctx.static_protocol_prompt,
+            ctx.roster_text,
+            f"## 本次协作总目标\n{ctx.spec.goal}",
+        ]
+        if peer_block:
+            parts.append(peer_block)
+        extra = "\n\n".join(parts)
         self._static_system_cache[key] = extra
         return extra
 
     async def run_turn(self, ctx: TurnContext) -> TurnResult:
         from backend.agent import _skip_memory_context_var, get_agent
         from backend.llm_call_config import ModelResolutionError, resolve_call_model_config
-        from backend.llm_client import use_call_config
+        from backend.llm_client import use_accounting_session, use_call_config
         from backend.tools.defense.permission_gate import (
             EXECUTION_PERMISSION_MODE,
             normalize_permission_mode,
@@ -195,6 +221,8 @@ class LiuruyanAgentRunner(AgentTurnRunner):
         base_history = _compact_member_history_if_needed(list(ctx.history))
         # Synthetic per-(run, member) session id so tool caches & activations stay isolated
         virtual_sid = f"collab_{ctx.run_id}_{agent_id}"
+        # Accounting归属父级议事厅会话（无父会话时按整次 run 归一，不按成员虚增 N 个会话）
+        accounting_sid = (ctx.spec.session_id or "").strip() or f"collab_{ctx.run_id}"
 
         binding = CollabTurnBinding(
             runtime=ctx.runtime_port,
@@ -216,11 +244,48 @@ class LiuruyanAgentRunner(AgentTurnRunner):
             except Exception:
                 wd_token = None
 
+        from backend.tools.builtin.peer_impression_tool import bind_peer_impression_scope
+
+        other_ids = [m.agent_id for m in ctx.spec.members if m.agent_id != agent_id]
+        peer_names = {m.agent_id: m.name or m.agent_id for m in ctx.spec.members if m.agent_id != agent_id}
+
+        # 0 Token 确定性共事骨架：按 run_id 去重记录同台共事（非盲审）
+        if not ctx.spec.clean_blind and other_ids:
+            try:
+                from backend.peer_impressions import record_collab_encounter
+
+                topic = str(ctx.spec.goal or "")[:40]
+                for m in ctx.spec.members:
+                    if m.agent_id == agent_id:
+                        continue
+                    await asyncio.to_thread(
+                        record_collab_encounter,
+                        agent_id,
+                        m.agent_id,
+                        scene_id=f"auto_{ctx.run_id}",
+                        peer_name=m.name or m.agent_id,
+                        topic=topic,
+                        peer_role=str(getattr(m, "role", "") or ""),
+                    )
+            except Exception as exc:
+                logger.debug("[collab_runner] record_collab_encounter skipped: %s", exc)
+
         text_chunks: List[str] = []
         tool_summaries: List[str] = []
 
         try:
-            with bind_collab_turn(binding), use_call_config(call_config):
+            with (
+                bind_collab_turn(binding),
+                bind_peer_impression_scope(
+                    agent_id,
+                    other_ids,
+                    peer_names=peer_names,
+                    scene_topic=str(ctx.spec.goal or "")[:40],
+                    allow_note=not bool(ctx.spec.clean_blind),
+                ),
+                use_call_config(call_config),
+                use_accounting_session(accounting_sid),
+            ):
                 async for ev in agent.chat(
                     user_message=ctx.delta_user_prompt,
                     stream=True,

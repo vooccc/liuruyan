@@ -1,5 +1,6 @@
 """算力账号 REST API 路由层。
 """
+import html as _html
 import logging
 import os
 import time
@@ -66,45 +67,47 @@ class OAuthLoopbackServer:
                     error = qs.get("error", [None])[0]
 
                     if error:
+                        safe_error = _html.escape(str(error))
                         html = f"""<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:50px;background:#18181b;color:#f87171;">
-                        <h2>授权取消或失败</h2><p>{error}</p><p>您可以关闭此窗口返回柳如烟重试。</p></body></html>"""
+                        <h2>授权取消或失败</h2><p>{safe_error}</p><p>您可以关闭此窗口返回柳如烟重试。</p></body></html>"""
                     elif code:
-                        auth_info = _PENDING_AUTH_STATES.pop(state, {}) if state else {}
-                        verifier = auth_info.get("code_verifier")
-                        provider_id = auth_info.get("provider_id", "google")
-                        if not verifier:
-                            for s, info in reversed(list(_PENDING_AUTH_STATES.items())):
-                                if info.get("provider_id") == provider_id:
-                                    verifier = info.get("code_verifier")
-                                    _PENDING_AUTH_STATES.pop(s, None)
-                                    break
-
-                        mgr = ComputeAccountsManager.get_instance()
-                        adapter = mgr.get_adapter(provider_id)
-                        if adapter:
-                            try:
-                                token_data = await adapter.exchange_token(
-                                    code=code,
-                                    redirect_uri=f"http://localhost:{self.port}/callback",
-                                    code_verifier=verifier,
-                                )
-                                access_token = token_data.get("access_token")
-                                user_info = await adapter.fetch_user_info(access_token)
-                                saved = mgr.add_or_update_account(
-                                    provider_id=provider_id,
-                                    account_info={
-                                        "id": user_info.get("id"),
-                                        "email": user_info.get("email"),
-                                        "name": user_info.get("name"),
-                                        "picture": user_info.get("picture"),
-                                        "project_id": user_info.get("project_id"),
-                                        "access_token": access_token,
-                                        "refresh_token": token_data.get("refresh_token"),
-                                        "expires_at": token_data.get("expires_at"),
-                                    },
-                                )
-                                email = saved.get("email", "Google User")
-                                html = f"""<!doctype html>
+                        auth_info = _PENDING_AUTH_STATES.pop(state, None) if state else None
+                        now_ts = time.time()
+                        if (
+                            not auth_info
+                            or now_ts - float(auth_info.get("created_at", 0)) > 600
+                        ):
+                            html = """<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:50px;background:#18181b;color:#f87171;">
+                            <h2>授权校验失败</h2><p>OAuth state 无效或已过期，请返回柳如烟重新发起授权。</p></body></html>"""
+                        else:
+                            verifier = auth_info.get("code_verifier")
+                            provider_id = auth_info.get("provider_id", "google")
+                            mgr = ComputeAccountsManager.get_instance()
+                            adapter = mgr.get_adapter(provider_id)
+                            if adapter:
+                                try:
+                                    token_data = await adapter.exchange_token(
+                                        code=code,
+                                        redirect_uri=f"http://localhost:{self.port}/callback",
+                                        code_verifier=verifier,
+                                    )
+                                    access_token = token_data.get("access_token")
+                                    user_info = await adapter.fetch_user_info(access_token)
+                                    saved = mgr.add_or_update_account(
+                                        provider_id=provider_id,
+                                        account_info={
+                                            "id": user_info.get("id"),
+                                            "email": user_info.get("email"),
+                                            "name": user_info.get("name"),
+                                            "picture": user_info.get("picture"),
+                                            "project_id": user_info.get("project_id"),
+                                            "access_token": access_token,
+                                            "refresh_token": token_data.get("refresh_token"),
+                                            "expires_at": token_data.get("expires_at"),
+                                        },
+                                    )
+                                    email = _html.escape(str(saved.get("email", "Google User")))
+                                    html = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>授权成功</title><style>
 body{{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#f4f4f5;text-align:center}}
 .card{{background:#18181b;border:1px solid #27272a;border-radius:16px;padding:36px 28px;max-width:440px;box-shadow:0 8px 30px rgba(0,0,0,0.5)}}
@@ -120,12 +123,13 @@ p{{margin:0 0 16px;color:#a1a1aa;font-size:14px}}
 <p class="sub">已激活 43 款 Antigravity 模型。您可以直接关闭此标签页，返回柳如烟继续使用。</p>
 </div>
 </body></html>"""
-                            except Exception as ex:
-                                logger.error("[ComputeAccounts] 8085 本地兑换失败: %s", ex, exc_info=True)
-                                html = f"""<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:50px;background:#18181b;color:#f87171;">
-                                <h2>Token 兑换异常</h2><p>{str(ex)}</p></body></html>"""
-                        else:
-                            html = "<h3>未知渠道适配器</h3>"
+                                except Exception as ex:
+                                    logger.error("[ComputeAccounts] 8085 本地兑换失败: %s", ex, exc_info=True)
+                                    safe_ex = _html.escape(str(ex))
+                                    html = f"""<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:50px;background:#18181b;color:#f87171;">
+                                    <h2>Token 兑换异常</h2><p>{safe_ex}</p></body></html>"""
+                            else:
+                                html = "<h3>未知渠道适配器</h3>"
                     else:
                         html = "<h3>缺少授权参数 code</h3>"
 
@@ -225,23 +229,28 @@ async def oauth_callback(
     """OAuth 浏览器授权重定向端点"""
     if error:
         logger.warning("[ComputeAccounts] OAuth 回调错误: %s", error)
+        safe_error = _html.escape(str(error))
         return HTMLResponse(
             content=f"<html><body style='font-family:sans-serif;text-align:center;padding:50px;background:#18181b;color:#f87171;'>"
-            f"<h2>授权失败或已取消</h2><p>{error}</p><p>您可以关闭此窗口返回柳如烟重试。</p></body></html>",
+            f"<h2>授权失败或已取消</h2><p>{safe_error}</p><p>您可以关闭此窗口返回柳如烟重试。</p></body></html>",
             status_code=400,
         )
 
     if not code:
         return HTMLResponse(content="<h3>缺少授权码 code</h3>", status_code=400)
 
-    auth_info = _PENDING_AUTH_STATES.pop(state, {}) if state else {}
+    auth_info = _PENDING_AUTH_STATES.pop(state, None) if state else None
+    if (
+        not auth_info
+        or auth_info.get("provider_id") != provider_id
+        or time.time() - float(auth_info.get("created_at", 0)) > 600
+    ):
+        return HTMLResponse(
+            content="<html><body style='font-family:sans-serif;text-align:center;padding:50px;background:#18181b;color:#f87171;'>"
+            "<h2>授权校验失败</h2><p>OAuth state 无效、不匹配或已过期，请返回柳如烟重新发起授权。</p></body></html>",
+            status_code=400,
+        )
     verifier = auth_info.get("code_verifier")
-    if not verifier:
-        for s, info in reversed(list(_PENDING_AUTH_STATES.items())):
-            if info.get("provider_id") == provider_id:
-                verifier = info.get("code_verifier")
-                _PENDING_AUTH_STATES.pop(s, None)
-                break
 
     if provider_id == "google":
         redirect_uri = "http://localhost:8085/callback"
@@ -252,7 +261,7 @@ async def oauth_callback(
     mgr = ComputeAccountsManager.get_instance()
     adapter = mgr.get_adapter(provider_id)
     if not adapter:
-        return HTMLResponse(content=f"<h3>未知提供商: {provider_id}</h3>", status_code=400)
+        return HTMLResponse(content=f"<h3>未知提供商: {_html.escape(provider_id)}</h3>", status_code=400)
 
     try:
         token_data = await adapter.exchange_token(code=code, redirect_uri=redirect_uri, code_verifier=verifier)
@@ -272,6 +281,7 @@ async def oauth_callback(
                 "expires_at": token_data.get("expires_at"),
             },
         )
+        safe_email = _html.escape(str(saved.get("email") or ""))
 
         return HTMLResponse(
             content=f"""
@@ -281,7 +291,7 @@ async def oauth_callback(
                 <div style="max-width:440px;margin:0 auto;background:#18181b;border:1px solid #27272a;border-radius:16px;padding:32px 24px;box-shadow:0 8px 30px rgba(0,0,0,0.5);">
                     <div style="width:52px;height:52px;line-height:52px;border-radius:50%;background:#10b981;color:#fff;font-size:26px;margin:0 auto 16px;">✓</div>
                     <h2 style="margin:0 0 10px;font-size:20px;color:#fff;">账号授权绑定成功！</h2>
-                    <p style="margin:0 0 20px;color:#a1a1aa;font-size:14px;">已连接 Google 账号: <strong>{saved.get('email')}</strong></p>
+                    <p style="margin:0 0 20px;color:#a1a1aa;font-size:14px;">已连接 Google 账号: <strong>{safe_email}</strong></p>
                     <p style="margin:0;color:#71717a;font-size:13px;">已激活 43 款高性能模型。您可以直接关闭此标签页，返回柳如烟继续使用。</p>
                 </div>
             </body>
@@ -290,9 +300,10 @@ async def oauth_callback(
         )
     except Exception as e:
         logger.error("[ComputeAccounts] 换取 Token 异常: %s", e, exc_info=True)
+        safe_err = _html.escape(str(e))
         return HTMLResponse(
             content=f"<html><body style='font-family:sans-serif;text-align:center;padding:50px;background:#18181b;color:#f87171;'>"
-            f"<h2>Token 兑换失败</h2><p>{str(e)}</p></body></html>",
+            f"<h2>Token 兑换失败</h2><p>{safe_err}</p></body></html>",
             status_code=500,
         )
 

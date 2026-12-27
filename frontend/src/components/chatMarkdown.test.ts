@@ -177,4 +177,34 @@ describe('renderChatMarkdown', () => {
     const sourceListMatches = html.match(/class="md-source-chips"/g) || []
     expect(sourceListMatches).toHaveLength(1)
   })
+
+  it('DOMPurify 拦截 script / onerror / svg / javascript: / iframe / inline style 等 XSS 载荷且保留代码块复制按钮', () => {
+    const hostile = [
+      '<script>window.__xss=1</script>',
+      '<img src="x" onerror="alert(1)" />',
+      '<svg onload="alert(2)"><circle r="5"/></svg>',
+      '<iframe src="https://evil.example"></iframe>',
+      '<a href="javascript:alert(3)">点我</a>',
+      '<div style="position:fixed;inset:0;z-index:99999">伪造弹窗</div>',
+      '<img src="data:image/svg+xml;base64,PHN2Zy8+" alt="badsvg" />',
+      '',
+      '![badsvg2](data:image/svg+xml;base64,PHN2Zy8+)',
+      '',
+      '```python',
+      'print("safe")',
+      '```',
+    ].join('\n')
+
+    const html = renderChatMarkdown(hostile)
+    expect(html).not.toMatch(/<script\b/i)
+    expect(html).not.toMatch(/onerror\s*=/i)
+    expect(html).not.toMatch(/onload\s*=/i)
+    expect(html).not.toMatch(/<iframe\b/i)
+    expect(html).not.toMatch(/javascript:/i)
+    expect(html).not.toMatch(/style\s*=/i)
+    expect(html).not.toContain('data:image/svg+xml')
+    // 合法代码块及系统注入的复制按钮仍完整保留
+    expect(html).toContain('class="code-copy-btn"')
+    expect(html).toContain('print')
+  })
 })

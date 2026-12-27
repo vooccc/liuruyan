@@ -1,33 +1,27 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import Chat, { type ChatHandle, type PendingChatHandoff } from './components/Chat'
 import { Suspense, lazy } from 'react'
 import Sidebar from './components/Sidebar'
 import PrimaryRail, { type PrimaryView } from './components/PrimaryRail'
-import RoundtableList from './components/RoundtableList'
-import CollabEmptyState from './components/CollabEmptyState'
-import ChatToCouncilModal from './components/ChatToCouncilModal'
 import type { CouncilHandoffPayload } from './components/CouncilHandoffModal'
-import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, createSession, updateSessionWorkspace, INITIAL_SESSION_PAGE_SIZE, getActiveScenes, type SceneInfo, getGameNotifications, type ConsultStreamEvent } from './api/chat'
+import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, createSession, updateSessionWorkspace, INITIAL_SESSION_PAGE_SIZE, getActiveScenes, type SceneInfo } from './api/chat'
 import { useAppStore } from './stores/useAppStore'
 import { API_BASE, waitForBackend } from './api/base'
 import { startPolling } from './lib/pollingLoop'
-import { SummonButton } from './components/SummonButton'
-import { RelationPanel } from './components/RelationPanel'
-import { JealousyIndicator } from './components/JealousyIndicator'
-import { ToastProvider, useToast, gameNotificationToToast } from './components/ToastSystem'
+import { ToastProvider, useToast } from './components/ToastSystem'
 import { useGlobalEventStream } from './components/useGlobalEventStream'
 import { IdeStatusBar } from './components/IdeStatusBar'
+import { DailyTokenBadge } from './components/DailyTokenBadge'
 import {
-  Sun, Moon, BookOpen, Trophy, BarChart3, Clock, UsersRound,
+  BookOpen, Clock, UsersRound,
   Minus, Square, Copy, X as CloseIcon, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react'
 import { getRuntime, type Runtime } from './runtime'
 import type { WorkshopMode } from './components/CharacterWorkshop'
-import { applyTheme, getStoredTheme, type Theme } from './theme'
+import { applyTheme, getCurrentTheme, isThemeApplied, subscribeTheme, toggleTheme, type Theme } from './theme'
 import { AppLoading } from './components/AppLoading'
-import { UpdaterProvider } from './context/UpdaterContext'
+import { UpdaterProvider, useUpdaterContext } from './context/UpdaterContext'
 import { TopBarUpdateBadge } from './components/TopBarUpdateBadge'
-import { UpdateModal } from './components/UpdateModal'
 import {
   useCollabStreamStore,
   abortStream,
@@ -35,18 +29,32 @@ import {
 } from './stores/collabStreamStore'
 
 const MemoryPanel = lazy(() => import('./components/MemoryPanel'))
-const ToolStatsPanel = lazy(() => import('./components/ToolStatsPanel'))
 // 旧浮动 TasksPanel 已撤离顶栏，改由 Chat 内 InlineTasksPanel + Portal 双锚点呈现
 // （plan goofy-cooking-breeze.md C5）。文件保留备查不 delete。
+// 运行观测已迁入「设置 → 运行观测」（ObservabilitySettings）。
 const CronJobsPanel = lazy(() => import('./components/CronJobsPanel'))
 const CharacterWorkshop = lazy(() => import('./components/CharacterWorkshop'))
 const ExportImportDialog = lazy(() => import('./components/ExportImportDialog'))
-const AchievementPanel = lazy(() =>
-  import('./components/AchievementPanel').then((module) => ({ default: module.AchievementPanel })),
-)
 const CollabChat = lazy(() => import('./components/CollabChat').then((module) => ({ default: module.CollabChat })))
+const RoundtableList = lazy(() => import('./components/RoundtableList'))
+const CollabEmptyState = lazy(() => import('./components/CollabEmptyState'))
+const ChatToCouncilModal = lazy(() => import('./components/ChatToCouncilModal'))
+const UpdateModal = lazy(() => import('./components/UpdateModal'))
+const CommandPalette = lazy(() => import('./components/CommandPalette'))
 const SettingsView = lazy(() => import('./components/settings/SettingsView'))
 import type { SettingsTab } from './components/settings/SettingsView'
+import type { ObservabilitySubTab } from './components/settings/ObservabilitySettings'
+import type { AuxSubTab } from './components/settings/VoiceSettings'
+
+function LazyUpdateModalGate() {
+  const { showModal } = useUpdaterContext()
+  if (!showModal) return null
+  return (
+    <Suspense fallback={null}>
+      <UpdateModal />
+    </Suspense>
+  )
+}
 
 interface Config {
   identity: { name: string; identity: string; style: string }
@@ -66,30 +74,6 @@ function isManagedChildWindowLabel(label: string): boolean {
   return label === 'memory-browser' || label === 'character-workshop-create' || label.startsWith('character-workshop-')
 }
 
-// ====== 通知轮询组件 ======
-function NotificationPoller() {
-  const { addToast } = useToast()
-
-  useEffect(() => {
-    const poll = async () => {
-      try {
-        const data = await getGameNotifications()
-        if (data.notifications && data.notifications.length > 0) {
-          for (const notif of data.notifications) {
-            const toast = gameNotificationToToast(notif)
-            if (toast) addToast(toast)
-          }
-        }
-      } catch { /* 后端不在线，静默 */ }
-    }
-
-    // 首次立即拉取 + 每 30 秒轮询（不重叠：上一次没回来就跳过这一 tick）
-    return startPolling(poll, 30000)
-  }, [addToast])
-
-  return null
-}
-
 // ====== 主 App ======
 function LazyFeatureFallback({ label = '界面载入中...' }: { label?: string }) {
   return <AppLoading title="" subtitle={label} showProgress={false} logoSize={54} />
@@ -99,7 +83,7 @@ function AppInner() {
   const { addToast } = useToast()
   const [config, setConfig] = useState<Config | null>(null)
   const [loading, setLoading] = useState(true)
-  const [theme, setTheme] = useState<Theme>(() => getStoredTheme())
+  const [theme, setTheme] = useState<Theme>(() => getCurrentTheme())
   const [currentSession, setCurrentSession] = useState<Session | null>(null)
   const [currentAgentId, setCurrentAgentId] = useState<string | null>('default')
 
@@ -113,7 +97,7 @@ function AppInner() {
   // 角色（currentAgent）才能跟实际会话角色一致，避免停在 'default'（如烟）错位。
   // 无条件同步——即便 agents 列表暂未含该角色，currentAgentId 也应反映真实 session 角色，
   // 而不是保留旧值（onSelectSession 的 agents.some 守卫曾因此漏同步）。
-  const persistAndSetSession = (session: Session | null) => {
+  const persistAndSetSession = useCallback((session: Session | null) => {
     if (session) {
       setCurrentSession(session)
       setCurrentAgentId(session.agent_id || 'default')
@@ -122,11 +106,14 @@ function AppInner() {
       setCurrentSession(null)
       localStorage.removeItem(LAST_SESSION_KEY)
     }
-  }
+  }, [])
   const [showMemory, setShowMemory] = useState(false)
-  const [showToolStats, setShowToolStats] = useState(false)
+  const [memoryInitialTab, setMemoryInitialTab] = useState<'user' | 'sessions' | 'projects' | 'peers' | 'reflections' | 'hub' | undefined>(undefined)
+  const [memoryTabNonce, setMemoryTabNonce] = useState(0)
   const [showCron, setShowCron] = useState(false)
-  const [showAchievements, setShowAchievements] = useState(false)
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [backendCrashNotice, setBackendCrashNotice] = useState<string | null>(null)
+  const [recheckingBackend, setRecheckingBackend] = useState(false)
   /**
    * Sidebar 开关（桌面 + mobile 统一 state）。
    *
@@ -170,7 +157,6 @@ function AppInner() {
   const [agents, setAgents] = useState<Agent[]>([])
   const [initialSessions, setInitialSessions] = useState<Session[] | undefined>(undefined)
   const chatRef = useRef<ChatHandle | null>(null)
-  const consultSessionByStreamRef = useRef<Record<string, string>>({})
   const shownInvalidSessionWarningRef = useRef<string>('')
   const dragLastTimeRef = useRef(0)
   const dragLastPosRef = useRef({ x: 0, y: 0 })
@@ -206,19 +192,33 @@ function AppInner() {
     await runtime.window.close()
   }
 
-  async function openMemoryBrowser(aid?: string) {
+  async function openMemoryBrowser(
+    aid?: string,
+    tab?: 'user' | 'sessions' | 'projects' | 'peers' | 'reflections' | 'hub',
+  ) {
     if (runtime?.kind === 'tauri') {
       try {
         const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
         const label = 'memory-browser'
         const existing = await WebviewWindow.getByLabel(label)
         if (existing) {
+          // 已打开独立记忆浏览器窗口时，同步通知切换目标角色与页签再置前
+          try {
+            const { emitTo } = await import('@tauri-apps/api/event')
+            await emitTo(label, 'liuruyan://memory-navigate', {
+              agentId: aid,
+              sessionId: currentSession?.id,
+              tab,
+            })
+          } catch { /* ignore */ }
+          await existing.show().catch(() => {})
           await existing.setFocus()
           return
         }
         const params = new URLSearchParams()
         if (aid) params.set('agentId', aid)
         if (currentSession?.id) params.set('sessionId', currentSession.id)
+        if (tab) params.set('tab', tab)
         new WebviewWindow(label, {
           url: `/#memory-browser${params.toString() ? `?${params.toString()}` : ''}`,
           title: '记忆浏览器',
@@ -235,9 +235,14 @@ function AppInner() {
         console.warn('[App] open standalone memory browser failed, fallback to in-app panel', err)
       }
     }
+    if (aid) setCurrentAgentId(aid)
+    setMemoryInitialTab(tab || 'sessions')
+    setMemoryTabNonce((n) => n + 1)
     setShowMemory(true)
-    setShowToolStats(false)
   }
+
+  const openMemoryBrowserRef = useRef(openMemoryBrowser)
+  openMemoryBrowserRef.current = openMemoryBrowser
 
   async function openCharacterWorkshop(mode: WorkshopMode, aid?: string) {
     if (runtime?.kind === 'tauri') {
@@ -295,16 +300,39 @@ function AppInner() {
   }, [primaryView])
 
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined)
+  const [settingsTabNonce, setSettingsTabNonce] = useState(0)
+  const [observabilitySubTab, setObservabilitySubTab] = useState<ObservabilitySubTab | undefined>(undefined)
+  const [auxSubTab, setAuxSubTab] = useState<AuxSubTab | undefined>(undefined)
   const [settingsFocusAgentId, setSettingsFocusAgentId] = useState<string | null>(null)
 
-  // 全局跳设置入口：任意组件 dispatch `lry:open-settings`（detail: {tab, agentId}）
-  // 即可定位到设置页对应 tab。目前消费者：SessionTokenUsageBadge 的"工具定义偏高"提示。
+  const openObservabilitySettings = useCallback((subTab: ObservabilitySubTab = 'tokens') => {
+    setSettingsInitialTab('observability')
+    setObservabilitySubTab(subTab)
+    setSettingsTabNonce((n) => n + 1)
+    setSettingsFocusAgentId(null)
+    setShowMemory(false)
+    setShowCron(false)
+    setPrimaryView('settings')
+  }, [])
+
+  // 全局跳设置入口：任意组件 dispatch `lry:open-settings`（detail: {tab, subTab?, agentId?}）
+  // 即可定位到设置页对应 tab。消费者：SessionTokenUsageBadge、DailyTokenBadge、ObservabilitySettings。
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<{ tab?: SettingsTab; agentId?: string | null }>).detail
+      const detail = (e as CustomEvent<{
+        tab?: SettingsTab
+        subTab?: ObservabilitySubTab
+        auxSubTab?: AuxSubTab
+        agentId?: string | null
+      }>).detail
       if (!detail?.tab) return
       setSettingsInitialTab(detail.tab)
+      setObservabilitySubTab(detail.subTab)
+      setAuxSubTab(detail.auxSubTab)
+      setSettingsTabNonce((n) => n + 1)
       setSettingsFocusAgentId(detail.agentId ?? null)
+      setShowMemory(false)
+      setShowCron(false)
       setPrimaryView('settings')
     }
     window.addEventListener('lry:open-settings', onOpen)
@@ -316,38 +344,78 @@ function AppInner() {
   // 同理 Sidebar / main-area / Chat 也始终挂载，避免 SSE reader 被 GC、头像闪到 fallback、
   // sidebar useEffect 重新拉一遍 sessions/agents（用户反馈"切回来好像又重新加载了一遍"）。
   const [settingsEverMounted, setSettingsEverMounted] = useState(false)
+  const [roundtableEverMounted, setRoundtableEverMounted] = useState(() => primaryView === 'roundtable')
   useEffect(() => {
     if (primaryView === 'settings') setSettingsEverMounted(true)
+    if (primaryView === 'roundtable') setRoundtableEverMounted(true)
   }, [primaryView])
 
-  // 主聊天页 ChatModelPicker 点"管理模型"时派发 `liuruyan:open-model-settings`，
-  // 这里监听跳到设置页 providers tab。
+  // 监听来自独立 Tauri 窗口（如人设工坊）的跨窗口通知：角色变更 / 跳设置 / 开记忆浏览器
   useEffect(() => {
-    let unlisten: (() => void) | undefined
+    const unlisteners: Array<() => void> = []
     if (runtime?.kind === 'tauri') {
-      import('@tauri-apps/api/event')
-        .then(({ listen }) => listen('liuruyan://agents-changed', () => {
-          syncAgentsFromBackend().then(setAgents).catch(() => {})
-        }))
-        .then((fn) => { unlisten = fn })
+      void import('@tauri-apps/api/event')
+        .then(async ({ listen }) => {
+          unlisteners.push(
+            await listen('liuruyan://agents-changed', () => {
+              syncAgentsFromBackend().then(setAgents).catch(() => {})
+            }),
+          )
+          unlisteners.push(
+            await listen<{
+              tab?: SettingsTab
+              subTab?: ObservabilitySubTab
+              auxSubTab?: AuxSubTab
+              agentId?: string | null
+            }>('liuruyan://open-settings', (event) => {
+              const detail = event.payload
+              if (!detail?.tab) return
+              setSettingsInitialTab(detail.tab)
+              setObservabilitySubTab(detail.subTab)
+              setAuxSubTab(detail.auxSubTab)
+              setSettingsTabNonce((n) => n + 1)
+              setSettingsFocusAgentId(detail.agentId ?? null)
+              setShowMemory(false)
+              setShowCron(false)
+              setPrimaryView('settings')
+              void import('@tauri-apps/api/webviewWindow')
+                .then(({ WebviewWindow }) => WebviewWindow.getByLabel('main'))
+                .then((win) => win && win.show().catch(() => {}).then(() => win.setFocus().catch(() => {})))
+                .catch(() => {})
+            }),
+          )
+          unlisteners.push(
+            await listen<{
+              agentId?: string
+              tab?: 'user' | 'sessions' | 'projects' | 'peers' | 'reflections' | 'hub'
+            }>('liuruyan://open-memory-browser', (event) => {
+              const detail = event.payload
+              void openMemoryBrowserRef.current(detail?.agentId, detail?.tab)
+            }),
+          )
+        })
         .catch(() => {})
     }
-    return () => { unlisten?.() }
+    return () => {
+      for (const fn of unlisteners) fn()
+    }
   }, [runtime?.kind])
 
   useEffect(() => {
     const onOpen = () => {
       setSettingsInitialTab('providers')
+      setSettingsTabNonce((n) => n + 1)
       setSettingsFocusAgentId(null)
       setShowMemory(false)
-      setShowToolStats(false); setShowAchievements(false); setShowCron(false)
+      setShowCron(false)
       setPrimaryView('settings')
     }
     const onOpenAcp = () => {
       setSettingsInitialTab('acp')
+      setSettingsTabNonce((n) => n + 1)
       setSettingsFocusAgentId(null)
       setShowMemory(false)
-      setShowToolStats(false); setShowAchievements(false); setShowCron(false)
+      setShowCron(false)
       setPrimaryView('settings')
     }
     const onAcpRolesChanged = () => {
@@ -404,15 +472,16 @@ function AppInner() {
     runningSessionIds.forEach(id => { if (collabSessionIds.has(id)) n++ })
     return n
   }, [runningSessionIds, collabSessionIds])
-  const handleLoadingChange = (sessionId: string | null, loading: boolean) => {
+  const handleLoadingChange = useCallback((sessionId: string | null, isLoading: boolean) => {
     if (!sessionId) return
     setRunningSessionIds(prev => {
+      if (isLoading ? prev.has(sessionId) : !prev.has(sessionId)) return prev
       const next = new Set(prev)
-      if (loading) next.add(sessionId)
+      if (isLoading) next.add(sessionId)
       else next.delete(sessionId)
       return next
     })
-  }
+  }, [])
 
   const notifyInvalidSessions = (count?: number) => {
     if (!count) return
@@ -571,16 +640,89 @@ function AppInner() {
     return startPolling(async () => {
       try {
         const res = await fetch(`${API_BASE}/health`)
-        if (res.ok) setBackendOnline(true)
+        if (res.ok) {
+          setBackendOnline(true)
+          setBackendCrashNotice(null)
+        }
       } catch {
         setBackendOnline(false)
       }
     }, 10000, { immediate: false })
   }, [])
-  // 应用主题
+
+  // 监听 Tauri 后端看门狗发出的 `backend-crashed` 事件，及时展示非侵入式恢复状态条
   useEffect(() => {
-    applyTheme(theme)
-  }, [theme])
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+    let active = true
+    let unlisten: (() => void) | null = null
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<string>('backend-crashed', (event) => {
+          if (!active) return
+          setBackendOnline(false)
+          const msg = typeof event.payload === 'string' && event.payload.trim()
+            ? event.payload.trim()
+            : '本地后端进程意外退出，正在尝试自动重启恢复…'
+          setBackendCrashNotice(msg)
+        }),
+      )
+      .then((fn) => {
+        if (active) unlisten = fn
+        else fn()
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+      unlisten?.()
+    }
+  }, [])
+
+  // 全局快捷键：Ctrl/Cmd + K 呼出超级命令面板；Escape 优雅收起顶层抽屉面板
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandPaletteOpen((v) => !v)
+        return
+      }
+      if (e.key === 'Escape' && !commandPaletteOpen) {
+        if (showMemory || showCron) {
+          e.preventDefault()
+          setShowMemory(false)
+          setShowCron(false)
+        }
+      }
+    }
+    window.addEventListener('keydown', onGlobalKeyDown)
+    return () => window.removeEventListener('keydown', onGlobalKeyDown)
+  }, [commandPaletteOpen, showCron, showMemory])
+
+  const handleManualBackendRecheck = useCallback(async () => {
+    setRecheckingBackend(true)
+    try {
+      const res = await fetch(`${API_BASE}/health`)
+      if (res.ok) {
+        setBackendOnline(true)
+        setBackendCrashNotice(null)
+      }
+    } catch {
+      setBackendOnline(false)
+    } finally {
+      setRecheckingBackend(false)
+    }
+  }, [])
+  // 订阅主题变更（左下角切换 / 设置页 / 跨标签页 / Tauri 多窗口均由 theme.ts 统一驱动）；
+  // 兜底保证即使 App 未经 main.tsx 的 initTheme() 独立挂载，也会补齐完整 CSS 变量。
+  useEffect(() => {
+    const initial = getCurrentTheme()
+    if (!isThemeApplied(initial)) {
+      applyTheme(initial, { broadcast: false, persist: false })
+    }
+    return subscribeTheme((next) => {
+      setTheme((prev) => (prev === next ? prev : next))
+    })
+  }, [])
 
   // 窗口控制（走 runtime 抽象层，Tauri / VSCode webview / web 兜底；见 docs/vscode_extension_plan.md §6.2）
   const handleMinimize = () => { void runtime?.window.minimize() }
@@ -591,10 +733,15 @@ function AppInner() {
   }
   const handleClose = () => { void closeMainWindowWithChildren() }
 
+  const runtimeLatestRef = useRef(runtime)
+  runtimeLatestRef.current = runtime
+  const handleMaximizeRef = useRef(handleMaximize)
+  handleMaximizeRef.current = handleMaximize
+
   // 拖拽 + 双击最大化
   // 关键：mousedown 时不立刻 startDragging（否则 OS 进入模态拖拽循环会吞掉第二次 mousedown），
   // 而是等到鼠标真正移动 > 2px 才开始拖拽。纯双击（不移动）永不触发 startDragging，双击可正常识别。
-  const handleDragAreaMouseDown = (e: React.MouseEvent) => {
+  const handleDragAreaMouseDown = useCallback((e: React.MouseEvent) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest('button, [data-no-drag]')) return
 
@@ -603,7 +750,7 @@ function AppInner() {
     const dy0 = Math.abs(e.clientY - dragLastPosRef.current.y)
     if (now - dragLastTimeRef.current < 350 && dx0 < 6 && dy0 < 6) {
       dragLastTimeRef.current = 0
-      handleMaximize()
+      void handleMaximizeRef.current()
       return
     }
     dragLastTimeRef.current = now
@@ -614,7 +761,7 @@ function AppInner() {
     const onMove = (me: MouseEvent) => {
       if (Math.abs(me.clientX - startX) > 2 || Math.abs(me.clientY - startY) > 2) {
         cleanup()
-        void runtime?.window.startDragging()
+        void runtimeLatestRef.current?.window.startDragging()
       }
     }
     const onUp = () => cleanup()
@@ -624,7 +771,7 @@ function AppInner() {
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
-  }
+  }, [])
 
   // 初始化 runtime（环境探测 + dynamic import 加载对应实现）+ 注册 resize 监听
   // 阶段 1 改造，见 docs/vscode_extension_plan.md §6.2
@@ -685,13 +832,12 @@ function AppInner() {
   }, [])
 
   const currentAgent = agents.find((agent) => agent.id === currentAgentId) || null
+  const hasCurrentSessionMessages = useAppStore((state) => (
+    Boolean(currentSession?.id && (state.sessions[currentSession.id]?.chatMessages?.length ?? 0) > 0)
+  ))
   const resolveAgentName = (agentId?: string) => {
     if (!agentId) return '对方'
     return agents.find((agent) => agent.id === agentId)?.name || agentId
-  }
-  const ritualTimestamp = (base?: string, offsetMs = 0) => {
-    const source = base ? new Date(base).getTime() : Date.now()
-    return new Date(source + offsetMs).toISOString()
   }
   const currentWorkspaceName = currentSession?.title || currentAgent?.name || '主聊天工作台'
   const isDeepCollabMode = showCollabChat && Boolean(activeScene || existingCollabSessionId)
@@ -766,7 +912,7 @@ function AppInner() {
     }
   }
 
-  const handlePrimaryViewChange = (next: PrimaryView) => {
+  const handlePrimaryViewChange = useCallback((next: PrimaryView) => {
     if (next === 'companions') {
       // 切回伙伴：不退出协作，让 CollabChat 在后台保持挂载（SSE 流继续）
       // 显式退出协作走 handleExitDeepCollab（CollabHeaderBar 的关闭/解散按钮 / Sidebar 切会话）
@@ -779,7 +925,7 @@ function AppInner() {
     if (next === 'settings') {
       // 切设置页：不退出协作（切回时状态还在），并关闭任何底部面板
       setShowMemory(false)
-      setShowToolStats(false); setShowAchievements(false); setShowCron(false)
+      setShowCron(false)
       setPrimaryView('settings')
       return
     }
@@ -787,120 +933,7 @@ function AppInner() {
     setPrimaryView('roundtable')
     setSettingsInitialTab(undefined)
     setSettingsFocusAgentId(null)
-  }
-
-  const handleConsultEvent = ({ streamId, event }: { streamId: string; event: ConsultStreamEvent }) => {
-    const knownSessionId = consultSessionByStreamRef.current[streamId]
-    const sessionId = event.session_id || knownSessionId
-    if (!sessionId) return
-
-    if (!knownSessionId) {
-      consultSessionByStreamRef.current[streamId] = sessionId
-    }
-
-    if (event.type === 'consult_start') {
-      const agentName = resolveAgentName(event.agent_id)
-      consultSessionByStreamRef.current[streamId] = sessionId
-      chatRef.current?.insertRitualMarker({
-        sessionId,
-        streamId,
-        phase: 'consult_start',
-        agentId: event.agent_id,
-        agentName,
-        content: `✦ 已召唤 ${agentName} ✦`,
-        timestamp: ritualTimestamp(event.timestamp, -1),
-      })
-      chatRef.current?.startExternalStream({
-        sessionId,
-        streamId,
-        agentId: event.agent_id || '',
-        content: '',
-        timestamp: event.timestamp,
-      })
-      return
-    }
-
-    if (event.type === 'content' || event.type === 'thinking' || event.type === 'tool_call_started' || event.type === 'tool_call' || event.type === 'tool_exec_started' || event.type === 'tool_result' || event.type === 'system_notice') {
-      // 如果还没有启动流式消息，先启动一个（兼容没有 consult_start 的场景）
-      if (!knownSessionId) {
-        chatRef.current?.startExternalStream({
-          sessionId,
-          streamId,
-          agentId: event.agent_id || '',
-          content: '',
-          timestamp: event.timestamp,
-        })
-        consultSessionByStreamRef.current[streamId] = sessionId
-      }
-
-      chatRef.current?.pushExternalStreamEvent({
-        sessionId,
-        streamId,
-        event: {
-          type: event.type as any,
-          content: event.content,
-          kind: event.kind,
-          name: event.name,
-          input: event.input,
-          result: event.result,
-          error: event.error,
-          id: event.id,
-          tool_use_id: event.tool_use_id,
-          agent_id: event.agent_id,
-          concurrency_class: event.concurrency_class,
-          stage_index: event.stage_index,
-          stage_mode: event.stage_mode,
-          stage_size: event.stage_size,
-          duration_ms: event.duration_ms,
-          is_error: event.is_error,
-        },
-      })
-      return
-    }
-
-    if (event.type === 'consult_end') {
-      const agentId = event.agent_id || event.message?.segments?.find((segment) => segment.agent_id)?.agent_id
-      const agentName = resolveAgentName(agentId)
-      chatRef.current?.finishExternalStream({
-        sessionId,
-        streamId,
-        content: event.message?.content || event.response,
-        timestamp: event.message?.timestamp || event.timestamp,
-        segments: event.message?.segments,
-      })
-      chatRef.current?.insertRitualMarker({
-        sessionId,
-        streamId,
-        phase: 'consult_end',
-        agentId,
-        agentName,
-        content: '✦ 此次召唤已结束 ✦',
-        timestamp: ritualTimestamp(event.message?.timestamp || event.timestamp, 1),
-      })
-      delete consultSessionByStreamRef.current[streamId]
-      return
-    }
-
-    if (event.type === 'error') {
-      const agentName = resolveAgentName(event.agent_id)
-      chatRef.current?.failExternalStream({
-        sessionId,
-        streamId,
-        agentId: event.agent_id,
-        error: event.error,
-      })
-      chatRef.current?.insertRitualMarker({
-        sessionId,
-        streamId,
-        phase: 'consult_error',
-        agentId: event.agent_id,
-        agentName,
-        content: '✦ 此次召唤未能完成 ✦',
-        timestamp: ritualTimestamp(undefined, 1),
-      })
-      delete consultSessionByStreamRef.current[streamId]
-    }
-  }
+  }, [])
 
   /** 创建新协作后立即跳转进去（议事厅 CollabLauncher / 单聊拉上会评审 onLaunched）
    *  后端 POST /social/scenes 同时建 session 并返回 session_id，前端直接用，无需 listSessions 反查
@@ -962,7 +995,7 @@ function AppInner() {
   }
 
   /** 从侧栏/议事厅/主聊重新打开协作会话 */
-  const handleOpenCollabSession = async (sessionId: string, metadata: Record<string, unknown>, title?: string) => {
+  const handleOpenCollabSession = useCallback(async (sessionId: string, metadata: Record<string, unknown>, title?: string) => {
     const sceneId = metadata.scene_id as string | undefined
     let matchedScene: SceneInfo | null = null
     if (sceneId) {
@@ -998,7 +1031,44 @@ function AppInner() {
     setPrimaryView('roundtable')
     // 记住打开的协作会话：刷新/重启后自动回到协作界面（2026-09-29）
     localStorage.setItem(LAST_COLLAB_KEY, sessionId)
-  }
+  }, [])
+
+  // 稳定传给 memo(Sidebar) / memo(Chat) 的回调引用，避免顶层弹窗或窗口态变化穿透重渲染整个聊天树
+  const agentsLatestRef = useRef(agents)
+  agentsLatestRef.current = agents
+  const openWorkshopLatestRef = useRef(openCharacterWorkshop)
+  openWorkshopLatestRef.current = openCharacterWorkshop
+
+  const handleSidebarSelectSession = useCallback((s: Session | null) => {
+    persistAndSetSession(s)
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) setSidebarOpen(false)
+    if (!s) return
+    if (s.agent_id === 'default') {
+      setCurrentAgentId('default')
+      return
+    }
+    if (s.agent_id && agentsLatestRef.current.some((agent) => agent.id === s.agent_id)) {
+      setCurrentAgentId(s.agent_id)
+    }
+  }, [persistAndSetSession])
+
+  const handleSidebarSelectAgent = useCallback((agentId: string) => {
+    setCurrentAgentId(agentId)
+    persistAndSetSession(null)
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) setSidebarOpen(false)
+  }, [persistAndSetSession])
+
+  const handleSidebarOpenWorkshop = useCallback((mode: WorkshopMode, aid?: string) => {
+    void openWorkshopLatestRef.current(mode, aid)
+  }, [])
+
+  const handleSidebarOpenExportImport = useCallback(() => {
+    setExportImportOpen(true)
+  }, [])
+
+  const handleConsumeHandoff = useCallback((id: string) => {
+    setPendingChatHandoff((prev) => (prev?.id === id ? null : prev))
+  }, [])
 
   // 主工作台完成首帧 commit 后再让 index.html 内联开场幕平滑溶散，确保下方零空帧
   useEffect(() => {
@@ -1032,9 +1102,6 @@ function AppInner() {
 
   return (
     <div className="app-layout app-layout--entering">
-      {/* 通知轮询器 */}
-      <NotificationPoller />
-
       {/* 全局事件 SSE 订阅（cron_fired 等跨 session toast） */}
       <GlobalEventStream agents={agents} />
 
@@ -1044,6 +1111,8 @@ function AppInner() {
           view={primaryView}
           onChange={handlePrimaryViewChange}
           roundtableRunningCount={roundtableRunningCount}
+          theme={theme}
+          onToggleTheme={toggleTheme}
           onTopMouseDown={handleDragAreaMouseDown}
         />
         <div className="app-right">
@@ -1056,6 +1125,11 @@ function AppInner() {
         </div>
 
         <div className="top-bar-right">
+          <DailyTokenBadge
+            agents={agents}
+            backendOnline={backendOnline}
+            onOpenObservability={() => openObservabilitySettings('tokens')}
+          />
           <div className="window-controls" data-tauri-drag-region={false}>
             {/* VSCode runtime 下显示 IDE 桥接状态 chip（其他 runtime 自动隐身）。
                 inline 渲染（不用 portal），自然继承 .window-controls 的 flex 排版。 */}
@@ -1074,6 +1148,24 @@ function AppInner() {
           </div>
         </div>
       </header>
+
+      {/* 后端崩溃自愈或非主聊视图离线状态条：避免与 Chat 内自带离线横幅重复叠放 */}
+      {(backendCrashNotice || (!backendOnline && !showChatPanel)) && (
+        <div className="backend-recovery-banner" role="status" aria-live="polite">
+          <span className="backend-recovery-dot" aria-hidden="true" />
+          <span className="backend-recovery-text">
+            {backendCrashNotice || '本地后端暂时离线，正在等待自动重连…'}
+          </span>
+          <button
+            type="button"
+            className="backend-recovery-btn"
+            onClick={() => { void handleManualBackendRecheck() }}
+            disabled={recheckingBackend}
+          >
+            {recheckingBackend ? '检测中…' : '立即重试'}
+          </button>
+        </div>
+      )}
 
       {/* ===== 第二层：侧边栏 + 主内容区（并排）=====
        *  关键：三种视图（companions / roundtable / settings）都"始终挂载"，
@@ -1111,59 +1203,37 @@ function AppInner() {
             agents={agents}
             initialSessions={initialSessions}
             onAgentsChange={setAgents}
-            onSelectSession={(s) => {
-              // 2026-05-22：不再调 handleExitDeepCollab——选单聊会话只是看不同会话，
-              //   议事厅状态应保留（跟 line 484 切视图的语义对齐）。
-              //   原逻辑会清 activeScene/existingCollabSessionId→切回议事厅丢 session。
-              persistAndSetSession(s)
-              // mobile auto-close drawer（drawer 惯例）；桌面保持展开方便继续操作
-              if (typeof window !== 'undefined' && window.innerWidth <= 768) setSidebarOpen(false)
-              if (!s) return
-              if (s.agent_id === 'default') {
-                setCurrentAgentId('default')
-                return
-              }
-              if (s.agent_id && agents.some((agent) => agent.id === s.agent_id)) {
-                setCurrentAgentId(s.agent_id)
-              }
-            }}
-            onSelectAgent={(agentId) => {
-              // 2026-05-22：不再调 handleExitDeepCollab——选 agent 只是看伙伴默认页，
-              //   议事厅该隐藏但保持挂载（跟 onSelectSession 对齐）。
-              setCurrentAgentId(agentId)
-              persistAndSetSession(null)  // 切 agent 时清空会话记忆
-              // mobile auto-close drawer；桌面保持展开
-              if (typeof window !== 'undefined' && window.innerWidth <= 768) setSidebarOpen(false)
-            }}
+            onSelectSession={handleSidebarSelectSession}
+            onSelectAgent={handleSidebarSelectAgent}
             runningSessionIds={runningSessionIds}
-            onOpenWorkshop={(mode, aid) => {
-              void openCharacterWorkshop(mode, aid)
-            }}
+            onOpenWorkshop={handleSidebarOpenWorkshop}
             onOpenCollab={handleOpenCollabSession}
-            onOpenExportImport={() => setExportImportOpen(true)}
+            onOpenExportImport={handleSidebarOpenExportImport}
           />
         </div>
 
-        {/* roundtable 视图：always mounted。
-            跟 companions wrapper 一样的 mobile drawer 行为——roundtable 列表也是
-            "左侧导航"性质，mobile 上应该用 drawer 而非常驻。 */}
-        <div
-          className={`sidebar-wrapper ${sidebarOpen ? 'sidebar-open' : ''}`}
-          data-view-active={primaryView === 'roundtable'}
-          style={primaryView === 'roundtable' ? undefined : { display: 'none' }}
-        >
-          <RoundtableList
-            agents={agents}
-            activeCollabSessionId={isDeepCollabMode ? existingCollabSessionId : undefined}
-            isActive={primaryView === 'roundtable'}
-            refreshSignal={roundtableRefreshTick}
-            runningSessionIds={runningSessionIds}
-            onOpenCollab={handleOpenCollabSession}
-            onCollabCreated={handleSceneCreated}
-            onCollabDeleted={handleCollabDeleted}
-            onCollabRenamed={handleCollabRenamed}
-          />
-        </div>
+        {/* roundtable 视图：首次进入才 lazy mount，之后保持挂载用 display 切换。 */}
+        {roundtableEverMounted && (
+          <div
+            className={`sidebar-wrapper ${sidebarOpen ? 'sidebar-open' : ''}`}
+            data-view-active={primaryView === 'roundtable'}
+            style={primaryView === 'roundtable' ? undefined : { display: 'none' }}
+          >
+            <Suspense fallback={primaryView === 'roundtable' ? <LazyFeatureFallback label="议事厅列表载入中..." /> : null}>
+              <RoundtableList
+                agents={agents}
+                activeCollabSessionId={isDeepCollabMode ? existingCollabSessionId : undefined}
+                isActive={primaryView === 'roundtable'}
+                refreshSignal={roundtableRefreshTick}
+                runningSessionIds={runningSessionIds}
+                onOpenCollab={handleOpenCollabSession}
+                onCollabCreated={handleSceneCreated}
+                onCollabDeleted={handleCollabDeleted}
+                onCollabRenamed={handleCollabRenamed}
+              />
+            </Suspense>
+          </div>
+        )}
 
         {/* settings 视图：首次进入才 lazy mount，之后保持挂载用 display 切换 */}
         {settingsEverMounted && (
@@ -1175,7 +1245,11 @@ function AppInner() {
             >
               <SettingsView
                 initialTab={settingsInitialTab}
+                initialTabNonce={settingsTabNonce}
+                observabilitySubTab={observabilitySubTab}
+                auxSubTab={auxSubTab}
                 focusAgentId={settingsFocusAgentId}
+                activeSessionId={currentSession?.id ?? null}
               />
             </div>
           </Suspense>
@@ -1212,68 +1286,35 @@ function AppInner() {
             </div>
 
             <div className="main-header-actions" data-tauri-drag-region={false}>
-              <>
-                  <SummonButton
-                    currentAgentId={currentAgentId || ''}
-                    currentSessionId={currentSession?.id || ''}
-                    agents={agents}
-                    onConsultEvent={handleConsultEvent}
-                    onGoRoundtable={() => setPrimaryView('roundtable')}
-                    onEscalateToCouncil={() => setChatToCouncilOpen(true)}
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => setChatToCouncilOpen(true)}
-                    title="带当前对话与工作区拉去议事厅评审"
-                    aria-label="拉上会评审"
-                  >
-                    <UsersRound size={16.5} strokeWidth={1.8} />
-                  </button>
-                  <RelationPanel
-                    currentAgentId={currentAgentId || ''}
-                    agents={agents}
-                  />
-                  <JealousyIndicator
-                    currentAgentId={currentAgentId || ''}
-                    agents={agents}
-                  />
-                  <button
-                    className={`icon-btn ${showAchievements ? 'active' : ''}`}
-                    onClick={() => setShowAchievements(!showAchievements)}
-                    title="成就之殿"
-                  >
-                    <Trophy size={17} />
-                  </button>
-                  <button
-                    className="icon-btn"
-                    onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                    title={theme === 'dark' ? '切换亮色模式' : '切换暗色模式'}
-                  >
-                    {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-                  </button>
-                  <button
-                    className={`icon-btn ${showMemory ? 'active' : ''}`}
-                    onClick={() => { void openMemoryBrowser(currentAgentId || undefined) }}
-                    title="记忆浏览器"
-                  >
-                    <BookOpen size={17} />
-                  </button>
-                  <button
-                    className={`icon-btn ${showToolStats ? 'active' : ''}`}
-                    onClick={() => { setShowToolStats(!showToolStats); setShowMemory(false) }}
-                    title="工具统计"
-                  >
-                    <BarChart3 size={17} />
-                  </button>
-                  <button
-                    className={`icon-btn ${showCron ? 'active' : ''}`}
-                    onClick={() => { setShowCron(!showCron); setShowMemory(false); setShowToolStats(false) }}
-                    title="定时任务"
-                  >
-                    <Clock size={17} />
-                  </button>
-            </>
+              {hasCurrentSessionMessages && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setChatToCouncilOpen(true)}
+                  title="带当前对话与工作区拉去议事厅评审"
+                  aria-label="拉上会评审"
+                >
+                  <UsersRound size={16.5} strokeWidth={1.8} />
+                </button>
+              )}
+              <button
+                type="button"
+                className={`icon-btn ${showMemory ? 'active' : ''}`}
+                onClick={() => { void openMemoryBrowser(currentAgentId || undefined) }}
+                title="记忆浏览器"
+                aria-label="记忆浏览器"
+              >
+                <BookOpen size={17} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn ${showCron ? 'active' : ''}`}
+                onClick={() => { setShowCron(!showCron); setShowMemory(false) }}
+                title="定时任务"
+                aria-label="定时任务"
+              >
+                <Clock size={17} />
+              </button>
             </div>
           </div>
           )}
@@ -1332,12 +1373,10 @@ function AppInner() {
               backendOnline={backendOnline}
               agents={agents}
               userTitle={config?.user?.title}
-              onSessionCreated={(session) => persistAndSetSession(session)}
+              onSessionCreated={persistAndSetSession}
               onLoadingChange={handleLoadingChange}
               pendingHandoff={pendingChatHandoff}
-              onConsumeHandoff={(id) => {
-                setPendingChatHandoff((prev) => (prev?.id === id ? null : prev))
-              }}
+              onConsumeHandoff={handleConsumeHandoff}
             />
           </div>
 
@@ -1345,11 +1384,13 @@ function AppInner() {
               右主聊残留消息"的错位画面（2026-09-29）。发起入口在左侧列表头部。 */}
           {primaryView === 'roundtable' && !isDeepCollabMode && (
             <div className="roundtable-empty-main">
-              <CollabEmptyState
-                title="议事厅"
-                description="从左侧选择一个协作会话，或点击「发起协作」开一场新的"
-                tip="协作由两名以上角色同台参与"
-              />
+              <Suspense fallback={null}>
+                <CollabEmptyState
+                  title="议事厅"
+                  description="从左侧选择一个协作会话，或点击「发起协作」开一场新的"
+                  tip="协作由两名以上角色同台参与"
+                />
+              </Suspense>
             </div>
           )}
         </div>
@@ -1365,14 +1406,9 @@ function AppInner() {
             agentId={currentAgentId || undefined}
             agents={agents}
             currentSessionId={currentSession?.id}
+            initialTab={memoryInitialTab}
+            initialTabNonce={memoryTabNonce}
           />
-        </Suspense>
-      )}
-
-      {/* 工具统计面板 */}
-      {showToolStats && (
-        <Suspense fallback={<LazyFeatureFallback label="工具统计载入中..." />}>
-          <ToolStatsPanel onClose={() => setShowToolStats(false)} />
         </Suspense>
       )}
 
@@ -1387,13 +1423,6 @@ function AppInner() {
         </Suspense>
       )}
 
-      {/* 成就面板 */}
-      {showAchievements && (
-        <Suspense fallback={<LazyFeatureFallback label="成就面板载入中..." />}>
-          <AchievementPanel onClose={() => setShowAchievements(false)} />
-        </Suspense>
-      )}
-
       {/* 角色工坊：仅在打开时才按需加载挂载 */}
       {workshopOpen && (
         <Suspense fallback={null}>
@@ -1402,8 +1431,8 @@ function AppInner() {
             onClose={() => setWorkshopOpen(false)}
             mode={workshopMode}
             agentId={workshopAgentId}
-            onOpenMemoryBrowser={(aid) => {
-              void openMemoryBrowser(aid)
+            onOpenMemoryBrowser={(aid, tab) => {
+              void openMemoryBrowser(aid, tab)
             }}
             onAgentCreated={(newId) => {
               // 刷新 agents 列表
@@ -1432,19 +1461,61 @@ function AppInner() {
         </Suspense>
       )}
 
-      {/* 单聊 → 议事厅拉上会评审弹窗 */}
-      <ChatToCouncilModal
-        open={chatToCouncilOpen}
-        onClose={() => setChatToCouncilOpen(false)}
-        agents={agents}
-        currentAgentId={currentAgentId}
-        currentSession={currentSession}
-        messages={useAppStore.getState().sessions[currentSession?.id || '']?.chatMessages ?? []}
-        onLaunched={handleSceneCreated}
-      />
+      {/* 单聊 → 议事厅拉上会评审弹窗：仅打开时按需加载 */}
+      {chatToCouncilOpen && (
+        <Suspense fallback={null}>
+          <ChatToCouncilModal
+            open={chatToCouncilOpen}
+            onClose={() => setChatToCouncilOpen(false)}
+            agents={agents}
+            currentAgentId={currentAgentId}
+            currentSession={currentSession}
+            messages={useAppStore.getState().sessions[currentSession?.id || '']?.chatMessages ?? []}
+            onLaunched={handleSceneCreated}
+          />
+        </Suspense>
+      )}
 
-      {/* 全局版本升级提示弹窗 */}
-      <UpdateModal />
+      {/* 全局版本升级提示弹窗：仅触发升级弹窗时按需加载 */}
+      <LazyUpdateModalGate />
+
+      {/* 全局 Ctrl+K 超级命令面板：仅呼出时按需加载，平时零像素占位 */}
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            agents={agents}
+            currentAgentId={currentAgentId}
+            theme={theme}
+            sidebarOpen={sidebarOpen}
+            onSelectSession={handleSidebarSelectSession}
+            onOpenCollab={handleOpenCollabSession}
+            onSelectAgent={handleSidebarSelectAgent}
+            onNewChatForCurrentAgent={() => {
+              setPrimaryView('companions')
+              persistAndSetSession(null)
+            }}
+            onChangePrimaryView={handlePrimaryViewChange}
+            onOpenSettingsTab={(tab) => {
+              setSettingsInitialTab(tab)
+              setSettingsTabNonce((n) => n + 1)
+              setSettingsFocusAgentId(null)
+              setShowMemory(false)
+              setShowCron(false)
+              setPrimaryView('settings')
+            }}
+            onToggleTheme={toggleTheme}
+            onToggleSidebar={() => setSidebarOpen((v) => !v)}
+            onOpenMemory={() => { void openMemoryBrowser(currentAgentId || undefined) }}
+            onOpenToolStats={() => openObservabilitySettings('tokens')}
+            onOpenCron={() => { setShowCron(true); setShowMemory(false) }}
+            onOpenWorkshopCreate={() => { void openCharacterWorkshop('create') }}
+            onOpenExportImport={() => setExportImportOpen(true)}
+            onOpenChatToCouncil={() => setChatToCouncilOpen(true)}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

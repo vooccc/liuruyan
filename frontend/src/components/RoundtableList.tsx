@@ -1,3 +1,4 @@
+import '../styles/roundtableList.css'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Edit3, Search, Trash2, UsersRound } from 'lucide-react'
 import {

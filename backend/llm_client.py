@@ -418,11 +418,18 @@ _TOOL_RESULT_IMAGE_ANCHOR = " [attachment(s) shown in following user message]"
 # ── 工具调用 context（task-local）──
 # LLMClient 是全局单例，必须用 ContextVar 隔离 per-task 状态；用实例变量会被
 # 并发会话的 chat() 互相覆盖，造成工具/runtime 拿到错误 session_id 的 bug。
-_current_agent_id_var: "contextvars.ContextVar[str]" = contextvars.ContextVar(
-    "llm_current_agent_id", default="default"
+_current_agent_id_var: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "llm_current_agent_id", default=None
 )
 _current_session_id_var: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
     "llm_current_session_id", default=None
+)
+# 记账归属会话 ID（与运行时隔离 session_id 解耦）：
+# 狼人杀 / 谁是卧底 / 自主协作会为每个角色分配独立虚拟会话 ID 隔离上下文，
+# 记账时通过本 ContextVar 归属到父级议事厅会话（或按整局归一的逻辑 ID），
+# 既不虚增活跃会话，也不污染父会话历史与上下文窗口估算。
+_accounting_session_id_var: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "llm_accounting_session_id", default=None
 )
 
 # 2026-05-12 P3 方案：当前 LLM 调用的 provider 是否原生支持 Anthropic PDF document block。
@@ -447,7 +454,7 @@ _provider_supports_pdf_native_var: "contextvars.ContextVar[bool]" = contextvars.
 #
 # - LLMClient.chat 显式接 `call_config: Optional[CallModelConfig] = None` 参数
 # - 同时维护这个 ContextVar，chat 一开头自动 set；`_get_api_client` 自动读
-# - 调用点（worker / main.py / social_bus 等）外层用 `with use_call_config(cfg):`
+# - 调用点（worker / main.py 等）外层用 `with use_call_config(cfg):`
 #   set 一次，让中间层（agent.chat / LeadAgent.run_streaming / subagent.engine）
 #   不必逐层透传——它们最终落到 LLMClient.chat 时 ContextVar 已经 set 好
 # - 全程**绝不写**任何 LLMClient 实例字段；并发会话之间 ContextVar 按 asyncio
@@ -596,6 +603,60 @@ def use_call_config(call_config):
             yield
         finally:
             _active_call_config_var.reset(token)
+
+    return _ctx()
+
+
+def use_accounting_session(session_id: Optional[str]):
+    """上下文管理器：绑定当前任务作用域的 Token 记账归属会话 ID（不改变运行时隔离 session_id）。"""
+    from contextlib import contextmanager
+
+    clean = str(session_id).strip() if session_id else None
+
+    @contextmanager
+    def _ctx():
+        token = _accounting_session_id_var.set(clean)
+        try:
+            yield
+        finally:
+            _accounting_session_id_var.reset(token)
+
+    return _ctx()
+
+
+def use_usage_context(
+    *,
+    agent_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    accounting_session_id: Optional[str] = None,
+):
+    """上下文管理器：为后台辅助调用（chat_completion / chat_completion_async 等）绑定归因上下文，
+    无需改变调用签名，兼容单测桩对象的极简方法签名。
+    """
+    from contextlib import contextmanager
+
+    clean_agent = str(agent_id).strip() if agent_id is not None and str(agent_id).strip() else None
+    clean_session = str(session_id).strip() if session_id is not None and str(session_id).strip() else None
+    clean_acct = (
+        str(accounting_session_id).strip()
+        if accounting_session_id is not None and str(accounting_session_id).strip()
+        else None
+    )
+
+    @contextmanager
+    def _ctx():
+        t_agent = _current_agent_id_var.set(clean_agent) if clean_agent is not None else None
+        t_sess = _current_session_id_var.set(clean_session) if clean_session is not None else None
+        t_acct = _accounting_session_id_var.set(clean_acct) if clean_acct is not None else None
+        try:
+            yield
+        finally:
+            if t_acct is not None:
+                _accounting_session_id_var.reset(t_acct)
+            if t_sess is not None:
+                _current_session_id_var.reset(t_sess)
+            if t_agent is not None:
+                _current_agent_id_var.reset(t_agent)
 
     return _ctx()
 
@@ -948,7 +1009,9 @@ class LLMClient:
         这是 user 2026-05-09 23:18 报的真实事故根因。
         """
         cc = _active_call_config_var.get()
-        return cc.model if cc is not None else self.model
+        if cc is not None and getattr(cc, "model", None):
+            return cc.model
+        return getattr(self, "model", None) or ""
 
     @staticmethod
     def _inject_reasoning_effort_extra(extras: Dict[str, Any]) -> Dict[str, Any]:
@@ -1090,7 +1153,7 @@ class LLMClient:
         messages: List[Dict[str, str]],
         stream: bool = True,
         use_tools: bool = True,
-        agent_id: str = "default",
+        agent_id: Optional[str] = None,
         session_id: str = None,
         prompt_cache_info: Dict = None,
         chain_hook=None,
@@ -1141,7 +1204,7 @@ class LLMClient:
         messages: List[Dict[str, str]],
         stream: bool = True,
         use_tools: bool = True,
-        agent_id: str = "default",
+        agent_id: Optional[str] = None,
         session_id: str = None,
         prompt_cache_info: Dict = None,
         chain_hook=None,
@@ -1177,21 +1240,20 @@ class LLMClient:
                 None 时维持老行为（按 agent_id 查 manager 白名单）。
                 空列表 ``[]`` = 一个工具都不给（合法语义）。
         """
-        # 保存当前 agent_id 和 session_id 供工具调用时使用。
-        # 注意：LLMClient 是全局单例（get_llm_client()）+ self._current_* 是实例变量
-        # = 跨 asyncio task 共享。如果无条件赋值，use_tools=False 的内部辅助调用
-        # （chat_completion_async / chat_completion / web_extract 摘要等）会把状态
-        # 污染成 default/None，破坏并发跑的 use_tools=True 主对话流的工具调用 context
-        # （root cause: 工具/runtime context missing: session_id=None, agent_id='default'）。
-        # use_tools=False 路径不调工具，self._current_* 跟它们无关；这里只在 use_tools=True
-        # 时设状态。
+        # 保存当前 agent_id 和 session_id（task-local ContextVar，并发会话隔离）。
+        # 约定：None = 未提供角色；显式传入的 "default" 视为真实默认智能体 ID。
+        # - use_tools=True：无条件设置并退出时 reset
+        # - use_tools=False：显式传入（非 None）时设置并退出时 reset；未传时保留外层任务已有上下文
         _agent_token = None
         _session_token = None
         if use_tools:
-            # ContextVar.set 返回的 token 仅当前 task context 生效，
-            # 退出时通过 finally reset 防止同协程后续请求残留串台。
             _agent_token = _current_agent_id_var.set(agent_id)
             _session_token = _current_session_id_var.set(session_id)
+        else:
+            if session_id is not None:
+                _session_token = _current_session_id_var.set(session_id)
+            if agent_id is not None and str(agent_id).strip():
+                _agent_token = _current_agent_id_var.set(str(agent_id).strip())
 
         max_retries = max(0, int(os.getenv("LLM_RETRY_ON_BUSY_MAX", "2") or 0))
         backoffs = _parse_retry_backoffs(os.getenv("LLM_RETRY_ON_BUSY_BACKOFFS", "1.5,3.0"))
@@ -1329,10 +1391,15 @@ class LLMClient:
 
         # Anthropic 原生模式
         if effective_provider == "anthropic":
+            _ctx_aid = _current_agent_id_var.get()
+            eff_agent = _ctx_aid if _ctx_aid is not None else agent_id
+            eff_session = _current_session_id_var.get()
+            if eff_session is None:
+                eff_session = session_id
             async for event in self._ensure_anthropic_client().chat(
                 messages, stream, use_tools,
-                agent_id=agent_id,
-                session_id=_current_session_id_var.get(),
+                agent_id=eff_agent,
+                session_id=eff_session,
                 prompt_cache_info=prompt_cache_info,
                 chain_hook=chain_hook,
                 allowed_tools_override=allowed_tools_override,
@@ -1367,16 +1434,19 @@ class LLMClient:
 
     @staticmethod
     def _normalize_openai_usage(usage_obj) -> dict | None:
-        """OpenAI 协议 usage 对象 → 跟 Anthropic 同语义的 4 字段 dict。
+        """OpenAI / 算力账号 / 兼容协议 usage 对象 → 统一 4 字段 dict。
 
-        关键归一化：OpenAI 规范的 `prompt_tokens` **包含** cached 部分，
-        Anthropic 规范的 `input_tokens` **不含** cache。为了让两条路径下
-        `total = input + output + cache_read + cache_create` 都不重复计数、
-        且 `input` 字段语义一致，这里把 cached 部分剥出 input 入 cache_read。
-
-        cached_tokens 字段在 `prompt_tokens_details.cached_tokens`（OpenAI 标准；
-        讯飞兼容 / DeepSeek / 智谱等多数兼容协议遵循）。拿不到字段时回退 0，
-        行为退回到"全 prompt 计入 input、cache 字段 0"的老语义。
+        关键归一化：
+        1. OpenAI ChatCompletions 形态（含 `prompt_tokens` / `completion_tokens`）：
+           `prompt_tokens` 包含 cached（以及 Devin 的 `cache_creation_input_tokens`），
+           剥离出 `cache_read` 与 `cache_create` 后余量入 `input_tokens`，保证
+           `total = input + output + cache_read + cache_create` 不重复计数。
+        2. Anthropic Messages 形态（如 Liuruyan Claude 通道直透 `input_tokens` /
+           `output_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens`）：
+           `input_tokens` 本身不含 cache，直接按原值归类。
+        3. OpenAI Responses 形态（含 `input_tokens` + `input_tokens_details.cached_tokens`
+           且无 Anthropic cache 字段）：`input_tokens` 包含 cached，剥出 `cache_read`。
+        4. 全 0 或缺失时返回 None，绝不伪造估算值。
 
         Returns:
             None - usage_obj 为 None 或全 0
@@ -1386,30 +1456,114 @@ class LLMClient:
             return None
         try:
             _get = LLMClient._usage_field
-            prompt_total = int(_get(usage_obj, "prompt_tokens", 0) or 0)
-            completion = int(_get(usage_obj, "completion_tokens", 0) or 0)
-            details = _get(usage_obj, "prompt_tokens_details", None)
-            cached = 0
-            if details is not None:
-                cached = int(_get(details, "cached_tokens", 0) or 0)
-            if not cached:
-                input_details = _get(usage_obj, "input_tokens_details", None)
-                if input_details is not None:
-                    cached = int(_get(input_details, "cached_tokens", 0) or 0)
-            if not cached:
-                cached = int(_get(usage_obj, "cached_tokens", 0) or 0)
-            if cached < 0:
+            raw_prompt = _get(usage_obj, "prompt_tokens", None)
+            raw_completion = _get(usage_obj, "completion_tokens", None)
+
+            if raw_prompt is not None or raw_completion is not None:
+                prompt_total = max(int(raw_prompt or 0), 0)
+                completion = max(int(raw_completion or 0), 0)
+                details = _get(usage_obj, "prompt_tokens_details", None)
                 cached = 0
-            # cached 不能超过 prompt_total（防协议返脏数据）
-            cached = min(cached, prompt_total)
-            return {
-                "input_tokens": max(prompt_total - cached, 0),
-                "output_tokens": completion,
+                if details is not None:
+                    cached = int(_get(details, "cached_tokens", 0) or 0)
+                if not cached:
+                    input_details = _get(usage_obj, "input_tokens_details", None)
+                    if input_details is not None:
+                        cached = int(_get(input_details, "cached_tokens", 0) or 0)
+                if not cached:
+                    cached = int(_get(usage_obj, "cached_tokens", 0) or 0)
+                if not cached:
+                    cached = int(_get(usage_obj, "cache_read_input_tokens", 0) or 0)
+                if cached < 0:
+                    cached = 0
+                # cached 不能超过 prompt_total（防协议返脏数据）
+                cached = min(cached, prompt_total)
+                cache_create = int(_get(usage_obj, "cache_creation_input_tokens", 0) or 0)
+                if cache_create < 0:
+                    cache_create = 0
+                cache_create = min(cache_create, max(prompt_total - cached, 0))
+                uncached_input = max(prompt_total - cached - cache_create, 0)
+                if not (uncached_input or completion or cached or cache_create):
+                    return None
+                norm = {
+                    "input_tokens": uncached_input,
+                    "output_tokens": completion,
+                    "cache_read": cached,
+                    "cache_create": cache_create,
+                }
+                LLMClient._warn_if_total_mismatch(usage_obj, norm)
+                return norm
+
+            # 兜底支持 Anthropic Messages / OpenAI Responses 原始字典形态（如 Liuruyan Claude 算力通道）
+            raw_in = _get(usage_obj, "input_tokens", None)
+            raw_out = _get(usage_obj, "output_tokens", None)
+            raw_cr_anth = _get(usage_obj, "cache_read_input_tokens", None)
+            raw_cc_anth = _get(usage_obj, "cache_creation_input_tokens", None)
+            if (
+                raw_in is None
+                and raw_out is None
+                and raw_cr_anth is None
+                and raw_cc_anth is None
+            ):
+                return None
+
+            in_val = max(int(raw_in or 0), 0)
+            out_val = max(int(raw_out or 0), 0)
+            input_details = _get(usage_obj, "input_tokens_details", None)
+            if raw_cr_anth is None and raw_cc_anth is None and input_details is not None:
+                # OpenAI Responses 原生形态：input_tokens 包含 input_tokens_details.cached_tokens
+                cached = max(int(_get(input_details, "cached_tokens", 0) or 0), 0)
+                cached = min(cached, in_val)
+                uncached_input = max(in_val - cached, 0)
+                cache_create = 0
+            else:
+                # Anthropic Messages 原生形态：input_tokens 不含 cache_read / cache_create
+                uncached_input = in_val
+                cached = max(int(raw_cr_anth or 0), 0)
+                cache_create = max(int(raw_cc_anth or 0), 0)
+
+            if not (uncached_input or out_val or cached or cache_create):
+                return None
+            norm = {
+                "input_tokens": uncached_input,
+                "output_tokens": out_val,
                 "cache_read": cached,
-                "cache_create": 0,  # OpenAI 协议无对应字段
+                "cache_create": cache_create,
             }
+            LLMClient._warn_if_total_mismatch(usage_obj, norm)
+            return norm
         except Exception:
             return None
+
+    @staticmethod
+    def _warn_if_total_mismatch(usage_obj: Any, normalized: Dict[str, int]) -> None:
+        """核验上游声明 total_tokens 与归一化四项之和是否一致；差异仅打诊断日志，绝不伪造补齐。"""
+        raw_total = LLMClient._usage_field(usage_obj, "total_tokens", None)
+        if raw_total is None or isinstance(raw_total, bool):
+            return
+        try:
+            declared = int(raw_total)
+        except (TypeError, ValueError):
+            return
+        if declared <= 0:
+            return
+        norm_sum = (
+            normalized["input_tokens"]
+            + normalized["output_tokens"]
+            + normalized["cache_read"]
+            + normalized["cache_create"]
+        )
+        if declared != norm_sum:
+            logger.warning(
+                "[token_usage] upstream declared total_tokens=%d differs from normalized sum=%d "
+                "(input=%d output=%d cache_read=%d cache_create=%d)",
+                declared,
+                norm_sum,
+                normalized["input_tokens"],
+                normalized["output_tokens"],
+                normalized["cache_read"],
+                normalized["cache_create"],
+            )
 
     @staticmethod
     def _extract_credit_usage(usage_obj) -> Optional[float]:
@@ -1438,18 +1592,39 @@ class LLMClient:
         """
         return LLMClient._normalize_openai_usage(usage_obj)
 
-    async def _record_openai_usage(self, usage_obj) -> None:
-        """从 OpenAI usage 对象（chat.completions.usage 或 stream chunk.usage）累加 token。
+    async def _record_openai_usage(
+        self,
+        usage_obj,
+        *,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        model: Optional[str] = None,
+        update_context_breakdown: bool = True,
+        interrupted: bool = False,
+    ) -> None:
+        """从 OpenAI/算力账号 usage 对象累加真实 token（解耦工具开关与正式会话依赖）。
 
-        只在 _current_session_id 已设置时算账（即 use_tools=True 主路径）。
-        失败静默吞掉，不污染 LLM 主流程。
+        - 无论 use_tools=True/False、无论是否有正式 session_id，只要上游返回真实非零用量，
+          一律送入 SessionManager.record_token_usage（全局统计始终记录，有正式会话才记会话账）。
+        - 失败留可追踪 warning 日志但不抛向主回复流程。
         """
-        _sid = _current_session_id_var.get()
-        if not _sid:
-            return
         normalized = self._normalize_openai_usage(usage_obj)
         if not normalized:
             return
+        runtime_sid = session_id if session_id is not None else _current_session_id_var.get()
+        accounting_sid = _accounting_session_id_var.get()
+        effective_sid = (accounting_sid or runtime_sid or "").strip() or None
+        raw_ctx_agent = _current_agent_id_var.get()
+        effective_agent = (
+            str(agent_id).strip()
+            if agent_id is not None and str(agent_id).strip()
+            else (str(raw_ctx_agent).strip() if raw_ctx_agent is not None and str(raw_ctx_agent).strip() else None)
+        )
+        effective_model = (str(model or "").strip() or self._resolve_active_model() or None)
+        effective_update_breakdown = bool(
+            update_context_breakdown
+            and (not accounting_sid or accounting_sid == runtime_sid)
+        )
         try:
             from backend.collab_runtime.tools import record_collab_turn_usage
             record_collab_turn_usage(
@@ -1457,21 +1632,25 @@ class LLMClient:
                 cache_read_tokens=normalized["cache_read"],
                 cache_create_tokens=normalized["cache_create"],
                 output_tokens=normalized["output_tokens"],
-                model=self._resolve_active_model(),
+                model=effective_model,
             )
         except Exception:
             pass
         try:
             from .session import get_session_manager
             await get_session_manager().record_token_usage(
-                _sid,
+                effective_sid,
                 input_tokens=normalized["input_tokens"],
                 output_tokens=normalized["output_tokens"],
                 cache_read=normalized["cache_read"],
                 cache_create=normalized["cache_create"],
+                agent_id=effective_agent,
+                model=effective_model,
+                update_context_breakdown=effective_update_breakdown,
+                interrupted=interrupted,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("[LLMClient] record_token_usage failed sid=%s: %s", effective_sid, exc)
 
     def _normalize_tool_arguments(self, raw_args: Any, tool_name: str) -> tuple[Dict[str, Any], List[int]]:
         """
@@ -1698,8 +1877,9 @@ class LLMClient:
         翻译为 ParsedEvent.reasoning_delta。
         """
         api_client = self._get_api_client()
-        from liuruyan.llm import CoreRequest, RequestContext
+        from liuruyan.llm import CoreRequest, RequestContext, use_stream_usage_slot
         from .llm_stream_utils import (
+            UsageSettler,
             get_effective_max_output_tokens,
             get_effective_stream_idle_timeout,
             iter_stream_with_idle_timeout,
@@ -1721,7 +1901,9 @@ class LLMClient:
         # thinking={enabled,...}，行为完全可控，不会 schema 错）。
         # 真要彻底关 reasoning 的用户：去设置→模型服务→「辅助模型」选个
         # 非 reasoning 的 fast model，比 in-band 字段控制可靠多了。
-        extras: Dict[str, Any] = self._inject_reasoning_effort_extra({})
+        extras: Dict[str, Any] = self._inject_reasoning_effort_extra({
+            "stream_options": {"include_usage": True},
+        })
 
         core_req = CoreRequest(
             messages=messages,
@@ -1731,51 +1913,119 @@ class LLMClient:
             max_tokens=get_effective_max_output_tokens("openai"),
             extras=extras,
         )
-        core_ctx = RequestContext(cancel_event=None)
+        core_ctx = RequestContext(
+            agent_id=_current_agent_id_var.get(),
+            session_id=_current_session_id_var.get(),
+            cancel_event=None,
+        )
 
         # chunk-level idle timeout helper：详见 backend/llm_stream_utils.py
         idle_timeout = get_effective_stream_idle_timeout("openai")
-        async for ev in iter_stream_with_idle_timeout(
-            api_client.send_stream(core_req, core_ctx),
-            idle_timeout,
-            label="openai",
-        ):
-            if ev.type == "content_delta":
-                yield {"type": "content", "text": ev.text}
-            elif ev.type == "reasoning_delta":
-                th_ev: Dict[str, Any] = {"type": "thinking", "text": ev.text}
-                if isinstance(getattr(ev, "duration_ms", None), int) and ev.duration_ms >= 0:
-                    th_ev["duration_ms"] = ev.duration_ms
-                yield th_ev
-            elif ev.type == "usage":
-                round_credits = self._extract_credit_usage(ev.payload)
-                if round_credits is not None:
-                    yield {"type": "turn_usage", "credits_used": round_credits}
-            # tool_call_* / round_end / error 等其他事件类型本路径
-            # 不消费（无工具调用）
+        final_token_usage = None
+        final_credits: Optional[float] = None
+        usage_settler = UsageSettler()
+        with use_stream_usage_slot() as usage_slot:
+            try:
+                async for ev in iter_stream_with_idle_timeout(
+                    api_client.send_stream(core_req, core_ctx),
+                    idle_timeout,
+                    label="openai",
+                ):
+                    if ev.type == "content_delta":
+                        yield {"type": "content", "text": ev.text}
+                    elif ev.type == "reasoning_delta":
+                        th_ev: Dict[str, Any] = {"type": "thinking", "text": ev.text}
+                        if isinstance(getattr(ev, "duration_ms", None), int) and ev.duration_ms >= 0:
+                            th_ev["duration_ms"] = ev.duration_ms
+                        yield th_ev
+                    elif ev.type == "usage":
+                        # 分离有效 Token 用量与积分，避免仅含积分/全 0 的尾帧覆盖前面已收到的真实 Token
+                        if self._normalize_openai_usage(ev.payload) is not None:
+                            final_token_usage = ev.payload
+                        cred = self._extract_credit_usage(ev.payload)
+                        if cred is not None:
+                            final_credits = cred
+                    # tool_call_* / round_end / error 等其他事件类型本路径
+                    # 不消费（无工具调用）
+
+                if final_token_usage is None:
+                    raw_snap = usage_slot.get("usage")
+                    if raw_snap is not None and self._normalize_openai_usage(raw_snap) is not None:
+                        final_token_usage = raw_snap
+
+                # 正常结束统一入账一次（受 shield 保护的单次结算任务，等待锁/IO 期间取消仍完整落账且绝不双算）
+                if final_token_usage is not None:
+                    await usage_settler.settle(
+                        lambda: self._record_openai_usage(
+                            final_token_usage,
+                            update_context_breakdown=False,
+                        )
+                    )
+                if final_credits is not None:
+                    yield {"type": "turn_usage", "credits_used": final_credits}
+            except GeneratorExit:
+                raise
+            except BaseException:
+                # 流中途断链/超时/取消：
+                # - 若正常结算已启动，仅等待同一个受 shield 保护的任务完成，绝不重跑；
+                # - 若尚未启动且已收到真实 Token 用量，则启动唯一一次 interrupted=True 补偿结算。
+                fallback_usage = final_token_usage
+                if fallback_usage is None:
+                    raw_snap = usage_slot.get("usage")
+                    if raw_snap is not None and self._normalize_openai_usage(raw_snap) is not None:
+                        fallback_usage = raw_snap
+                await usage_settler.settle_on_abort(
+                    (
+                        lambda: self._record_openai_usage(
+                            fallback_usage,
+                            update_context_breakdown=False,
+                            interrupted=True,
+                        )
+                    )
+                    if fallback_usage is not None
+                    else None
+                )
+                raise
 
     async def _chat_complete(self, messages: List[Dict[str, str]]) -> str:
         """非流式输出。
 
-        优先走 ApiClient.send_once()（真正的 stream=False，避免某些 provider
-        流式卡死导致超时）；没有 send_once 的 client 退回累积 _chat_stream。
+        优先走 ApiClient.send_completion()（真正的 stream=False，避免某些 provider
+        流式卡死导致超时）；没有 send_completion 的 client 退回累积 _chat_stream。
         """
         api_client = self._get_api_client()
         if hasattr(api_client, "send_completion"):
             from liuruyan.llm import CoreRequest, RequestContext
-            from .llm_stream_utils import get_effective_max_output_tokens
+            from .llm_stream_utils import UsageSettler, get_effective_max_output_tokens
+            active_model = self._resolve_active_model()
             req = CoreRequest(
                 messages=messages,
                 system=None,
                 tools=None,
-                model=self._resolve_active_model(),
+                model=active_model,
                 max_tokens=get_effective_max_output_tokens("openai"),
                 extras=self._inject_reasoning_effort_extra({}),
             )
-            ctx = RequestContext(cancel_event=None)
+            ctx = RequestContext(
+                agent_id=_current_agent_id_var.get(),
+                session_id=_current_session_id_var.get(),
+                cancel_event=None,
+            )
             result = await api_client.send_completion(req, ctx)
-            return (result.get("content") or "").strip()
+            if isinstance(result, dict):
+                raw_usage = result.get("usage")
+                if raw_usage is not None:
+                    await UsageSettler().settle(
+                        lambda: self._record_openai_usage(
+                            raw_usage,
+                            model=active_model or result.get("model"),
+                            update_context_breakdown=False,
+                        )
+                    )
+                return (result.get("content") or "").strip()
+            return ""
 
+        # 退回 _chat_stream 路径：_chat_stream 内部已在流结束记账一次，此处不再重复入账
         parts: List[str] = []
         async for event in self._chat_stream(messages):
             if event.get("type") == "content":
@@ -1799,7 +2049,7 @@ class LLMClient:
 
         Args:
             messages: 消息列表 [{"role": "...", "content": "..."}]
-            **kwargs: 额外参数（兼容性，当前未使用）
+            **kwargs: 可选 call_config / agent_id / session_id 等
 
         Returns:
             {"content": "回复文本"} 或异常时返回 {"content": ""}
@@ -1815,10 +2065,23 @@ class LLMClient:
                 call_config = resolve_call_model_config()
             except Exception:
                 pass
+        eff_agent_id = kwargs.get("agent_id")
+        if eff_agent_id is None:
+            eff_agent_id = _current_agent_id_var.get()
+        eff_session_id = kwargs.get("session_id")
+        if eff_session_id is None:
+            eff_session_id = _current_session_id_var.get()
 
         async def _do_call():
             result = ""
-            async for event in self.chat(messages, stream=False, use_tools=False, call_config=call_config):
+            async for event in self.chat(
+                messages,
+                stream=False,
+                use_tools=False,
+                agent_id=eff_agent_id,
+                session_id=eff_session_id,
+                call_config=call_config,
+            ):
                 if event.get("type") == "content":
                     result += event.get("text", "")
             return result
@@ -1847,9 +2110,22 @@ class LLMClient:
                 call_config = resolve_call_model_config()
             except Exception:
                 pass
+        eff_agent_id = kwargs.get("agent_id")
+        if eff_agent_id is None:
+            eff_agent_id = _current_agent_id_var.get()
+        eff_session_id = kwargs.get("session_id")
+        if eff_session_id is None:
+            eff_session_id = _current_session_id_var.get()
         try:
             result = ""
-            async for event in self.chat(messages, stream=False, use_tools=False, call_config=call_config):
+            async for event in self.chat(
+                messages,
+                stream=False,
+                use_tools=False,
+                agent_id=eff_agent_id,
+                session_id=eff_session_id,
+                call_config=call_config,
+            ):
                 if event.get("type") == "content":
                     result += event.get("text", "")
             return {"content": result}
@@ -2127,8 +2403,9 @@ class LLMClient:
         if api_client is None:
             api_client = self._get_api_client()
 
-        from liuruyan.llm import CoreRequest, RequestContext
+        from liuruyan.llm import CoreRequest, RequestContext, use_stream_usage_slot
         from .llm_stream_utils import (
+            UsageSettler,
             get_effective_max_output_tokens,
             get_effective_stream_idle_timeout,
             iter_stream_with_idle_timeout,
@@ -2164,90 +2441,117 @@ class LLMClient:
         current_tool_calls: Dict[int, Dict] = {}  # index -> {id, name, arguments}
 
         finish_reason = None
-        final_usage = None  # 末 chunk usage（include_usage 后才有）
+        final_token_usage = None  # 最后一份有效 Token 用量（不被仅积分/空帧覆盖）
+        final_credits: Optional[float] = None
+        usage_settler = UsageSettler()
 
         # chunk-level idle timeout helper：详见 backend/llm_stream_utils.py
         # 必须用 wait_for 包 __anext__，不能在 async for 循环体内打时间差判断
         # —— 后者在上游静默挂死时无法触发，是 2026-05-13 聊天框光标卡死事故根因。
         idle_timeout = get_effective_stream_idle_timeout("openai")
-        async for ev in iter_stream_with_idle_timeout(
-            api_client.send_stream(core_req, core_ctx),
-            idle_timeout,
-            label="openai_tools",
-        ):
-            ev_type = ev.type
-            if ev_type == "content_delta":
-                current_content += ev.text
-                if stream:
-                    yield {"type": "content", "text": ev.text}
-            elif ev_type == "reasoning_delta":
-                current_reasoning += ev.text
-                if stream:
-                    th_ev: Dict[str, Any] = {"type": "thinking", "text": ev.text}
-                    if isinstance(getattr(ev, "duration_ms", None), int) and ev.duration_ms >= 0:
-                        th_ev["duration_ms"] = ev.duration_ms
-                    yield th_ev
-            elif ev_type == "tool_call_delta":
-                # 兜底路径：plugin 没装时（理论上不应该走这里，registry 默认装
-                # tool_call_accumulator）。按 vendor index 累积 —— 跟 Slice 1
-                # 行为完全等价，保留兼容性
-                idx = ev.index
-                if idx not in current_tool_calls:
-                    current_tool_calls[idx] = {
-                        "id": ev.id or "",
-                        "name": "",
-                        "arguments": ""
-                    }
-                if ev.id:
-                    current_tool_calls[idx]["id"] = ev.id
-                if ev.name:
-                    current_tool_calls[idx]["name"] += ev.name
-                if ev.arguments:
-                    current_tool_calls[idx]["arguments"] += ev.arguments
-            elif ev_type == "tool_call_started":
-                # P1 体感优化（2026-05-16）：accumulator plugin 在 name 一就位
-                # 时透传本事件；立即 yield 给前端，让 UI 在 args 还在累积的
-                # 1-3 秒里就渲染 calling 卡——而不是等 tool_call_complete 流末
-                # 才一次性 flash 出 N 张卡。前端按 tool_use_id 配对、收到完整
-                # tool_call 时覆盖更新即可（chatStreamMessage.ts）。
-                if stream:
-                    started_ev: Dict[str, Any] = {
-                        "type": "tool_call_started",
-                        "name": ev.name,
-                        "tool_use_id": ev.id,
-                        "id": ev.id,
-                    }
-                    cls_val = _safe_registry_concurrency_class(self.tool_registry, ev.name)
-                    if cls_val:
-                        started_ev["concurrency_class"] = cls_val
-                    yield started_ev
-            elif ev_type == "tool_call_complete":
-                # Slice 3+ 主路径：plugin 累积完成，按 toolCallId 索引（修按
-                # array index 累积可能在同名 tool_call 跨 chunk 时不稳定的 bug）
-                current_tool_calls[ev.id] = {
-                    "id": ev.id,
-                    "name": ev.name,
-                    "arguments": ev.arguments_raw,
-                    "thought_signature": getattr(ev, "thought_signature", None),
-                }
-            elif ev_type == "usage":
-                final_usage = ev.payload
-            elif ev_type == "round_end":
-                finish_reason = ev.finish_reason
-            elif ev_type == "error":
-                # 单 chunk 解析失败：parser 转 ParseError 事件继续；这里仅日志
-                logger.warning(f"[stream_parser] {ev.message}")
+        with use_stream_usage_slot() as usage_slot:
+            try:
+                async for ev in iter_stream_with_idle_timeout(
+                    api_client.send_stream(core_req, core_ctx),
+                    idle_timeout,
+                    label="openai_tools",
+                ):
+                    ev_type = ev.type
+                    if ev_type == "content_delta":
+                        current_content += ev.text
+                        if stream:
+                            yield {"type": "content", "text": ev.text}
+                    elif ev_type == "reasoning_delta":
+                        current_reasoning += ev.text
+                        if stream:
+                            th_ev: Dict[str, Any] = {"type": "thinking", "text": ev.text}
+                            if isinstance(getattr(ev, "duration_ms", None), int) and ev.duration_ms >= 0:
+                                th_ev["duration_ms"] = ev.duration_ms
+                            yield th_ev
+                    elif ev_type == "tool_call_delta":
+                        # 兜底路径：plugin 没装时（理论上不应该走这里，registry 默认装
+                        # tool_call_accumulator）。按 vendor index 累积 —— 跟 Slice 1
+                        # 行为完全等价，保留兼容性
+                        idx = ev.index
+                        if idx not in current_tool_calls:
+                            current_tool_calls[idx] = {
+                                "id": ev.id or "",
+                                "name": "",
+                                "arguments": ""
+                            }
+                        if ev.id:
+                            current_tool_calls[idx]["id"] = ev.id
+                        if ev.name:
+                            current_tool_calls[idx]["name"] += ev.name
+                        if ev.arguments:
+                            current_tool_calls[idx]["arguments"] += ev.arguments
+                    elif ev_type == "tool_call_started":
+                        # P1 体感优化（2026-05-16）：accumulator plugin 在 name 一就位
+                        # 时透传本事件；立即 yield 给前端，让 UI 在 args 还在累积的
+                        # 1-3 秒里就渲染 calling 卡——而不是等 tool_call_complete 流末
+                        # 才一次性 flash 出 N 张卡。前端按 tool_use_id 配对、收到完整
+                        # tool_call 时覆盖更新即可（chatStreamMessage.ts）。
+                        if stream:
+                            started_ev: Dict[str, Any] = {
+                                "type": "tool_call_started",
+                                "name": ev.name,
+                                "tool_use_id": ev.id,
+                                "id": ev.id,
+                            }
+                            cls_val = _safe_registry_concurrency_class(self.tool_registry, ev.name)
+                            if cls_val:
+                                started_ev["concurrency_class"] = cls_val
+                            yield started_ev
+                    elif ev_type == "tool_call_complete":
+                        # Slice 3+ 主路径：plugin 累积完成，按 toolCallId 索引（修按
+                        # array index 累积可能在同名 tool_call 跨 chunk 时不稳定的 bug）
+                        current_tool_calls[ev.id] = {
+                            "id": ev.id,
+                            "name": ev.name,
+                            "arguments": ev.arguments_raw,
+                            "thought_signature": getattr(ev, "thought_signature", None),
+                        }
+                    elif ev_type == "usage":
+                        if self._normalize_openai_usage(ev.payload) is not None:
+                            final_token_usage = ev.payload
+                        cred = self._extract_credit_usage(ev.payload)
+                        if cred is not None:
+                            final_credits = cred
+                    elif ev_type == "round_end":
+                        finish_reason = ev.finish_reason
+                    elif ev_type == "error":
+                        # 单 chunk 解析失败：parser 转 ParseError 事件继续；这里仅日志
+                        logger.warning(f"[stream_parser] {ev.message}")
 
-        # 流结束 → token usage 算账（include_usage 末 chunk）
-        await self._record_openai_usage(final_usage)
+                if final_token_usage is None:
+                    raw_snap = usage_slot.get("usage")
+                    if raw_snap is not None and self._normalize_openai_usage(raw_snap) is not None:
+                        final_token_usage = raw_snap
+
+                # 流结束 → token usage 算账（单次受 shield 保护结算任务，防取消漏记与双算）
+                if final_token_usage is not None:
+                    await usage_settler.settle(lambda: self._record_openai_usage(final_token_usage))
+            except GeneratorExit:
+                raise
+            except BaseException:
+                fallback_usage = final_token_usage
+                if fallback_usage is None:
+                    raw_snap = usage_slot.get("usage")
+                    if raw_snap is not None and self._normalize_openai_usage(raw_snap) is not None:
+                        fallback_usage = raw_snap
+                await usage_settler.settle_on_abort(
+                    (lambda: self._record_openai_usage(fallback_usage, interrupted=True))
+                    if fallback_usage is not None
+                    else None
+                )
+                raise
 
         # mw 10 TokenUsage chain 镜像：本轮 usage 增量挂 _round_done payload，
         # LeadAgent chain_hook 写 state["last_round_token_usage"] 让 mw 10 emit
         # token_usage_recorded 事件做 trace journal 标记（v1 仍真算账）
-        round_token_usage = self._extract_openai_round_token_usage(final_usage)
-        round_credits = self._extract_credit_usage(final_usage)
-        if round_credits is not None:
-            yield {"type": "turn_usage", "credits_used": round_credits}
+        round_token_usage = self._extract_openai_round_token_usage(final_token_usage)
+        if final_credits is not None:
+            yield {"type": "turn_usage", "credits_used": final_credits}
 
         # ── 分类决策 ──────────────────────────────────────────────────
         if (finish_reason in ("tool_calls", "function_call") or current_tool_calls) and current_tool_calls:
@@ -2333,154 +2637,42 @@ class LLMClient:
                 }
                 return
 
-            batch_meta_list = build_tool_call_meta_list(self.tool_registry, parsed_tool_calls)
-            meta_by_id = {
-                tc.get("id"): batch_meta_list[idx]
-                for idx, tc in enumerate(parsed_tool_calls)
-                if tc.get("id")
-            }
+            from backend.tool_loop_runner import (
+                _BATCH_EXECUTED_EVENT,
+                execute_tool_batch_streaming,
+            )
 
-            if stream:
-                for idx, tc in enumerate(parsed_tool_calls):
-                    tc_event: Dict[str, Any] = {
-                        "type": "tool_call",
-                        "name": tc["name"],
-                        "input": tc["arguments"],
-                        "tool_use_id": tc.get("id"),
-                        **batch_meta_list[idx],
-                    }
-                    if tc.get("thought_signature"):
-                        tc_event["thought_signature"] = tc["thought_signature"]
-                    yield tc_event
-
-            # valid → dispatch_batch 真流式执行（连续 read 并发 gather，写/独占串行；
-            # 每个工具真正开跑推 tool_exec_started，跑完瞬间立即推 tool_result）
-            results_by_id: Dict[str, Dict[str, Any]] = {}
-            streamed_result_ids: set[str] = set()
-            async for batch_ev in stream_dispatch_batch(
-                self.tool_registry,
-                parsed_tool_calls,
+            batch_summary: Optional[Dict[str, Any]] = None
+            async for batch_ev in execute_tool_batch_streaming(
+                tool_registry=self.tool_registry,
+                tool_calls=parsed_tool_calls,
                 stream=stream,
-                agent_id=_current_agent_id_var.get(),
+                agent_id=_current_agent_id_var.get() or "default",
                 session_id=_current_session_id_var.get(),
                 llm_client=self,
+                include_id_and_trace=False,
+                error_prefix="Tool execution failed",
+                downgrade_images=_maybe_downgrade_images_for_non_vision_model,
             ):
-                btype = batch_ev.get("type")
-                if btype == "_batch_results":
-                    results_by_id = batch_ev.get("results_by_id") or {}
-                elif btype == "tool_exec_started" and stream:
-                    yield batch_ev
-                elif btype == "tool_exec_finished" and stream:
-                    tid = batch_ev.get("tool_use_id")
-                    entry = batch_ev.get("entry") or {}
-                    yield _build_tool_result_stream_event(
-                        batch_ev.get("name") or "",
-                        tid,
-                        entry,
-                        fallback_meta=meta_by_id.get(tid),
-                    )
-                    if tid:
-                        streamed_result_ids.add(tid)
-            executed_tool_calls = []
-            executed_tool_results = []
-            tool_result_msgs: List[Dict[str, Any]] = []
+                if batch_ev.get("type") == _BATCH_EXECUTED_EVENT:
+                    batch_summary = batch_ev
+                    continue
+                yield batch_ev
+
+            batch_summary = batch_summary or {}
+            tool_result_msgs: List[Dict[str, Any]] = [
+                {
+                    "role": "tool",
+                    "tool_call_id": item["id"],
+                    "content": item["content"],
+                }
+                for item in batch_summary.get("item_results", ())
+            ]
             # 多模态延迟图像分块投递机制
-            # 独立 user message 追加到 tool_result_msgs（紧跟 tool_results user
-            # message 之后），让模型在合法位置看到真图（不被反代 tool_result 路径
-            # 吃图）。事故根因 + 切派理由见 _split_text_and_image_blocks docstring。
-            deferred_image_blocks: List[Dict[str, Any]] = []
-            deferred_image_tool_names: List[str] = []
-            deferred_image_tool_use_ids: List[str] = []
-            for idx, tc in enumerate(parsed_tool_calls):
-                function_name = tc["name"]
-                function_args = tc["arguments"]
-                tc_id = tc.get("id")
-                executed_tool_calls.append({
-                    "name": function_name,
-                    "arguments": function_args
-                })
-
-                # tool 执行 + 结果处理整段包 try/except：任何异常都要补对应 tool message，
-                # 否则 messages 配对漏，下一轮 / 外层 fallback 会被 gpt-5 严格校验拒（400）
-                try:
-                    res_entry = results_by_id.get(tc_id) or {}
-                    if "exception" in res_entry:
-                        raise res_entry["exception"]
-                    result = res_entry.get("result", "")
-
-                    # vision: read_file 读图片返回 _content_blocks 标记位（list[block]）。
-                    # 多模态延迟图像分块投递机制
-                    # 只放 text + anchor。display_result 用脱敏文本（不含 base64）。
-                    content_blocks = _extract_content_blocks_from_tool_result(result)
-                    if content_blocks is not None:
-                        text_str, this_round_images = _split_text_and_image_blocks(content_blocks)
-                        # 非 vision 模型：image/document block 立刻降级为文字占位，
-                        # 避免下游 OpenAI converter emit image_url 让非 vision provider 400
-                        text_str, this_round_images = _maybe_downgrade_images_for_non_vision_model(
-                            text_str, this_round_images
-                        )
-                        if this_round_images:
-                            tool_msg_content = (text_str or "(image attached)") + _TOOL_RESULT_IMAGE_ANCHOR
-                            deferred_image_blocks.extend(this_round_images)
-                            deferred_image_tool_names.append(function_name)
-                            if tc_id:
-                                deferred_image_tool_use_ids.append(tc_id)
-                        else:
-                            # image 已被降级（非 vision 模型）或标记位存在但拆完没图（罕见）
-                            tool_msg_content = text_str or result
-                    else:
-                        tool_msg_content = result
-
-                    if stream and (not tc_id or tc_id not in streamed_result_ids):
-                        yield _build_tool_result_stream_event(
-                            function_name,
-                            tc_id,
-                            res_entry,
-                            fallback_meta=batch_meta_list[idx],
-                        )
-
-                    tool_result_msgs.append({
-                        "role": "tool",
-                        "tool_call_id": tc_id,
-                        "content": tool_msg_content,
-                    })
-                    executed_tool_results.append(str(result))
-                except Exception as tool_exc:
-                    err_text = f"Tool execution failed: {type(tool_exc).__name__}: {tool_exc}"
-                    tool_result_msgs.append({
-                        "role": "tool",
-                        "tool_call_id": tc_id,
-                        "content": err_text,
-                    })
-                    executed_tool_results.append(err_text)
-                    if stream and (not tc_id or tc_id not in streamed_result_ids):
-                        yield _build_tool_result_stream_event(
-                            function_name,
-                            tc_id,
-                            {"exception": tool_exc, **(results_by_id.get(tc_id) or {})},
-                            fallback_meta=batch_meta_list[idx],
-                        )
-
-            # 多模态延迟图像分块投递机制
-            # 紧跟在 tool_results 之后追加到 tool_result_msgs。外层 _chat_with_tools
-            # 拿到 _round_done.tool_result_msgs 后会逐条 messages.append → 这条
-            # user message 自然落到 messages[] 里 image-in-user-message 合法位置。
-            if deferred_image_blocks:
-                deferred_user_msg = _build_tool_image_user_message(
-                    deferred_image_blocks,
-                    deferred_image_tool_names,
-                )
-                tool_result_msgs.append(deferred_user_msg)
-                # 同时发 SSE event 让 runtime_segments / transcript 把这条 message
-                # 落盘（持久化路径见 session.append_assistant_structured 处理
-                # tool_image_attachment segment）。
-                if stream:
-                    yield {
-                        "type": "tool_image_attachment",
-                        "tool_use_ids": list(deferred_image_tool_use_ids),
-                        "tool_names": list(deferred_image_tool_names),
-                        "content_blocks": deferred_user_msg["content"],
-                    }
+            if batch_summary.get("tool_image_user_msg") is not None:
+                tool_result_msgs.append(batch_summary["tool_image_user_msg"])
+            executed_tool_calls = batch_summary.get("executed_tool_calls", [])
+            executed_tool_results = batch_summary.get("executed_tool_results", [])
 
             yield {
                 "type": "_round_done",
@@ -2588,108 +2780,45 @@ class LLMClient:
                 messages.append({"role": "user", "content": self._build_tool_retry_message(invalid_tool_calls)})
                 ctl["action"] = "continue"
                 return
-            batch_meta_list = build_tool_call_meta_list(self.tool_registry, parsed_tool_calls)
-            meta_by_id = {
-                tc.get("id"): batch_meta_list[idx]
-                for idx, tc in enumerate(parsed_tool_calls)
-                if tc.get("id")
-            }
             if stream:
                 if reasoning_content:
                     yield {"type": "thinking", "text": reasoning_content}
                 if content:
                     yield {"type": "content", "text": content}
-                for idx, tc in enumerate(parsed_tool_calls):
-                    tc_event = {
-                        "type": "tool_call",
-                        "name": tc["name"],
-                        "input": tc["arguments"],
-                        "tool_use_id": tc.get("id"),
-                        **batch_meta_list[idx],
-                    }
-                    if tc.get("thought_signature"):
-                        tc_event["thought_signature"] = tc["thought_signature"]
-                    yield tc_event
-            results_by_id = {}
-            streamed_result_ids = set()
-            async for batch_ev in stream_dispatch_batch(
-                self.tool_registry,
-                parsed_tool_calls,
+            from backend.tool_loop_runner import (
+                _BATCH_EXECUTED_EVENT,
+                execute_tool_batch_streaming,
+            )
+
+            batch_summary: Optional[Dict[str, Any]] = None
+            async for batch_ev in execute_tool_batch_streaming(
+                tool_registry=self.tool_registry,
+                tool_calls=parsed_tool_calls,
                 stream=stream,
-                agent_id=_current_agent_id_var.get(),
+                agent_id=_current_agent_id_var.get() or "default",
                 session_id=_current_session_id_var.get(),
                 llm_client=self,
+                include_id_and_trace=False,
+                error_prefix="Tool execution failed",
+                downgrade_images=_maybe_downgrade_images_for_non_vision_model,
             ):
-                btype = batch_ev.get("type")
-                if btype == "_batch_results":
-                    results_by_id = batch_ev.get("results_by_id") or {}
-                elif btype == "tool_exec_started" and stream:
-                    yield batch_ev
-                elif btype == "tool_exec_finished" and stream:
-                    tid = batch_ev.get("tool_use_id")
-                    entry = batch_ev.get("entry") or {}
-                    yield _build_tool_result_stream_event(
-                        batch_ev.get("name") or "",
-                        tid,
-                        entry,
-                        fallback_meta=meta_by_id.get(tid),
-                    )
-                    if tid:
-                        streamed_result_ids.add(tid)
-            executed_tool_calls = []
-            executed_tool_results = []
-            deferred_image_blocks = []
-            deferred_image_tool_names = []
-            deferred_image_tool_use_ids = []
-            for idx, tc in enumerate(parsed_tool_calls):
-                fn_name = tc["name"]
-                fn_args = tc["arguments"]
-                tc_id = tc.get("id")
-                executed_tool_calls.append({"name": fn_name, "arguments": fn_args})
-                try:
-                    res_entry = results_by_id.get(tc_id) or {}
-                    if "exception" in res_entry:
-                        raise res_entry["exception"]
-                    result = res_entry.get("result", "")
-                    content_blocks = _extract_content_blocks_from_tool_result(result)
-                    if content_blocks is not None:
-                        text_str, this_round_images = _split_text_and_image_blocks(content_blocks)
-                        text_str, this_round_images = _maybe_downgrade_images_for_non_vision_model(text_str, this_round_images)
-                        if this_round_images:
-                            tool_msg_content = (text_str or "(image attached)") + _TOOL_RESULT_IMAGE_ANCHOR
-                            deferred_image_blocks.extend(this_round_images)
-                            deferred_image_tool_names.append(fn_name)
-                            if tc_id:
-                                deferred_image_tool_use_ids.append(tc_id)
-                        else:
-                            tool_msg_content = text_str or str(result)
-                    else:
-                        tool_msg_content = str(result)
-                    if stream and (not tc_id or tc_id not in streamed_result_ids):
-                        yield _build_tool_result_stream_event(
-                            fn_name,
-                            tc_id,
-                            res_entry,
-                            fallback_meta=batch_meta_list[idx],
-                        )
-                    messages.append({"role": "tool", "tool_call_id": tc_id, "content": tool_msg_content})
-                    executed_tool_results.append(str(result))
-                except Exception as tool_exc:
-                    err_text = f"Tool execution failed: {type(tool_exc).__name__}: {tool_exc}"
-                    messages.append({"role": "tool", "tool_call_id": tc_id, "content": err_text})
-                    executed_tool_results.append(err_text)
-                    if stream and (not tc_id or tc_id not in streamed_result_ids):
-                        yield _build_tool_result_stream_event(
-                            fn_name,
-                            tc_id,
-                            {"exception": tool_exc, **(results_by_id.get(tc_id) or {})},
-                            fallback_meta=batch_meta_list[idx],
-                        )
-            if deferred_image_blocks:
-                deferred_user_msg = _build_tool_image_user_message(deferred_image_blocks, deferred_image_tool_names)
-                messages.append(deferred_user_msg)
-                if stream:
-                    yield {"type": "tool_image_attachment", "tool_use_ids": list(deferred_image_tool_use_ids), "tool_names": list(deferred_image_tool_names), "content_blocks": deferred_user_msg["content"]}
+                if batch_ev.get("type") == _BATCH_EXECUTED_EVENT:
+                    batch_summary = batch_ev
+                    continue
+                yield batch_ev
+
+            batch_summary = batch_summary or {}
+            for item in batch_summary.get("item_results", ()):
+                raw_content = item["content"]
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": item["id"],
+                    "content": raw_content if isinstance(raw_content, str) else str(raw_content),
+                })
+            if batch_summary.get("tool_image_user_msg") is not None:
+                messages.append(batch_summary["tool_image_user_msg"])
+            executed_tool_calls = batch_summary.get("executed_tool_calls", [])
+            executed_tool_results = batch_summary.get("executed_tool_results", [])
             ctl["retry_count"] = 0
             if chain_hook is not None:
                 should_stop_by_hook = False
@@ -2797,7 +2926,10 @@ class LLMClient:
             msg = await api_client.send_completion(req, ctx)
             if not isinstance(msg, dict):
                 raise LLMError(f"send_completion returned invalid result: {type(msg).__name__}", LLMErrorCode.RESPONSE_FORMAT, retryable=False)
-            await self._record_openai_usage(msg.get("usage"))
+            raw_usage = msg.get("usage")
+            if raw_usage is not None:
+                from .llm_stream_utils import UsageSettler
+                await UsageSettler().settle(lambda: self._record_openai_usage(raw_usage))
             return msg
 
         async def _handle_invalid(rd: Dict[str, Any]):
@@ -2859,7 +2991,7 @@ class LLMClient:
                         self.tool_registry,
                         parsed_tools,
                         stream=stream,
-                        agent_id=_current_agent_id_var.get(),
+                        agent_id=_current_agent_id_var.get() or "default",
                         session_id=_current_session_id_var.get(),
                         llm_client=self,
                     ):
@@ -3019,7 +3151,7 @@ class LLMClient:
             tool_registry=self.tool_registry,
             guard=guard,
             build_notice_event=build_tool_loop_notice_event,
-            agent_id=_current_agent_id_var.get(),
+            agent_id=_current_agent_id_var.get() or "default",
             session_id=_current_session_id_var.get(),
             stream=stream,
             run_one_round=_run_one_round,

@@ -1,443 +1,1119 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
+  AlertTriangle,
+  Archive,
   BookOpen,
+  Check,
+  ChevronDown,
+  Clock,
+  Copy,
+  Edit3,
   Eye,
   EyeOff,
+  FileCode2,
   FileText,
+  Folder,
   FolderOpen,
   Loader2,
   Lock,
   Map as MapIcon,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Save,
   ScrollText,
+  Search,
+  Sparkles,
+  Terminal,
   Workflow,
+  X,
 } from 'lucide-react'
+import { getSessionWorkspace } from '../../api/chat'
 import {
-  formatBytes,
+  archiveLryItem,
+  fixLryHealth,
+  formatApproxTokens,
+  formatChars,
   formatRelativeTime,
+  getLryArchivedFile,
   getLryCodemap,
   getLryMemoryFile,
   getLryNotes,
   getLryRule,
   getLryStatus,
   getLryWorkflow,
+  initLryWorkspace,
+  listLryArchive,
   listLryMemory,
   listLryRules,
   listLryWorkflows,
+  openWorkspaceFolder,
+  restoreLryItem,
+  saveLryCodemap,
+  saveLryMemoryFile,
+  saveLryNotes,
+  saveLryRule,
+  saveLryWorkflow,
+  type LryArchiveDetail,
+  type LryArchiveKind,
+  type LryArchiveListItem,
   type LryCodemapResponse,
+  type LryHealthIssue,
+  type LryInjectionStatus,
+  type LryMemoryDetail,
   type LryMemoryListItem,
   type LryNotesResponse,
+  type LryRuleDetail,
   type LryRuleListItem,
   type LryStatus,
+  type LryWorkflowDetail,
   type LryWorkflowListItem,
 } from '../../api/lry'
+import { getRuntime } from '../../runtime'
+import { renderChatMarkdown } from '../chatMarkdown'
+import {
+  AuditTimelineDrawer,
+  CompiledPromptDrawer,
+  CreateAssetModal,
+  type CreateAssetKind,
+} from './lry/LryWorkspaceDrawers'
+import './LryWorkspacePanel.css'
 
 /* ============================================================================
-   类型 / 常量
+   常量与工具函数
    ============================================================================ */
 
-type LryTabKey = 'rules' | 'workflows' | 'notes' | 'memory' | 'codemap'
+type LryTabKey = 'rules' | 'workflows' | 'notes' | 'memory' | 'codemap' | 'archive'
+type RuleFilterKey = 'all' | 'critical' | 'high' | 'issues'
 
-interface LryTabDef {
-  key: LryTabKey
-  label: string
-  icon: React.ReactNode
+const RECENT_WORKSPACES_KEY = 'lry_recent_workspaces'
+const NARROW_WIDTH_PX = 700
+
+const SEVERITY_META: Record<string, { label: string; dotClass: string; badgeClass: string }> = {
+  critical: { label: '红线', dotClass: 'is-critical', badgeClass: 'lry-badge-critical' },
+  high: { label: '高优', dotClass: 'is-high', badgeClass: 'lry-badge-high' },
+  warning: { label: '提醒', dotClass: 'is-warning', badgeClass: 'lry-badge-warn' },
+  info: { label: '说明', dotClass: 'is-info', badgeClass: 'lry-badge-neutral' },
+  unknown: { label: '未分级', dotClass: 'is-info', badgeClass: 'lry-badge-neutral' },
 }
 
-const LRY_TABS: LryTabDef[] = [
-  { key: 'rules', label: '规则', icon: <ScrollText size={14} /> },
-  { key: 'workflows', label: '工作流', icon: <Workflow size={14} /> },
-  { key: 'notes', label: '当下进度', icon: <FileText size={14} /> },
-  { key: 'memory', label: '记忆', icon: <BookOpen size={14} /> },
-  { key: 'codemap', label: '代码地图', icon: <MapIcon size={14} /> },
-]
-
-const SEVERITY_COLOR: Record<string, string> = {
-  critical: 'var(--accent-red)',
-  warning: 'var(--accent-amber, #d97706)',
-  info: 'var(--text-tertiary)',
+const MEMORY_KIND_LABEL: Record<string, string> = {
+  adr: '决策',
+  insight: '洞察',
+  handover: '交接',
+  note: '备忘',
 }
 
-/* ============================================================================
-   主组件
-   ============================================================================ */
+const ARCHIVE_KIND_LABEL: Record<LryArchiveKind, string> = {
+  rule: '规则',
+  workflow: '工作流',
+  memory: '记忆',
+}
+
+function getBasename(path?: string | null): string {
+  if (!path) return '未识别工作区'
+  const clean = path.replace(/[\\/]+$/, '')
+  const parts = clean.split(/[\\/]/)
+  return parts[parts.length - 1] || clean
+}
+
+function readRecentWorkspaces(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_WORKSPACES_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : []
+  } catch {
+    return []
+  }
+}
+
+function pushRecentWorkspace(path: string): string[] {
+  const norm = path.trim()
+  if (!norm) return readRecentWorkspaces()
+  const prev = readRecentWorkspaces().filter((p) => p.toLowerCase() !== norm.toLowerCase())
+  const next = [norm, ...prev].slice(0, 10)
+  try {
+    localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(next))
+  } catch {
+    /* ignore */
+  }
+  return next
+}
+
+function extractLeadingIndex(slug: string): string | null {
+  const m = slug.match(/^(\d{2,3})[-_]/)
+  return m ? m[1] : null
+}
 
 /**
- * 设置 → `.lry/` 工作区面板。
- *
- * 一次性加载 status，按需各 tab 加载列表。点条目展开右侧详情。
- *
- * 数据流：
- * - 顶部 status 一次性 fetch（counts / has_notes / has_codemap）
- * - 各 tab 进入时按需 fetch list
- * - 点条目按需 fetch 单文件 detail
- *
- * 不做：
- * - 写操作 / 编辑（设计文档 §10 P4 是 readonly view，写靠 LLM 工具）
- * - 实时刷新（rules 改后 prompt cache 都要重置，前端不该频繁触发）
+ * 剥离 Markdown 正文开头的单个 `# H1` 标题，避免与文档头部的主标题重复堆叠。
+ * 返回：{ heading, body }
  */
-export default function LryWorkspacePanel() {
+function splitLeadingHeading(markdown: string): { heading: string | null; body: string } {
+  const trimmed = (markdown || '').replace(/^\s+/, '')
+  const match = trimmed.match(/^#\s+([^\r\n]+)(?:\r?\n+|$)/)
+  if (!match) return { heading: null, body: markdown }
+  return {
+    heading: match[1].trim(),
+    body: trimmed.slice(match[0].length),
+  }
+}
+
+function renderInjectionBadge(status?: LryInjectionStatus, injectedChars?: number, totalChars?: number) {
+  if (status === 'dropped') {
+    return <span className="lry-badge lry-badge-critical">未注入</span>
+  }
+  if (status === 'truncated') {
+    const ratio =
+      injectedChars !== undefined && totalChars ? `${formatChars(injectedChars)}/${formatChars(totalChars)}` : '部分截断'
+    return (
+      <span className="lry-badge lry-badge-high" title={`仅前 ${ratio} 进入上下文`}>
+        被截断
+      </span>
+    )
+  }
+  if (status === 'empty') {
+    return <span className="lry-badge lry-badge-neutral">空文件</span>
+  }
+  return <span className="lry-badge lry-badge-ok">已注入</span>
+}
+
+interface ToastState {
+  message: string
+  undo?: { label: string; run: () => Promise<void> }
+}
+
+/* ============================================================================
+   主组件：.lry/ 项目认知工作区
+   ============================================================================ */
+
+export default function LryWorkspacePanel({
+  activeSessionId,
+}: {
+  activeSessionId?: string | null
+}) {
+  const shellRef = useRef<HTMLDivElement>(null)
+  const [isNarrow, setIsNarrow] = useState(false)
+
+  // 工作区切换态（null 表示后端默认根；优先同步当前活跃会话的本地工作区）
+  const [workspaceOverride, setWorkspaceOverride] = useState<string | null>(null)
+  const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>(() => readRecentWorkspaces())
+  const [wsPopoverOpen, setWsPopoverOpen] = useState(false)
+  const [healthPopoverOpen, setHealthPopoverOpen] = useState(false)
+  const [manualWsInput, setManualWsInput] = useState('')
+  const [wsSwitchErr, setWsSwitchErr] = useState<string | null>(null)
+
   const [status, setStatus] = useState<LryStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(true)
   const [statusErr, setStatusErr] = useState<string | null>(null)
   const [tab, setTab] = useState<LryTabKey>('rules')
   const [refreshTick, setRefreshTick] = useState(0)
 
+  // 抽屉 / 弹层 / 轻提示
+  const [promptDrawerOpen, setPromptDrawerOpen] = useState(false)
+  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false)
+  const [createKind, setCreateKind] = useState<CreateAssetKind | null>(null)
+  const [pendingFocusId, setPendingFocusId] = useState<string | null>(null)
+  const [pendingFocusPrivate, setPendingFocusPrivate] = useState(false)
+  const [fixingAction, setFixingAction] = useState<string | null>(null)
+  const [initBusy, setInitBusy] = useState(false)
+  const [toast, setToast] = useState<ToastState | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+
+  const showToast = useCallback((next: ToastState) => {
+    setToast(next)
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToast(null), next.undo ? 5200 : 2400)
+  }, [])
+
+  // 监听容器宽度切换窄屏模式
+  useEffect(() => {
+    const el = shellRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 1000
+      setIsNarrow(w < NARROW_WIDTH_PX)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // 若用户打开工作区页且当前会话绑定了本地项目目录，自动同步一次
+  const syncedSessionRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!activeSessionId || syncedSessionRef.current === activeSessionId) return
+    syncedSessionRef.current = activeSessionId
+    let cancelled = false
+    getSessionWorkspace(activeSessionId)
+      .then((ws) => {
+        if (cancelled) return
+        const wp = ws.workspace_path?.trim()
+        if (wp && !wp.startsWith('ssh://')) {
+          setWorkspaceOverride(wp)
+          setRecentWorkspaces(pushRecentWorkspace(wp))
+        }
+      })
+      .catch(() => {
+        /* 静默回退默认根 */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSessionId])
+
+  // 加载工作区总览
   const refreshStatus = useCallback(async () => {
     setStatusLoading(true)
     setStatusErr(null)
     try {
-      const result = await getLryStatus()
-      setStatus(result)
+      const res = await getLryStatus(workspaceOverride)
+      setStatus(res)
+      if (res.workspace_root) {
+        setRecentWorkspaces(pushRecentWorkspace(res.workspace_root))
+      }
     } catch (e) {
       setStatusErr(e instanceof Error ? e.message : String(e))
     } finally {
       setStatusLoading(false)
     }
+  }, [workspaceOverride])
+
+  useEffect(() => {
+    void refreshStatus()
+  }, [refreshStatus, refreshTick])
+
+  const triggerRefreshAll = useCallback(() => {
+    setRefreshTick((t) => t + 1)
   }, [])
 
-  const handleRefreshAll = useCallback(() => {
-    void refreshStatus()
-    setRefreshTick((t) => t + 1)
-  }, [refreshStatus])
-
+  // 点击空白处关闭顶栏浮层
   useEffect(() => {
-    void refreshStatus()
-  }, [refreshStatus])
+    if (!wsPopoverOpen && !healthPopoverOpen) return
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.lry-popover') || target?.closest('.lry-ws-trigger') || target?.closest('.lry-health-pill')) {
+        return
+      }
+      setWsPopoverOpen(false)
+      setHealthPopoverOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setWsPopoverOpen(false)
+        setHealthPopoverOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [wsPopoverOpen, healthPopoverOpen])
 
-  // 各 Tab 的计数徽章（不仅选中项展示，让用户一览全貌）
-  const getTabCount = useCallback(
-    (key: LryTabKey) => {
-      if (!status?.exists || !status.counts) return null
-      if (key === 'rules') return status.counts.rules ?? 0
-      if (key === 'workflows') return status.counts.workflows ?? 0
-      if (key === 'memory') return status.counts.memory ?? 0
-      return null
+  const handleSelectWorkspace = useCallback(
+    async (path: string | null) => {
+      setWsSwitchErr(null)
+      try {
+        const res = await getLryStatus(path)
+        setWorkspaceOverride(path)
+        setStatus(res)
+        if (res.workspace_root) {
+          setRecentWorkspaces(pushRecentWorkspace(res.workspace_root))
+        }
+        setWsPopoverOpen(false)
+        setManualWsInput('')
+        setRefreshTick((t) => t + 1)
+      } catch (e) {
+        setWsSwitchErr(e instanceof Error ? e.message : String(e))
+      }
     },
-    [status],
+    [],
   )
 
-  if (statusLoading) {
-    return (
-      <div style={{ padding: 24 }}>
-        <Loader2 size={16} className="spin" /> 加载 .lry/ 状态…
-      </div>
-    )
-  }
+  const handlePickFolder = useCallback(async () => {
+    setWsSwitchErr(null)
+    try {
+      const runtime = await getRuntime()
+      const picked = await runtime.dialog.pickDirectory({
+        title: '选择要查看的项目工作区目录',
+        defaultPath: status?.workspace_root || undefined,
+      })
+      if (picked) {
+        await handleSelectWorkspace(picked)
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      setWsSwitchErr(
+        msg.includes('pickDirectory') || msg.includes('不可用')
+          ? '当前运行环境不支持原生目录弹窗，请在下方粘贴项目绝对路径。'
+          : msg,
+      )
+    }
+  }, [handleSelectWorkspace, status?.workspace_root])
 
-  if (statusErr) {
-    return (
-      <div style={{ padding: 24, color: 'var(--accent-red)' }}>
-        <AlertCircle size={16} /> 加载失败：{statusErr}
-        <button
-          type="button"
-          className="toolbar-action-btn"
-          onClick={handleRefreshAll}
-          style={{ marginLeft: 12 }}
-        >
-          <RefreshCw size={13} /> 重试
-        </button>
-      </div>
-    )
-  }
+  const handleInitWorkspace = useCallback(async () => {
+    setInitBusy(true)
+    try {
+      await initLryWorkspace(workspaceOverride)
+      showToast({ message: '已初始化 .lry/ 工作区结构' })
+      triggerRefreshAll()
+    } catch (e) {
+      showToast({ message: `初始化失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setInitBusy(false)
+    }
+  }, [workspaceOverride, showToast, triggerRefreshAll])
+
+  const handleHealthFix = useCallback(
+    async (issue: LryHealthIssue) => {
+      if (!issue.fix_action) return
+      setFixingAction(issue.fix_action)
+      try {
+        await fixLryHealth(issue.fix_action, workspaceOverride)
+        showToast({
+          message:
+            issue.fix_action === 'sync_index'
+              ? '已重新生成并同步 .lry/INDEX.md'
+              : '已导入代码地图至 .lry/CODE_MAP.md',
+        })
+        if (issue.fix_action === 'import_codemap') {
+          setTab('codemap')
+        }
+        setHealthPopoverOpen(false)
+        triggerRefreshAll()
+      } catch (e) {
+        showToast({ message: `执行失败：${e instanceof Error ? e.message : String(e)}` })
+      } finally {
+        setFixingAction(null)
+      }
+    },
+    [workspaceOverride, showToast, triggerRefreshAll],
+  )
+
+  const budget = status?.budget
+  const rulesPct = budget && budget.rules_max_chars > 0
+    ? Math.min(100, Math.round((budget.rules_chars / budget.rules_max_chars) * 100))
+    : 0
+  const budgetTone: 'ok' | 'warn' | 'danger' =
+    (budget?.rules_dropped_count ?? 0) > 0 || (budget?.rules_truncated_count ?? 0) > 0
+      ? 'danger'
+      : rulesPct >= 80
+        ? 'warn'
+        : 'ok'
+
+  const healthIssues = status?.health ?? []
+  const hasHealthError = healthIssues.some((h) => h.level === 'error')
+  const activeWsPath = status?.workspace_root ?? workspaceOverride ?? ''
+
+  const mergedWorkspaceOptions = useMemo(() => {
+    const list: string[] = []
+    const pushUnique = (p?: string | null) => {
+      if (!p) return
+      if (!list.some((x) => x.toLowerCase() === p.toLowerCase())) list.push(p)
+    }
+    pushUnique(activeWsPath)
+    pushUnique(status?.default_workspace_root)
+    for (const r of recentWorkspaces) pushUnique(r)
+    return list
+  }, [activeWsPath, status?.default_workspace_root, recentWorkspaces])
+
+  const nextRulePrefix = useMemo(() => {
+    const nextNum = (status?.counts?.rules ?? 0) + 1
+    return String(nextNum).padStart(2, '0')
+  }, [status?.counts?.rules])
 
   return (
-    <div style={{ padding: 24, overflow: 'auto', flex: 1 }}>
-      <Hero status={status} onRefresh={handleRefreshAll} />
-
-      <div
-        style={{
-          display: 'flex',
-          gap: 4,
-          marginTop: 16,
-          marginBottom: 12,
-          borderBottom: '1px solid var(--border-color, #e5e5e5)',
-        }}
-      >
-        {LRY_TABS.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            onClick={() => setTab(item.key)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '8px 14px',
-              border: 'none',
-              borderBottom:
-                tab === item.key
-                  ? '2px solid var(--accent-blue, #2563eb)'
-                  : '2px solid transparent',
-              background: 'transparent',
-              cursor: 'pointer',
-              color: tab === item.key ? 'var(--text-primary)' : 'var(--text-secondary)',
-              fontSize: 13,
-              fontWeight: tab === item.key ? 600 : 400,
-              marginBottom: -1,
-            }}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-            {(() => {
-              const count = getTabCount(item.key)
-              if (count === null) return null
-              return (
-                <span
-                  style={{
-                    background: 'var(--bg-secondary, #f1f5f9)',
-                    color:
-                      tab === item.key
-                        ? 'var(--accent-blue, #2563eb)'
-                        : 'var(--text-tertiary)',
-                    padding: '1px 7px',
-                    borderRadius: 10,
-                    fontSize: 11,
-                    fontWeight: 500,
-                  }}
-                >
-                  {count}
+    <div ref={shellRef} className={`lry-shell ${isNarrow ? 'is-narrow' : ''}`}>
+      {/* ===================== 一体化顶区（定锚栏 + 轻胶囊导航） ===================== */}
+      <div className="lry-header-shell">
+        <header className="lry-topbar">
+          <div className="lry-topbar-left">
+            <button
+              type="button"
+              className={`lry-ws-trigger ${wsPopoverOpen ? 'is-open' : ''}`}
+              onClick={() => {
+                setWsPopoverOpen((v) => !v)
+                setHealthPopoverOpen(false)
+                setWsSwitchErr(null)
+              }}
+              title={activeWsPath || '切换项目工作区'}
+            >
+              <span className="lry-ws-icon">
+                <FolderOpen size={15} />
+              </span>
+              <span className="lry-ws-meta">
+                <span className="lry-ws-title-row">
+                  <span className="lry-ws-name">{getBasename(activeWsPath)}</span>
+                  <span className="lry-ws-tag">.lry/</span>
                 </span>
-              )
-            })()}
-          </button>
-        ))}
-      </div>
+                {activeWsPath && <span className="lry-ws-path">{activeWsPath}</span>}
+              </span>
+              <ChevronDown size={13.5} className="lry-ws-chevron" />
+            </button>
+          </div>
 
-      <div style={{ marginTop: 16 }}>
-        {!status?.exists ? (
-          <EmptyState message=".lry/ 目录还不存在。柳如烟在干活时会按需创建。" />
-        ) : (
-          <>
-            {tab === 'rules' && <RulesTab refreshTick={refreshTick} />}
-            {tab === 'workflows' && <WorkflowsTab refreshTick={refreshTick} />}
-            {tab === 'notes' && <NotesTab refreshTick={refreshTick} />}
-            {tab === 'memory' && <MemoryTab refreshTick={refreshTick} />}
-            {tab === 'codemap' && <CodemapTab refreshTick={refreshTick} />}
-          </>
+          <div className="lry-topbar-right">
+            {status?.exists && budget && (
+              <button
+                type="button"
+                className={`lry-budget-pill ${
+                  budgetTone === 'danger' ? 'is-danger' : budgetTone === 'warn' ? 'is-warn' : ''
+                }`}
+                onClick={() => setPromptDrawerOpen(true)}
+                title={`静态缓存段：规则 ${formatChars(budget.rules_chars)} / ${formatChars(
+                  budget.rules_max_chars,
+                )}（${rulesPct}%），工作流索引 ${formatChars(budget.workflow_index_chars)}；动态段 NOTES ${formatChars(
+                  budget.notes_chars,
+                )} / ${formatChars(budget.notes_max_chars)}。点击透视编译后的完整上下文`}
+              >
+                <span className="lry-mini-meter" aria-hidden="true">
+                  <span
+                    className={`lry-mini-meter-fill ${
+                      budgetTone === 'danger' ? 'is-danger' : budgetTone === 'warn' ? 'is-warn' : ''
+                    }`}
+                    style={{ width: `${Math.max(4, rulesPct)}%` }}
+                  />
+                </span>
+                <span>
+                  {formatChars(budget.rules_chars)} / {formatChars(budget.rules_max_chars)}
+                </span>
+              </button>
+            )}
+
+            {status?.exists && healthIssues.length > 0 && (
+              <button
+                type="button"
+                className={`lry-health-pill ${hasHealthError ? 'is-error' : ''}`}
+                onClick={() => {
+                  setHealthPopoverOpen((v) => !v)
+                  setWsPopoverOpen(false)
+                }}
+                title="查看工作区健康诊断与快捷修复"
+              >
+                <AlertTriangle size={12.5} />
+                <span>{healthIssues.length} 项建议</span>
+              </button>
+            )}
+
+            {status?.exists && (
+              <>
+                <button
+                  type="button"
+                  className="lry-icon-btn"
+                  onClick={() => setPromptDrawerOpen(true)}
+                  title="透视编译后的 System Prompt"
+                >
+                  <FileCode2 size={14.5} />
+                </button>
+                <button
+                  type="button"
+                  className="lry-icon-btn"
+                  onClick={() => setAuditDrawerOpen(true)}
+                  title="查看 AI 与手动写入审计日志"
+                >
+                  <Clock size={14.5} />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="lry-icon-btn"
+              onClick={triggerRefreshAll}
+              disabled={statusLoading}
+              title="刷新工作区状态"
+            >
+              <RefreshCw size={14} className={statusLoading ? 'spin' : ''} />
+            </button>
+          </div>
+        </header>
+
+        {/* 工作区切换浮层 */}
+        {wsPopoverOpen && (
+          <div className="lry-popover lry-popover-left" role="menu">
+            <div className="lry-pop-section-label">切换项目工作区</div>
+            <div className="lry-pop-list">
+              {mergedWorkspaceOptions.map((wsPath) => {
+                const isCurrent = activeWsPath.toLowerCase() === wsPath.toLowerCase()
+                const isDefault =
+                  status?.default_workspace_root?.toLowerCase() === wsPath.toLowerCase()
+                return (
+                  <button
+                    key={wsPath}
+                    type="button"
+                    className={`lry-pop-ws-item ${isCurrent ? 'is-active' : ''}`}
+                    onClick={() => void handleSelectWorkspace(isDefault ? null : wsPath)}
+                  >
+                    <Folder size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                    <div className="lry-pop-ws-item-info">
+                      <div className="lry-pop-ws-item-name">
+                        <span>{getBasename(wsPath)}</span>
+                        {isDefault && <span className="lry-badge lry-badge-neutral">默认</span>}
+                      </div>
+                      <div className="lry-pop-ws-item-path">{wsPath}</div>
+                    </div>
+                    {isCurrent && <Check size={14} style={{ color: 'var(--lry-brand)', flexShrink: 0 }} />}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="lry-pop-divider" />
+
+            <div className="lry-pop-input-row">
+              <input
+                className="lry-input"
+                value={manualWsInput}
+                onChange={(e) => setManualWsInput(e.target.value)}
+                placeholder="输入或粘贴本地项目路径…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && manualWsInput.trim()) {
+                    void handleSelectWorkspace(manualWsInput.trim().replace(/^["']|["']$/g, ''))
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="lry-btn-ink"
+                disabled={!manualWsInput.trim()}
+                onClick={() =>
+                  void handleSelectWorkspace(manualWsInput.trim().replace(/^["']|["']$/g, ''))
+                }
+              >
+                打开
+              </button>
+            </div>
+
+            {wsSwitchErr && (
+              <div style={{ marginTop: 7, fontSize: 11.5, color: 'var(--lry-critical)' }}>
+                {wsSwitchErr}
+              </div>
+            )}
+
+            <div className="lry-pop-divider" />
+
+            <div className="lry-pop-actions">
+              <button type="button" className="lry-btn-ghost" onClick={() => void handlePickFolder()}>
+                <FolderOpen size={13} />
+                浏览目录…
+              </button>
+              {activeWsPath && (
+                <>
+                  <button
+                    type="button"
+                    className="lry-btn-ghost"
+                    onClick={() => {
+                      void openWorkspaceFolder(activeWsPath)
+                      setWsPopoverOpen(false)
+                    }}
+                  >
+                    在文件夹中打开
+                  </button>
+                  <button
+                    type="button"
+                    className="lry-btn-ghost"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(activeWsPath)
+                      showToast({ message: '已复制工作区路径' })
+                      setWsPopoverOpen(false)
+                    }}
+                  >
+                    <Copy size={12.5} />
+                    复制路径
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         )}
-      </div>
-    </div>
-  )
-}
 
-/* ============================================================================
-   Hero 状态卡
-   ============================================================================ */
+        {/* 健康诊断浮层 */}
+        {healthPopoverOpen && (
+          <div className="lry-popover lry-popover-right" role="dialog" aria-label="工作区健康诊断">
+            <div className="lry-pop-section-label">工作区健康诊断（{healthIssues.length}）</div>
+            {healthIssues.map((issue) => (
+              <div key={issue.code} className="lry-health-item">
+                <div className="lry-health-item-head">
+                  <div className="lry-health-item-title">
+                    <span
+                      className={`lry-dot ${
+                        issue.level === 'error'
+                          ? 'is-critical'
+                          : issue.level === 'warning'
+                            ? 'is-high'
+                            : 'is-info'
+                      }`}
+                    />
+                    <span>{issue.title}</span>
+                  </div>
+                  {issue.fix_action && (
+                    <button
+                      type="button"
+                      className="lry-btn-ink"
+                      style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                      disabled={fixingAction === issue.fix_action}
+                      onClick={() => void handleHealthFix(issue)}
+                    >
+                      {fixingAction === issue.fix_action ? (
+                        <Loader2 size={11} className="spin" />
+                      ) : null}
+                      {issue.fix_label || '修复'}
+                    </button>
+                  )}
+                </div>
+                <p className="lry-health-item-detail">{issue.detail}</p>
+              </div>
+            ))}
+          </div>
+        )}
 
-function Hero({
-  status,
-  onRefresh,
-}: {
-  status: LryStatus | null
-  onRefresh: () => void
-}) {
-  return (
-    <header
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 16,
-        padding: 20,
-        background: 'var(--bg-secondary, #f8fafc)',
-        borderRadius: 8,
-        border: '1px solid var(--border-color, #e5e5e5)',
-      }}
-    >
-      <div
-        style={{
-          width: 44,
-          height: 44,
-          borderRadius: 10,
-          background: 'var(--bg-primary, #fff)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          color: 'var(--accent-blue, #2563eb)',
-        }}
-      >
-        <FolderOpen size={22} />
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <h2 style={{ margin: '0 0 4px 0', fontSize: 16, fontWeight: 600 }}>
-          .lry/ 工作区
-        </h2>
-        <p
-          style={{
-            margin: 0,
-            fontSize: 12,
-            color: 'var(--text-secondary)',
-            wordBreak: 'break-all',
-          }}
-        >
-          {status?.workspace_root ?? '未识别工作区根'}
-        </p>
-        {status?.exists ? (
-          <div
-            style={{
-              display: 'flex',
-              gap: 14,
-              marginTop: 8,
-              fontSize: 12,
-              color: 'var(--text-tertiary)',
-              flexWrap: 'wrap',
-            }}
-          >
-            <span>规则 {status.counts?.rules ?? 0}</span>
-            <span>·</span>
-            <span>工作流 {status.counts?.workflows ?? 0}</span>
-            <span>·</span>
-            <span>记忆 {status.counts?.memory ?? 0}</span>
-            {status.counts?.private_memory ? (
-              <>
-                <span>·</span>
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    color: 'var(--accent-amber, #d97706)',
-                  }}
-                  title="私密记忆（.lry/private/memory/，不入 git）"
-                >
-                  <Lock size={11} />
-                  私密 {status.counts.private_memory}
+        {/* 轻胶囊导航栏 */}
+        <nav className="lry-navbar" aria-label="工作区内容分类">
+          <div className="lry-nav-group">
+            <button
+              type="button"
+              className={`lry-nav-tab ${tab === 'rules' ? 'is-active' : ''}`}
+              onClick={() => setTab('rules')}
+            >
+              <ScrollText size={13.5} />
+              <span>规则</span>
+              {status?.exists && (
+                <span className="lry-nav-count">{status.counts?.rules ?? 0}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`lry-nav-tab ${tab === 'workflows' ? 'is-active' : ''}`}
+              onClick={() => setTab('workflows')}
+            >
+              <Workflow size={13.5} />
+              <span>工作流</span>
+              {status?.exists && (
+                <span className="lry-nav-count">{status.counts?.workflows ?? 0}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`lry-nav-tab ${tab === 'notes' ? 'is-active' : ''}`}
+              onClick={() => setTab('notes')}
+            >
+              <FileText size={13.5} />
+              <span>当下进度</span>
+              {status?.exists && (
+                <span className={`lry-nav-presence ${status.has_notes ? '' : 'is-missing'}`} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`lry-nav-tab ${tab === 'memory' ? 'is-active' : ''}`}
+              onClick={() => setTab('memory')}
+            >
+              <BookOpen size={13.5} />
+              <span>记忆</span>
+              {status?.exists && (
+                <span className="lry-nav-count">{status.counts?.memory ?? 0}</span>
+              )}
+              {status?.exists && (status.counts?.private_memory ?? 0) > 0 && (
+                <span className="lry-nav-lock-count" title="含私密记忆（不入 git）">
+                  <Lock size={10} />
+                  {status.counts?.private_memory}
                 </span>
-              </>
-            ) : null}
-            <span>·</span>
-            <span>{status.has_notes ? '✓ NOTES' : '— NOTES'}</span>
-            <span>·</span>
-            <span>{status.has_codemap ? '✓ CODE_MAP' : '— CODE_MAP'}</span>
-            {status.has_gitignore ? (
-              <>
-                <span>·</span>
-                <span title=".lry/.gitignore 已存在，private/ 已被忽略">✓ .gitignore</span>
-              </>
-            ) : null}
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`lry-nav-tab ${tab === 'codemap' ? 'is-active' : ''}`}
+              onClick={() => setTab('codemap')}
+            >
+              <MapIcon size={13.5} />
+              <span>代码地图</span>
+              {status?.exists && (
+                <span className={`lry-nav-presence ${status.has_codemap ? '' : 'is-missing'}`} />
+              )}
+            </button>
+          </div>
+
+          <div className="lry-nav-group lry-nav-right">
+            <button
+              type="button"
+              className={`lry-nav-tab ${tab === 'archive' ? 'is-active' : ''}`}
+              onClick={() => setTab('archive')}
+            >
+              <Archive size={13.5} />
+              <span>已归档</span>
+              {status?.exists && (status.counts?.archived ?? 0) > 0 && (
+                <span className="lry-nav-count">{status.counts?.archived}</span>
+              )}
+            </button>
+          </div>
+        </nav>
+      </div>
+
+      {/* ===================== 主内容舞台 ===================== */}
+      <main className="lry-body">
+        {statusLoading && !status ? (
+          <div className="lry-empty">
+            <Loader2 size={18} className="spin" />
+            <span style={{ fontSize: 12.5 }}>正在读取 .lry/ 工作区…</span>
+          </div>
+        ) : statusErr ? (
+          <div className="lry-empty">
+            <div className="lry-empty-icon" style={{ color: 'var(--lry-critical)' }}>
+              <AlertCircle size={20} />
+            </div>
+            <p className="lry-empty-title">无法读取工作区</p>
+            <p className="lry-empty-desc">{statusErr}</p>
+            <div className="lry-empty-actions">
+              <button type="button" className="lry-btn-ghost" onClick={triggerRefreshAll}>
+                <RefreshCw size={13} />
+                重试
+              </button>
+              {workspaceOverride && (
+                <button
+                  type="button"
+                  className="lry-btn-ink"
+                  onClick={() => void handleSelectWorkspace(null)}
+                >
+                  切回默认工作区
+                </button>
+              )}
+            </div>
+          </div>
+        ) : !status?.exists ? (
+          <div className="lry-empty">
+            <div className="lry-empty-icon">
+              <FolderOpen size={20} />
+            </div>
+            <p className="lry-empty-title">当前项目尚未建立 .lry/ 认知工作区</p>
+            <p className="lry-empty-desc">
+              初始化后，项目规则、工作流 SOP、阶段进度与历史决策将以纯 Markdown 沉淀在项目目录中，随代码一同演进，并按静态缓存 / 动态尾部两层精准注入对话。
+            </p>
+            <div className="lry-empty-actions">
+              <button
+                type="button"
+                className="lry-btn-ink"
+                disabled={initBusy}
+                onClick={() => void handleInitWorkspace()}
+              >
+                {initBusy ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                立即初始化 .lry/
+              </button>
+              <button
+                type="button"
+                className="lry-btn-ghost"
+                onClick={() => setWsPopoverOpen(true)}
+              >
+                切换其他项目
+              </button>
+            </div>
           </div>
         ) : (
-          <p
-            style={{
-              margin: '8px 0 0 0',
-              fontSize: 12,
-              color: 'var(--text-tertiary)',
-            }}
-          >
-            柳如烟在干活时会按需创建 .lry/ 目录。
-          </p>
+          <>
+            {tab === 'rules' && (
+              <RulesSplitView
+                workspace={workspaceOverride}
+                refreshTick={refreshTick}
+                focusSlug={pendingFocusId}
+                onFocused={() => setPendingFocusId(null)}
+                onOpenCreate={() => setCreateKind('rule')}
+                onMutated={triggerRefreshAll}
+                showToast={showToast}
+              />
+            )}
+            {tab === 'workflows' && (
+              <WorkflowsSplitView
+                workspace={workspaceOverride}
+                refreshTick={refreshTick}
+                focusName={pendingFocusId}
+                onFocused={() => setPendingFocusId(null)}
+                onOpenCreate={() => setCreateKind('workflow')}
+                onMutated={triggerRefreshAll}
+                showToast={showToast}
+              />
+            )}
+            {tab === 'notes' && (
+              <SingleDocView
+                kind="notes"
+                workspace={workspaceOverride}
+                refreshTick={refreshTick}
+                onMutated={triggerRefreshAll}
+                showToast={showToast}
+              />
+            )}
+            {tab === 'memory' && (
+              <MemorySplitView
+                workspace={workspaceOverride}
+                refreshTick={refreshTick}
+                focusFilename={pendingFocusId}
+                focusPrivate={pendingFocusPrivate}
+                onFocused={() => {
+                  setPendingFocusId(null)
+                  setPendingFocusPrivate(false)
+                }}
+                onOpenCreate={() => setCreateKind('memory')}
+                onMutated={triggerRefreshAll}
+                showToast={showToast}
+              />
+            )}
+            {tab === 'codemap' && (
+              <SingleDocView
+                kind="codemap"
+                workspace={workspaceOverride}
+                refreshTick={refreshTick}
+                importableSource={status.codemap_import_source}
+                onMutated={triggerRefreshAll}
+                showToast={showToast}
+              />
+            )}
+            {tab === 'archive' && (
+              <ArchiveSplitView
+                workspace={workspaceOverride}
+                refreshTick={refreshTick}
+                onRestored={(restoredKind) => {
+                  triggerRefreshAll()
+                  if (restoredKind === 'rule') setTab('rules')
+                  else if (restoredKind === 'workflow') setTab('workflows')
+                  else if (restoredKind === 'memory') setTab('memory')
+                }}
+                showToast={showToast}
+              />
+            )}
+          </>
         )}
-      </div>
-      <button
-        type="button"
-        onClick={onRefresh}
-        title="刷新"
-        style={{
-          background: 'transparent',
-          border: '1px solid var(--border-color, #e5e5e5)',
-          padding: '6px 10px',
-          borderRadius: 6,
-          cursor: 'pointer',
-          color: 'var(--text-secondary)',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 4,
-          fontSize: 12,
-        }}
-      >
-        <RefreshCw size={13} /> 刷新
-      </button>
-    </header>
-  )
-}
+      </main>
 
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div
-      style={{
-        padding: 32,
-        textAlign: 'center',
-        color: 'var(--text-tertiary)',
-        fontSize: 13,
-        background: 'var(--bg-secondary, #f8fafc)',
-        borderRadius: 8,
-        border: '1px dashed var(--border-color, #e5e5e5)',
-      }}
-    >
-      {message}
-    </div>
-  )
-}
+      {/* ===================== 抽屉 / 弹层 / 轻提示 ===================== */}
+      <CompiledPromptDrawer
+        open={promptDrawerOpen}
+        workspace={workspaceOverride}
+        onClose={() => setPromptDrawerOpen(false)}
+      />
 
-function ContentPane({
-  title,
-  meta,
-  content,
-}: {
-  title: string
-  meta?: string
-  content: string
-}) {
-  return (
-    <div
-      style={{
-        marginTop: 12,
-        background: 'var(--bg-primary, #fff)',
-        border: '1px solid var(--border-color, #e5e5e5)',
-        borderRadius: 8,
-        padding: 16,
-        maxHeight: 480,
-        overflow: 'auto',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'baseline',
-          justifyContent: 'space-between',
-          marginBottom: 8,
+      <AuditTimelineDrawer
+        open={auditDrawerOpen}
+        workspace={workspaceOverride}
+        onClose={() => setAuditDrawerOpen(false)}
+      />
+
+      <CreateAssetModal
+        kind={createKind}
+        workspace={workspaceOverride}
+        nextRulePrefix={nextRulePrefix}
+        onClose={() => setCreateKind(null)}
+        onCreated={(createdId, createdPrivate) => {
+          setPendingFocusId(createdId)
+          setPendingFocusPrivate(Boolean(createdPrivate))
+          if (createKind === 'rule') setTab('rules')
+          else if (createKind === 'workflow') setTab('workflows')
+          else if (createKind === 'memory') setTab('memory')
+          showToast({ message: '已创建并同步索引' })
+          triggerRefreshAll()
         }}
-      >
-        <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{title}</h3>
-        {meta ? (
-          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{meta}</span>
-        ) : null}
-      </div>
-      <pre
-        style={{
-          margin: 0,
-          fontFamily:
-            'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
-          fontSize: 12,
-          lineHeight: 1.6,
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word',
-          color: 'var(--text-primary)',
-        }}
-      >
-        {content}
-      </pre>
+      />
+
+      {toast && (
+        <div className="lry-toast" role="status">
+          <span>{toast.message}</span>
+          {toast.undo && (
+            <button
+              type="button"
+              className="lry-toast-action"
+              onClick={() => {
+                const run = toast.undo?.run
+                setToast(null)
+                if (run) void run()
+              }}
+            >
+              {toast.undo.label}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }
 
 /* ============================================================================
-   Rules tab
+   通用组件：杂志级 Markdown 阅读器 & 轻编辑器
    ============================================================================ */
 
-function RulesTab({ refreshTick }: { refreshTick?: number }) {
+function EditorialBody({
+  markdown,
+  editing,
+  draft,
+  onDraftChange,
+  onSave,
+  onCancel,
+  saving,
+  cacheHint,
+  centered = false,
+}: {
+  markdown: string
+  editing: boolean
+  draft: string
+  onDraftChange: (v: string) => void
+  onSave: () => Promise<void>
+  onCancel: () => void
+  saving: boolean
+  cacheHint?: string
+  centered?: boolean
+}) {
+  const [previewDraft, setPreviewDraft] = useState(false)
+
+  useEffect(() => {
+    if (!editing) setPreviewDraft(false)
+  }, [editing])
+
+  const renderedHtml = useMemo(() => {
+    const source = editing ? draft : markdown
+    return renderChatMarkdown(source || '')
+  }, [editing, draft, markdown])
+
+  if (!editing) {
+    return (
+      <div className={`lry-doc-scroll ${centered ? 'is-centered' : ''}`}>
+        <article
+          className="lry-prose"
+          dangerouslySetInnerHTML={{ __html: renderedHtml }}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div className={`lry-editor-shell ${centered ? 'is-centered' : ''}`}>
+      <div className="lry-editor-inner">
+        {previewDraft ? (
+          <div
+            style={{
+              flex: '1 1 0',
+              minHeight: 0,
+              overflowY: 'auto',
+              padding: '16px 20px',
+              borderRadius: 10,
+              border: '1px solid var(--lry-line)',
+              background: 'var(--lry-surface)',
+            }}
+          >
+            <article
+              className="lry-prose"
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+            />
+          </div>
+        ) : (
+          <textarea
+            className="lry-editor-textarea"
+            value={draft}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                e.preventDefault()
+                void onSave()
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                onCancel()
+              }
+            }}
+            spellCheck={false}
+          />
+        )}
+
+        <div className="lry-editor-footer">
+          <div className="lry-editor-hint">
+            <span>{formatChars(draft.trim().length)}</span>
+            <span>·</span>
+            <span>{formatApproxTokens(draft.trim().length)}</span>
+            {cacheHint && (
+              <>
+                <span>·</span>
+                <span>{cacheHint}</span>
+              </>
+            )}
+          </div>
+          <div className="lry-editor-btns">
+            <button
+              type="button"
+              className="lry-btn-ghost"
+              onClick={() => setPreviewDraft((v) => !v)}
+            >
+              {previewDraft ? <Edit3 size={12.5} /> : <Eye size={12.5} />}
+              {previewDraft ? '返回源码' : '实时预览'}
+            </button>
+            <button type="button" className="lry-btn-ghost" onClick={onCancel} disabled={saving}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="lry-btn-ink"
+              onClick={() => void onSave()}
+              disabled={saving || !draft.trim()}
+            >
+              {saving ? <Loader2 size={12.5} className="spin" /> : <Save size={12.5} />}
+              保存 (Ctrl+S)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ============================================================================
+   1. 规则（Rules）主从双栏视图
+   ============================================================================ */
+
+function RulesSplitView({
+  workspace,
+  refreshTick,
+  focusSlug,
+  onFocused,
+  onOpenCreate,
+  onMutated,
+  showToast,
+}: {
+  workspace: string | null
+  refreshTick: number
+  focusSlug: string | null
+  onFocused: () => void
+  onOpenCreate: () => void
+  onMutated: () => void
+  showToast: (t: ToastState) => void
+}) {
   const [items, setItems] = useState<LryRuleListItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [content, setContent] = useState<string>('')
-  const [contentLoading, setContentLoading] = useState(false)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<RuleFilterKey>('all')
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
+  const [detail, setDetail] = useState<LryRuleDetail | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [archiving, setArchiving] = useState(false)
+  const [copiedPath, setCopiedPath] = useState(false)
 
   useEffect(() => {
     let cancelled = false
-    listLryRules()
-      .then((data) => {
-        if (!cancelled) setItems(data.items)
+    setErr(null)
+    listLryRules(workspace)
+      .then((res) => {
+        if (cancelled) return
+        setItems(res.items)
+        if (focusSlug && res.items.some((x) => x.slug === focusSlug)) {
+          setSelectedSlug(focusSlug)
+          onFocused()
+        } else {
+          setSelectedSlug((prev) =>
+            prev && res.items.some((x) => x.slug === prev) ? prev : res.items[0]?.slug ?? null,
+          )
+        }
       })
       .catch((e) => {
         if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
@@ -445,127 +1121,437 @@ function RulesTab({ refreshTick }: { refreshTick?: number }) {
     return () => {
       cancelled = true
     }
-  }, [refreshTick])
+  }, [workspace, refreshTick, focusSlug, onFocused])
 
   useEffect(() => {
-    if (!selected) {
-      setContent('')
+    if (!selectedSlug) {
+      setDetail(null)
+      setEditing(false)
       return
     }
     let cancelled = false
-    setContentLoading(true)
-    getLryRule(selected)
+    setDetailLoading(true)
+    setEditing(false)
+    getLryRule(selectedSlug, workspace)
       .then((d) => {
-        if (!cancelled) setContent(d.content)
+        if (!cancelled) {
+          setDetail(d)
+          setDraft(d.content)
+        }
       })
-      .catch((e) => {
-        if (!cancelled) setContent(`# 加载失败\n${e}`)
+      .catch(() => {
+        if (!cancelled) setDetail(null)
       })
       .finally(() => {
-        if (!cancelled) setContentLoading(false)
+        if (!cancelled) setDetailLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [selected])
+  }, [selectedSlug, workspace, refreshTick])
 
-  if (err) return <div style={{ color: 'var(--accent-red)' }}>{err}</div>
-  if (!items) return <Loader2 size={16} className="spin" />
-  if (items.length === 0)
-    return <EmptyState message="还没有规则。柳如烟干活时会用 add_project_rule 添加。" />
+  const issueCount = useMemo(() => {
+    if (!items) return 0
+    return items.filter(
+      (i) =>
+        i.injection_status === 'truncated' ||
+        i.injection_status === 'dropped' ||
+        i.has_frontmatter === false ||
+        i.severity === 'unknown',
+    ).length
+  }, [items])
+
+  const filteredItems = useMemo(() => {
+    if (!items) return []
+    const q = query.trim().toLowerCase()
+    return items.filter((item) => {
+      if (filter === 'critical' && item.severity.toLowerCase() !== 'critical') return false
+      if (filter === 'high' && item.severity.toLowerCase() !== 'high') return false
+      if (filter === 'issues') {
+        const hasIssue =
+          item.injection_status === 'truncated' ||
+          item.injection_status === 'dropped' ||
+          item.has_frontmatter === false ||
+          item.severity === 'unknown'
+        if (!hasIssue) return false
+      }
+      if (!q) return true
+      const hay = `${item.slug} ${item.title ?? ''} ${item.topic ?? ''} ${item.preview ?? ''} ${item.severity}`.toLowerCase()
+      return hay.includes(q)
+    })
+  }, [items, query, filter])
+
+  const handleSave = async () => {
+    if (!selectedSlug) return
+    setSaving(true)
+    try {
+      const updated = await saveLryRule(selectedSlug, draft, workspace)
+      setDetail(updated)
+      setDraft(updated.content)
+      setEditing(false)
+      showToast({ message: `已保存规则 ${selectedSlug}` })
+      onMutated()
+    } catch (e) {
+      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleArchive = async () => {
+    if (!selectedSlug) return
+    const slugToArchive = selectedSlug
+    setArchiving(true)
+    try {
+      await archiveLryItem('rule', slugToArchive, workspace)
+      showToast({
+        message: `已停用并归档规则 ${slugToArchive}`,
+        undo: {
+          label: '撤销',
+          run: async () => {
+            await restoreLryItem('rule', slugToArchive, workspace)
+            setSelectedSlug(slugToArchive)
+            onMutated()
+          },
+        },
+      })
+      onMutated()
+    } catch (e) {
+      showToast({ message: `归档失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setArchiving(false)
+    }
+  }
+
+  if (err) {
+    return (
+      <div className="lry-empty">
+        <p className="lry-empty-desc" style={{ color: 'var(--lry-critical)' }}>{err}</p>
+      </div>
+    )
+  }
+
+  if (!items) {
+    return (
+      <div className="lry-empty">
+        <Loader2 size={18} className="spin" />
+      </div>
+    )
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="lry-empty">
+        <div className="lry-empty-icon">
+          <ScrollText size={20} />
+        </div>
+        <p className="lry-empty-title">还没有项目规则</p>
+        <p className="lry-empty-desc">
+          将架构红线、踩坑复盘与编码纪律沉淀在这里，每次对话都将稳定注入静态缓存段，让 AI 持续遵守项目约定。
+        </p>
+        <div className="lry-empty-actions">
+          <button type="button" className="lry-btn-ink" onClick={onOpenCreate}>
+            <Plus size={13} />
+            新建第一条规则
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const sevKey = (detail?.severity || 'unknown').toLowerCase()
+  const sevMeta = SEVERITY_META[sevKey] ?? SEVERITY_META.unknown
+  const splitRuleDoc = splitLeadingHeading(detail?.body ?? detail?.content ?? '')
+  const ruleHeadline = splitRuleDoc.heading || detail?.title || detail?.slug || ''
+  const ruleTopicTag =
+    detail?.frontmatter?.topic && detail.frontmatter.topic !== ruleHeadline
+      ? detail.frontmatter.topic
+      : null
 
   return (
-    <div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {items.map((item) => (
-          <button
-            key={item.slug}
-            type="button"
-            onClick={() => setSelected(item.slug === selected ? null : item.slug)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '10px 14px',
-              border: `1px solid ${
-                selected === item.slug
-                  ? 'var(--accent-blue, #2563eb)'
-                  : 'var(--border-color, #e5e5e5)'
-              }`,
-              borderRadius: 6,
-              cursor: 'pointer',
-              background:
-                selected === item.slug ? 'var(--bg-secondary, #f8fafc)' : 'transparent',
-              textAlign: 'left',
-            }}
-          >
-            <span
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: '50%',
-                background: SEVERITY_COLOR[item.severity] ?? SEVERITY_COLOR.info,
-                flexShrink: 0,
-              }}
-              title={item.severity}
-            />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 500,
-                  color: 'var(--text-primary)',
-                }}
-              >
-                {item.slug}
-              </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: 'var(--text-tertiary)',
-                  marginTop: 2,
-                }}
-              >
-                {item.severity}
-                {item.added ? ` · ${item.added}` : ''}
-                {item.by ? ` · by ${item.by}` : ''}
-                {' · '}
-                {formatBytes(item.size)}
-              </div>
+    <div className="lry-split">
+      {/* 左栏：浮动圆角胶囊索引 */}
+      <aside className="lry-rail">
+        <div className="lry-rail-head">
+          <div className="lry-rail-toolbar">
+            <div className="lry-search-box">
+              <Search size={13} className="lry-search-icon" />
+              <input
+                className="lry-search-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="筛选规则、主题或编号…"
+              />
+              {query && (
+                <button type="button" className="lry-search-clear" onClick={() => setQuery('')}>
+                  <X size={11} />
+                </button>
+              )}
             </div>
-            <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-              {formatRelativeTime(item.mtime)}
-            </span>
-          </button>
-        ))}
-      </div>
-      {selected && (
-        <ContentPane
-          title={selected}
-          meta={contentLoading ? '加载中…' : undefined}
-          content={content}
-        />
-      )}
+            <button
+              type="button"
+              className="lry-icon-btn"
+              onClick={onOpenCreate}
+              title="新建规则"
+            >
+              <Plus size={15} />
+            </button>
+          </div>
+
+          <div className="lry-rail-filters">
+            <button
+              type="button"
+              className={`lry-filter-chip ${filter === 'all' ? 'is-active' : ''}`}
+              onClick={() => setFilter('all')}
+            >
+              全部 {items.length}
+            </button>
+            <button
+              type="button"
+              className={`lry-filter-chip ${filter === 'critical' ? 'is-active' : ''}`}
+              onClick={() => setFilter('critical')}
+            >
+              <span className="lry-dot is-critical" />
+              红线
+            </button>
+            <button
+              type="button"
+              className={`lry-filter-chip ${filter === 'high' ? 'is-active' : ''}`}
+              onClick={() => setFilter('high')}
+            >
+              <span className="lry-dot is-high" />
+              高优
+            </button>
+            {issueCount > 0 && (
+              <button
+                type="button"
+                className={`lry-filter-chip ${filter === 'issues' ? 'is-active' : ''}`}
+                onClick={() => setFilter('issues')}
+              >
+                待修 {issueCount}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="lry-list">
+          {filteredItems.length === 0 ? (
+            <div className="lry-rail-empty">没有匹配「{query || filter}」的规则</div>
+          ) : (
+            filteredItems.map((item) => {
+              const sm = SEVERITY_META[item.severity.toLowerCase()] ?? SEVERITY_META.unknown
+              const idxPrefix = extractLeadingIndex(item.slug)
+              const isSelected = selectedSlug === item.slug
+              const displayTitle = item.title || item.topic || item.slug
+              return (
+                <button
+                  key={item.slug}
+                  type="button"
+                  className={`lry-row ${isSelected ? 'is-selected' : ''}`}
+                  onClick={() => setSelectedSlug(item.slug)}
+                >
+                  <div className="lry-row-top">
+                    <span className={`lry-dot ${sm.dotClass}`} title={sm.label} />
+                    <span className="lry-row-title">{displayTitle}</span>
+                    {item.injection_status === 'dropped' && (
+                      <span className="lry-badge lry-badge-critical">未注入</span>
+                    )}
+                    {item.injection_status === 'truncated' && (
+                      <span className="lry-badge lry-badge-high">截断</span>
+                    )}
+                    {item.injection_status === 'injected' && item.has_frontmatter === false && (
+                      <span className="lry-badge lry-badge-neutral">无头部</span>
+                    )}
+                  </div>
+                  <div className="lry-row-sub">
+                    <span className="lry-row-slug">
+                      {idxPrefix ? `#${idxPrefix} · ` : ''}
+                      {formatChars(item.chars ?? 0)}
+                    </span>
+                    <span className="lry-row-date">
+                      {item.added || formatRelativeTime(item.mtime)}
+                    </span>
+                  </div>
+                </button>
+              )
+            })
+          )}
+        </div>
+      </aside>
+
+      {/* 右栏：阅读与共编 */}
+      <section className="lry-stage">
+        {detailLoading && !detail ? (
+          <div className="lry-empty">
+            <Loader2 size={18} className="spin" />
+          </div>
+        ) : !detail ? (
+          <div className="lry-empty">
+            <span style={{ fontSize: 12.5 }}>请从左侧选择一条规则查看</span>
+          </div>
+        ) : (
+          <>
+            <header className="lry-doc-header">
+              <div className="lry-doc-header-inner">
+                <div className="lry-doc-crumb-row">
+                  <button
+                    type="button"
+                    className="lry-doc-crumb"
+                    title="点击复制文件绝对路径"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(detail.path)
+                      setCopiedPath(true)
+                      window.setTimeout(() => setCopiedPath(false), 1500)
+                    }}
+                  >
+                    <span>.lry/rules/{detail.slug}.md</span>
+                    {copiedPath ? <Check size={11.5} /> : <Copy size={11} style={{ opacity: 0.65 }} />}
+                  </button>
+
+                  <div className="lry-doc-actions">
+                    {!editing && (
+                      <>
+                        <button
+                          type="button"
+                          className="lry-btn-ghost"
+                          onClick={() => {
+                            setDraft(detail.content)
+                            setEditing(true)
+                          }}
+                        >
+                          <Edit3 size={12.5} />
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="lry-btn-ghost lry-btn-danger-ghost"
+                          disabled={archiving}
+                          onClick={() => void handleArchive()}
+                          title="移入 .lry/archive/ 停用（可随时一键恢复）"
+                        >
+                          {archiving ? <Loader2 size={12.5} className="spin" /> : <Archive size={12.5} />}
+                          停用
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <h2 className="lry-doc-title">{ruleHeadline}</h2>
+
+                <div className="lry-meta-strip">
+                  <span className={`lry-badge ${sevMeta.badgeClass}`}>
+                    <span className={`lry-dot ${sevMeta.dotClass}`} style={{ width: 5, height: 5 }} />
+                    {sevMeta.label}
+                  </span>
+                  {renderInjectionBadge(detail.injection_status, detail.injected_chars, detail.chars)}
+                  {ruleTopicTag && (
+                    <span className="lry-badge lry-badge-neutral">{ruleTopicTag}</span>
+                  )}
+                  <span className="lry-meta-mono">
+                    {formatChars(detail.chars ?? detail.content.length)} · {formatApproxTokens(detail.chars ?? detail.content.length)}
+                  </span>
+                  {detail.frontmatter?.added && (
+                    <>
+                      <span className="lry-meta-sep">·</span>
+                      <span>{detail.frontmatter.added}</span>
+                    </>
+                  )}
+                  {detail.frontmatter?.by && (
+                    <>
+                      <span className="lry-meta-sep">·</span>
+                      <span>by {detail.frontmatter.by}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            {!editing && detail.injection_status === 'dropped' && (
+              <div className="lry-inline-alert is-danger">
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>
+                  该规则当前<strong>完全未注入</strong>模型上下文：前置规则累计字符已超出静态上限。建议停用过时规则或精简内容以释放预算。
+                </span>
+              </div>
+            )}
+
+            {!editing && detail.injection_status === 'truncated' && (
+              <div className="lry-inline-alert">
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>
+                  该规则在静态预算边界被<strong>部分截断</strong>：仅前 {formatChars(detail.injected_chars ?? 0)} / {formatChars(detail.chars ?? 0)} 进入上下文，尾部条款当前不会生效。
+                </span>
+              </div>
+            )}
+
+            <EditorialBody
+              markdown={splitRuleDoc.body}
+              editing={editing}
+              draft={draft}
+              onDraftChange={setDraft}
+              onSave={handleSave}
+              onCancel={() => {
+                setDraft(detail.content)
+                setEditing(false)
+              }}
+              saving={saving}
+              cacheHint="保存后将在下轮对话刷新 Prompt Cache"
+            />
+          </>
+        )}
+      </section>
     </div>
   )
 }
 
 /* ============================================================================
-   Workflows tab
+   2. 工作流（Workflows）主从双栏视图
    ============================================================================ */
 
-function WorkflowsTab({ refreshTick }: { refreshTick?: number }) {
+function WorkflowsSplitView({
+  workspace,
+  refreshTick,
+  focusName,
+  onFocused,
+  onOpenCreate,
+  onMutated,
+  showToast,
+}: {
+  workspace: string | null
+  refreshTick: number
+  focusName: string | null
+  onFocused: () => void
+  onOpenCreate: () => void
+  onMutated: () => void
+  showToast: (t: ToastState) => void
+}) {
   const [items, setItems] = useState<LryWorkflowListItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [content, setContent] = useState<string>('')
-  const [contentLoading, setContentLoading] = useState(false)
+  const [query, setQuery] = useState('')
+  const [selectedName, setSelectedName] = useState<string | null>(null)
+  const [detail, setDetail] = useState<LryWorkflowDetail | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [copiedCmd, setCopiedCmd] = useState(false)
 
   useEffect(() => {
     let cancelled = false
-    listLryWorkflows()
-      .then((data) => {
-        if (!cancelled) setItems(data.items)
+    setErr(null)
+    listLryWorkflows(workspace)
+      .then((res) => {
+        if (cancelled) return
+        setItems(res.items)
+        if (focusName && res.items.some((x) => x.name === focusName)) {
+          setSelectedName(focusName)
+          onFocused()
+        } else {
+          setSelectedName((prev) =>
+            prev && res.items.some((x) => x.name === prev) ? prev : res.items[0]?.name ?? null,
+          )
+        }
       })
       .catch((e) => {
         if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
@@ -573,169 +1559,321 @@ function WorkflowsTab({ refreshTick }: { refreshTick?: number }) {
     return () => {
       cancelled = true
     }
-  }, [refreshTick])
+  }, [workspace, refreshTick, focusName, onFocused])
 
   useEffect(() => {
-    if (!selected) {
-      setContent('')
+    if (!selectedName) {
+      setDetail(null)
+      setEditing(false)
       return
     }
     let cancelled = false
-    setContentLoading(true)
-    getLryWorkflow(selected)
+    setDetailLoading(true)
+    setEditing(false)
+    getLryWorkflow(selectedName, workspace)
       .then((d) => {
-        if (!cancelled) setContent(d.content)
+        if (!cancelled) {
+          setDetail(d)
+          setDraft(d.content)
+        }
       })
-      .catch((e) => {
-        if (!cancelled) setContent(`# 加载失败\n${e}`)
+      .catch(() => {
+        if (!cancelled) setDetail(null)
       })
       .finally(() => {
-        if (!cancelled) setContentLoading(false)
+        if (!cancelled) setDetailLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [selected])
+  }, [selectedName, workspace, refreshTick])
 
-  if (err) return <div style={{ color: 'var(--accent-red)' }}>{err}</div>
-  if (!items) return <Loader2 size={16} className="spin" />
-  if (items.length === 0)
-    return <EmptyState message="还没有工作流。柳如烟干活时会用 add_project_workflow 添加。" />
+  const filteredItems = useMemo(() => {
+    if (!items) return []
+    const q = query.trim().toLowerCase()
+    if (!q) return items
+    return items.filter((item) =>
+      `${item.name} ${item.title ?? ''} ${item.description ?? ''}`.toLowerCase().includes(q),
+    )
+  }, [items, query])
+
+  const handleSave = async () => {
+    if (!selectedName) return
+    setSaving(true)
+    try {
+      const updated = await saveLryWorkflow(selectedName, draft, workspace)
+      setDetail(updated)
+      setDraft(updated.content)
+      setEditing(false)
+      showToast({ message: `已保存工作流 /${selectedName}` })
+      onMutated()
+    } catch (e) {
+      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleArchive = async () => {
+    if (!selectedName) return
+    const target = selectedName
+    try {
+      await archiveLryItem('workflow', target, workspace)
+      showToast({
+        message: `已归档工作流 /${target}`,
+        undo: {
+          label: '撤销',
+          run: async () => {
+            await restoreLryItem('workflow', target, workspace)
+            setSelectedName(target)
+            onMutated()
+          },
+        },
+      })
+      onMutated()
+    } catch (e) {
+      showToast({ message: `归档失败：${e instanceof Error ? e.message : String(e)}` })
+    }
+  }
+
+  if (err) {
+    return (
+      <div className="lry-empty">
+        <p className="lry-empty-desc" style={{ color: 'var(--lry-critical)' }}>{err}</p>
+      </div>
+    )
+  }
+  if (!items) {
+    return (
+      <div className="lry-empty">
+        <Loader2 size={18} className="spin" />
+      </div>
+    )
+  }
+  if (items.length === 0) {
+    return (
+      <div className="lry-empty">
+        <div className="lry-empty-icon">
+          <Workflow size={20} />
+        </div>
+        <p className="lry-empty-title">还没有项目工作流</p>
+        <p className="lry-empty-desc">
+          将重复性研发流程写成 SOP，常驻上下文仅占一行索引，聊天输入 <code>/名称</code> 即可按需召回完整步骤。
+        </p>
+        <div className="lry-empty-actions">
+          <button type="button" className="lry-btn-ink" onClick={onOpenCreate}>
+            <Plus size={13} />
+            新建工作流
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const splitWfDoc = splitLeadingHeading(detail?.body ?? detail?.content ?? '')
 
   return (
-    <div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {items.map((item) => (
-          <button
-            key={item.name}
-            type="button"
-            onClick={() => setSelected(item.name === selected ? null : item.name)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '10px 14px',
-              border: `1px solid ${
-                selected === item.name
-                  ? 'var(--accent-blue, #2563eb)'
-                  : 'var(--border-color, #e5e5e5)'
-              }`,
-              borderRadius: 6,
-              cursor: 'pointer',
-              background:
-                selected === item.name ? 'var(--bg-secondary, #f8fafc)' : 'transparent',
-              textAlign: 'left',
-            }}
-          >
-            <Workflow size={14} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 500 }}>{item.name}</div>
-              {item.description ? (
-                <div
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--text-secondary)',
-                    marginTop: 2,
-                  }}
-                >
-                  {item.description}
-                </div>
-              ) : null}
-              <div
-                style={{
-                  fontSize: 11,
-                  color: 'var(--text-tertiary)',
-                  marginTop: 2,
-                }}
-              >
-                {item.added ? `${item.added} · ` : ''}
-                {item.by ? `by ${item.by} · ` : ''}
-                {formatBytes(item.size)}
-              </div>
+    <div className="lry-split">
+      <aside className="lry-rail">
+        <div className="lry-rail-head">
+          <div className="lry-rail-toolbar">
+            <div className="lry-search-box">
+              <Search size={13} className="lry-search-icon" />
+              <input
+                className="lry-search-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="筛选工作流…"
+              />
             </div>
-            <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-              {formatRelativeTime(item.mtime)}
-            </span>
-          </button>
-        ))}
-      </div>
-      {selected && (
-        <ContentPane
-          title={selected}
-          meta={contentLoading ? '加载中…' : undefined}
-          content={content}
-        />
-      )}
+            <button type="button" className="lry-icon-btn" onClick={onOpenCreate} title="新建工作流">
+              <Plus size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="lry-list">
+          {filteredItems.map((item) => (
+            <button
+              key={item.name}
+              type="button"
+              className={`lry-row ${selectedName === item.name ? 'is-selected' : ''}`}
+              onClick={() => setSelectedName(item.name)}
+            >
+              <div className="lry-row-top">
+                <Terminal size={13} style={{ color: 'var(--lry-brand)', flexShrink: 0 }} />
+                <span className="lry-row-title">/{item.name}</span>
+              </div>
+              {item.description && <div className="lry-row-desc">{item.description}</div>}
+              <div className="lry-row-sub no-indent">
+                <span className="lry-row-slug">{formatChars(item.chars ?? 0)}</span>
+                <span className="lry-row-date">{formatRelativeTime(item.mtime)}</span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <section className="lry-stage">
+        {detailLoading && !detail ? (
+          <div className="lry-empty">
+            <Loader2 size={18} className="spin" />
+          </div>
+        ) : !detail ? (
+          <div className="lry-empty">
+            <span style={{ fontSize: 12.5 }}>请从左侧选择一个工作流</span>
+          </div>
+        ) : (
+          <>
+            <header className="lry-doc-header">
+              <div className="lry-doc-header-inner">
+                <div className="lry-doc-crumb-row">
+                  <span className="lry-doc-crumb" style={{ cursor: 'default' }}>
+                    .lry/workflows/{detail.name}.md
+                  </span>
+                  <div className="lry-doc-actions">
+                    {!editing && (
+                      <>
+                        <button
+                          type="button"
+                          className="lry-btn-ink"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(`/${detail.name} `)
+                            setCopiedCmd(true)
+                            window.setTimeout(() => setCopiedCmd(false), 1600)
+                            showToast({ message: `已复制触发命令 /${detail.name}` })
+                          }}
+                        >
+                          {copiedCmd ? <Check size={12.5} /> : <Copy size={12.5} />}
+                          复制 /{detail.name}
+                        </button>
+                        <button
+                          type="button"
+                          className="lry-btn-ghost"
+                          onClick={() => {
+                            setDraft(detail.content)
+                            setEditing(true)
+                          }}
+                        >
+                          <Edit3 size={12.5} />
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="lry-btn-ghost lry-btn-danger-ghost"
+                          onClick={() => void handleArchive()}
+                        >
+                          <Archive size={12.5} />
+                          归档
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <h2 className="lry-doc-title">{detail.title || detail.name}</h2>
+
+                <div className="lry-meta-strip">
+                  <span className="lry-badge lry-badge-indigo">按需召回 · 仅索引常驻</span>
+                  {detail.frontmatter?.description && (
+                    <span>{detail.frontmatter.description}</span>
+                  )}
+                  <span className="lry-meta-sep">·</span>
+                  <span className="lry-meta-mono">{formatChars(detail.chars ?? detail.content.length)}</span>
+                  <span className="lry-meta-sep">·</span>
+                  <span>更新于 {formatRelativeTime(detail.mtime)}</span>
+                </div>
+              </div>
+            </header>
+
+            <EditorialBody
+              markdown={splitWfDoc.body}
+              editing={editing}
+              draft={draft}
+              onDraftChange={setDraft}
+              onSave={handleSave}
+              onCancel={() => {
+                setDraft(detail.content)
+                setEditing(false)
+              }}
+              saving={saving}
+              cacheHint="正文按需加载，不增加常驻 Token"
+            />
+          </>
+        )}
+      </section>
     </div>
   )
 }
 
 /* ============================================================================
-   Notes tab
+   3. 记忆（Memory）主从双栏视图
    ============================================================================ */
 
-function NotesTab({ refreshTick }: { refreshTick?: number }) {
-  const [data, setData] = useState<LryNotesResponse | null>(null)
-  const [err, setErr] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    getLryNotes()
-      .then((d) => {
-        if (!cancelled) setData(d)
-      })
-      .catch((e) => {
-        if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [refreshTick])
-
-  if (err) return <div style={{ color: 'var(--accent-red)' }}>{err}</div>
-  if (!data) return <Loader2 size={16} className="spin" />
-  if (!data.exists)
-    return (
-      <EmptyState message="还没有 PROJECT_NOTES.md。柳如烟会用 update_project_notes 自动维护当下进度。" />
-    )
-
-  const meta = `${formatBytes(data.size ?? 0)} · 修改于 ${formatRelativeTime(
-    data.mtime ?? Date.now() / 1000,
-  )}`
-
-  return <ContentPane title="PROJECT_NOTES.md" meta={meta} content={data.content} />
-}
-
-/* ============================================================================
-   Memory tab
-   ============================================================================ */
-
-/**
- * Memory tab 内部 key：{filename, private}。单纯 filename 不够——
- * private 与 public 目录理论上可以同名（不同目录下），所以 selected 需带来源。
- */
 interface MemorySelection {
   filename: string
   isPrivate: boolean
 }
 
-function MemoryTab({ refreshTick }: { refreshTick?: number }) {
+function MemorySplitView({
+  workspace,
+  refreshTick,
+  focusFilename,
+  focusPrivate,
+  onFocused,
+  onOpenCreate,
+  onMutated,
+  showToast,
+}: {
+  workspace: string | null
+  refreshTick: number
+  focusFilename: string | null
+  focusPrivate?: boolean
+  onFocused: () => void
+  onOpenCreate: () => void
+  onMutated: () => void
+  showToast: (t: ToastState) => void
+}) {
   const [items, setItems] = useState<LryMemoryListItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const [showPrivate, setShowPrivate] = useState(Boolean(focusPrivate))
   const [selected, setSelected] = useState<MemorySelection | null>(null)
-  const [content, setContent] = useState<string>('')
-  const [contentLoading, setContentLoading] = useState(false)
-  // 显示 private：默认关；打开会重新 fetch 合并列表。
-  // 用 sessionStorage-less 本地 state —— 不跨面板保留，避免用户离开后忘了自己开过。
-  const [showPrivate, setShowPrivate] = useState(false)
+  const [detail, setDetail] = useState<LryMemoryDetail | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
 
-  const refreshList = useCallback((includePrivate: boolean) => {
-    setItems(null)
-    setErr(null)
+  useEffect(() => {
+    if (focusPrivate) setShowPrivate(true)
+  }, [focusPrivate])
+
+  useEffect(() => {
     let cancelled = false
-    listLryMemory({ includePrivate })
-      .then((d) => {
-        if (!cancelled) setItems(d.items)
+    setErr(null)
+    listLryMemory({ includePrivate: showPrivate, workspace })
+      .then((res) => {
+        if (cancelled) return
+        setItems(res.items)
+        if (focusFilename) {
+          const hit = res.items.find((x) => x.filename === focusFilename)
+          if (hit) {
+            setSelected({ filename: hit.filename, isPrivate: Boolean(hit.private) })
+            onFocused()
+            return
+          }
+        }
+        setSelected((prev) => {
+          if (
+            prev &&
+            res.items.some((x) => x.filename === prev.filename && Boolean(x.private) === prev.isPrivate)
+          ) {
+            return prev
+          }
+          const first = res.items[0]
+          return first ? { filename: first.filename, isPrivate: Boolean(first.private) } : null
+        })
       })
       .catch((e) => {
         if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
@@ -743,233 +1881,726 @@ function MemoryTab({ refreshTick }: { refreshTick?: number }) {
     return () => {
       cancelled = true
     }
-  }, [])
-
-  useEffect(() => {
-    return refreshList(showPrivate)
-  }, [showPrivate, refreshList, refreshTick])
+  }, [showPrivate, workspace, refreshTick, focusFilename, onFocused])
 
   useEffect(() => {
     if (!selected) {
-      setContent('')
+      setDetail(null)
+      setEditing(false)
       return
     }
     let cancelled = false
-    setContentLoading(true)
-    getLryMemoryFile(selected.filename, { isPrivate: selected.isPrivate })
+    setDetailLoading(true)
+    setEditing(false)
+    getLryMemoryFile(selected.filename, { isPrivate: selected.isPrivate, workspace })
       .then((d) => {
-        if (!cancelled) setContent(d.content)
+        if (!cancelled) {
+          setDetail(d)
+          setDraft(d.content)
+        }
       })
-      .catch((e) => {
-        if (!cancelled) setContent(`# 加载失败\n${e}`)
+      .catch(() => {
+        if (!cancelled) setDetail(null)
       })
       .finally(() => {
-        if (!cancelled) setContentLoading(false)
+        if (!cancelled) setDetailLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [selected])
+  }, [selected, workspace, refreshTick])
 
-  const toggleLabel = showPrivate ? '隐藏私密' : '显示私密'
-  const ToggleIcon = showPrivate ? Eye : EyeOff
+  const filteredItems = useMemo(() => {
+    if (!items) return []
+    const q = query.trim().toLowerCase()
+    if (!q) return items
+    return items.filter((item) =>
+      `${item.filename} ${item.title ?? ''} ${item.topic ?? ''} ${item.kind ?? ''} ${item.preview ?? ''}`
+        .toLowerCase()
+        .includes(q),
+    )
+  }, [items, query])
 
-  if (err) return <div style={{ color: 'var(--accent-red)' }}>{err}</div>
+  const handleSave = async () => {
+    if (!selected) return
+    setSaving(true)
+    try {
+      const updated = await saveLryMemoryFile(selected.filename, draft, {
+        isPrivate: selected.isPrivate,
+        workspace,
+      })
+      setDetail(updated)
+      setDraft(updated.content)
+      setEditing(false)
+      showToast({ message: `已保存记忆 ${selected.filename}` })
+      onMutated()
+    } catch (e) {
+      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleArchive = async () => {
+    if (!selected) return
+    const filename = selected.filename
+    try {
+      await archiveLryItem('memory', filename, workspace)
+      showToast({
+        message: `已归档记忆 ${filename}`,
+        undo: {
+          label: '撤销',
+          run: async () => {
+            await restoreLryItem('memory', filename, workspace)
+            onMutated()
+          },
+        },
+      })
+      onMutated()
+    } catch (e) {
+      showToast({ message: `归档失败：${e instanceof Error ? e.message : String(e)}` })
+    }
+  }
+
+  if (err) {
+    return (
+      <div className="lry-empty">
+        <p className="lry-empty-desc" style={{ color: 'var(--lry-critical)' }}>{err}</p>
+      </div>
+    )
+  }
+  if (!items) {
+    return (
+      <div className="lry-empty">
+        <Loader2 size={18} className="spin" />
+      </div>
+    )
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="lry-empty">
+        <div className="lry-empty-icon">
+          <BookOpen size={20} />
+        </div>
+        <p className="lry-empty-title">
+          {showPrivate ? '暂无公开或私密项目记忆' : '暂无公开项目记忆'}
+        </p>
+        <p className="lry-empty-desc">
+          用于沉淀架构决策（ADR）、阶段交接与排障洞察。对话时由 AI 按关键词按需召回，零常驻 Token 负担；私密条目自动写入 <code>.gitignore</code> 隔离。
+        </p>
+        <div className="lry-empty-actions">
+          <button type="button" className="lry-btn-ink" onClick={onOpenCreate}>
+            <Plus size={13} />
+            沉淀第一条记忆
+          </button>
+          <button
+            type="button"
+            className="lry-btn-ghost"
+            onClick={() => setShowPrivate((v) => !v)}
+          >
+            {showPrivate ? <EyeOff size={13} /> : <Eye size={13} />}
+            {showPrivate ? '隐藏私密记忆' : '查看私密记忆'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const splitMemDoc = splitLeadingHeading(detail?.body ?? detail?.content ?? '')
 
   return (
-    <div>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'flex-end',
-          marginBottom: 8,
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            setShowPrivate((v) => !v)
-            setSelected(null)
-          }}
-          title="切换是否合并 .lry/private/memory/ 的条目"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            fontSize: 12,
-            padding: '4px 10px',
-            border: '1px solid var(--border-color, #e5e5e5)',
-            borderRadius: 6,
-            background: showPrivate
-              ? 'var(--bg-secondary, #f8fafc)'
-              : 'transparent',
-            color: 'var(--text-secondary)',
-            cursor: 'pointer',
-          }}
-        >
-          <ToggleIcon size={13} />
-          {toggleLabel}
-        </button>
-      </div>
+    <div className="lry-split">
+      <aside className="lry-rail">
+        <div className="lry-rail-head">
+          <div className="lry-rail-toolbar">
+            <div className="lry-search-box">
+              <Search size={13} className="lry-search-icon" />
+              <input
+                className="lry-search-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索记忆主题或类型…"
+              />
+            </div>
+            <button
+              type="button"
+              className="lry-icon-btn"
+              onClick={() => setShowPrivate((v) => !v)}
+              title={showPrivate ? '当前已显示私密记忆，点击隐藏' : '点击显示 .lry/private/memory/ 私密记忆'}
+              style={showPrivate ? { color: 'var(--lry-warn)' } : undefined}
+            >
+              {showPrivate ? <Eye size={14} /> : <EyeOff size={14} />}
+            </button>
+            <button type="button" className="lry-icon-btn" onClick={onOpenCreate} title="新建记忆">
+              <Plus size={15} />
+            </button>
+          </div>
+        </div>
 
-      {!items ? (
-        <Loader2 size={16} className="spin" />
-      ) : items.length === 0 ? (
-        <EmptyState
-          message={
-            showPrivate
-              ? '还没有任何记忆（公开或私密）。柳如烟会用 save_project_memory 沉淀。'
-              : '还没有记忆。柳如烟会用 save_project_memory 沉淀历史 / 教训 / 决策。'
-          }
-        />
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {items.map((item) => {
-            const isSelected =
-              selected?.filename === item.filename &&
-              selected?.isPrivate === Boolean(item.private)
+        <div className="lry-list">
+          {filteredItems.map((item) => {
             const isPrivate = Boolean(item.private)
+            const isSelected =
+              selected?.filename === item.filename && selected?.isPrivate === isPrivate
             return (
               <button
-                key={`${isPrivate ? 'priv' : 'pub'}:${item.filename}`}
+                key={`${isPrivate ? 'p' : 'g'}:${item.filename}`}
                 type="button"
-                onClick={() =>
-                  setSelected(
-                    isSelected
-                      ? null
-                      : { filename: item.filename, isPrivate },
-                  )
-                }
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  padding: '10px 14px',
-                  border: `1px solid ${
-                    isSelected
-                      ? 'var(--accent-blue, #2563eb)'
-                      : isPrivate
-                        ? 'var(--accent-amber, #d97706)'
-                        : 'var(--border-color, #e5e5e5)'
-                  }`,
-                  borderRadius: 6,
-                  cursor: 'pointer',
-                  background: isSelected
-                    ? 'var(--bg-secondary, #f8fafc)'
-                    : 'transparent',
-                  textAlign: 'left',
-                }}
+                className={`lry-row ${isSelected ? 'is-selected' : ''}`}
+                onClick={() => setSelected({ filename: item.filename, isPrivate })}
               >
-                {item.kind ? (
-                  <span
-                    style={{
-                      padding: '1px 6px',
-                      fontSize: 10,
-                      borderRadius: 4,
-                      background: 'var(--bg-secondary, #f1f5f9)',
-                      color: 'var(--text-secondary)',
-                      fontWeight: 500,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {item.kind}
-                  </span>
-                ) : null}
-                {isPrivate ? (
-                  <span
-                    title="私密记忆 · .lry/private/memory/（不入 git）"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 3,
-                      padding: '1px 5px',
-                      fontSize: 10,
-                      borderRadius: 4,
-                      background: 'rgba(217, 119, 6, 0.12)',
-                      color: 'var(--accent-amber, #d97706)',
-                      fontWeight: 600,
-                      flexShrink: 0,
-                    }}
-                  >
-                    <Lock size={10} />
-                    私密
-                  </span>
-                ) : null}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 500,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {item.topic ?? item.filename}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: 'var(--text-tertiary)',
-                      marginTop: 2,
-                    }}
-                  >
-                    {item.filename}
-                    {item.by ? ` · by ${item.by}` : ''}
-                    {' · '}
-                    {formatBytes(item.size)}
-                  </div>
+                <div className="lry-row-top">
+                  {isPrivate && <Lock size={12} style={{ color: 'var(--lry-warn)', flexShrink: 0 }} />}
+                  <span className="lry-row-title">{item.title || item.topic || item.filename}</span>
+                  {item.kind && (
+                    <span className="lry-badge lry-badge-neutral">
+                      {MEMORY_KIND_LABEL[item.kind] ?? item.kind}
+                    </span>
+                  )}
                 </div>
-                <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                  {formatRelativeTime(item.mtime)}
-                </span>
+                <div className="lry-row-sub no-indent">
+                  <span className="lry-row-slug">{item.filename}</span>
+                  <span className="lry-row-date">
+                    {item.added || formatRelativeTime(item.mtime)}
+                  </span>
+                </div>
               </button>
             )
           })}
         </div>
-      )}
-      {selected && (
-        <ContentPane
-          title={`${selected.filename}${selected.isPrivate ? '  ·  🔒 private' : ''}`}
-          meta={contentLoading ? '加载中…' : undefined}
-          content={content}
-        />
-      )}
+      </aside>
+
+      <section className="lry-stage">
+        {detailLoading && !detail ? (
+          <div className="lry-empty">
+            <Loader2 size={18} className="spin" />
+          </div>
+        ) : !detail ? (
+          <div className="lry-empty">
+            <span style={{ fontSize: 12.5 }}>请从左侧选择一条记忆查看</span>
+          </div>
+        ) : (
+          <>
+            <header className="lry-doc-header">
+              <div className="lry-doc-header-inner">
+                <div className="lry-doc-crumb-row">
+                  <span className="lry-doc-crumb" style={{ cursor: 'default' }}>
+                    {detail.private ? '.lry/private/memory/' : '.lry/memory/'}
+                    {detail.filename}
+                  </span>
+                  <div className="lry-doc-actions">
+                    {!editing && (
+                      <>
+                        <button
+                          type="button"
+                          className="lry-btn-ghost"
+                          onClick={() => {
+                            setDraft(detail.content)
+                            setEditing(true)
+                          }}
+                        >
+                          <Edit3 size={12.5} />
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="lry-btn-ghost lry-btn-danger-ghost"
+                          onClick={() => void handleArchive()}
+                        >
+                          <Archive size={12.5} />
+                          归档
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <h2 className="lry-doc-title">{detail.title || detail.filename}</h2>
+
+                <div className="lry-meta-strip">
+                  {detail.frontmatter?.kind && (
+                    <span className="lry-badge lry-badge-neutral">
+                      {MEMORY_KIND_LABEL[detail.frontmatter.kind] ?? detail.frontmatter.kind}
+                    </span>
+                  )}
+                  {detail.private && (
+                    <span className="lry-badge lry-badge-warn">
+                      <Lock size={10} />
+                      私密 · 不入 Git
+                    </span>
+                  )}
+                  <span className="lry-meta-mono">{formatChars(detail.chars ?? detail.content.length)}</span>
+                  {detail.frontmatter?.by && (
+                    <>
+                      <span className="lry-meta-sep">·</span>
+                      <span>by {detail.frontmatter.by}</span>
+                    </>
+                  )}
+                  <span className="lry-meta-sep">·</span>
+                  <span>更新于 {formatRelativeTime(detail.mtime)}</span>
+                </div>
+              </div>
+            </header>
+
+            <EditorialBody
+              markdown={splitMemDoc.body}
+              editing={editing}
+              draft={draft}
+              onDraftChange={setDraft}
+              onSave={handleSave}
+              onCancel={() => {
+                setDraft(detail.content)
+                setEditing(false)
+              }}
+              saving={saving}
+              cacheHint="按需检索召回，不占用常驻上下文"
+            />
+          </>
+        )}
+      </section>
     </div>
   )
 }
 
 /* ============================================================================
-   Codemap tab
+   4. 单文档精排画布（当下进度 PROJECT_NOTES.md / 代码地图 CODE_MAP.md）
    ============================================================================ */
 
-function CodemapTab({ refreshTick }: { refreshTick?: number }) {
-  const [data, setData] = useState<LryCodemapResponse | null>(null)
+function SingleDocView({
+  kind,
+  workspace,
+  refreshTick,
+  importableSource,
+  onMutated,
+  showToast,
+}: {
+  kind: 'notes' | 'codemap'
+  workspace: string | null
+  refreshTick: number
+  importableSource?: string | null
+  onMutated: () => void
+  showToast: (t: ToastState) => void
+}) {
+  const [notesData, setNotesData] = useState<LryNotesResponse | null>(null)
+  const [mapData, setMapData] = useState<LryCodemapResponse | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   useEffect(() => {
     let cancelled = false
-    getLryCodemap()
-      .then((d) => {
-        if (!cancelled) setData(d)
+    setErr(null)
+    setEditing(false)
+    if (kind === 'notes') {
+      getLryNotes(workspace)
+        .then((d) => {
+          if (!cancelled) {
+            setNotesData(d)
+            setDraft(d.content)
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
+        })
+    } else {
+      getLryCodemap(workspace)
+        .then((d) => {
+          if (!cancelled) {
+            setMapData(d)
+            setDraft(d.content)
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [kind, workspace, refreshTick])
+
+  const data = kind === 'notes' ? notesData : mapData
+
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      if (kind === 'notes') {
+        const res = await saveLryNotes(draft, workspace)
+        setNotesData(res)
+        setDraft(res.content)
+      } else {
+        const res = await saveLryCodemap(draft, workspace)
+        setMapData(res)
+        setDraft(res.content)
+      }
+      setEditing(false)
+      showToast({
+        message: kind === 'notes' ? '已保存 PROJECT_NOTES.md' : '已保存 CODE_MAP.md',
       })
-      .catch((e) => {
-        if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
+      onMutated()
+    } catch (e) {
+      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleImportCodemap = async () => {
+    setImporting(true)
+    try {
+      await fixLryHealth('import_codemap', workspace)
+      showToast({ message: '已导入代码地图到 .lry/CODE_MAP.md' })
+      onMutated()
+    } catch (e) {
+      showToast({ message: `导入失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  if (err) {
+    return (
+      <div className="lry-empty">
+        <p className="lry-empty-desc" style={{ color: 'var(--lry-critical)' }}>{err}</p>
+      </div>
+    )
+  }
+  if (!data) {
+    return (
+      <div className="lry-empty">
+        <Loader2 size={18} className="spin" />
+      </div>
+    )
+  }
+
+  if (!data.exists && !editing) {
+    const resolvedImportSource =
+      kind === 'codemap' ? mapData?.importable_source || importableSource : null
+    return (
+      <div className="lry-empty">
+        <div className="lry-empty-icon">
+          {kind === 'notes' ? <FileText size={20} /> : <MapIcon size={20} />}
+        </div>
+        <p className="lry-empty-title">
+          {kind === 'notes' ? '还没有 PROJECT_NOTES.md' : '还没有 CODE_MAP.md'}
+        </p>
+        <p className="lry-empty-desc">
+          {kind === 'notes'
+            ? '记录项目当下阶段目标、进行中事项与遗留问题。它会被注入每轮对话尾部，让跨会话接力无缝衔接。'
+            : '用一份精炼的架构与目录地图指引 AI 定位关键模块。日常仅以一行指针常驻上下文，零 Token 膨胀。'}
+        </p>
+        <div className="lry-empty-actions">
+          {resolvedImportSource && (
+            <button
+              type="button"
+              className="lry-btn-ink"
+              disabled={importing}
+              onClick={() => void handleImportCodemap()}
+            >
+              {importing ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+              从 {resolvedImportSource} 一键导入
+            </button>
+          )}
+          <button
+            type="button"
+            className={resolvedImportSource ? 'lry-btn-ghost' : 'lry-btn-ink'}
+            onClick={() => {
+              setDraft(
+                kind === 'notes'
+                  ? `# 项目当下进度\n\n## 当前目标\n\n- \n\n## 进行中\n\n- \n\n## 待确认 / 风险\n\n- \n`
+                  : `# 项目代码地图\n\n## 核心目录\n\n- \`backend/\` — 服务端与核心运行时\n- \`frontend/\` — 桌面端界面\n\n## 关键入口与黄金路径\n\n- \n`,
+              )
+              setEditing(true)
+            }}
+          >
+            <Plus size={13} />
+            {kind === 'notes' ? '创建当下进度笔记' : '新建空白代码地图'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const chars = data.chars ?? data.content.length
+  const maxNotesChars = notesData?.max_chars ?? 8000
+  const isNotesTruncated = kind === 'notes' && Boolean(notesData?.truncated)
+  const splitSingleDoc = splitLeadingHeading(data.body ?? data.content)
+
+  return (
+    <section className="lry-stage">
+      <header className="lry-doc-header is-centered">
+        <div className="lry-doc-header-inner">
+          <div className="lry-doc-crumb-row">
+            <span className="lry-doc-crumb" style={{ cursor: 'default' }}>
+              .lry/{kind === 'notes' ? 'PROJECT_NOTES.md' : 'CODE_MAP.md'}
+            </span>
+            <div className="lry-doc-actions">
+              {!editing && (
+                <button
+                  type="button"
+                  className="lry-btn-ghost"
+                  onClick={() => {
+                    setDraft(data.content)
+                    setEditing(true)
+                  }}
+                >
+                  <Edit3 size={12.5} />
+                  编辑
+                </button>
+              )}
+            </div>
+          </div>
+
+          <h2 className="lry-doc-title">
+            {splitSingleDoc.heading || data.title || (kind === 'notes' ? '当下进度' : '项目代码地图')}
+          </h2>
+
+          <div className="lry-meta-strip">
+            {kind === 'notes' ? (
+              <span className={`lry-badge ${isNotesTruncated ? 'lry-badge-high' : 'lry-badge-ok'}`}>
+                动态段 · 每轮注入 · {formatChars(chars)} / {formatChars(maxNotesChars)}
+              </span>
+            ) : (
+              <span className="lry-badge lry-badge-indigo">
+                按需指针 · 仅索引常驻 · {formatChars(chars)}
+              </span>
+            )}
+            <span className="lry-meta-mono">{formatApproxTokens(chars)}</span>
+            {data.mtime && (
+              <>
+                <span className="lry-meta-sep">·</span>
+                <span>更新于 {formatRelativeTime(data.mtime)}</span>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {isNotesTruncated && !editing && (
+        <div className="lry-inline-alert" style={{ alignSelf: 'center', width: '100%' }}>
+          <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>
+            PROJECT_NOTES.md 已超过 {formatChars(maxNotesChars)} 动态注入上限，尾部内容将被截断。建议将历史阶段记录沉淀到「记忆」中，只保留当下活跃进展。
+          </span>
+        </div>
+      )}
+
+      <EditorialBody
+        markdown={splitSingleDoc.body}
+        editing={editing}
+        draft={draft}
+        onDraftChange={setDraft}
+        onSave={handleSave}
+        onCancel={() => {
+          setDraft(data.content)
+          setEditing(false)
+        }}
+        saving={saving}
+        cacheHint={
+          kind === 'notes'
+            ? `动态段上限 ${formatChars(maxNotesChars)}`
+            : '保存后 AI 可按需 read_file 读取'
+        }
+        centered
+      />
+    </section>
+  )
+}
+
+/* ============================================================================
+   5. 已归档回收站（.lry/archive/ 可逆恢复）
+   ============================================================================ */
+
+function ArchiveSplitView({
+  workspace,
+  refreshTick,
+  onRestored,
+  showToast,
+}: {
+  workspace: string | null
+  refreshTick: number
+  onRestored: (kind: LryArchiveKind) => void
+  showToast: (t: ToastState) => void
+}) {
+  const [items, setItems] = useState<LryArchiveListItem[] | null>(null)
+  const [selected, setSelected] = useState<LryArchiveListItem | null>(null)
+  const [detail, setDetail] = useState<LryArchiveDetail | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    listLryArchive(workspace)
+      .then((res) => {
+        if (cancelled) return
+        setItems(res.items)
+        setSelected((prev) =>
+          prev && res.items.some((x) => x.kind === prev.kind && x.filename === prev.filename && x.private === prev.private)
+            ? prev
+            : res.items[0] ?? null,
+        )
+      })
+      .catch(() => {
+        if (!cancelled) setItems([])
       })
     return () => {
       cancelled = true
     }
-  }, [refreshTick])
+  }, [workspace, refreshTick])
 
-  if (err) return <div style={{ color: 'var(--accent-red)' }}>{err}</div>
-  if (!data) return <Loader2 size={16} className="spin" />
-  if (!data.exists)
+  useEffect(() => {
+    if (!selected) {
+      setDetail(null)
+      return
+    }
+    let cancelled = false
+    setDetailLoading(true)
+    getLryArchivedFile(selected.kind, selected.filename, {
+      isPrivate: selected.private,
+      workspace,
+    })
+      .then((d) => {
+        if (!cancelled) setDetail(d)
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null)
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selected, workspace, refreshTick])
+
+  const handleRestore = async () => {
+    if (!selected) return
+    setRestoring(true)
+    try {
+      await restoreLryItem(selected.kind, selected.filename, workspace)
+      showToast({ message: `已恢复 ${selected.original_name}` })
+      onRestored(selected.kind)
+    } catch (e) {
+      showToast({ message: `恢复失败：${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  if (!items) {
     return (
-      <EmptyState message="还没有 CODE_MAP.md。可以让柳如烟整理一份并用 write_file 写到 .lry/CODE_MAP.md。" />
+      <div className="lry-empty">
+        <Loader2 size={18} className="spin" />
+      </div>
     )
+  }
 
-  const meta = `${formatBytes(data.size ?? 0)} · 修改于 ${formatRelativeTime(
-    data.mtime ?? Date.now() / 1000,
-  )}`
-  return <ContentPane title="CODE_MAP.md" meta={meta} content={data.content} />
+  if (items.length === 0) {
+    return (
+      <div className="lry-empty">
+        <div className="lry-empty-icon">
+          <Archive size={20} />
+        </div>
+        <p className="lry-empty-title">归档回收站为空</p>
+        <p className="lry-empty-desc">
+          停用过时的规则、工作流或记忆时，它们会安全移至 <code>.lry/archive/</code>（不进入对话上下文、默认不入 Git），随时可在此预览并一键恢复。
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="lry-split">
+      <aside className="lry-rail">
+        <div className="lry-list">
+          {items.map((item) => {
+            const key = `${item.kind}:${item.private ? 'p' : 'g'}:${item.filename}`
+            const isSelected =
+              selected?.kind === item.kind &&
+              selected?.filename === item.filename &&
+              selected?.private === item.private
+            return (
+              <button
+                key={key}
+                type="button"
+                className={`lry-row ${isSelected ? 'is-selected' : ''}`}
+                onClick={() => setSelected(item)}
+              >
+                <div className="lry-row-top">
+                  <span className="lry-badge lry-badge-neutral">
+                    {ARCHIVE_KIND_LABEL[item.kind]}
+                  </span>
+                  {item.private && <Lock size={11} style={{ color: 'var(--lry-warn)' }} />}
+                  <span className="lry-row-title">{item.title}</span>
+                </div>
+                <div className="lry-row-sub no-indent">
+                  <span className="lry-row-slug">{item.original_name}</span>
+                  <span className="lry-row-date">{formatRelativeTime(item.mtime)}</span>
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      </aside>
+
+      <section className="lry-stage">
+        {detailLoading && !detail ? (
+          <div className="lry-empty">
+            <Loader2 size={18} className="spin" />
+          </div>
+        ) : !detail ? (
+          <div className="lry-empty">
+            <span style={{ fontSize: 12.5 }}>请从左侧选择已归档条目</span>
+          </div>
+        ) : (
+          (() => {
+            const splitArch = splitLeadingHeading(detail.body || detail.content)
+            return (
+              <>
+                <header className="lry-doc-header">
+                  <div className="lry-doc-header-inner">
+                    <div className="lry-doc-crumb-row">
+                      <span className="lry-doc-crumb" style={{ cursor: 'default' }}>
+                        .lry/archive/{detail.kind === 'rule' ? 'rules' : detail.kind === 'workflow' ? 'workflows' : detail.private ? 'private/memory' : 'memory'}/{detail.filename}
+                      </span>
+                      <div className="lry-doc-actions">
+                        <button
+                          type="button"
+                          className="lry-btn-ink"
+                          disabled={restoring}
+                          onClick={() => void handleRestore()}
+                        >
+                          {restoring ? <Loader2 size={12.5} className="spin" /> : <RotateCcw size={12.5} />}
+                          恢复到工作区
+                        </button>
+                      </div>
+                    </div>
+                    <h2 className="lry-doc-title">{splitArch.heading || detail.title}</h2>
+                    <div className="lry-meta-strip">
+                      <span className="lry-badge lry-badge-neutral">已停用 · 不注入上下文</span>
+                      <span className="lry-meta-mono">{formatChars(detail.chars)}</span>
+                      <span className="lry-meta-sep">·</span>
+                      <span>归档于 {formatRelativeTime(detail.mtime)}</span>
+                    </div>
+                  </div>
+                </header>
+
+                <div className="lry-doc-scroll">
+                  <article
+                    className="lry-prose"
+                    dangerouslySetInnerHTML={{
+                      __html: renderChatMarkdown(splitArch.body),
+                    }}
+                  />
+                </div>
+              </>
+            )
+          })()
+        )}
+      </section>
+    </div>
+  )
 }

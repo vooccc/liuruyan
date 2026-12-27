@@ -62,6 +62,219 @@ export const API_BASE: string = computeApiBase()
 /** 提取 hostname:port 前缀（不含 http scheme），用于 UI 文案展示 */
 export const API_HOST_PORT = API_BASE.replace(/^https?:\/\//, '')
 
+// ── 本地 / 远程会话令牌管理、动态端口映射与统一 fetch 鉴权注入 ────────────
+const API_TOKEN_STORAGE_KEY = 'lry_api_token_v1'
+let _apiToken: string | null = null
+let _runtimeApiBase: string | null = null
+let _authInitPromise: Promise<string | null> | null = null
+let _fetchInterceptorInstalled = false
+
+export function getEffectiveApiBase(): string {
+  return _runtimeApiBase || API_BASE
+}
+
+/** 将静态 API_BASE 前缀（含 http/ws 协议）无缝重写为运行时动态分配的后端地址。 */
+export function resolveApiUrl(url: string): string {
+  if (!url || !_runtimeApiBase || _runtimeApiBase === API_BASE) return url
+  if (url.startsWith(API_BASE)) {
+    const next = url.charAt(API_BASE.length)
+    if (next === '' || next === '/' || next === '?' || next === '#') {
+      return _runtimeApiBase + url.slice(API_BASE.length)
+    }
+  }
+  const wsStatic = API_BASE.replace(/^http/, 'ws')
+  const wsRuntime = _runtimeApiBase.replace(/^http/, 'ws')
+  if (url.startsWith(wsStatic)) {
+    const next = url.charAt(wsStatic.length)
+    if (next === '' || next === '/' || next === '?' || next === '#') {
+      return wsRuntime + url.slice(wsStatic.length)
+    }
+  }
+  return url
+}
+
+function readStoredToken(): string | null {
+  try {
+    const raw =
+      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(API_TOKEN_STORAGE_KEY)) ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem(API_TOKEN_STORAGE_KEY)) ||
+      ''
+    const trimmed = raw.trim()
+    return trimmed || null
+  } catch {
+    return null
+  }
+}
+
+export function getApiToken(): string | null {
+  if (_apiToken) return _apiToken
+  const envToken = (import.meta.env.VITE_API_TOKEN as string | undefined)?.trim()
+  if (envToken) {
+    _apiToken = envToken
+    return _apiToken
+  }
+  const stored = readStoredToken()
+  if (stored) {
+    _apiToken = stored
+    return _apiToken
+  }
+  return null
+}
+
+export function setApiToken(token: string | null, persist = false): void {
+  const cleaned = token?.trim() || null
+  _apiToken = cleaned
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (cleaned) sessionStorage.setItem(API_TOKEN_STORAGE_KEY, cleaned)
+      else sessionStorage.removeItem(API_TOKEN_STORAGE_KEY)
+    }
+    if (typeof localStorage !== 'undefined') {
+      if (cleaned && persist) localStorage.setItem(API_TOKEN_STORAGE_KEY, cleaned)
+      else localStorage.removeItem(API_TOKEN_STORAGE_KEY)
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const TAURI_IPC_AUTH_TIMEOUT_MS = 3000
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeoutPromise = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), timeoutMs)
+  })
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== null) clearTimeout(timer)
+  })
+}
+
+/**
+ * 启动期一次性解析后端访问令牌：
+ * 1) Tauri 桌面端：通过原生 IPC `get_api_token` 获取由 Rust 进程生成并注入后端的随机令牌
+ *    （带超时与重试保护，避免休眠/重载瞬间 IPC 挂起导致启动幕永久停在 16%）
+ * 2) 开发模式：启动脚本已同步注入 `VITE_API_TOKEN` 与 `VITE_API_BASE` 时直接放行，不阻塞首屏
+ * 3) 远程浏览器模式：读取已保存的访问令牌（或走登录门禁验证后写入）
+ */
+export function initApiAuth(options?: { ipcTimeoutMs?: number }): Promise<string | null> {
+  if (_authInitPromise) return _authInitPromise
+  const timeoutMs = options?.ipcTimeoutMs ?? TAURI_IPC_AUTH_TIMEOUT_MS
+  _authInitPromise = (async () => {
+    const existing = getApiToken()
+    const inTauri =
+      typeof window !== 'undefined' &&
+      ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
+    const hasDevInjectedConfig =
+      Boolean(import.meta.env.DEV) &&
+      Boolean((import.meta.env.VITE_API_TOKEN as string | undefined)?.trim()) &&
+      Boolean((import.meta.env.VITE_API_BASE as string | undefined)?.trim())
+    if (inTauri && !hasDevInjectedConfig) {
+      const fetchFromTauriIpc = async (): Promise<{ tok: string | null; dynBase: string | null }> => {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core')
+          const [tok, dynBase] = await Promise.all([
+            invoke<string | null>('get_api_token').catch(() => null),
+            invoke<string | null>('get_api_base').catch(() => null),
+          ])
+          return { tok, dynBase }
+        } catch {
+          return { tok: null, dynBase: null }
+        }
+      }
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { tok, dynBase } = await withTimeout(
+          fetchFromTauriIpc(),
+          timeoutMs,
+          { tok: null, dynBase: null },
+        )
+        if (dynBase && dynBase.trim()) {
+          _runtimeApiBase = dynBase.trim().replace(/\/+$/, '')
+        }
+        if (tok && tok.trim()) {
+          _apiToken = tok.trim()
+          return _apiToken
+        }
+        if (existing) break
+      }
+    }
+    return existing
+  })()
+  return _authInitPromise
+}
+
+/** 测试辅助：重置启动鉴权缓存。生产代码不要调用。 */
+export function _resetApiAuthForTest(): void {
+  _authInitPromise = null
+  _runtimeApiBase = null
+  _apiToken = null
+}
+
+/** 为 WebSocket / EventSource / <img>/<audio>/<video> 等无法自定义 Header 的直连 URL 映射动态端口并附加鉴权令牌。 */
+export function appendAuthToken(url: string): string {
+  const resolved = resolveApiUrl(url)
+  const tok = getApiToken()
+  if (!tok || !resolved) return resolved
+  if (/(?:[?&])token=/.test(resolved)) return resolved
+  const sep = resolved.includes('?') ? '&' : '?'
+  return `${resolved}${sep}token=${encodeURIComponent(tok)}`
+}
+
+function isTargetApiUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false
+  if (rawUrl.startsWith(API_BASE)) {
+    const next = rawUrl.charAt(API_BASE.length)
+    return next === '' || next === '/' || next === '?' || next === '#'
+  }
+  if (typeof window !== 'undefined' && API_BASE === window.location.origin) {
+    return rawUrl.startsWith('/') && !rawUrl.startsWith('//')
+  }
+  return false
+}
+
+/**
+ * 一次性包裹 window.fetch：仅当请求发往 API_BASE 且本地持有会话令牌时，
+ * 自动注入 `X-Lry-Token` 请求头，零入侵覆盖全部 API 调用点。
+ */
+export function installApiFetchInterceptor(): void {
+  if (_fetchInterceptorInstalled || typeof window === 'undefined' || typeof window.fetch !== 'function') {
+    return
+  }
+  _fetchInterceptorInstalled = true
+  const nativeFetch = window.fetch.bind(window)
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const tok = getApiToken()
+    const rawUrl =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+    const target = isTargetApiUrl(rawUrl)
+    if (!target) {
+      return nativeFetch(input, init)
+    }
+
+    const rewrittenUrl = resolveApiUrl(rawUrl)
+    const needsRewrite = rewrittenUrl !== rawUrl
+    if (!tok && !needsRewrite) {
+      return nativeFetch(input, init)
+    }
+
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    )
+    if (tok && !headers.has('X-Lry-Token') && !headers.has('Authorization')) {
+      headers.set('X-Lry-Token', tok)
+    }
+    if (input instanceof Request) {
+      return nativeFetch(new Request(needsRewrite ? rewrittenUrl : input, { ...init, headers }))
+    }
+    return nativeFetch(needsRewrite ? rewrittenUrl : input, { ...init, headers })
+  }
+}
+
 /**
  * 等后端 /health 就绪再返回。轮询 200ms 一次。
  *

@@ -1573,6 +1573,160 @@
   border: 1px solid var(--border-color);
 }
 
+.acp-account-item.is-verify-required {
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+.acp-verify-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+[data-theme="dark"] .acp-verify-pill {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.16);
+}
+
+.acp-verify-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+}
+
+.acp-verify-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.acp-verify-banner-icon {
+  color: #d97706;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+[data-theme="dark"] .acp-verify-banner-icon {
+  color: #fbbf24;
+}
+
+.acp-verify-banner-text {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-color);
+}
+
+.acp-verify-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.acp-btn-verify {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 550;
+  border-color: transparent;
+  background: #d97706;
+  color: #ffffff;
+}
+
+.acp-btn-verify:hover:not(:disabled) {
+  background: #b45309;
+  border-color: transparent;
+  color: #ffffff;
+}
+
+/* 模型选择器内紧凑验证条 */
+.acp-mp-verify-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-top: 1px solid rgba(245, 158, 11, 0.25);
+  background: rgba(245, 158, 11, 0.08);
+  flex-shrink: 0;
+}
+
+.acp-mp-verify-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 550;
+  color: #b45309;
+}
+
+[data-theme="dark"] .acp-mp-verify-label {
+  color: #fbbf24;
+}
+
+.acp-mp-verify-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.acp-mp-verify-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: #d97706;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.acp-mp-verify-btn:hover {
+  background: #b45309;
+}
+
+.acp-mp-verify-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  border-radius: 6px;
+  background: transparent;
+  color: #b45309;
+  cursor: pointer;
+}
+
+[data-theme="dark"] .acp-mp-verify-copy {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+.acp-mp-verify-copy:hover {
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.acp-mp-tier-dot.is-warn {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+}
+
 .acp-account-item-head {
   display: flex;
   align-items: center;

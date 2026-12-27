@@ -27,13 +27,14 @@ export interface ModelEntry {
   context_length_source?: 'configured' | 'inferred'
 }
 
-/** GET /providers 单个响应（含完整 api_key；本地桌面应用前端持有明文）。 */
+/** GET /providers 单个响应（api_key 默认已脱敏，真实明文仅按需经 /providers/{id}/secret 读取）。 */
 export interface ProviderView {
   id: string
   name: string
   base_url: string
   api_key: string
   api_key_prefix: string
+  api_key_masked?: boolean
   transport: string
   require_api_key: boolean
   freeze_url: boolean
@@ -135,6 +136,10 @@ export function getDefaultHeaders(transport?: string): Promise<DefaultHeadersRes
 
 export function getProvider(id: string): Promise<ProviderView> {
   return http(`/providers/${encodeURIComponent(id)}`)
+}
+
+export function getProviderSecret(id: string): Promise<{ provider_id: string; api_key: string; has_api_key: boolean }> {
+  return http(`/providers/${encodeURIComponent(id)}/secret`)
 }
 
 export interface CreateProviderBody {

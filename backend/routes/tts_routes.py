@@ -539,12 +539,19 @@ class AgentOverrideUpdateBody(BaseModel):
     - 其他：覆盖到该字段
     """
 
-    provider_type: Optional[Literal["openai_compat", "gptsovits_compat", "tencent_compat", "baidu_compat"]] = None
+    provider_type: Optional[
+        Literal["", "openai_compat", "gptsovits_compat", "tencent_compat", "baidu_compat", "aliyun_compat"]
+    ] = None
     provider_id: Optional[str] = None
     model: Optional[str] = None
     voice: Optional[str] = None
-    speed: Optional[float] = None
-    response_format: Optional[Literal["mp3", "opus", "wav", "pcm"]] = None
+    speed: Optional[float | Literal[""]] = None
+    response_format: Optional[Literal["", "mp3", "opus", "wav", "pcm"]] = None
+    baidu_voice: Optional[int | Literal[""]] = None
+    baidu_speed: Optional[int | Literal[""]] = None
+    aliyun_voice: Optional[str] = None
+    aliyun_emotion: Optional[str] = None
+    tencent_voice_type: Optional[int | Literal[""]] = None
     gptsovits_base_url: Optional[str] = None
     gptsovits_refer_wav_path: Optional[str] = None
     gptsovits_prompt_text: Optional[str] = None

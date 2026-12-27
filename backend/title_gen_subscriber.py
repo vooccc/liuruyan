@@ -174,7 +174,7 @@ class TitleGenSubscriber:
             log.warning("TitleGen: resolve_call_model_config failed (agent=%s session=%s): %s", agent_id, session_id, exc)
 
         try:
-            from backend.llm_client import get_llm_client, use_call_config
+            from backend.llm_client import get_llm_client, use_call_config, use_usage_context
             client = get_llm_client()
         except Exception:
             log.exception("TitleGen: get_llm_client failed")
@@ -190,7 +190,10 @@ class TitleGenSubscriber:
             {"role": "user", "content": user_block},
         ]
         try:
-            with use_call_config(call_cfg):
+            with use_call_config(call_cfg), use_usage_context(
+                agent_id=agent_id or None,
+                session_id=session_id or None,
+            ):
                 # chat_completion_async 内部已写死 use_tools=False / stream=False
                 result = await asyncio.wait_for(
                     client.chat_completion_async(messages),

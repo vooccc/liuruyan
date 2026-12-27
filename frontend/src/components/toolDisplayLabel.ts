@@ -264,6 +264,10 @@ export function getToolDisplaySummary(
     case 'code_intelligence': {
       return trim(asString(args.symbol || args.query || args.path))
     }
+    case 'note_peer_impression': {
+      const target = asString(args.peer_id || '')
+      return target ? trim(`记录对 ${target} 的印象`) : '更新伙伴印象'
+    }
     case 'read_logs':
     case 'read_frontend_events':
     case 'memory_audit':

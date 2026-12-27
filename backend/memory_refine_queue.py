@@ -332,17 +332,23 @@ class MemoryRefineQueue:
             if refiner is None:
                 raise RuntimeError(f"refiner unavailable for agent {agent_id}")
 
-        result = refiner.process_and_save(
-            payload.get("user_message", ""),
-            payload.get("assistant_message", ""),
+        from .llm_client import use_usage_context
+
+        with use_usage_context(
+            agent_id=agent_id,
             session_id=payload.get("session_id"),
-            message_span=payload.get("message_span"),
-            session_ns=payload.get("session_ns"),
-            on_namespace_created=on_namespace_created,
-            tool_summary=payload.get("tool_summary"),
-            recent_context=payload.get("recent_context"),
-            already_archived_project=bool(payload.get("already_archived_project", False)),
-        )
+        ):
+            result = refiner.process_and_save(
+                payload.get("user_message", ""),
+                payload.get("assistant_message", ""),
+                session_id=payload.get("session_id"),
+                message_span=payload.get("message_span"),
+                session_ns=payload.get("session_ns"),
+                on_namespace_created=on_namespace_created,
+                tool_summary=payload.get("tool_summary"),
+                recent_context=payload.get("recent_context"),
+                already_archived_project=bool(payload.get("already_archived_project", False)),
+            )
         if result.get("memory_saved") or result.get("reflection_saved") or result.get("profile_updated"):
             logger.info(
                 "[Agent:%s] ✅ 记忆提炼完成: memory=%s, reflection=%s, profile=%s",

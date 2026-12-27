@@ -233,9 +233,11 @@ export function useChatModelManager(args: UseChatModelManagerArgs = {}) {
   // 切模型：仅写 per-session override，不再调 /models/current（避免污染全局 +
   // 影响其他会话）。下次 chat 请求 useChatSubmitFlow 会读 submitModel 塞 body.model，
   // 后端 @main.py:1669-1672 自动持久化到 session.model 字段。
-  const switchCustomModel = useCallback((model: Model) => {
+  const switchCustomModel = useCallback((model: Model, options?: { keepOpen?: boolean }) => {
     const provider = getModelProvider(model)
-    setShowModelPicker(false)
+    if (!options?.keepOpen) {
+      setShowModelPicker(false)
+    }
     const pickedConfig = { model: model.id, provider }
     // ⚠️ 不再 setEffectiveFallback(pickedConfig)——effectiveFallback 语义是“角色级
     // 默认 model”，被用户切 picker 的值覆盖会造成：同一角色中途开新会话后

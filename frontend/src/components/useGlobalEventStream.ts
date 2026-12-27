@@ -17,10 +17,11 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { API_BASE } from '../api/base'
+import { API_BASE, appendAuthToken } from '../api/base'
 import type { Agent } from '../api/chat'
 import { useToast } from './ToastSystem'
 import { notifyTasksChanged } from '../stores/tasksStore'
+import { useDailyTokenStore } from '../stores/dailyTokenStore'
 import { subscribeEventChannel } from '../lib/eventSocket'
 
 interface GlobalEvent {
@@ -78,8 +79,16 @@ export function useGlobalEventStream(agents: Agent[] = []) {
   useEffect(() => {
     const handle = (rawEvent: Record<string, unknown>) => {
       const event = rawEvent as unknown as GlobalEvent
-      // hello / heartbeat / 缺 id 的事件不弹 toast
-      if (!event || !event.event_id || event.type === 'hello') return
+      if (event?.type === 'hello') {
+        // 全局事件通道建连/重连后主动拉取权威快照：
+        // - 首次加载失败（hydrated=false）时借重连自动恢复；
+        // - 已水合后借 ledger_seq 水位补齐断线期间遗漏的 Token 增量；
+        // - 若有断线前的在途刷新，store 会合并排队一次后续校准。
+        void useDailyTokenStore.getState().refreshToday()
+        return
+      }
+      // heartbeat / 缺 id 的事件不弹 toast
+      if (!event || !event.event_id) return
       const idStr = String(event.event_id)
       if (seenIds.current.has(idStr)) return
       seenIds.current.add(idStr)
@@ -94,6 +103,25 @@ export function useGlobalEventStream(agents: Agent[] = []) {
       // session_id 为空（clear all 等）则 broadcast 给所有订阅的 sid
       if (event.type === 'tasks_changed') {
         notifyTasksChanged(event.session_id ?? '')
+        return
+      }
+
+      if (event.type === 'daily_token_usage_updated') {
+        const p = event.payload ?? {}
+        useDailyTokenStore.getState().applyDelta({
+          date: typeof p.date === 'string' ? p.date : '',
+          seq: typeof p.seq === 'number' && Number.isFinite(p.seq) ? p.seq : undefined,
+          record_id: typeof p.record_id === 'string' ? p.record_id : undefined,
+          input_tokens: Number(p.input_tokens) || 0,
+          output_tokens: Number(p.output_tokens) || 0,
+          cache_read: Number(p.cache_read) || 0,
+          cache_create: Number(p.cache_create) || 0,
+          total_tokens: Number(p.total_tokens) || 0,
+          model: typeof p.model === 'string' ? p.model : undefined,
+          agent_id: typeof p.agent_id === 'string' ? p.agent_id : event.agent_id,
+          session_id: typeof p.session_id === 'string' ? p.session_id : event.session_id,
+          interrupted: Boolean(p.interrupted),
+        })
         return
       }
 
@@ -130,7 +158,9 @@ export function useGlobalEventStream(agents: Agent[] = []) {
         let avatarEmoji: string | undefined
         if (agentEntry) {
           if (agentEntry.avatar_url) {
-            avatarUrl = `${API_BASE}${agentEntry.avatar_url}`
+            avatarUrl = /^(?:data:|https?:|blob:)/i.test(agentEntry.avatar_url)
+              ? agentEntry.avatar_url
+              : appendAuthToken(`${API_BASE}${agentEntry.avatar_url}`)
           } else if (agentEntry.avatar && (agentEntry.avatar.startsWith('data:') || agentEntry.avatar.startsWith('http'))) {
             avatarUrl = agentEntry.avatar
           } else if (agentEntry.avatar) {
@@ -179,7 +209,7 @@ export function useGlobalEventStream(agents: Agent[] = []) {
 
     return subscribeEventChannel('global', handle, {
       sseFallbackUrl: () => `${API_BASE}/events/global`,
-      sseEventTypes: ['cron_fired', 'cron_completed', 'cron_failed', 'tasks_changed'],
+      sseEventTypes: ['hello', 'cron_fired', 'cron_completed', 'cron_failed', 'tasks_changed', 'daily_token_usage_updated'],
     })
   }, [addToast])
 }

@@ -321,3 +321,11 @@ def build_account_usage_env(
         }
     )
     return extra_env
+
+
+def get_antigravity_log_dir(account_id: Optional[str] = None) -> Optional[Path]:
+    """返回指定 Antigravity 账号的官方 CLI 诊断日志目录（只读日志，不涉及任何凭据文件）。"""
+    prof = resolve_effective_account_profile("antigravity", account_id)
+    if prof.is_default or prof.gemini_dir is None:
+        return Path.home() / ".gemini" / "antigravity-cli" / "log"
+    return prof.gemini_dir / "antigravity-cli" / "log"

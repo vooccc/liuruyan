@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef, createContext, useContext, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import type { GameNotification } from '../api/chat'
 
 // ========================================================================
 // Toast 通知系统 — 全局弹幕式提示
@@ -59,11 +58,6 @@ const URGENCY_DURATION: Record<string, number> = {
   low: 3000,
   medium: 4500,
   high: 6000,
-}
-
-function normalizeUrgency(urgency?: string): ToastItem['urgency'] {
-  if (urgency === 'low' || urgency === 'medium' || urgency === 'high') return urgency
-  return 'medium'
 }
 
 // ---- 单条 Toast ----
@@ -459,84 +453,4 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       `}</style>
     </ToastContext.Provider>
   )
-}
-
-// ---- 便捷函数：从 GameNotification 创建 Toast ----
-export function gameNotificationToToast(notif: GameNotification): Omit<ToastItem, 'id'> | null {
-  switch (notif.type) {
-    case 'achievement_unlocked': {
-      const ach = notif.achievement || {}
-      return {
-        type: 'achievement',
-        title: `🏆 成就解锁：${ach.title || '未知'}`,
-        desc: ach.desc || '',
-        icon: ach.icon || '🏆',
-        urgency: ach.rarity === 'legendary' ? 'high' : ach.rarity === 'epic' ? 'medium' : 'low',
-        color: ach.rarity_color || '#fbbf24',
-        duration: ach.rarity === 'legendary' ? 8000 : undefined,
-      }
-    }
-    case 'affinity_breakthrough': {
-      return {
-        type: 'affinity',
-        title: `💗 ${notif.agent_name || '角色'} 好感度突破 ${Math.round((notif.threshold || 0) * 100)}%`,
-        desc: `好感度从 ${Math.round((notif.old || 0) * 100)}% → ${Math.round((notif.new || 0) * 100)}%`,
-        icon: '💗',
-        urgency: normalizeUrgency(notif.urgency),
-        color: '#ec4899',
-      }
-    }
-    case 'affinity_drop': {
-      return {
-        type: 'affinity',
-        title: `💔 ${notif.agent_name || '角色'} 好感度下降`,
-        desc: `好感度从 ${Math.round((notif.old || 0) * 100)}% → ${Math.round((notif.new || 0) * 100)}%`,
-        icon: '💔',
-        urgency: 'high',
-        color: '#f85149',
-      }
-    }
-    case 'jealousy_event': {
-      return {
-        type: 'jealousy',
-        title: `😤 ${notif.agent_name || '角色'} 吃醋了`,
-        desc: notif.trigger || '',
-        icon: '😤',
-        urgency: 'medium',
-        color: '#f97316',
-      }
-    }
-    case 'bond_milestone': {
-      return {
-        type: 'bond',
-        title: `🔗 羁绊里程碑：${notif.title || ''}`,
-        desc: `${notif.agent_a_name || ''} ↔ ${notif.agent_b_name || ''} — ${notif.desc || ''}`,
-        icon: '🔗',
-        urgency: normalizeUrgency(notif.urgency),
-        color: '#a78bfa',
-      }
-    }
-    case 'label_evolution': {
-      return {
-        type: 'label',
-        title: `🔄 关系变化：${notif.old_label} → ${notif.new_label}`,
-        desc: `${notif.agent_a_name || ''} ↔ ${notif.agent_b_name || ''}`,
-        icon: '🔄',
-        urgency: 'medium',
-        color: '#60a5fa',
-      }
-    }
-    case 'user_relation_evolution': {
-      return {
-        type: 'label',
-        title: `✨ ${notif.agent_name || '角色'} 对你的关系改变了`,
-        desc: `${notif.old_line || ''}·${notif.old_stage || ''} → ${notif.new_line || ''}·${notif.new_stage || ''}`,
-        icon: '✨',
-        urgency: normalizeUrgency(notif.urgency),
-        color: '#ec4899',
-      }
-    }
-    default:
-      return null
-  }
 }

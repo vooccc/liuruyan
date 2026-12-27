@@ -54,6 +54,9 @@ export interface ModelCatalogItem {
   id: string
   name: string
   context_window?: number
+  context_windows?: number[]
+  default_context_window?: number
+  default_reasoning_effort?: string
   max_tokens?: number
   vision?: boolean
   tools?: boolean

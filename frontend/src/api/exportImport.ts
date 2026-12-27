@@ -80,7 +80,8 @@ export async function openExportsDir(): Promise<{ success: boolean; path: string
 }
 
 /**
- * Tauri 环境：弹 native save dialog 让用户选目标路径，然后从 sourcePath 拷贝过去。
+ * Tauri 环境：弹 native save dialog 让用户选目标路径，然后从后端受控下载接口拉取 ZIP 写入目标位置。
+ * 不再依赖全局通配 `fs:scope: "**"`，仅写入用户在原生保存对话框中明确指定的目标路径。
  * 返回最终保存路径，用户取消则返回 null。
  *
  * 失败抛异常（IO 错误、权限拒绝等）。
@@ -100,8 +101,14 @@ export async function saveAsWithTauri(
   })
   if (!target) return null  // 用户取消
 
-  // copyFile 是 Tauri fs plugin 的标准 API（v2）。源 / 目标都是绝对路径。
-  await fs.copyFile(sourcePath, target)
+  const safeName = (defaultFilename || sourcePath.split(/[\\/]/).pop() || '').trim()
+  if (!safeName) throw new Error('无效的导出文件名')
+  const res = await fetch(`${API_BASE}/export/download/${encodeURIComponent(safeName)}`)
+  if (!res.ok) {
+    throw new Error(`下载导出包失败: ${res.status}`)
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  await fs.writeFile(target, bytes)
   return target
 }
 

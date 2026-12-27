@@ -23,8 +23,10 @@ import {
 import {
   Agent,
   createScene,
+  getPeerImpressions,
   SceneInfo,
   type CollabRoleAssignment,
+  type PeerImpressionItem,
 } from '../api/chat'
 import {
   createUndercoverGame,
@@ -122,7 +124,46 @@ export function CollabLauncher({
 
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
+  const [anchorPeers, setAnchorPeers] = useState<Record<string, PeerImpressionItem>>({})
+  const peerCacheRef = useRef<Record<string, Record<string, PeerImpressionItem>>>({})
   const btnRef = useRef<HTMLButtonElement>(null)
+
+  const anchorAgentId = launcherTab !== 'game' && selectedAgents.length > 0 ? selectedAgents[0] : null
+  const anchorAgentName = anchorAgentId
+    ? (agents.find((a) => a.id === anchorAgentId)?.name || anchorAgentId)
+    : ''
+
+  // 选中第 1 位主讲角色后，按需加载其眼中的伙伴熟悉度与擅长标签，辅助搭档选人
+  useEffect(() => {
+    if (!showPanel || !anchorAgentId) {
+      setAnchorPeers({})
+      return
+    }
+    const cached = peerCacheRef.current[anchorAgentId]
+    if (cached) {
+      setAnchorPeers(cached)
+      return
+    }
+    let cancelled = false
+    getPeerImpressions(anchorAgentId, false)
+      .then((res) => {
+        if (cancelled) return
+        const map: Record<string, PeerImpressionItem> = {}
+        for (const item of res.peers || []) {
+          if (item.peer_id && item.stage !== 'stranger') {
+            map[item.peer_id] = item
+          }
+        }
+        peerCacheRef.current[anchorAgentId] = map
+        setAnchorPeers(map)
+      })
+      .catch(() => {
+        if (!cancelled) setAnchorPeers({})
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [showPanel, anchorAgentId])
 
   // ESC 关闭；modal 打开时锁体滚动
   useEffect(() => {
@@ -165,6 +206,8 @@ export function CollabLauncher({
     setWolfDiscussion(true)
     setAllowWitchSelfSave(false)
     setError('')
+    peerCacheRef.current = {}
+    setAnchorPeers({})
     setShowPanel(true)
   }
 
@@ -936,15 +979,37 @@ export function CollabLauncher({
           )}
 
           <div style={{ maxHeight: 205, overflowY: 'auto', marginBottom: 12, scrollbarWidth: 'thin' }}>
+            {!isGameTab && anchorAgentName && Object.keys(anchorPeers).length > 0 && (
+              <div style={{
+                fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 6, paddingLeft: 2,
+              }}>
+                已按「{anchorAgentName}」的合作记忆标注伙伴熟悉度与擅长领域
+              </div>
+            )}
             {agents.map((agent) => {
               const isSelected = selectedAgents.includes(agent.id)
               const assigned = roleAssignments[agent.id]
+              const peerInfo = !isGameTab && agent.id !== anchorAgentId ? anchorPeers[agent.id] : undefined
+              const peerLabel = peerInfo
+                ? (peerInfo.co_sessions > 0
+                  ? `${peerInfo.stage_label}·${peerInfo.co_sessions}次`
+                  : peerInfo.stage_label)
+                : ''
+              const peerStrength = peerInfo?.strengths?.[0] || ''
+              const peerTooltip = peerInfo
+                ? [
+                    `${anchorAgentName}对${agent.name}的印象：${peerInfo.stage_label}${peerInfo.co_sessions > 0 ? `（共事 ${peerInfo.co_sessions} 次）` : ''}`,
+                    peerInfo.strengths?.length ? `擅长：${peerInfo.strengths.join('、')}` : '',
+                    peerInfo.impression || peerInfo.initial_note || '',
+                  ].filter(Boolean).join('\n')
+                : undefined
               return (
                 <div key={agent.id} className={`cl-agent-row${isSelected ? ' selected' : ''}`}>
                   <button
                     type="button"
                     className="cl-agent-toggle"
                     onClick={() => handleToggleAgent(agent.id)}
+                    title={peerTooltip}
                   >
                     <span className="cl-agent-avatar">
                       <AgentAvatar
@@ -960,6 +1025,12 @@ export function CollabLauncher({
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{agent.name}</span>
                       {agent.runtime?.type === 'acp' && (
                         <span className="acp-inline-tag" title={`ACP 原生引擎：${agent.runtime.engine}`}>ACP</span>
+                      )}
+                      {peerLabel && (
+                        <span className="cl-peer-badge">{peerLabel}</span>
+                      )}
+                      {peerStrength && !isSelected && (
+                        <span className="cl-peer-strength">{peerStrength}</span>
                       )}
                     </span>
                   </button>

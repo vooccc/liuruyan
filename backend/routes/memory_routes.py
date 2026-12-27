@@ -97,10 +97,39 @@ class DreamRunRequest(BaseModel):
 
 class DreamConfigUpdateRequest(BaseModel):
     auto_enabled: Optional[bool] = None
+    online_refine_enabled: Optional[bool] = None
     provider_id: Optional[str] = None
     model: Optional[str] = None
     min_interval_hours: Optional[float] = None
     min_new_sessions: Optional[int] = None
+
+
+class PeerImpressionUpdateRequest(BaseModel):
+    peer_name: Optional[str] = None
+    impression: Optional[str] = None
+    initial_note: Optional[str] = None
+    strengths: Optional[List[str]] = None
+    anchor_note: Optional[str] = None
+    anchor_topic: Optional[str] = None
+    stage_override: Optional[str] = None
+    clear_stage_override: bool = False
+
+
+class ReflectionLessonCreateRequest(BaseModel):
+    category: str = "pitfall"
+    trigger: str
+    rule: str
+    evidence: Optional[str] = None
+    pinned: bool = False
+    lesson_id: Optional[str] = None
+
+
+class ReflectionLessonUpdateRequest(BaseModel):
+    category: Optional[str] = None
+    trigger: Optional[str] = None
+    rule: Optional[str] = None
+    evidence: Optional[str] = None
+    pinned: Optional[bool] = None
 
 
 @router.post("/memory")
@@ -742,3 +771,166 @@ async def get_memory_telemetry_report(agent_id: Optional[str] = None):
         }
 
     return await asyncio.to_thread(_collect)
+
+
+# ====== 第一人称伙伴印象记忆（Peer Memory）======
+
+
+@router.get("/memory/peers")
+async def get_peer_impressions(agent_id: Optional[str] = None, include_strangers: bool = True):
+    """获取当前角色视角下的所有伙伴印象卡（已结识在前，陌生伙伴在后）。"""
+    import asyncio
+    from backend.peer_impressions import list_peer_impressions
+
+    aid = agent_id or "default"
+    items = await asyncio.to_thread(
+        list_peer_impressions, aid, include_strangers=include_strangers
+    )
+    known_count = sum(1 for item in items if item.get("stage") != "stranger")
+    return {
+        "agent_id": aid,
+        "known_count": known_count,
+        "total_count": len(items),
+        "peers": items,
+    }
+
+
+@router.put("/memory/peers/{peer_id}")
+async def update_peer_impression(
+    peer_id: str,
+    body: PeerImpressionUpdateRequest,
+    agent_id: Optional[str] = None,
+):
+    """手动编辑某位伙伴的初始设定、第一人称印象或特点标签。"""
+    import asyncio
+    from backend.peer_impressions import upsert_peer_impression
+
+    aid = agent_id or "default"
+    try:
+        card = await asyncio.to_thread(
+            upsert_peer_impression,
+            aid,
+            peer_id,
+            peer_name=body.peer_name or "",
+            impression=body.impression,
+            initial_note=body.initial_note,
+            strengths=body.strengths,
+            anchor_note=body.anchor_note,
+            anchor_topic=body.anchor_topic,
+            stage_override=body.stage_override,
+            clear_stage_override=body.clear_stage_override,
+            updated_by="user",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "peer": card}
+
+
+@router.delete("/memory/peers/{peer_id}")
+async def delete_peer_impression(peer_id: str, agent_id: Optional[str] = None):
+    """重置对某位伙伴的印象（回到陌生状态）。"""
+    import asyncio
+    from backend.peer_impressions import reset_peer_impression
+
+    aid = agent_id or "default"
+    removed = await asyncio.to_thread(reset_peer_impression, aid, peer_id)
+    return {"ok": True, "removed": removed, "peer_id": peer_id}
+
+
+# ====== 结构化行为准则与错题本（Reflection Lessons v2）======
+
+
+@router.get("/memory/reflections/lessons")
+async def get_reflection_lessons(agent_id: Optional[str] = None):
+    """获取当前角色的结构化行为准则列表，以及可能存在的旧版 REFLECTIONS.md 遗留内容。"""
+    import asyncio
+    from backend.reflection_lessons import MAX_LESSONS, list_lessons
+
+    aid = agent_id or "default"
+    lessons, legacy_markdown = await asyncio.to_thread(list_lessons, aid)
+    return {
+        "agent_id": aid,
+        "total": len(lessons),
+        "max_lessons": MAX_LESSONS,
+        "lessons": lessons,
+        "legacy_markdown": legacy_markdown,
+    }
+
+
+@router.post("/memory/reflections/lessons")
+async def create_reflection_lesson(
+    body: ReflectionLessonCreateRequest,
+    agent_id: Optional[str] = None,
+):
+    """新增或合并精修一条行为准则。"""
+    import asyncio
+    from backend.reflection_lessons import upsert_lesson
+
+    aid = agent_id or "default"
+    try:
+        return await asyncio.to_thread(
+            upsert_lesson,
+            aid,
+            trigger=body.trigger,
+            rule=body.rule,
+            category=body.category,
+            evidence=body.evidence,
+            lesson_id=body.lesson_id,
+            pinned=body.pinned,
+            source="user",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/memory/reflections/lessons/{lesson_id}")
+async def update_reflection_lesson(
+    lesson_id: str,
+    body: ReflectionLessonUpdateRequest,
+    agent_id: Optional[str] = None,
+):
+    """编辑或置顶/取消置顶一条行为准则。"""
+    import asyncio
+    from backend.reflection_lessons import update_lesson
+
+    aid = agent_id or "default"
+    try:
+        updated = await asyncio.to_thread(
+            update_lesson,
+            aid,
+            lesson_id,
+            trigger=body.trigger,
+            rule=body.rule,
+            category=body.category,
+            evidence=body.evidence,
+            pinned=body.pinned,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="行为准则不存在")
+    return {"ok": True, "lesson": updated}
+
+
+@router.delete("/memory/reflections/lessons/{lesson_id}")
+async def delete_reflection_lesson(lesson_id: str, agent_id: Optional[str] = None):
+    """删除一条行为准则。"""
+    import asyncio
+    from backend.reflection_lessons import delete_lesson
+
+    aid = agent_id or "default"
+    removed = await asyncio.to_thread(delete_lesson, aid, lesson_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="行为准则不存在")
+    return {"ok": True, "deleted_id": lesson_id}
+
+
+@router.post("/memory/reflections/clear-legacy")
+async def clear_legacy_reflections_endpoint(agent_id: Optional[str] = None):
+    """一键清空旧版流水账 REFLECTIONS.md（若已有 v2 结构化准则则保持同步投影）。"""
+    import asyncio
+    from backend.reflection_lessons import clear_legacy_reflections
+
+    aid = agent_id or "default"
+    await asyncio.to_thread(clear_legacy_reflections, aid)
+    return {"ok": True}

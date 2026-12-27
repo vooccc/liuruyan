@@ -29,15 +29,15 @@ from .base import (
 
 logger = logging.getLogger(__name__)
 
-# 官方 Google Antigravity 原生 OAuth Client 凭证与默认回调
+# Google OAuth Client 凭证：仅从环境变量读取，严禁在开源源码中硬编码 Client Secret
 DEFAULT_GOOGLE_CLIENT_ID = os.getenv(
     "GOOGLE_ANTIGRAVITY_CLIENT_ID",
-    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
-)
+    "",
+).strip()
 DEFAULT_GOOGLE_CLIENT_SECRET = os.getenv(
     "GOOGLE_ANTIGRAVITY_CLIENT_SECRET",
-    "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",
-)
+    "",
+).strip()
 DEFAULT_GOOGLE_REDIRECT_URI = "http://localhost:8085/callback"
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -1723,17 +1723,31 @@ class GoogleAntigravityAdapter(BaseAccountAdapter):
                                                 # Gemini 的 promptTokenCount 含 cached 部分，
                                                 # cachedContentTokenCount 单列 → 按 OpenAI 语义
                                                 # 塞进 prompt_tokens_details.cached_tokens，
-                                                # 让 llm_client 归一化时剥出 cache_read
+                                                # 让 llm_client 归一化时剥出 cache_read。
+                                                # 若存在 thoughtsTokenCount 且 totalTokenCount 证实未计入
+                                                # candidatesTokenCount，则并入 completion_tokens 并标注 reasoning_tokens。
+                                                prompt_tok = int(usage_meta.get("promptTokenCount", 0) or 0)
+                                                cand_tok = int(usage_meta.get("candidatesTokenCount", 0) or 0)
+                                                thoughts_tok = int(usage_meta.get("thoughtsTokenCount", 0) or 0)
+                                                total_tok = int(usage_meta.get("totalTokenCount", 0) or 0)
+                                                completion_tok = cand_tok
+                                                if thoughts_tok > 0 and total_tok >= prompt_tok + cand_tok + thoughts_tok:
+                                                    completion_tok = cand_tok + thoughts_tok
+                                                usage_payload: Dict[str, Any] = {
+                                                    "prompt_tokens": prompt_tok,
+                                                    "completion_tokens": completion_tok,
+                                                    "total_tokens": total_tok,
+                                                    "prompt_tokens_details": {
+                                                        "cached_tokens": int(usage_meta.get("cachedContentTokenCount", 0) or 0),
+                                                    },
+                                                }
+                                                if thoughts_tok > 0:
+                                                    usage_payload["completion_tokens_details"] = {
+                                                        "reasoning_tokens": thoughts_tok,
+                                                    }
                                                 yield {
                                                     "type": "usage",
-                                                    "usage": {
-                                                        "prompt_tokens": usage_meta.get("promptTokenCount", 0),
-                                                        "completion_tokens": usage_meta.get("candidatesTokenCount", 0),
-                                                        "total_tokens": usage_meta.get("totalTokenCount", 0),
-                                                        "prompt_tokens_details": {
-                                                            "cached_tokens": usage_meta.get("cachedContentTokenCount", 0),
-                                                        },
-                                                    }
+                                                    "usage": usage_payload,
                                                 }
                                         except Exception as e:
                                             logger.debug("[GoogleAntigravity] 解析 chunk 异常: %s", e)

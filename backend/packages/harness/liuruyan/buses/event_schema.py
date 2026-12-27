@@ -27,7 +27,7 @@ EVENT_TYPES: frozenset[str] = frozenset({
     "memory_refine_requested", "memory_updated",
     "title_gen_requested", "title_generated", "session_archived",
     "summarize_threshold_reached", "summarize_plan_ready",
-    "token_usage_recorded",
+    "token_usage_recorded", "daily_token_usage_updated",
     # IM
     "im_inbound", "im_outbound_sent",
     # Cron — 跨 session 全局通知（toast 用）；payload schema 见

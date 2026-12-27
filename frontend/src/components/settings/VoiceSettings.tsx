@@ -59,7 +59,7 @@ import FastContextPane from './FastContextPane'
  *     后端 voice_transcription 包同步删除）；本文件不再引用 api/voice。
  */
 
-type AuxSubTab = 'translate' | 'voice_stream' | 'voice_transcription' | 'tts' | 'search' | 'fast_context'
+export type AuxSubTab = 'translate' | 'voice_stream' | 'voice_transcription' | 'tts' | 'search' | 'fast_context'
 const AUX_SUBTAB_KEY = 'lr:settings-aux-subtab'
 
 interface SubTabDef {
@@ -108,8 +108,15 @@ const SUB_TABS: SubTabDef[] = [
   },
 ]
 
-export default function VoiceSettings() {
+export default function VoiceSettings({
+  initialSubTab,
+  subTabNonce,
+}: {
+  initialSubTab?: AuxSubTab
+  subTabNonce?: number
+} = {}) {
   const [subTab, setSubTab] = useState<AuxSubTab>(() => {
+    if (initialSubTab) return initialSubTab
     try {
       const saved = localStorage.getItem(AUX_SUBTAB_KEY)
       if (
@@ -125,6 +132,10 @@ export default function VoiceSettings() {
     } catch { /* localStorage disabled */ }
     return 'translate'
   })
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab)
+  }, [initialSubTab, subTabNonce])
 
   useEffect(() => {
     try { localStorage.setItem(AUX_SUBTAB_KEY, subTab) } catch { /* ignore */ }

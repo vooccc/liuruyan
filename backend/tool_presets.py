@@ -24,9 +24,10 @@ PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "minimal": {
         "name": "极简",
-        "description": "只加载干最小活所需的 6 个工具：读/写/改文件、grep、"
-                       "fast_context_search 智能检索、execute_command 跑命令。"
-                       "prompt token 占用最小，适合轻量任务与低配模型。",
+        "description": "只加载干最小活所需的 7 个工具：读/写/改文件、grep、"
+                       "fast_context_search 智能检索、execute_command 跑命令，"
+                       "以及 memory_hub 统一记忆门面（支持自驱行为准则沉淀与跨仓检索）。"
+                       "prompt token 占用极低，适合轻量任务与常规干活角色。",
         "tools": [
             "read_file",
             "write_file",
@@ -34,6 +35,7 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "grep",
             "fast_context_search",
             "execute_command",
+            "memory_hub",
         ],
     },
 }

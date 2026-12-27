@@ -118,7 +118,8 @@ def _build_pro_call_config(
         )
     )
     pro_ctx = (
-        matched_pro_model.get("context_window")
+        matched_pro_model.get("default_context_window")
+        or matched_pro_model.get("context_window")
         or matched_pro_model.get("context_length")
         or infer_context_length(model)
         or 1048576

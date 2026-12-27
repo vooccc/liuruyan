@@ -2,6 +2,7 @@ import { useCallback, useRef, useState, type Dispatch, type FormEvent, type Muta
 import type { AskStatesByAskId, AskStateEntry } from './runtimeBlocks'
 import type { AskUserAnswer } from './AskUserQuestionCard'
 import {
+  consultAgentStream,
   createSession,
   getSession,
   INITIAL_SESSION_PAGE_SIZE,
@@ -11,6 +12,7 @@ import {
   type Message as MessageType,
   type Session,
 } from '../api/chat'
+import { parseLeadingAgentMention } from './chatMentionSummon'
 import type { StreamEvent, ToolPermissionRequestEvent } from '../api/chat'
 import type { ChatStreamLikeEvent } from './chatExternalHandle'
 import type { ExecutionPermissionMode } from './chatInputModes'
@@ -37,7 +39,7 @@ import { getRuntime } from '../runtime'
 import { buildIdeContextBlock } from '../utils/ideContext'
 import { tryInjectLryWorkflow } from '../utils/lryWorkflowContext'
 import { buildUserMessageWithAttachments } from './userAttachmentFooter'
-import { finalizeLastThinkingSegment } from './chatStreamMessage'
+import { finalizeLastThinkingSegment, isToolChunkNotice } from './chatStreamMessage'
 
 /**
  * 安全生成 v4 UUID。
@@ -71,6 +73,8 @@ interface UseChatSubmitFlowParams {
   currentSession?: Session | null
   currentAgentId?: string | null
   currentAgent?: Agent | null
+  /** 全部实例伙伴列表（用于解析单聊开头的 `@伙伴名` 临时召唤） */
+  agents?: Agent[]
   selectedModel?: string | null
   /** 与 selectedModel 配对的 provider id（仅 override 时有值），让后端按
    *  (model, provider) 严格匹配，避免同名 model 跨多 provider 时静默走错家。 */
@@ -141,6 +145,7 @@ export function useChatSubmitFlow({
   currentSession,
   currentAgentId,
   currentAgent,
+  agents,
   selectedModel,
   submitProvider,
   inputRef,
@@ -398,6 +403,17 @@ export function useChatSubmitFlow({
 
     const effectiveAgentId = currentAgentId || 'default'
 
+    // 单聊 `@伙伴名` 临时召唤识别：输入以 `@另一位伙伴` 开头时，直接走 /social/consult 流式回流本会话
+    const summonMatch = parseLeadingAgentMention(messageBody, agents, effectiveAgentId)
+    if (summonMatch && !currentSession?.id && !summonMatch.question && attachmentSnapshot.length === 0) {
+      bail(
+        '请补充想问的问题',
+        `当前还没有对话上下文，试试：@${summonMatch.targetAgent.name} 帮我看看这段代码`,
+      )
+      return
+    }
+    const responseAgentId = summonMatch ? summonMatch.targetAgent.id : (currentSession?.agent_id || effectiveAgentId)
+
     let sessionId = currentSession?.id
     if (!sessionId) {
       try {
@@ -493,7 +509,7 @@ export function useChatSubmitFlow({
           isStreaming: true,
           timestamp: userTimestamp,
           client_id: assistantClientId,
-          agent_id: currentSession?.agent_id || effectiveAgentId,
+          agent_id: responseAgentId,
           segments: undefined,
         },
       ]
@@ -679,6 +695,12 @@ export function useChatSubmitFlow({
         handleSmoothEvent(thinkingBuf, ev)
         return
       }
+      // 后台命令 / fast_context 的增量流片属于异步旁路输出，不参与正文/思考时间线分段；
+      // 不能像 tool_call 一样强行 flush buffer，否则会把连续正文按后台日志频率切碎抖动。
+      if (isToolChunkNotice(ev)) {
+        streamQueue.push({ kind: 'event', raw: ev })
+        return
+      }
       // 结构化事件（tool_call/result/notice/error/...）：必须等所有 buffer 清空才能出，
       // 否则会出现"工具卡跳出来但前面文字还没收尾"的顺序错乱。
       cancelBufTimeout(thinkingBuf)
@@ -710,7 +732,7 @@ export function useChatSubmitFlow({
               sessionId: sid,
               messageId: assistantMessageId,
               fullText,
-              agentId: effectiveAgentId || undefined,
+              agentId: responseAgentId || undefined,
             })
           }
         } catch (e) {
@@ -744,81 +766,147 @@ export function useChatSubmitFlow({
       applyEventsToMessage(events)
     }
 
+    const handleStreamComplete = (finalSegments?: MessageType['segments'], finalContent?: string) => {
+      // 终态前必须 drain（全量一次出），否则末尾几十字 + tool_result 会被
+      // 节流在 buffer 里丢失——P4 后 flushPending 只出 CHARS_PER_FRAME 个字，
+      // 原来的一句 flushPending() 收不干净。
+      drainAllPendingStreamEvents()
+      // P1.3：正常 [DONE] 路径，从 registry 移除（不 abort，流已自然结束）。
+      removeStream(sid)
+      setSessionLoading(sid, false)
+
+      const cacheUpdater = (prev: MessageType[]) => prev.map((message) => {
+        if (message.id !== assistantMessageId) return message
+        const patched: MessageType = {
+          ...message,
+          isStreaming: false,
+          ...(finalContent !== undefined ? { content: finalContent } : {}),
+          ...(finalSegments && finalSegments.length > 0 ? { segments: finalSegments } : {}),
+        }
+        return finalizeLastThinkingSegment(patched)
+      })
+
+      writeSessionChatMessages(sid, cacheUpdater)
+
+      syncTimelineItems(sid)
+      if (sessionIdRef.current === sid) {
+        setIsLoading(false)
+
+        // M2-Streaming：流式 speaker 在 applyEventsToMessage 里逐句已喂出去合成；
+        // 这里只 flush 尾巴（最后一句没标点收尾时）。
+        if (isTtsStreamingActive()) {
+          try {
+            flushTtsStreaming({
+              sessionId: sid,
+              messageId: assistantMessageId,
+              agentId: responseAgentId || undefined,
+            })
+          } catch (e) {
+            console.warn('[chat] TTS flush failed:', e)
+          }
+        }
+      }
+
+      void refreshSessionState(sid).catch(() => null)
+      onClearPermissions?.(sid)
+      onRefreshGoal?.()
+      void userTimestamp
+    }
+
     try {
-      await sendMessage(
-        text,
-        (streamEvent: StreamEvent) => {
-          if ((streamEvent as any).type === 'goal_state_update') {
-            const g = (streamEvent as any).payload
-            if (g) {
-              onGoalUpdate?.(g)
-            }
-            return
+      if (summonMatch) {
+        const consultQuestion = [workflowBlock, ideContextBlock, summonMatch.question]
+          .filter(Boolean)
+          .join('\n')
+          .trim()
+        let finalConsultSegments: MessageType['segments'] | undefined
+        let finalConsultContent: string | undefined
+
+        for await (const consultEvent of consultAgentStream(
+          effectiveAgentId,
+          sid,
+          summonMatch.targetAgent.id,
+          consultQuestion,
+          {
+            persistUserMessage: true,
+            rawUserMessage: text,
+            userClientId,
+            assistantClientId,
+            permissionMode,
+            attachments: attachmentSnapshot,
+            signal: controller.signal,
+          },
+        )) {
+          if (consultEvent.type === 'error') {
+            throw new Error(consultEvent.error || '召唤伙伴回复失败')
           }
-          if ((streamEvent as any).type === 'tool_permission_request') {
-            onPermissionRequest?.(streamEvent as unknown as ToolPermissionRequestEvent)
-            return
+          if (consultEvent.type === 'consult_end') {
+            finalConsultSegments = consultEvent.message?.segments
+            finalConsultContent = consultEvent.message?.content
+            continue
           }
-          enqueueStreamEvent(streamEvent)
+          if (consultEvent.type === 'consult_start') {
+            continue
+          }
+          enqueueStreamEvent({
+            type: consultEvent.type as any,
+            content: consultEvent.content,
+            kind: consultEvent.kind,
+            name: consultEvent.name,
+            input: consultEvent.input,
+            result: consultEvent.result,
+            error: consultEvent.error,
+            id: consultEvent.id,
+            tool_use_id: consultEvent.tool_use_id,
+            agent_id: consultEvent.agent_id || summonMatch.targetAgent.id,
+            concurrency_class: consultEvent.concurrency_class,
+            stage_index: consultEvent.stage_index,
+            stage_mode: consultEvent.stage_mode,
+            stage_size: consultEvent.stage_size,
+            duration_ms: consultEvent.duration_ms,
+            is_error: consultEvent.is_error,
+          })
           if (!flushScheduled) {
             flushScheduled = true
             requestAnimationFrame(flushPendingStreamEvents)
           }
-        },
-        () => {
-          // 终态前必须 drain（全量一次出），否则末尾几十字 + tool_result 会被
-          // 节流在 buffer 里丢失——P4 后 flushPending 只出 CHARS_PER_FRAME 个字，
-          // 原来的一句 flushPending() 收不干净。
-          drainAllPendingStreamEvents()
-          // P1.3：正常 [DONE] 路径，从 registry 移除（不 abort，流已自然结束）。
-          removeStream(sid)
-          setSessionLoading(sid, false)
+        }
 
-          const cacheUpdater = (prev: MessageType[]) => prev.map((message) =>
-            message.id === assistantMessageId
-              ? finalizeLastThinkingSegment({ ...message, isStreaming: false })
-              : message,
-          )
-
-          writeSessionChatMessages(sid, cacheUpdater)
-
-          syncTimelineItems(sid)
-          if (sessionIdRef.current === sid) {
-            setIsLoading(false)
-            // 已移除旧版死 key `${assistantMessageId}-think` 写入（实际 thinking key 为
-            // `${messageId}-think-${segmentIndex}`，写死 key 会无意义 new Set 触发全时间线重渲）
-
-            // M2-Streaming：流式 speaker 在 applyEventsToMessage 里逐句已喂出去合成；
-            // 这里只 flush 尾巴（最后一句没标点收尾时）。
-            if (isTtsStreamingActive()) {
-              try {
-                flushTtsStreaming({
-                  sessionId: sid,
-                  messageId: assistantMessageId,
-                  agentId: effectiveAgentId || undefined,
-                })
-              } catch (e) {
-                console.warn('[chat] TTS flush failed:', e)
+        handleStreamComplete(finalConsultSegments, finalConsultContent)
+      } else {
+        await sendMessage(
+          text,
+          (streamEvent: StreamEvent) => {
+            if ((streamEvent as any).type === 'goal_state_update') {
+              const g = (streamEvent as any).payload
+              if (g) {
+                onGoalUpdate?.(g)
               }
+              return
             }
-          }
-
-          void refreshSessionState(sid).catch(() => null)
-          onClearPermissions?.(sid)
-          onRefreshGoal?.()
-          void userTimestamp
-        },
-        sessionId || undefined,
-        selectedModel || undefined,
-        submitProvider || undefined,
-        effectiveAgentId,
-        controller.signal,
-        { userClientId, assistantClientId },
-        attachmentSnapshot,
-        permissionMode,
-        reasoningEffort && reasoningEffort !== 'default' ? reasoningEffort : undefined,
-        typeof contextWindow === 'number' && contextWindow > 0 ? contextWindow : undefined,
-      )
+            if ((streamEvent as any).type === 'tool_permission_request') {
+              onPermissionRequest?.(streamEvent as unknown as ToolPermissionRequestEvent)
+              return
+            }
+            enqueueStreamEvent(streamEvent)
+            if (!flushScheduled) {
+              flushScheduled = true
+              requestAnimationFrame(flushPendingStreamEvents)
+            }
+          },
+          () => handleStreamComplete(),
+          sessionId || undefined,
+          selectedModel || undefined,
+          submitProvider || undefined,
+          effectiveAgentId,
+          controller.signal,
+          { userClientId, assistantClientId },
+          attachmentSnapshot,
+          permissionMode,
+          reasoningEffort && reasoningEffort !== 'default' ? reasoningEffort : undefined,
+          typeof contextWindow === 'number' && contextWindow > 0 ? contextWindow : undefined,
+        )
+      }
     } catch (error: any) {
       onClearPermissions?.(sid)
       // P3 micro-batch + P4 节流：错误/abort 前 drain 保证已收事件不丢
@@ -847,6 +935,8 @@ export function useChatSubmitFlow({
 
       const errorMessage = error?.message || String(error)
       console.error('Chat error:', errorMessage)
+      removeStream(sid)
+      setSessionLoading(sid, false)
 
       const errorUpdater = (prev: MessageType[]) => prev
         .map((message) => (
@@ -865,6 +955,7 @@ export function useChatSubmitFlow({
     }
   }, [
     applyStreamEventToMessage,
+    agents,
     currentAgent?.name,
     currentAgentId,
     currentSession?.id,

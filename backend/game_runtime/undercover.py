@@ -312,6 +312,7 @@ class GameTurnContext:
     candidates: List[GamePlayer]
     cancel_event: asyncio.Event
     emit_stream: Callable[[Dict[str, Any]], Awaitable[None]]
+    session_id: Optional[str] = None
 
 
 @dataclass
@@ -334,7 +335,7 @@ class LiuruyanGameRunner:
     async def run_turn(self, ctx: GameTurnContext) -> GameTurnOutput:
         from backend.agent import _skip_memory_context_var, get_agent
         from backend.llm_call_config import resolve_call_model_config
-        from backend.llm_client import use_call_config
+        from backend.llm_client import use_accounting_session, use_call_config
 
         agent_id = ctx.player.id
         agent = get_agent(agent_id)
@@ -351,12 +352,13 @@ class LiuruyanGameRunner:
             logger.warning("[undercover_runner] model resolve fallback agent=%s: %s", agent_id, exc)
 
         virtual_sid = f"game_{ctx.game_id}_{agent_id}"
+        accounting_sid = (ctx.session_id or "").strip() or f"game_{ctx.game_id}"
         skip_token = _skip_memory_context_var.set(True)
         text_chunks: List[str] = []
         think_chunks: List[str] = []
 
         try:
-            with use_call_config(call_config):
+            with use_call_config(call_config), use_accounting_session(accounting_sid):
                 async for ev in agent.chat(
                     user_message=ctx.user_prompt,
                     stream=True,
@@ -1057,6 +1059,7 @@ class UndercoverGameRuntime:
             out = await self.runner.run_turn(
                 GameTurnContext(
                     game_id=self.game_id,
+                    session_id=self.session_id,
                     player=player,
                     phase="pk_speech" if is_pk else "speech",
                     round_no=self.round_no,
@@ -1077,6 +1080,7 @@ class UndercoverGameRuntime:
                 empty_retry = await self.runner.run_turn(
                     GameTurnContext(
                         game_id=self.game_id,
+                        session_id=self.session_id,
                         player=player,
                         phase="pk_speech" if is_pk else "speech",
                         round_no=self.round_no,
@@ -1102,6 +1106,7 @@ class UndercoverGameRuntime:
                 retry_out = await self.runner.run_turn(
                     GameTurnContext(
                         game_id=self.game_id,
+                        session_id=self.session_id,
                         player=player,
                         phase="pk_speech" if is_pk else "speech",
                         round_no=self.round_no,
@@ -1217,6 +1222,7 @@ class UndercoverGameRuntime:
                     self.runner.run_turn(
                         GameTurnContext(
                             game_id=self.game_id,
+                            session_id=self.session_id,
                             player=voter,
                             phase="pk_vote" if is_pk else "vote",
                             round_no=self.round_no,

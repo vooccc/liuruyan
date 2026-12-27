@@ -27,7 +27,6 @@ export const CHAT_UI_TEXT = {
   clearLabel: '\u6e05\u7a7a',
   clearTitle: '\u6e05\u7a7a\u5bf9\u8bdd',
   configureCustomModel: '\u914d\u7f6e\u81ea\u5b9a\u4e49\u6a21\u578b',
-  corridorTitle: '\u8d70\u5eca\u4f20\u8bdd',
   customModelsHeader: '\u81ea\u5b9a\u4e49\u6a21\u578b',
   defaultAssistantName: '\u52a9\u624b',
   defaultBuiltinModelIcon: '\u2726',

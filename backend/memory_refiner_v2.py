@@ -1,13 +1,11 @@
 """
-记忆提炼模块 V2 - 使用 LLM 智能提炼对话
-从对话中提取真正重要的内容，生成有情感标记的沉淀记忆
-V2.1: 新增行为洞察提取 → 写入 REFLECTIONS.md
-V3 (2026-10-24): 命名空间五路分流。启用项目命名空间（REGISTRY.json 落盘）后，
+记忆提炼模块 V2 - 使用 LLM 智能提炼对话中的项目与跨会话长期记忆
+
+V3 (2026-10-24): 命名空间分流。启用项目命名空间（REGISTRY.json 落盘）后，
 提炼产物不再写扁平 MEMORY.md，而是按 target_scope 分流：
 - relationship → GLOBAL.md（全局层：关系里程碑/跨项目认知，常驻注入）
-- project      → {ns}/timeline.jsonl 追加（事实之源）+ LLM 增量合并状态卡
-- user         → 走既有 REFLECTIONS.md 行为洞察链路
-- discard      → 直接丢弃
+- project      → {ns}/timeline.jsonl 追加（事实之源）+ LLM 增量合并状态卡/专题树叉
+- user/discard → 跳过（USER.md 与行为准则 REFLECTIONS 已升级为主模型通过 memory_hub 自主维护）
 未启用命名空间时保持 V2 行为不变（MEMORY.md 追加）。
 """
 
@@ -22,10 +20,6 @@ import threading
 from .memory_secret_guard import redact_dict, scrub_text
 
 logger = logging.getLogger(__name__)
-
-# REFLECTIONS.md 容量限制（行数 / 字符数）
-REFLECTIONS_MAX_LINES = 50
-REFLECTIONS_MAX_CHARS = 5000
 
 TEMPERATURE_ORDER = {"burning": 3, "warm": 2, "cold": 1}
 
@@ -72,6 +66,11 @@ class MemoryRefinerV2:
 
         model_id = getattr(self.llm_client, "model", None) if self.llm_client is not None else None
         return get_governance_policy(model_id)
+
+    def _usage_ctx(self, session_id: Optional[str] = None):
+        from .llm_client import use_usage_context
+        aid = getattr(self.memory_manager, "agent_id", None) if self.memory_manager is not None else None
+        return use_usage_context(agent_id=aid, session_id=session_id)
 
     def _namespace_manager(self):
         return self.memory_manager.namespace_manager
@@ -152,7 +151,7 @@ class MemoryRefinerV2:
                 + session_hint
                 + topic_hint
             )
-            scope_spec = '''    "target_scope": "relationship|project|user|discard",
+            scope_spec = '''    "target_scope": "relationship|project|discard",
     "project_name": "target_scope=project 时填写项目名，其余留空",
     "topic_name": "target_scope=project 时填写归属的专题树叉名（≤8字，优先选已有树叉；整体状态变化可留空）",'''
         else:
@@ -183,8 +182,7 @@ class MemoryRefinerV2:
 4. target_scope 分流规则（重要时必填）：
    - relationship：两人关系的变化、情感时刻、陪伴承诺、跨项目的相处认知
    - project：某个具体项目/事务的事实与进展（案件、代码库、投资、运营…）
-   - user：对用户跨会话仍成立的习惯、偏好、决策风格、审美或称呼认知（将增量融入 USER.md 画像）
-   - discard：日常闲聊、一次性操作细节、无长期价值
+   - discard：日常闲聊、一次性操作细节、无长期价值（用户长期画像 USER.md 已由主对话按需自驱维护，此处不再抽取）
 
 请以 JSON 格式返回：
 {{
@@ -195,7 +193,6 @@ class MemoryRefinerV2:
     "cognition": "形成了什么新的理解，没有则写空字符串",
     "decision": "做出了什么决定（如果有）",
     "detail": "仅项目/技术/方案决策时填写：保留验证依据、触发前提、边界陷阱或关键原话/路径指针；无则留空字符串",
-    "user_habit": "若本轮同时体现了用户跨项目通用的习惯/偏好/审美/禁忌，用一句话精炼概括；没有必须留空",
     "tags": ["#标签1", "#标签2"],
     "temperature": "burning|warm|cold",{scope_spec}
     "source": {{
@@ -208,9 +205,10 @@ class MemoryRefinerV2:
 只返回 JSON，不要其他内容。"""
 
         try:
-            response = self.llm_client.chat_completion([
-                {"role": "user", "content": prompt}
-            ])
+            with self._usage_ctx(session_id=session_id):
+                response = self.llm_client.chat_completion([
+                    {"role": "user", "content": prompt}
+                ])
             content = response.get("content", "")
             json_match = re.search(r'\{[\s\S]*\}', content)
             if json_match:
@@ -224,104 +222,6 @@ class MemoryRefinerV2:
         except Exception as e:
             logger.error("[MemoryRefinerV2] 提炼失败: %s", e)
         return None
-
-    def extract_reflection(
-        self,
-        user_message: str,
-        assistant_message: str,
-        recent_context: Optional[str] = None,
-    ) -> Optional[str]:
-        """从对话中提取行为洞察（用于写入 REFLECTIONS.md）"""
-        user_message = scrub_text(user_message)
-        assistant_message = scrub_text(assistant_message)
-        recent_context = scrub_text(recent_context).strip() if recent_context else ""
-        existing = self._read_existing_reflections()
-        # P0-1: 由调用方拼好真实日期，避免 LLM 把占位符原样抄进文件
-        now_str = datetime.now().strftime("%Y-%m-%d")
-        recent_block = f"\n前情滑窗（仅供理解上下文）：\n{recent_context}\n" if recent_context else ""
-
-        prompt = f"""你是一个行为洞察分析器。请从以下对话中提取「行为洞察」——不是发生了什么，而是学到了什么。
-{recent_block}
-用户说：
-{user_message}
-
-助手回复：
-{assistant_message}
-
-现有反思记录：
-{existing if existing else '（尚无记录）'}
-
-请分析这段对话，判断是否有值得记录的行为洞察：
-- 关于用户的：你对他/她有了什么新的理解？
-- 关于自己的：你的反应模式有什么发现？
-- 关于互动的：你们之间的相处方式有什么新的认知？
-
-如果没有值得记录的内容，返回空字符串。
-如果有，返回一段简洁的话（1-3句话），格式如下：
-
-## [{now_str}] 洞察主题
-
-**关于{{对象}}**：具体洞察内容
-
-只返回洞察文本，不要其他解释。"""
-
-        try:
-            response = self.llm_client.chat_completion([
-                {"role": "user", "content": prompt}
-            ])
-            content = response.get("content", "").strip()
-            if len(content) > 20 and not content.startswith("没有") and not content.startswith("暂无"):
-                return content
-        except Exception as e:
-            logger.error("[MemoryRefinerV2] 反思提取失败: %s", e)
-        return None
-
-    def _read_existing_reflections(self) -> str:
-        """读取现有的 REFLECTIONS.md 内容"""
-        try:
-            return self.memory_manager.read_reflections()
-        except Exception:
-            return ""
-
-    def save_reflection(self, reflection_text: str) -> bool:
-        """将洞察追加到 REFLECTIONS.md"""
-        try:
-            reflection_text = scrub_text(reflection_text)
-            new_content = ""
-            existing = self.memory_manager.read_reflections()
-            if existing:
-                new_content = existing.rstrip()
-
-            new_content += "\n\n" + reflection_text + "\n"
-
-            # 容量控制：超限时压缩
-            lines = new_content.split("\n")
-            if len(lines) > REFLECTIONS_MAX_LINES:
-                # 找到 body 部分（声明之后）
-                header_end = 0
-                for i, line in enumerate(lines):
-                    if line.startswith("---") or (line.strip() == "" and i > 5):
-                        header_end = i + 1
-                        break
-                keep_lines = lines[:header_end] + lines[-(REFLECTIONS_MAX_LINES - header_end):]
-                new_content = "\n".join(keep_lines)
-
-            if len(new_content) > REFLECTIONS_MAX_CHARS:
-                # P0-2: 按段落边界（## 标题）回退，避免把标题切成半截
-                truncated = new_content[-REFLECTIONS_MAX_CHARS:]
-                idx = truncated.find("\n## ")
-                if idx >= 0:
-                    new_content = truncated[idx + 1:]
-                else:
-                    nl_idx = truncated.find("\n")
-                    new_content = truncated[nl_idx + 1:] if nl_idx >= 0 else truncated
-
-            self.memory_manager.write_reflections(new_content)
-            logger.info("[MemoryRefinerV2] 已保存行为洞察到 REFLECTIONS.md")
-            return True
-        except Exception as e:
-            logger.error("[MemoryRefinerV2] 保存反思失败: %s", e)
-            return False
 
     def _normalize_temperature(self, refined: Dict) -> str:
         temperature = str(refined.get("temperature", "")).strip().lower()
@@ -574,9 +474,10 @@ class MemoryRefinerV2:
 {entry_text}
 
 只输出更新后的完整 Markdown 卡片，不要解释。"""
-                response = self.llm_client.chat_completion([
-                    {"role": "user", "content": prompt}
-                ])
+                with self._usage_ctx(session_id=(refined.get("source") or {}).get("session_id") if isinstance(refined, dict) else None):
+                    response = self.llm_client.chat_completion([
+                        {"role": "user", "content": prompt}
+                    ])
                 merged = str(response.get("content", "") or "").strip()
                 if merged.startswith("```"):
                     merged = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", merged).strip()
@@ -637,9 +538,10 @@ class MemoryRefinerV2:
 {entry_text}
 
 只输出更新后的完整 Markdown 内容，不要解释。"""
-                response = self.llm_client.chat_completion([
-                    {"role": "user", "content": prompt}
-                ])
+                with self._usage_ctx(session_id=(refined.get("source") or {}).get("session_id") if isinstance(refined, dict) else None):
+                    response = self.llm_client.chat_completion([
+                        {"role": "user", "content": prompt}
+                    ])
                 merged = str(response.get("content", "") or "").strip()
                 if merged.startswith("```"):
                     merged = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", merged).strip()
@@ -741,7 +643,7 @@ class MemoryRefinerV2:
 
         try:
             lock_base = str(getattr(ns, "dir", getattr(ns, "base_dir", id(ns))))
-            with _get_ns_merge_lock(lock_base, ns_id):
+            with _get_ns_merge_lock(lock_base, ns_id), self._usage_ctx():
                 response = self.llm_client.chat_completion([
                     {"role": "user", "content": prompt}
                 ])
@@ -828,33 +730,8 @@ class MemoryRefinerV2:
                 return self._merge_project_topic(ns_id, topic_name, refined)
             return self._merge_project_card(ns_id, refined)
 
-        # user / discard：不占项目或全局长期记忆层（user 另走 USER.md 画像演进与 REFLECTIONS 洞察链路）
+        # user / discard：不占项目或全局长期记忆层（USER.md 与行为准则已由主模型 memory_hub 自主维护）
         return False
-
-    def _try_evolve_user_profile(
-        self,
-        insight: str,
-        *,
-        session_id: str = "",
-        reason: str = "",
-    ) -> bool:
-        """将跨会话用户习惯/偏好增量合并进 USER.md（不破坏现有结构）。"""
-        if not insight or len(insight.strip()) < 4:
-            return False
-        if not hasattr(self.memory_manager, "write_user_profile"):
-            return False
-        try:
-            from .user_profile_evolver import UserProfileEvolver
-
-            res = UserProfileEvolver(self.llm_client, self.memory_manager).evolve(
-                insight,
-                session_id=session_id,
-                reason=reason,
-            )
-            return bool(res.get("updated"))
-        except Exception as e:
-            logger.warning("[MemoryRefinerV2] user profile evolve failed: %s", e)
-            return False
 
     def process_and_save(
         self,
@@ -870,16 +747,12 @@ class MemoryRefinerV2:
     ) -> Dict[str, bool]:
         """完整流程：提炼 → 判断 → 分流保存
 
-        v2（命名空间未启用）: MEMORY.md + REFLECTIONS.md，行为不变
-        v3（命名空间已启用）: GLOBAL.md / 项目卡+timeline / REFLECTIONS.md + USER.md 画像演进，
-        **不再写 MEMORY.md**（存量文件冻结为归档）
-        Phase 1 增强：
-        - 附带 `recent_context` 多轮滑窗消除代词盲区；
-        - `already_archived_project=True`（本轮主代理已亲自调 `project_archive` 落盘）时，
-          跳过重复的项目卡/树叉/时间线二次提炼，仅保留关系层、用户画像演进与行为洞察。
+        v2（命名空间未启用）: MEMORY.md
+        v3（命名空间已启用）: GLOBAL.md / 项目卡 + 专题树叉 + timeline（不再写 MEMORY.md）
+        注：USER.md 与行为准则（reflections.json）已全面升级为主模型通过 memory_hub 零额外 LLM 自主维护。
 
         Returns:
-            {"memory_saved": bool, "reflection_saved": bool, "profile_updated": bool}
+            {"memory_saved": bool, "reflection_saved": False, "profile_updated": False}
         """
         from .refine_signals import unwrap_assistant_payload
 
@@ -915,36 +788,8 @@ class MemoryRefinerV2:
             else:
                 result["memory_saved"] = self.save_to_memory(refined)
 
-            # 2. 用户画像增量演进：target_scope=user 直接提纯，或项目/关系对话附带 user_habit 顺手反哺
-            habit_insight = str(refined.get("user_habit") or "").strip()
-            if refined.get("target_scope") == "user":
-                parts = [
-                    habit_insight,
-                    str(refined.get("cognition") or "").strip(),
-                    str(refined.get("event") or "").strip(),
-                ]
-                dec = str(refined.get("decision") or "").strip()
-                if dec and dec != "无":
-                    parts.append(f"偏好/决定：{dec}")
-                combined = "；".join(dict.fromkeys(p for p in parts if p))
-                result["profile_updated"] = self._try_evolve_user_profile(
-                    combined,
-                    session_id=session_id or "",
-                    reason=str(refined.get("reason") or ""),
-                )
-            elif habit_insight:
-                result["profile_updated"] = self._try_evolve_user_profile(
-                    habit_insight,
-                    session_id=session_id or "",
-                    reason=f"跨项目观察（{refined.get('project_name') or refined.get('event', '')[:30]}）",
-                )
-        elif refined and refined.get("user_habit"):
-            # 即使本轮事务本身不重要（如临时小事），若体现了稳定习惯也可尝试增量沉淀
-            result["profile_updated"] = self._try_evolve_user_profile(
-                str(refined.get("user_habit") or ""),
-                session_id=session_id or "",
-                reason=str(refined.get("reason") or ""),
-            )
+        # 用户画像 USER.md 已升级为「主模型通过 memory_hub(action='write', target='user') 零额外 LLM 自主维护」
+        # + AutoDream 离线跨会话补漏（backend/user_profile_evolver.py），停用每轮后台冷启动二次调用重写 USER.md。
 
         # 温度衰减保鲜——无条件触发，重要/不重要都过这道
         # 闸做在 apply_temp_decay() 内部（TEMP_DECAY_MIN_INTERVAL_SEC=1h），多余调用零成本早退
@@ -956,21 +801,8 @@ class MemoryRefinerV2:
             except Exception as e:
                 logger.warning("[TEMP_DECAY] refiner-side pass failed (non-fatal): %s", e)
 
-        # 2. 提取行为洞察（概率触发；v3 下 user 洞察必过这道）
-        import random
-        should_reflect = (
-            random.random() < 0.3
-            or (refined and refined.get("is_important"))
-            or (refined is not None and refined.get("target_scope") == "user")
-        )
-        if should_reflect:
-            reflection = self.extract_reflection(
-                user_message,
-                clean_assistant,
-                recent_context=recent_context,
-            )
-            if reflection:
-                result["reflection_saved"] = self.save_reflection(reflection)
+        # 反思/行为准则已升级为「方案 1：强模型通过 memory_hub(action='write', target='reflection') 自主维护」
+        # （backend/reflection_lessons.py），彻底停用旧版 30% 随机骰子小模型后台抽查，消除流水账与空洞鸡汤。
 
         return result
 

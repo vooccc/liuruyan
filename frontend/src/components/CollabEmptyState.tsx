@@ -1,3 +1,4 @@
+import '../styles/collabViews.css'
 import { useId } from 'react'
 import { ArrowRight, Loader2 } from 'lucide-react'
 

@@ -1387,10 +1387,16 @@ def register(registry):
         name="memory_hub",
         description=(
             "Unified memory facade across personal/shared KV, project namespaces (FACTS/topics/Wiki/timeline), "
-            "`.lry/memory/`, and past session transcripts, with automatic file-anchor drift verification.\n"
+            "self-correction lessons (reflections), user profile (USER.md), `.lry/memory/`, and past session transcripts, with automatic file-anchor drift verification.\n"
             "- action='search': parallel search across stores (set include_sessions=true to also search transcripts)\n"
-            "- action='read': inspect target='overview' | 'card' | 'topic' | 'graph' | 'global' with drift guard\n"
-            "- action='write': persist durable facts to target='project' | 'kv' | 'workspace' (Secret-Guarded)\n"
+            "- action='read': inspect target='overview' | 'card' | 'topic' | 'graph' | 'global' | 'reflections' | 'user' with drift guard\n"
+            "- action='write': persist durable facts to target='project' | 'kv' | 'workspace' | 'reflection' | 'user' (Secret-Guarded). "
+            "For target='reflection' (your personal playbook, max 15 rules): pass title=<trigger scenario>, content=<concrete next-time rule>, "
+            "topic='pitfall'|'collab'|'style' (optional tags=['id:les_xxx'] to refine an existing rule). "
+            "Call ONLY when explicitly corrected by the user or after uncovering a reusable pitfall — NEVER log routine summaries or vague platitudes. "
+            "For target='user' (durable understanding of the user in USER.md: name, cross-session preferences, shared milestones): "
+            "read first before mode='replace' to merge/revise in place, or use mode='append' (optional topic=<section>, title=<brief reason>) for one concise new point; "
+            "stay accurate, refined, and concise — never fabricate unstated reasons, never log project/code details, temporary trivia, or negative judgments.\n"
             "- action='maintain': run AutoDream hygiene audit (dry_run=true) or consolidation (dry_run=false)"
         ),
         input_schema={
@@ -1404,7 +1410,7 @@ def register(registry):
                 "query": {"type": "string", "description": "For search: natural-language or keyword query."},
                 "target": {
                     "type": "string",
-                    "description": "For read: overview/card/topic/graph/global. For write: project/kv/workspace.",
+                    "description": "For read: overview/card/topic/graph/global/reflections/user. For write: project/kv/workspace/reflection/user.",
                 },
                 "project": {"type": "string", "description": "Project id/name/alias (defaults to current session binding)."},
                 "topic": {"type": "string", "description": "Topic branch name for read/write."},
@@ -1419,9 +1425,9 @@ def register(registry):
                 },
                 "mode": {
                     "type": "string",
-                    "enum": ["append", "replace"],
+                    "enum": ["append", "replace", "delete"],
                     "default": "append",
-                    "description": "For project write: append line/timeline vs replace full card/topic.",
+                    "description": "For project write: append line/timeline vs replace full card/topic. For reflection write: delete removes tags=['id:<lesson_id>'].",
                 },
                 "top_k": {"type": "integer", "default": 8, "description": "Max hits per store for search."},
                 "include_sessions": {

@@ -125,19 +125,39 @@ function findWheelScrollTarget(start: HTMLElement | null, deltaX: number, deltaY
   return boundaryFallback
 }
 
+const EDGE_MOVE_THROTTLE_MS = 90
+const OVERFLOW_STYLE_CACHE_TTL_MS = 1500
+const overflowStyleCache = new WeakMap<HTMLElement, { y: boolean; x: boolean; ts: number }>()
+
+function getCachedScrollableAxes(el: HTMLElement): { y: boolean; x: boolean } {
+  const now = performance.now()
+  const cached = overflowStyleCache.get(el)
+  if (cached && now - cached.ts < OVERFLOW_STYLE_CACHE_TTL_MS) {
+    return cached
+  }
+  const y = canScrollElementAxis(el, 'y')
+  const x = canScrollElementAxis(el, 'x')
+  const entry = { y, x, ts: now }
+  overflowStyleCache.set(el, entry)
+  return entry
+}
+
 function findEdgeScrollTarget(start: HTMLElement | null, clientX: number, clientY: number): HTMLElement | null {
   let curr: HTMLElement | null = start
 
   while (curr) {
     if (!isOptedOut(curr)) {
-      const overflowY = hasVerticalOverflow(curr)
-      const overflowX = hasHorizontalOverflow(curr)
-      if (overflowY || overflowX) {
-        const rect = curr.getBoundingClientRect()
-        const nearRight = overflowY && isNearVerticalEdge(rect, clientX, clientY, SMART_SCROLLBAR_EDGE_ZONE_PX)
-        const nearBottom = overflowX && isNearHorizontalEdge(rect, clientX, clientY, SMART_SCROLLBAR_EDGE_ZONE_PX)
-        if ((nearRight && canScrollElementAxis(curr, 'y')) || (nearBottom && canScrollElementAxis(curr, 'x'))) {
-          return curr
+      const axes = getCachedScrollableAxes(curr)
+      if (axes.y || axes.x) {
+        const overflowY = axes.y && hasVerticalOverflow(curr)
+        const overflowX = axes.x && hasHorizontalOverflow(curr)
+        if (overflowY || overflowX) {
+          const rect = curr.getBoundingClientRect()
+          const nearRight = overflowY && isNearVerticalEdge(rect, clientX, clientY, SMART_SCROLLBAR_EDGE_ZONE_PX)
+          const nearBottom = overflowX && isNearHorizontalEdge(rect, clientX, clientY, SMART_SCROLLBAR_EDGE_ZONE_PX)
+          if (nearRight || nearBottom) {
+            return curr
+          }
         }
       }
     }
@@ -160,7 +180,10 @@ export function installSmartScrollbar(): () => void {
   const states = new WeakMap<HTMLElement, ElementScrollState>()
   const trackedElements = new Set<HTMLElement>()
   let currentEdgeEl: HTMLElement | null = null
-  let moveRafId: number | null = null
+  let moveTimerId: number | null = null
+  let lastEdgeCheckAt = -Infinity
+  let lastCheckedX = -9999
+  let lastCheckedY = -9999
   let pendingMoveX = 0
   let pendingMoveY = 0
   let pendingMoveTarget: EventTarget | null = null
@@ -271,7 +294,10 @@ export function installSmartScrollbar(): () => void {
   }
 
   const flushEdgeHoverCheck = () => {
-    moveRafId = null
+    moveTimerId = null
+    lastEdgeCheckAt = performance.now()
+    lastCheckedX = pendingMoveX
+    lastCheckedY = pendingMoveY
     if (currentEdgeEl && !currentEdgeEl.isConnected) {
       const stale = currentEdgeEl
       currentEdgeEl = null
@@ -297,11 +323,19 @@ export function installSmartScrollbar(): () => void {
   }
 
   const handleMouseMove = (event: MouseEvent) => {
+    if (
+      Math.abs(event.clientX - lastCheckedX) < 4
+      && Math.abs(event.clientY - lastCheckedY) < 4
+    ) {
+      return
+    }
     pendingMoveX = event.clientX
     pendingMoveY = event.clientY
     pendingMoveTarget = event.target
-    if (moveRafId !== null) return
-    moveRafId = window.requestAnimationFrame(flushEdgeHoverCheck)
+    if (moveTimerId !== null) return
+    const elapsed = performance.now() - lastEdgeCheckAt
+    const wait = elapsed >= EDGE_MOVE_THROTTLE_MS ? 0 : EDGE_MOVE_THROTTLE_MS - elapsed
+    moveTimerId = window.setTimeout(flushEdgeHoverCheck, wait)
   }
 
   const handleLeaveOrBlur = () => {
@@ -321,9 +355,9 @@ export function installSmartScrollbar(): () => void {
     document.removeEventListener('mouseleave', handleLeaveOrBlur)
     window.removeEventListener('blur', handleLeaveOrBlur)
 
-    if (moveRafId !== null) {
-      window.cancelAnimationFrame(moveRafId)
-      moveRafId = null
+    if (moveTimerId !== null) {
+      window.clearTimeout(moveTimerId)
+      moveTimerId = null
     }
     currentEdgeEl = null
 

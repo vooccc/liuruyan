@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { sleepSafeHmrPlugin } from './scripts/sleepSafeHmr'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), sleepSafeHmrPlugin()],
   clearScreen: false,
   build: {
     // 明确 ES 目标——vite 不设的话 ESBuild 默认是 'esnext'，老内核浏览器

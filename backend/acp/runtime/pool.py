@@ -167,8 +167,59 @@ class AcpHostProcess:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
-        with contextlib.suppress(Exception):
+        # 先尝试正常关闭 AsyncExitStack；若因跨 Task（如 _reaper_loop 或 shutdown）导致
+        # anyio CancelScope 抛出 RuntimeError，必须兜底显式终止并收割 OS 子进程，杜绝孤儿泄漏。
+        try:
             await self.exit_stack.aclose()
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                await self._force_terminate_proc()
+                raise
+            logger.debug("[ACP-POOL] exit_stack.aclose fallback to direct proc kill: %s", exc)
+        if self.proc.returncode is None:
+            await self._force_terminate_proc()
+
+    async def _force_terminate_proc(self) -> None:
+        if self.proc.returncode is not None:
+            return
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            self.proc.terminate()
+        except ProcessLookupError:
+            return
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(self.proc.wait(), timeout=2.0)
+            return
+        except Exception:
+            pass
+        # 优雅终止超时：按 PID 强制清理进程树（仅限该子进程 PID，绝不误杀其他进程）
+        pid = getattr(self.proc, "pid", None)
+        if os.name == "nt" and pid:
+            try:
+                import subprocess
+
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=0x08000000,
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        try:
+            if self.proc.returncode is None:
+                self.proc.kill()
+                await asyncio.wait_for(self.proc.wait(), timeout=2.0)
+        except Exception:
+            pass
 
 
 class AcpHostPool:
@@ -246,7 +297,8 @@ class AcpHostPool:
                 existing.last_used_at = time.monotonic()
                 return existing
 
-            argv, _resolved, _fallback = resolve_engine_argv(
+            argv, _resolved, _fallback = await asyncio.to_thread(
+                resolve_engine_argv,
                 spec,
                 include_default_customizations=include_default_customizations,
                 use_sandbox=use_sandbox,

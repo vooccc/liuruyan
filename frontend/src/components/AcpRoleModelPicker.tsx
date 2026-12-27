@@ -20,7 +20,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, ChevronRight, Loader2, RefreshCw, Settings2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, ExternalLink, Loader2, RefreshCw, Settings2 } from 'lucide-react'
+import { openExternal } from '../lib/externalLinks'
 import AntigravityColor from '@lobehub/icons/es/Antigravity/components/Color'
 import ClaudeColor from '@lobehub/icons/es/Claude/components/Color'
 import DeepSeekColor from '@lobehub/icons/es/DeepSeek/components/Color'
@@ -316,6 +317,7 @@ export function AcpModelOptionPanel({
   const [loading, setLoading] = useState(!cached)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [copiedVerify, setCopiedVerify] = useState(false)
   const [highlightIdx, setHighlightIdx] = useState(-1)
   const [flyoutTarget, setFlyoutTarget] = useState<FlyoutTarget | null>(null)
 
@@ -926,8 +928,56 @@ export function AcpModelOptionPanel({
         )}
       </div>
 
+      {/* Google 账号需身份验证时的快捷验证条 */}
+      {data?.status?.verification_required && (
+        <div className="acp-mp-verify-bar" data-testid="acp-mp-verify-bar" role="alert">
+          <span className="acp-mp-verify-label" title={data.status.verification_message || '需验证账号'}>
+            <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+            <span>需验证 Google 账号</span>
+          </span>
+          <div className="acp-mp-verify-actions">
+            {data.status.verification_url ? (
+              <>
+                <button
+                  type="button"
+                  className="acp-mp-verify-btn"
+                  onClick={() => void openExternal(data.status.verification_url!)}
+                  title="打开 Google 账号验证页"
+                >
+                  <ExternalLink size={10.5} />
+                  <span>前往验证</span>
+                </button>
+                <button
+                  type="button"
+                  className="acp-mp-verify-copy"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(data.status.verification_url!).catch(() => {})
+                    setCopiedVerify(true)
+                    window.setTimeout(() => setCopiedVerify(false), 1800)
+                  }}
+                  title="复制验证链接（可粘贴到无痕窗口打开）"
+                  aria-label="复制验证链接"
+                >
+                  {copiedVerify ? <Check size={10.5} /> : <Copy size={10.5} />}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="acp-mp-verify-btn"
+                onClick={() => void fetchOptions(true)}
+                title="重新拉取最新验证链接"
+              >
+                <RefreshCw size={10.5} />
+                <span>获取链接</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 双列对称配额速览条：同时展示 5h 与周限额及各自重置倒计时 */}
-      {compactQuota.items.length > 0 && (
+      {!data?.status?.verification_required && compactQuota.items.length > 0 && (
         <div
           className={`acp-mp-quota-grid ${compactQuota.items.length === 1 ? 'is-one' : ''}`}
           data-testid="acp-mp-quota-strip"
@@ -965,7 +1015,7 @@ export function AcpModelOptionPanel({
         <div className="acp-mp-footer-meta" title={footerAccountInfo.tooltip}>
           {footerAccountInfo.tier || footerAccountInfo.secondary ? (
             <span className="acp-mp-tier-badge">
-              <span className="acp-mp-tier-dot" />
+              <span className={`acp-mp-tier-dot ${data?.status?.verification_required ? 'is-warn' : ''}`} />
               {footerAccountInfo.tier && (
                 <span className="acp-mp-tier-text">{footerAccountInfo.tier}</span>
               )}
@@ -1032,6 +1082,9 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
   const [cachedQuotaBuckets, setCachedQuotaBuckets] = useState<AcpQuotaBucketItem[]>(
     cachedOpts?.status?.quota_buckets ?? [],
   )
+  const [cachedVerificationRequired, setCachedVerificationRequired] = useState<boolean>(
+    Boolean(cachedOpts?.status?.verification_required),
+  )
   const [localModel, setLocalModel] = useState<string | null>(rt?.model ?? null)
   const [localThought, setLocalThought] = useState<string | null>(rt?.thought_level ?? null)
 
@@ -1042,6 +1095,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
     setCachedModels(hit?.status?.catalog?.models ?? [])
     setCachedThoughts(hit?.status?.catalog?.thought_levels ?? [])
     setCachedQuotaBuckets(hit?.status?.quota_buckets ?? [])
+    setCachedVerificationRequired(Boolean(hit?.status?.verification_required))
     if (!hit) {
       let cancelled = false
       void fetchAcpRoleOptionsDedup(agent.id, false)
@@ -1050,6 +1104,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
           setCachedModels(res.status?.catalog?.models ?? [])
           setCachedThoughts(res.status?.catalog?.thought_levels ?? [])
           setCachedQuotaBuckets(res.status?.quota_buckets ?? [])
+          setCachedVerificationRequired(Boolean(res.status?.verification_required))
         })
         .catch(() => {})
       return () => {
@@ -1169,13 +1224,19 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
           </span>
         )}
         <span className="model-current-provider">· {badge.name}</span>
-        {lowQuotaWarning && (
+        {cachedVerificationRequired ? (
+          <span
+            className="acp-mp-low-quota-dot"
+            title="该账号需完成 Google 身份验证，点击展开前往验证"
+            aria-label="需验证 Google 账号"
+          />
+        ) : lowQuotaWarning ? (
           <span
             className={`acp-mp-low-quota-dot ${lowQuotaWarning.isCritical ? 'is-critical' : ''}`}
             title={lowQuotaWarning.title}
             aria-label={lowQuotaWarning.title}
           />
-        )}
+        ) : null}
         <ChevronDown size={12} />
       </div>
 
@@ -1206,6 +1267,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
               setCachedModels(res.status?.catalog?.models ?? [])
               setCachedThoughts(res.status?.catalog?.thought_levels ?? [])
               setCachedQuotaBuckets(res.status?.quota_buckets ?? [])
+              setCachedVerificationRequired(Boolean(res.status?.verification_required))
             }}
             onClose={() => setOpen(false)}
             onOpenAcpSettings={onOpenAcpSettings}

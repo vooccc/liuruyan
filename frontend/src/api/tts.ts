@@ -12,7 +12,7 @@
  *
  * 设计文档：docs/architecture_spec.md
  */
-import { API_BASE } from './base'
+import { API_BASE, appendAuthToken } from './base'
 import type { Message, ContentSegment } from './chat'
 
 /* ============================================================================
@@ -265,6 +265,11 @@ export interface TTSAgentOverride {
   voice?: string
   speed?: number
   response_format?: TTSResponseFormat
+  baidu_voice?: number
+  baidu_speed?: number
+  aliyun_voice?: string
+  aliyun_emotion?: string
+  tencent_voice_type?: number
   gptsovits_base_url?: string
   gptsovits_refer_wav_path?: string
   gptsovits_prompt_text?: string
@@ -278,7 +283,9 @@ export interface TTSAgentOverride {
  * - ''（空字符串）：从 override 移除该字段（回退到全局）
  * - 其他值：覆盖
  */
-export type TTSAgentOverrideUpdate = TTSAgentOverride
+export type TTSAgentOverrideUpdate = {
+  [K in keyof TTSAgentOverride]?: TTSAgentOverride[K] | ''
+}
 
 export interface TTSAgentOverrideResponse {
   agent_id: string
@@ -386,7 +393,9 @@ export async function listAgentReferences(
 
 /** 拼装某个参考音频的播放 URL（前端 ``<audio src=...>`` 用）。 */
 export function getAgentReferenceUrl(agentId: string, filename: string): string {
-  return `${API_BASE}/tts/agents/${encodeURIComponent(agentId)}/reference/${encodeURIComponent(filename)}`
+  return appendAuthToken(
+    `${API_BASE}/tts/agents/${encodeURIComponent(agentId)}/reference/${encodeURIComponent(filename)}`,
+  )
 }
 
 /** 删除某个参考音频。 */

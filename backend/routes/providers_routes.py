@@ -17,12 +17,12 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.providers import ProviderConfig
 from backend.providers.fetchers import discover_models
-from backend.providers.schema import ModelEntry
+from backend.providers.schema import ModelEntry, is_masked_api_key
 from backend.providers.store import (
     delete_provider as _delete_provider,
     load_providers_config,
@@ -472,6 +472,28 @@ async def set_translate_model_route(body: TranslateModelPutRequest):
 # ── 老路由（保留不动）─────────────────────────────────────────────────────
 
 
+@router.get("/{provider_id}/secret")
+async def get_provider_secret(provider_id: str, request: Request):
+    """按需读取单个 provider 的明文 api_key（仅限本机回环调用，供设置页查看/复制按钮使用）。"""
+    from backend.security_auth import is_loopback_ip
+
+    client_host = request.client.host if request.client else None
+    if is_loopback_ip(client_host) is False:
+        raise HTTPException(
+            status_code=403,
+            detail="禁止从远程网络读取明文 API Key",
+        )
+    config = load_providers_config()
+    pc = config["providers"].get(provider_id)
+    if pc is None:
+        raise HTTPException(status_code=404, detail=f"provider '{provider_id}' 不存在")
+    return {
+        "provider_id": provider_id,
+        "api_key": pc.api_key,
+        "has_api_key": bool(pc.api_key),
+    }
+
+
 @router.get("/{provider_id}")
 async def get_provider_detail(provider_id: str):
     """单个 provider 详情。"""
@@ -552,7 +574,7 @@ async def update_provider(provider_id: str, body: ProviderUpdateRequest):
                 detail=f"provider '{provider_id}' 是内置且 freeze_url=true，不允许改 base_url",
             )
         pc.base_url = body.base_url
-    if body.api_key is not None:
+    if body.api_key is not None and not is_masked_api_key(body.api_key):
         pc.api_key = body.api_key
     if body.transport is not None:
         # 内置 provider transport 锁住（绑定了固定协议，不允许改）

@@ -1,8 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
-import { AtSign, Paperclip, Plus, Waypoints } from 'lucide-react'
-import type { Agent } from '../api/chat'
-import ChatCorridorPanel from './ChatCorridorPanel'
-import { CHAT_UI_TEXT } from './chatUiText'
+import { AtSign, Paperclip, Plus } from 'lucide-react'
 
 interface ChatInputPlusMenuProps {
   /** 点击引用上下文项时调起 mention dropdown（在光标位置插 @ 触发） */
@@ -99,94 +96,9 @@ export default function ChatInputTopToolbar({
             onClick={handleClickMention}
           >
             <AtSign size={14} className="input-plus-menu-icon" />
-            <span className="input-plus-menu-label">引用文件</span>
+            <span className="input-plus-menu-label">引用文件 / 召唤伙伴</span>
           </button>
         </div>
-      )}
-    </div>
-  )
-}
-
-interface ChatCorridorTriggerProps {
-  currentAgentId?: string | null
-  currentAgentName?: string | null
-  agents: Agent[]
-  showCorridorPanel: boolean
-  corridorTarget: string | null
-  corridorContent: string
-  corridorSending: boolean
-  onToggleCorridorPanel: () => void
-  onTargetChange: (target: string | null) => void
-  onContentChange: (content: string) => void
-  onCancelCorridor: () => void
-  onSendCorridor: () => void
-}
-
-/** 嵌套托盘顶部右侧的「走廊传话」轻协作入口（与左侧工作区同属会话外围协作层）。 */
-export function ChatCorridorTrigger({
-  currentAgentId,
-  currentAgentName,
-  agents,
-  showCorridorPanel,
-  corridorTarget,
-  corridorContent,
-  corridorSending,
-  onToggleCorridorPanel,
-  onTargetChange,
-  onContentChange,
-  onCancelCorridor,
-  onSendCorridor,
-}: ChatCorridorTriggerProps) {
-  const anchorRef = useRef<HTMLDivElement>(null)
-
-  // 点击浮层外区域或按 Esc 自动收起（保留草稿，点击「取消」才清空）
-  useEffect(() => {
-    if (!showCorridorPanel) return undefined
-    const handlePointerDown = (event: MouseEvent) => {
-      if (!anchorRef.current?.contains(event.target as Node)) {
-        onToggleCorridorPanel()
-      }
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onToggleCorridorPanel()
-      }
-    }
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [showCorridorPanel, onToggleCorridorPanel])
-
-  return (
-    <div className="composer-corridor-anchor" ref={anchorRef}>
-      <button
-        type="button"
-        className={`composer-tray-btn ${showCorridorPanel ? 'is-open' : ''} ${corridorTarget ? 'has-draft' : ''}`}
-        title={CHAT_UI_TEXT.corridorTitle}
-        aria-label={CHAT_UI_TEXT.corridorTitle}
-        aria-expanded={showCorridorPanel}
-        onClick={onToggleCorridorPanel}
-      >
-        <Waypoints size={14} />
-        <span>传话</span>
-      </button>
-
-      {showCorridorPanel && (
-        <ChatCorridorPanel
-          currentAgentId={currentAgentId}
-          currentAgentName={currentAgentName}
-          agents={agents}
-          corridorTarget={corridorTarget}
-          corridorContent={corridorContent}
-          corridorSending={corridorSending}
-          onTargetChange={onTargetChange}
-          onContentChange={onContentChange}
-          onCancel={onCancelCorridor}
-          onSend={onSendCorridor}
-        />
       )}
     </div>
   )

@@ -28,6 +28,7 @@ export interface RemoteConfig {
   host: string
   pwa_enabled: boolean
   updated_at: string
+  remote_auth_token?: string
 }
 
 export interface RemoteConfigPayload {
@@ -83,5 +84,11 @@ export async function updateRemoteConfig(
   return http<RemoteUpdateResult>('/remote/admin/config', {
     method: 'PUT',
     json: payload,
+  })
+}
+
+export async function rotateRemoteAuthToken(): Promise<{ remote_auth_token: string }> {
+  return http<{ remote_auth_token: string }>('/remote/admin/rotate-token', {
+    method: 'POST',
   })
 }

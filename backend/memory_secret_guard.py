@@ -28,6 +28,8 @@ _KNOWN_PREFIX_PATTERNS = (
     re.compile(r"\bsk-(?:proj-|ant-|live-|test-|svcacct-|or-v1-)?[A-Za-z0-9_-]{20,}\b"),
     # GitHub Classic / Fine-grained PAT
     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b"),
+    # GitLab Personal Access Token
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b"),
     # Google / Firebase API Key
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
     # AWS Access Key ID

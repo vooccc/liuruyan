@@ -1,4 +1,4 @@
-import { API_BASE } from '../api/base'
+import { API_BASE, appendAuthToken } from '../api/base'
 import {
   getAcpEngineIconUrl,
   LEGACY_ACP_EMOJI_AVATARS,
@@ -39,7 +39,7 @@ export function getAvatarSrc(entity?: AvatarLike | null): string | null {
     // data:/http/blob: 这种内嵌图直接用，不需要 cache buster
     if (isImageAvatar(entity.avatar_url)) return entity.avatar_url
     if (entity.avatar_url.startsWith('/')) {
-      return ensureCacheBuster(`${LOCAL_BACKEND_ORIGIN}${entity.avatar_url}`)
+      return appendAuthToken(ensureCacheBuster(`${LOCAL_BACKEND_ORIGIN}${entity.avatar_url}`))
     }
     return ensureCacheBuster(entity.avatar_url)
   }

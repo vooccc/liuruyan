@@ -74,8 +74,10 @@ archive/
 
 # 容量软上限（字符数；token 概算 ≈ chars × 0.5 中英混合）
 # 见 docs/lry_workspace_design.md §9.2
-RULES_MAX_CHARS = 12000   # ≈ 3K token
-NOTES_MAX_CHARS = 8000    # ≈ 2K token
+# 注：rules 注入静态缓存段（命中 Prompt Cache），12000 字符在 10 条真实规则下已导致
+# 末尾 critical 规则被静默截断，提升至 24000（≈ 6K cached tokens）并由前端预算条可视化。
+RULES_MAX_CHARS = 24000   # ≈ 6K cached token
+NOTES_MAX_CHARS = 8000    # ≈ 2K dynamic token（每轮动态段保持精简）
 
 
 # === 工作区根解析 ===
@@ -156,6 +158,160 @@ def _truncate_with_marker(text: str, limit: int, source_label: str) -> str:
         f"\n\n<!-- WARNING: {source_label} exceeded {limit} chars, truncated. "
         f"Consider archiving older entries to .lry/memory/. -->"
     )
+
+
+def parse_frontmatter(text: str, *, max_lines: int = 30) -> tuple[dict[str, str], str]:
+    """容错解析 Markdown YAML frontmatter，返回 (metadata, body)。
+
+    - 容忍文件开头空白行与最多 2 行单行 HTML 注释（例如 `<!-- .lry/rules/xxx.md -->`）
+    - 只支持简单的 `key: value` 行；去掉值两端对称引号
+    - 没有合法 frontmatter 块时返回 ({}, 原文去首尾多余空行前的内容)
+    """
+    if not text:
+        return {}, ""
+    lines = text.splitlines()
+    start_idx = 0
+    comment_budget = 2
+    while start_idx < len(lines):
+        stripped = lines[start_idx].strip()
+        if not stripped:
+            start_idx += 1
+            continue
+        if comment_budget > 0 and stripped.startswith("<!--") and stripped.endswith("-->"):
+            start_idx += 1
+            comment_budget -= 1
+            continue
+        break
+
+    if start_idx >= len(lines) or lines[start_idx].strip() != "---":
+        return {}, text
+
+    out: dict[str, str] = {}
+    end_idx: Optional[int] = None
+    limit = min(len(lines), start_idx + max_lines + 2)
+    for i in range(start_idx + 1, limit):
+        line = lines[i]
+        if line.strip() == "---":
+            end_idx = i
+            break
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        k = key.strip()
+        if not k:
+            continue
+        v = value.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        out[k] = v
+
+    if end_idx is None:
+        return {}, text
+
+    body = "\n".join(lines[end_idx + 1 :]).lstrip("\r\n")
+    return out, body
+
+
+def extract_markdown_title(body: str) -> Optional[str]:
+    """从 Markdown 正文前 20 行提取首个 `# H1` 标题。"""
+    if not body:
+        return None
+    for line in body.splitlines()[:20]:
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            title = stripped[2:].strip()
+            if title:
+                return title
+    return None
+
+
+def extract_markdown_preview(body: str, max_len: int = 120) -> str:
+    """提取正文首段纯文本摘要，用于列表辅助展示。"""
+    if not body:
+        return ""
+    for line in body.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("<!--") or s.startswith("---"):
+            continue
+        if s.startswith(">"):
+            s = s.lstrip(">").strip()
+        if s.startswith(("- ", "* ")):
+            s = s[2:].strip()
+        if not s:
+            continue
+        plain = s.replace("`", "").replace("**", "").replace("*", "")
+        if len(plain) > max_len:
+            return plain[: max_len - 1].rstrip() + "…"
+        return plain
+    return ""
+
+
+def inspect_rules_injection(workspace_root: Optional[Path]) -> dict:
+    """精确模拟 `load_project_rules` 的拼接与截断行为，返回逐条注入状态与总预算。
+
+    无状态纯函数，与 `load_project_rules` 共享同一字典序与 `RULES_MAX_CHARS` 契约。
+    """
+    summary = {
+        "total_chars": 0,
+        "injected_chars": 0,
+        "max_chars": RULES_MAX_CHARS,
+        "truncated_count": 0,
+        "dropped_count": 0,
+        "per_slug": {},
+    }
+    if workspace_root is None:
+        return summary
+
+    rules_dir = workspace_root / LRY_DIR_NAME / RULES_SUBDIR
+    if not rules_dir.is_dir():
+        return summary
+
+    offset = 0
+    non_empty_idx = 0
+    for path in sorted(rules_dir.glob("*.md"), key=lambda p: p.name):
+        if not path.is_file():
+            continue
+        slug = path.stem
+        raw = _read_text_safe(path)
+        content = raw.strip() if raw else ""
+        if not content:
+            summary["per_slug"][slug] = {
+                "chars": 0,
+                "injected_chars": 0,
+                "injection_status": "empty",
+            }
+            continue
+
+        header = f"<!-- .lry/rules/{path.name} -->\n"
+        part = header + content
+        sep_len = 2 if non_empty_idx > 0 else 0
+        part_start = offset + sep_len
+        content_start = part_start + len(header)
+        part_end = part_start + len(part)
+        offset = part_end
+        non_empty_idx += 1
+
+        if part_end <= RULES_MAX_CHARS:
+            status = "injected"
+            inj_chars = len(content)
+        elif part_start < RULES_MAX_CHARS:
+            status = "truncated"
+            inj_chars = max(0, RULES_MAX_CHARS - content_start)
+            summary["truncated_count"] += 1
+        else:
+            status = "dropped"
+            inj_chars = 0
+            summary["dropped_count"] += 1
+
+        summary["per_slug"][slug] = {
+            "chars": len(content),
+            "injected_chars": inj_chars,
+            "injection_status": status,
+        }
+
+    summary["total_chars"] = offset
+    summary["injected_chars"] = min(offset, RULES_MAX_CHARS)
+    return summary
 
 
 # === 项目 rules 加载 ===
@@ -419,21 +575,13 @@ def ensure_lry_gitignore(workspace_root: Path) -> Optional[Path]:
 def _index_parse_frontmatter_value(text: str, key: str) -> Optional[str]:
     """从 markdown 文件头部 frontmatter 里抽 `key: value` 的 value。
 
-    tolerate 引号 + 大小写；找不到返 None。只扫前 15 行 frontmatter 块。
+    复用容错 `parse_frontmatter`（允许首行 HTML 注释 / 大小写不敏感）。
     """
-    if not text.startswith("---"):
-        return None
-    for line in text.splitlines()[1:16]:
-        if line.strip() == "---":
-            break
-        if ":" not in line:
-            continue
-        k, _, v = line.partition(":")
-        if k.strip().lower() == key.lower():
-            v = v.strip()
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-                v = v[1:-1]
-            return v or None
+    fm, _ = parse_frontmatter(text, max_lines=20)
+    target = key.lower()
+    for k, v in fm.items():
+        if k.lower() == target and v:
+            return v
     return None
 
 
@@ -442,21 +590,29 @@ def _index_collect_rules(lry_dir: Path) -> list[dict]:
     rules_dir = lry_dir / RULES_SUBDIR
     if not rules_dir.is_dir():
         return []
-    order = {"critical": 0, "warning": 1, "info": 2}
+    order = {"critical": 0, "high": 1, "warning": 2, "info": 3}
     out = []
     for path in rules_dir.glob("*.md"):
         if not path.is_file():
             continue
         text = _read_text_safe(path) or ""
+        fm, body = parse_frontmatter(text)
+        sev = next((v for k, v in fm.items() if k.lower() == "severity"), "") or "unknown"
+        topic = (
+            next((v for k, v in fm.items() if k.lower() == "topic"), "")
+            or extract_markdown_title(body)
+            or path.stem
+        )
+        added = next((v for k, v in fm.items() if k.lower() == "added"), "")
         out.append(
             {
                 "slug": path.stem,
-                "severity": (_index_parse_frontmatter_value(text, "severity") or "unknown"),
-                "topic": _index_parse_frontmatter_value(text, "topic") or path.stem,
-                "added": _index_parse_frontmatter_value(text, "added") or "",
+                "severity": sev,
+                "topic": topic,
+                "added": added,
             }
         )
-    out.sort(key=lambda r: (order.get(r["severity"], 9), r["slug"]))
+    out.sort(key=lambda r: (order.get(r["severity"].lower(), 9), r["slug"]))
     return out
 
 
@@ -637,6 +793,10 @@ __all__ = [
     "INDEX_FILE",
     "RULES_MAX_CHARS",
     "NOTES_MAX_CHARS",
+    "parse_frontmatter",
+    "extract_markdown_title",
+    "extract_markdown_preview",
+    "inspect_rules_injection",
     "resolve_workspace_root",
     "load_project_rules",
     "load_project_notes",

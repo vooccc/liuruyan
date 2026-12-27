@@ -2,6 +2,7 @@
 Anthropic provider client.
 Supports streaming output, tool use, and heartbeat detection.
 """
+import asyncio
 import importlib.util
 import os
 import json
@@ -376,7 +377,7 @@ class AnthropicClient:
         messages: List[Dict[str, str]],
         stream: bool = True,
         use_tools: bool = True,
-        agent_id: str = "default",
+        agent_id: Optional[str] = None,
         session_id: Optional[str] = None,
         prompt_cache_info: Dict = None,
         chain_hook: Optional[Callable[[Dict[str, Any]], Awaitable[bool]]] = None,
@@ -410,10 +411,20 @@ class AnthropicClient:
                 yield event
         else:
             if stream:
-                async for event in self._chat_stream(messages, prompt_cache_info=prompt_cache_info):
+                async for event in self._chat_stream(
+                    messages,
+                    prompt_cache_info=prompt_cache_info,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                ):
                     yield event
             else:
-                result = await self._chat_complete(messages, prompt_cache_info=prompt_cache_info)
+                result = await self._chat_complete(
+                    messages,
+                    prompt_cache_info=prompt_cache_info,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                )
                 yield {"type": "content", "text": result}
 
     async def _chat_stream(
@@ -421,8 +432,11 @@ class AnthropicClient:
         messages: List[Dict[str, str]],
         prompt_cache_info: Dict = None,
         allow_auth_retry: bool = True,
+        *,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> AsyncIterator[Dict]:
-        """流式输出（无工具）。
+        """流式输出（无工具，但同样统一采集真实 token 用量）。
 
         v2 A:迁移：内部从直调 self.client.messages.stream 切到 ApiClient.send_stream。
         thinking_kwargs / system cache_control 由 plugin 在 ApiClient.send_stream
@@ -433,8 +447,9 @@ class AnthropicClient:
         system_prompt, chat_messages = _split_system_and_chat_messages(messages)
 
         api_client = self._get_api_client()
-        from liuruyan.llm import CoreRequest, RequestContext
+        from liuruyan.llm import CoreRequest, RequestContext, use_stream_usage_slot
         from .llm_stream_utils import (
+            UsageSettler,
             get_effective_max_output_tokens,
             get_effective_stream_idle_timeout,
             iter_stream_with_idle_timeout,
@@ -443,11 +458,6 @@ class AnthropicClient:
         req_extras: Dict[str, Any] = {}
         if prompt_cache_info:
             req_extras["prompt_cache_info"] = prompt_cache_info
-        from backend.llm_client import _disable_thinking_var, _active_reasoning_effort_var
-        if _disable_thinking_var.get():
-            req_extras["temperature"] = 0.0
-        else:
-            _inject_anthropic_effort(req_extras, self.model, _active_reasoning_effort_var.get())
 
         # 2026-05-25：辅助任务（思考块翻译等）关 reasoning。
         # 显式塞 temperature=0 → 触发 AnthropicThinkingPlugin 的 "caller 已塞
@@ -469,67 +479,123 @@ class AnthropicClient:
             max_tokens=get_effective_max_output_tokens("anthropic"),
             extras=req_extras,
         )
-        core_ctx = RequestContext(cancel_event=None)
+        core_ctx = RequestContext(
+            agent_id=agent_id,
+            session_id=session_id,
+            cancel_event=None,
+        )
 
         # chunk-level idle timeout —— 必须用 wait_for 包 __anext__，不能在
         # async for 循环体内打 last_heartbeat 时间差判断（那种写法在上游静默
         # 挂死时无法触发，详见 backend/llm_stream_utils.py 文件头注释）。
         # P3-stream-timeout-cfg
         timeout = get_effective_stream_idle_timeout("anthropic")
+        final_message = None
+        stream_usage = None
+        usage_settler = UsageSettler()
 
-        try:
-            async for ev in iter_stream_with_idle_timeout(
-                api_client.send_stream(core_req, core_ctx),
-                timeout,
-                label="anthropic",
-            ):
-                if ev.type == "content_delta":
-                    yield {"type": "content", "text": ev.text}
-                elif ev.type == "reasoning_delta":
-                    yield {"type": "thinking", "text": ev.text}
-                # final_assistant_content / usage / round_end / error 等其他
-                # 事件类型本路径不消费（无工具调用 / 无 token 算账需求）
-
-        except Exception as e:
-            if allow_auth_retry and self._should_retry_with_auth_token(e):
-                self._switch_auth_mode("auth_token")
-                async for event in self._chat_stream(
-                    messages,
-                    prompt_cache_info=prompt_cache_info,
-                    allow_auth_retry=False,
+        with use_stream_usage_slot() as usage_slot:
+            try:
+                async for ev in iter_stream_with_idle_timeout(
+                    api_client.send_stream(core_req, core_ctx),
+                    timeout,
+                    label="anthropic",
                 ):
-                    yield event
-                return
-            if isinstance(e, LLMError):
+                    if ev.type == "content_delta":
+                        yield {"type": "content", "text": ev.text}
+                    elif ev.type == "reasoning_delta":
+                        yield {"type": "thinking", "text": ev.text}
+                    elif ev.type == "final_assistant_content":
+                        final_message = ev.final_message
+                    elif ev.type == "usage":
+                        if self._has_positive_usage(ev.payload):
+                            stream_usage = ev.payload
+
+                if stream_usage is None and self._has_positive_usage(usage_slot.get("usage")):
+                    stream_usage = usage_slot.get("usage")
+
+                # 流结束统一入账一次（单次受 shield 保护结算任务，等待锁/IO 期间取消仍完整落账且绝不双算）
+                if final_message is not None or stream_usage is not None:
+                    await usage_settler.settle(
+                        lambda: self._record_session_token_usage(
+                            session_id,
+                            final_message,
+                            usage_override=stream_usage,
+                            agent_id=agent_id,
+                            update_context_breakdown=False,
+                        )
+                    )
+
+            except GeneratorExit:
                 raise
-            if isinstance(e, json.JSONDecodeError):
-                raise LLMError(
-                    f"Anthropic response JSON parse failed: {e}",
-                    LLMErrorCode.RESPONSE_FORMAT,
-                    retryable=False,
-                ) from e
-            # 分类错误
-            if hasattr(e, "status_code"):
-                raise classify_anthropic_error(e.status_code, str(e))
-            raise LLMError(str(e), LLMErrorCode.NETWORK_ERROR, retryable=True)
+            except BaseException as e:
+                effective_usage = stream_usage
+                if effective_usage is None and self._has_positive_usage(usage_slot.get("usage")):
+                    effective_usage = usage_slot.get("usage")
+                has_usage = final_message is not None or effective_usage is not None
+                await usage_settler.settle_on_abort(
+                    (
+                        lambda: self._record_session_token_usage(
+                            session_id,
+                            final_message,
+                            usage_override=effective_usage,
+                            agent_id=agent_id,
+                            update_context_breakdown=False,
+                            interrupted=True,
+                        )
+                    )
+                    if has_usage
+                    else None
+                )
+                if not isinstance(e, Exception):
+                    raise
+                if allow_auth_retry and self._should_retry_with_auth_token(e):
+                    self._switch_auth_mode("auth_token")
+                    async for event in self._chat_stream(
+                        messages,
+                        prompt_cache_info=prompt_cache_info,
+                        allow_auth_retry=False,
+                        agent_id=agent_id,
+                        session_id=session_id,
+                    ):
+                        yield event
+                    return
+                if isinstance(e, LLMError):
+                    raise
+                if isinstance(e, json.JSONDecodeError):
+                    raise LLMError(
+                        f"Anthropic response JSON parse failed: {e}",
+                        LLMErrorCode.RESPONSE_FORMAT,
+                        retryable=False,
+                    ) from e
+                # 分类错误
+                if hasattr(e, "status_code"):
+                    raise classify_anthropic_error(e.status_code, str(e))
+                raise LLMError(str(e), LLMErrorCode.NETWORK_ERROR, retryable=True)
 
     async def _chat_complete(
         self,
         messages: List[Dict[str, str]],
         prompt_cache_info: Dict = None,
         allow_auth_retry: bool = True,
+        *,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> str:
         """非流式输出（累积 _chat_stream 的所有 content delta 拼成完整 str）。
 
         v2 A 迁移：原版用 messages.create(stream=False) 拿单一 Message，
         现版用 _chat_stream 累积。两条路径共用 ApiClient + plugin 链 → 等价
-        且少一个 SDK 调用形态。auth retry 由 _chat_stream 内部处理。
+        且少一个 SDK 调用形态。auth retry 与 token 记账均由 _chat_stream 内部
+        统一完成（一次请求只入账一次）。
         """
         parts: List[str] = []
         async for event in self._chat_stream(
             messages,
             prompt_cache_info=prompt_cache_info,
             allow_auth_retry=allow_auth_retry,
+            agent_id=agent_id,
+            session_id=session_id,
         ):
             if event.get("type") == "content":
                 parts.append(event.get("text", ""))
@@ -540,6 +606,9 @@ class AnthropicClient:
         system_prompt: str,
         chat_messages: List[Dict[str, Any]],
         stop: ToolLoopStop,
+        *,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> str:
         final_messages: List[Dict[str, Any]] = []
         if system_prompt.strip():
@@ -549,40 +618,118 @@ class AnthropicClient:
             "role": "user",
             "content": build_tool_loop_user_message(stop),
         })
-        return await self._chat_complete(final_messages)
+        return await self._chat_complete(
+            final_messages,
+            agent_id=agent_id,
+            session_id=session_id,
+        )
 
-    async def _record_session_token_usage(self, session_id: Optional[str], final_message) -> None:
-        """从 Anthropic final_message.usage 提取 token 数 → SessionManager.record_token_usage。
+    @staticmethod
+    def _usage_field(usage_obj: Any, key: str, default: Any = 0) -> Any:
+        if isinstance(usage_obj, dict):
+            return usage_obj.get(key, default)
+        return getattr(usage_obj, key, default)
 
-        失败静默吞掉（log 都不打），避免污染 LLM 调用主流程。
+    @classmethod
+    def _has_positive_usage(cls, usage_obj: Any) -> bool:
+        if not usage_obj:
+            return False
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ):
+            try:
+                if int(cls._usage_field(usage_obj, key, 0) or 0) > 0:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    async def _record_session_token_usage(
+        self,
+        session_id: Optional[str],
+        final_message,
+        *,
+        usage_override: Any = None,
+        agent_id: Optional[str] = None,
+        update_context_breakdown: bool = True,
+        interrupted: bool = False,
+    ) -> None:
+        """从 Anthropic final_message.usage（或流末 usage 事件）提取真实 token 数 → 统一记账入口。
+
+        - 解耦对正式 session_id 的强依赖：无 session_id 或虚拟会话同样计入全局实时统计。
+        - 无真实 usage 或全 0 直接返回，不伪造数据。
+        - 失败留 warning 日志，不污染 LLM 调用主流程。
         """
-        if not session_id or not final_message:
-            return
-        usage = getattr(final_message, "usage", None)
+        usage = getattr(final_message, "usage", None) if final_message is not None else None
+        if usage is None or not self._has_positive_usage(usage):
+            if self._has_positive_usage(usage_override):
+                usage = usage_override
         if not usage:
             return
+        _get = self._usage_field
+        in_tok = max(int(_get(usage, "input_tokens", 0) or 0), 0)
+        out_tok = max(int(_get(usage, "output_tokens", 0) or 0), 0)
+        cr_tok = max(int(_get(usage, "cache_read_input_tokens", 0) or 0), 0)
+        cc_tok = max(int(_get(usage, "cache_creation_input_tokens", 0) or 0), 0)
+        if not (in_tok or out_tok or cr_tok or cc_tok):
+            return
+
+        from backend.llm_client import (
+            _accounting_session_id_var,
+            _active_call_config_var,
+            _current_agent_id_var,
+            _current_session_id_var,
+        )
+        runtime_sid = session_id if session_id is not None else _current_session_id_var.get()
+        accounting_sid = _accounting_session_id_var.get()
+        effective_sid = (accounting_sid or runtime_sid or "").strip() or None
+        raw_ctx_agent = _current_agent_id_var.get()
+        effective_agent = (
+            str(agent_id).strip()
+            if agent_id is not None and str(agent_id).strip()
+            else (str(raw_ctx_agent).strip() if raw_ctx_agent is not None and str(raw_ctx_agent).strip() else None)
+        )
+        cc = _active_call_config_var.get()
+        effective_model = (
+            (str(getattr(cc, "model", "") or "").strip() if cc is not None else "")
+            or str(getattr(self, "model", "") or "").strip()
+            or (str(getattr(final_message, "model", "") or "").strip() if final_message is not None else "")
+            or None
+        )
+        effective_update_breakdown = bool(
+            update_context_breakdown
+            and (not accounting_sid or accounting_sid == runtime_sid)
+        )
+
         try:
             from backend.collab_runtime.tools import record_collab_turn_usage
             record_collab_turn_usage(
-                uncached_input_tokens=getattr(usage, "input_tokens", 0) or 0,
-                cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
-                cache_create_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
-                output_tokens=getattr(usage, "output_tokens", 0) or 0,
-                model=getattr(final_message, "model", None),
+                uncached_input_tokens=in_tok,
+                cache_read_tokens=cr_tok,
+                cache_create_tokens=cc_tok,
+                output_tokens=out_tok,
+                model=effective_model,
             )
         except Exception:
             pass
         try:
             from .session import get_session_manager
             await get_session_manager().record_token_usage(
-                session_id,
-                input_tokens=getattr(usage, "input_tokens", 0) or 0,
-                output_tokens=getattr(usage, "output_tokens", 0) or 0,
-                cache_read=getattr(usage, "cache_read_input_tokens", 0) or 0,
-                cache_create=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+                effective_sid,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cache_read=cr_tok,
+                cache_create=cc_tok,
+                agent_id=effective_agent,
+                model=effective_model,
+                update_context_breakdown=effective_update_breakdown,
+                interrupted=interrupted,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("[AnthropicClient] record_token_usage failed sid=%s: %s", effective_sid, exc)
 
     @staticmethod
     def _extract_round_token_usage(final_message) -> dict | None:
@@ -689,7 +836,9 @@ class AnthropicClient:
         else:
             _inject_anthropic_effort(req_extras, self.model, _active_reasoning_effort_var.get())
 
+        from liuruyan.llm import use_stream_usage_slot
         from .llm_stream_utils import (
+            UsageSettler,
             get_effective_max_output_tokens,
             get_effective_stream_idle_timeout,
             iter_stream_with_idle_timeout,
@@ -724,114 +873,140 @@ class AnthropicClient:
         current_tool_calls: Dict[int, Dict] = {}
         finish_reason = None
         final_message = None
+        stream_usage = None
+        usage_settler = UsageSettler()
         while True:
             current_content = ""
             current_thinking = ""
             current_tool_calls = {}
             finish_reason = None
             final_message = None
+            stream_usage = None
             round_yielded_useful = False
-            try:
-                async for ev in iter_stream_with_idle_timeout(
-                    api_client.send_stream(core_req, core_ctx),
-                    timeout,
-                    label="anthropic_tools",
-                ):
-                    ev_type = ev.type
-                    if ev_type == "content_delta":
-                        current_content += ev.text
-                        if stream:
-                            yield {"type": "content", "text": ev.text}
-                            round_yielded_useful = True
-                    elif ev_type == "reasoning_delta":
-                        current_thinking += ev.text
-                        if stream:
-                            yield {"type": "thinking", "text": ev.text}
-                            round_yielded_useful = True
-                    elif ev_type == "tool_call_delta":
-                        idx = ev.index
-                        if idx not in current_tool_calls:
-                            # 首次出现该 index：tool_use content_block_start
-                            # 翻译过来的 ev 含 id+name；input_json_delta 翻译过来
-                            # 的 ev 仅含 arguments，不会走这条分支
-                            # P0 契约：tool_use_id 非空非 None；上游（反代 /
-                            # 第三方 Anthropic 兼容协议）漏 id 时 synthesize
-                            # 而非用 f"tool_{idx}"——后者会让多个空 id 碰撞
-                            # 到相同占位，配对失真触发 Anthropic 400
-                            current_tool_calls[idx] = {
-                                "id": ensure_tool_id(ev.id, origin="anthropic_client_stream_toolcall"),
-                                "name": ev.name or "unknown",
-                                "input": ""
-                            }
-                            # P1 体感优化（2026-05-16）：name 已就位（Anthropic
-                            # content_block_start 直接带 name），立即 yield 一个
-                            # tool_call_started 让前端先渲染 calling 卡。后续
-                            # 完整 tool_call（line ~830）按 tool_use_id 覆盖更新。
-                            if stream and ev.name:
-                                from backend.llm_client import _safe_registry_concurrency_class
-                                started_ev: Dict[str, Any] = {
-                                    "type": "tool_call_started",
-                                    "name": ev.name,
-                                    "tool_use_id": current_tool_calls[idx]["id"],
-                                    "id": current_tool_calls[idx]["id"],
+            with use_stream_usage_slot() as usage_slot:
+                try:
+                    async for ev in iter_stream_with_idle_timeout(
+                        api_client.send_stream(core_req, core_ctx),
+                        timeout,
+                        label="anthropic_tools",
+                    ):
+                        ev_type = ev.type
+                        if ev_type == "content_delta":
+                            current_content += ev.text
+                            if stream:
+                                yield {"type": "content", "text": ev.text}
+                                round_yielded_useful = True
+                        elif ev_type == "reasoning_delta":
+                            current_thinking += ev.text
+                            if stream:
+                                yield {"type": "thinking", "text": ev.text}
+                                round_yielded_useful = True
+                        elif ev_type == "tool_call_delta":
+                            idx = ev.index
+                            if idx not in current_tool_calls:
+                                current_tool_calls[idx] = {
+                                    "id": ensure_tool_id(ev.id, origin="anthropic_client_stream_toolcall"),
+                                    "name": ev.name or "unknown",
+                                    "input": ""
                                 }
-                                cls_val = _safe_registry_concurrency_class(self.tool_registry, ev.name)
-                                if cls_val:
-                                    started_ev["concurrency_class"] = cls_val
-                                yield started_ev
-                            round_yielded_useful = True
-                        else:
-                            if ev.id:
-                                current_tool_calls[idx]["id"] = ev.id
-                            if ev.name:
-                                current_tool_calls[idx]["name"] = ev.name
-                        if ev.arguments:
-                            current_tool_calls[idx]["input"] += ev.arguments
-                    elif ev_type == "final_assistant_content":
-                        final_message = ev.final_message
-                    elif ev_type == "usage":
-                        # Anthropic usage 已在 final_message 里，本事件冗余跳过
-                        pass
-                    elif ev_type == "round_end":
-                        finish_reason = ev.finish_reason
-                    elif ev_type == "error":
-                        logger.error("[anthropic_client] stream parser error: %s", ev.message)
-                break
-            except Exception as inner_e:
-                is_network_retryable = (
-                    _is_anthropic_connect_error(inner_e)
-                    or (
-                        isinstance(inner_e, LLMError)
-                        and inner_e.code == LLMErrorCode.NETWORK_ERROR
-                        and inner_e.retryable
+                                if stream and ev.name:
+                                    from backend.llm_client import _safe_registry_concurrency_class
+                                    started_ev: Dict[str, Any] = {
+                                        "type": "tool_call_started",
+                                        "name": ev.name,
+                                        "tool_use_id": current_tool_calls[idx]["id"],
+                                        "id": current_tool_calls[idx]["id"],
+                                    }
+                                    cls_val = _safe_registry_concurrency_class(self.tool_registry, ev.name)
+                                    if cls_val:
+                                        started_ev["concurrency_class"] = cls_val
+                                    yield started_ev
+                                round_yielded_useful = True
+                            else:
+                                if ev.id:
+                                    current_tool_calls[idx]["id"] = ev.id
+                                if ev.name:
+                                    current_tool_calls[idx]["name"] = ev.name
+                            if ev.arguments:
+                                current_tool_calls[idx]["input"] += ev.arguments
+                        elif ev_type == "final_assistant_content":
+                            final_message = ev.final_message
+                        elif ev_type == "usage":
+                            if self._has_positive_usage(ev.payload):
+                                stream_usage = ev.payload
+                        elif ev_type == "round_end":
+                            finish_reason = ev.finish_reason
+                        elif ev_type == "error":
+                            logger.error("[anthropic_client] stream parser error: %s", ev.message)
+                    if stream_usage is None and self._has_positive_usage(usage_slot.get("usage")):
+                        stream_usage = usage_slot.get("usage")
+                    break
+                except GeneratorExit:
+                    raise
+                except BaseException as inner_e:
+                    effective_usage = stream_usage
+                    if effective_usage is None and self._has_positive_usage(usage_slot.get("usage")):
+                        effective_usage = usage_slot.get("usage")
+                    is_network_retryable = isinstance(inner_e, Exception) and (
+                        _is_anthropic_connect_error(inner_e)
+                        or (
+                            isinstance(inner_e, LLMError)
+                            and inner_e.code == LLMErrorCode.NETWORK_ERROR
+                            and inner_e.retryable
+                        )
                     )
-                )
-                if (
-                    not round_yielded_useful
-                    and inner_attempt < inner_max_retries
-                    and is_network_retryable
-                ):
-                    inner_attempt += 1
-                    delay = min(2 ** inner_attempt, 8)
-                    logger.warning(
-                        "[anthropic_client] round %s stream connect failed (%s: %s); retry %s/%s in %ss",
-                        round_num, type(inner_e).__name__, inner_e, inner_attempt, inner_max_retries, delay,
+                    if (
+                        not round_yielded_useful
+                        and final_message is None
+                        and effective_usage is None
+                        and inner_attempt < inner_max_retries
+                        and is_network_retryable
+                    ):
+                        inner_attempt += 1
+                        delay = min(2 ** inner_attempt, 8)
+                        logger.warning(
+                            "[anthropic_client] round %s stream connect failed (%s: %s); retry %s/%s in %ss",
+                            round_num, type(inner_e).__name__, inner_e, inner_attempt, inner_max_retries, delay,
+                        )
+                        yield {
+                            "type": "system_notice",
+                            "kind": "network_retry",
+                            "content": (
+                                f"上游连接异常（{type(inner_e).__name__}），"
+                                f"第 {inner_attempt}/{inner_max_retries} 次重试，{delay}s 后重连…"
+                            ),
+                        }
+                        await _asyncio.sleep(delay)
+                        last_heartbeat = time.time()
+                        continue
+                    has_usage = final_message is not None or effective_usage is not None
+                    await usage_settler.settle_on_abort(
+                        (
+                            lambda: self._record_session_token_usage(
+                                session_id,
+                                final_message,
+                                usage_override=effective_usage,
+                                agent_id=agent_id,
+                                update_context_breakdown=True,
+                                interrupted=True,
+                            )
+                        )
+                        if has_usage
+                        else None
                     )
-                    yield {
-                        "type": "system_notice",
-                        "kind": "network_retry",
-                        "content": (
-                            f"上游连接异常（{type(inner_e).__name__}），"
-                            f"第 {inner_attempt}/{inner_max_retries} 次重试，{delay}s 后重连…"
-                        ),
-                    }
-                    await _asyncio.sleep(delay)
-                    last_heartbeat = time.time()
-                    continue
-                raise
+                    raise
 
-        # token usage 算账（per-session 累计）— 失败不影响 LLM 主流程
-        await self._record_session_token_usage(session_id, final_message)
+        # token usage 算账（单次受 shield 保护结算任务，等待锁/IO 期间取消仍完整落账且绝不双算）
+        if final_message is not None or stream_usage is not None:
+            await usage_settler.settle(
+                lambda: self._record_session_token_usage(
+                    session_id,
+                    final_message,
+                    usage_override=stream_usage,
+                    agent_id=agent_id,
+                    update_context_breakdown=True,
+                )
+            )
 
         # mw 10 TokenUsage chain 镜像：把本轮 usage 增量提取出来挂在 _round_done
         # payload，让 LeadAgent chain_hook 写 state["last_round_token_usage"]，
@@ -933,148 +1108,46 @@ class AnthropicClient:
 
         assistant_msg = {"role": "assistant", "content": assistant_content}
 
-        from backend.tools.builtin.registry_core import (
-            build_tool_call_meta_list,
-            stream_dispatch_batch,
-        )
-        from backend.llm_client import (
-            _extract_content_blocks_from_tool_result,
-            _split_text_and_image_blocks,
-            _build_tool_image_user_message,
-            _build_tool_result_stream_event,
-            _TOOL_RESULT_IMAGE_ANCHOR,
+        from backend.tool_loop_runner import (
+            _BATCH_EXECUTED_EVENT,
+            execute_tool_batch_streaming,
         )
 
-        # ── 工具 dispatch 计划与真流式推送 ────────────────────────────────────
-        # 所有 tool_call 事件先于 dispatch_batch yield，并携带后端权威的并发类与分段元数据；
-        # dispatch_batch 执行期间，每个工具真正开跑推 tool_exec_started，跑完瞬间立即推
-        # tool_result（并行段谁先完谁先推，不再憋到整批结束）。
+        # ── 工具 dispatch 计划与真流式推送（复用 tool_loop_runner 共享执行器） ──
         _batch_view = [
             {"id": tc["id"], "name": tc["name"], "arguments": tc["input"]}
             for tc in finalized_tool_calls
         ]
-        batch_meta_list = build_tool_call_meta_list(self.tool_registry, _batch_view)
-        meta_by_id = {
-            tc["id"]: batch_meta_list[idx]
-            for idx, tc in enumerate(finalized_tool_calls)
-            if tc.get("id")
-        }
-
-        if stream:
-            for idx, tc in enumerate(finalized_tool_calls):
-                yield {
-                    "type": "tool_call",
-                    "name": tc["name"],
-                    "input": tc["input"],
-                    "tool_use_id": tc["id"],
-                    "id": tc["id"],
-                    "trace_id": tc["id"],
-                    **batch_meta_list[idx],
-                }
-
-        results_by_id: Dict[str, Dict[str, Any]] = {}
-        streamed_result_ids: set[str] = set()
-        async for batch_ev in stream_dispatch_batch(
-            self.tool_registry,
-            _batch_view,
+        batch_summary: Optional[Dict[str, Any]] = None
+        async for batch_ev in execute_tool_batch_streaming(
+            tool_registry=self.tool_registry,
+            tool_calls=_batch_view,
             stream=stream,
-            agent_id=agent_id,
+            agent_id=agent_id or "default",
             session_id=session_id,
             llm_client=self,
+            include_id_and_trace=True,
+            error_prefix="Error",
         ):
-            btype = batch_ev.get("type")
-            if btype == "_batch_results":
-                results_by_id = batch_ev.get("results_by_id") or {}
-            elif btype == "tool_exec_started" and stream:
-                yield batch_ev
-            elif btype == "tool_exec_finished" and stream:
-                tid = batch_ev.get("tool_use_id")
-                entry = batch_ev.get("entry") or {}
-                yield _build_tool_result_stream_event(
-                    batch_ev.get("name") or "",
-                    tid,
-                    entry,
-                    fallback_meta=meta_by_id.get(tid),
-                    include_trace_id=True,
-                )
-                if tid:
-                    streamed_result_ids.add(tid)
+            if batch_ev.get("type") == _BATCH_EXECUTED_EVENT:
+                batch_summary = batch_ev
+                continue
+            yield batch_ev
 
-        tool_results: List[Dict[str, Any]] = []
-        executed_tool_calls: List[Dict[str, Any]] = []
-        executed_tool_results: List[str] = []
-        spawn_dispatched = False
-        # 多模态延迟图像分块投递机制
-        # 紧跟 tool_results user message 之后追加。事故根因 + 切派理由见
-        # backend/llm_client.py:_split_text_and_image_blocks docstring。
-        deferred_image_blocks: List[Dict[str, Any]] = []
-        deferred_image_tool_names: List[str] = []
-        deferred_image_tool_use_ids: List[str] = []
-
-        for idx, tc in enumerate(finalized_tool_calls):
-            fn_name = tc["name"]
-            fn_args = tc["input"]
-            tool_use_id = tc["id"]
-            executed_tool_calls.append({"name": fn_name, "arguments": fn_args})
-
-            res_entry = results_by_id.get(tool_use_id) or {}
-            if "exception" in res_entry:
-                tool_exc = res_entry["exception"]
-                result = f"Error: {type(tool_exc).__name__}: {tool_exc}"
-            else:
-                result = res_entry.get("result", "")
-            # vision: read_file 图片返 _content_blocks 标记位（list[block]）。
-            # 多模态延迟图像分块投递机制
-            # 只放 text + anchor 字符串（避免反代 tool_result 路径吃图）。
-            content_blocks = _extract_content_blocks_from_tool_result(result)
-            if content_blocks is not None:
-                text_str, this_round_images = _split_text_and_image_blocks(content_blocks)
-                if this_round_images:
-                    tool_result_content: Any = (
-                        (text_str or "(image attached)") + _TOOL_RESULT_IMAGE_ANCHOR
-                    )
-                    deferred_image_blocks.extend(this_round_images)
-                    deferred_image_tool_names.append(fn_name)
-                    if tool_use_id:
-                        deferred_image_tool_use_ids.append(tool_use_id)
-                else:
-                    # 防御：标记位存在但拆完没图（罕见）
-                    tool_result_content = text_str or result
-            else:
-                tool_result_content = result
-
-            if stream and (not tool_use_id or tool_use_id not in streamed_result_ids):
-                yield _build_tool_result_stream_event(
-                    fn_name,
-                    tool_use_id,
-                    res_entry,
-                    fallback_meta=batch_meta_list[idx],
-                    include_trace_id=True,
-                )
-
-            tool_results.append({
+        batch_summary = batch_summary or {}
+        tool_results = [
+            {
                 "type": "tool_result",
-                "tool_use_id": tc["id"],
-                "content": tool_result_content,
-            })
-            executed_tool_results.append(str(result))
-
+                "tool_use_id": item["id"],
+                "content": item["content"],
+            }
+            for item in batch_summary.get("item_results", ())
+        ]
         tool_result_msg = {"role": "user", "content": tool_results}
-
-        # 多模态延迟图像分块投递机制
-        tool_image_user_msg: Optional[Dict[str, Any]] = None
-        if deferred_image_blocks:
-            tool_image_user_msg = _build_tool_image_user_message(
-                deferred_image_blocks,
-                deferred_image_tool_names,
-            )
-            if stream:
-                yield {
-                    "type": "tool_image_attachment",
-                    "tool_use_ids": list(deferred_image_tool_use_ids),
-                    "tool_names": list(deferred_image_tool_names),
-                    "content_blocks": tool_image_user_msg["content"],
-                }
+        tool_image_user_msg = batch_summary.get("tool_image_user_msg")
+        executed_tool_calls = batch_summary.get("executed_tool_calls", [])
+        executed_tool_results = batch_summary.get("executed_tool_results", [])
+        spawn_dispatched = False
 
         yield {
             "type": "_round_done",
@@ -1093,7 +1166,7 @@ class AnthropicClient:
         self,
         messages: List[Dict[str, Any]],
         stream: bool = True,
-        agent_id: str = "default",
+        agent_id: Optional[str] = None,
         session_id: Optional[str] = None,
         prompt_cache_info: Dict = None,
         allow_auth_retry: bool = True,
@@ -1158,12 +1231,18 @@ class AnthropicClient:
             tool_registry=self.tool_registry,
             guard=ToolLoopGuard.from_env("anthropic"),
             build_notice_event=build_tool_loop_notice_event,
-            agent_id=agent_id,
+            agent_id=agent_id or "default",
             session_id=session_id,
             stream=stream,
             run_one_round=_run_one_round,
             append_round_messages=_append_msgs,
-            finalize=lambda stop: self._finalize_after_tool_loop(system_prompt, chat_messages, stop),
+            finalize=lambda stop: self._finalize_after_tool_loop(
+                system_prompt,
+                chat_messages,
+                stop,
+                agent_id=agent_id,
+                session_id=session_id,
+            ),
             chain_hook=chain_hook,
             allowed_tools_override=allowed_tools_override,
             after_round_continued=_after_continued,

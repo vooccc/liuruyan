@@ -38,6 +38,10 @@ class EventBus:
         self._subs: dict[str, list[tuple[EventCallback, float]]] = defaultdict(list)
         self._wildcard: list[tuple[EventCallback, float]] = []
         self._closed = False
+        try:
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
 
     # ── 订阅 ──────────────────────────────────────────────────────────
 
@@ -49,6 +53,11 @@ class EventBus:
         slow_threshold_ms: float = DEFAULT_SLOW_MS,
     ) -> Callable[[], None]:
         """订阅单类型或 wildcard（None）。返回 unsubscribe 函数。"""
+        if self._loop is None or self._loop.is_closed():
+            try:
+                self._loop = asyncio.get_running_loop()
+            except RuntimeError:
+                pass
         entry = (cb, float(slow_threshold_ms))
         if event_type is None:
             self._wildcard.append(entry)
@@ -96,9 +105,36 @@ class EventBus:
             )
 
     async def publish(self, event: AgentEvent) -> None:
-        """并发 fan-out。慢消费者超时丢弃且不阻塞其它订阅者。"""
+        """并发 fan-out。慢消费者超时丢弃且不阻塞其它订阅者。
+
+        跨线程/跨事件循环安全：若在后台工作线程的独立事件循环中调用（例如同步
+        `chat_completion()` 启用的临时 loop），自动切回 EventBus 所属主循环投递，
+        保证 WS/SSE 订阅者的 asyncio.Queue 及时唤醒且不触发跨循环错误。
+        """
         if self._closed:
             log.warning("EventBus.publish on closed bus, event=%s", event.type)
+            return
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if (
+            self._loop is not None
+            and not self._loop.is_closed()
+            and self._loop.is_running()
+            and running is not None
+            and running is not self._loop
+        ):
+            fut = asyncio.run_coroutine_threadsafe(self.publish(event), self._loop)
+            try:
+                await asyncio.to_thread(fut.result, 2.0)
+            except Exception:
+                log.debug(
+                    "EventBus cross-loop publish failed event=%s",
+                    event.type,
+                    exc_info=True,
+                )
             return
 
         targets = list(self._subs.get(event.type, [])) + list(self._wildcard)

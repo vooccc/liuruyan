@@ -75,6 +75,7 @@ def load_dream_config() -> Dict[str, Any]:
     """
     defaults: Dict[str, Any] = {
         "auto_enabled": False,
+        "online_refine_enabled": True,
         "provider_id": "",
         "model": "",
         "min_interval_hours": DEFAULT_MIN_INTERVAL_HOURS,
@@ -88,6 +89,8 @@ def load_dream_config() -> Dict[str, Any]:
                 if isinstance(raw, dict):
                     if isinstance(raw.get("auto_enabled"), bool):
                         defaults["auto_enabled"] = raw["auto_enabled"]
+                    if isinstance(raw.get("online_refine_enabled"), bool):
+                        defaults["online_refine_enabled"] = raw["online_refine_enabled"]
                     if isinstance(raw.get("provider_id"), str):
                         defaults["provider_id"] = raw["provider_id"].strip()
                     if isinstance(raw.get("model"), str):
@@ -101,14 +104,19 @@ def load_dream_config() -> Dict[str, Any]:
     env_flag = os.getenv("LIURUYAN_AUTODREAM_ENABLED")
     if env_flag is not None and env_flag.strip() != "":
         defaults["auto_enabled"] = env_flag.strip().lower() in ("1", "true", "yes", "on")
+    refine_env = os.getenv("LIURUYAN_ONLINE_REFINE_ENABLED")
+    if refine_env is not None and refine_env.strip() != "":
+        defaults["online_refine_enabled"] = refine_env.strip().lower() in ("1", "true", "yes", "on")
     return defaults
 
 
 def save_dream_config(patch: Dict[str, Any]) -> Dict[str, Any]:
-    """局部更新并原子落盘 AutoDream 配置。"""
+    """局部更新并原子落盘 AutoDream 与后台提炼配置。"""
     current = load_dream_config()
     if "auto_enabled" in patch and patch["auto_enabled"] is not None:
         current["auto_enabled"] = bool(patch["auto_enabled"])
+    if "online_refine_enabled" in patch and patch["online_refine_enabled"] is not None:
+        current["online_refine_enabled"] = bool(patch["online_refine_enabled"])
     if "provider_id" in patch and patch["provider_id"] is not None:
         current["provider_id"] = str(patch["provider_id"]).strip()
     if "model" in patch and patch["model"] is not None:
@@ -127,15 +135,18 @@ def save_dream_config(patch: Dict[str, Any]) -> Dict[str, Any]:
 class _BoundDreamLLMClient:
     """将 LLMClient 与指定的 CallModelConfig 绑定，确保后台做梦精准路由到用户选定模型或角色模型。"""
 
-    def __init__(self, inner: Any, call_config: Any) -> None:
+    def __init__(self, inner: Any, call_config: Any, agent_id: Optional[str] = None) -> None:
         self._inner = inner
         self._call_config = call_config
+        self._agent_id = (agent_id or "").strip() or None
         self.model = getattr(call_config, "model", None) or getattr(inner, "model", None)
 
     def chat_completion(self, messages: List[Dict[str, str]], **kwargs) -> Dict[str, Any]:
         if self._call_config is not None and "call_config" not in kwargs:
             kwargs["call_config"] = self._call_config
-        return self._inner.chat_completion(messages, **kwargs)
+        from .llm_client import use_usage_context
+        with use_usage_context(agent_id=self._agent_id):
+            return self._inner.chat_completion(messages, **kwargs)
 
 
 def resolve_dream_llm_client(agent_id: str, config: Optional[Dict[str, Any]] = None) -> Tuple[Any, Optional[str]]:
@@ -172,7 +183,7 @@ def resolve_dream_llm_client(agent_id: str, config: Optional[Dict[str, Any]] = N
         logger.debug("[AutoDream] resolve_call_model_config fallback for %s: %s", agent_id, exc)
         call_cfg = None
 
-    bound = _BoundDreamLLMClient(raw_client, call_cfg)
+    bound = _BoundDreamLLMClient(raw_client, call_cfg, agent_id=agent_id)
     return bound, bound.model
 
 
@@ -445,34 +456,41 @@ class MemoryDreamEngine:
     # ── 快照与一键回滚 ────────────────────────────────────────────────
 
     def _collect_managed_files(self) -> List[Path]:
-        """枚举本角色所有受 Dream 管理的轻量化文本资产（排除大体积二进制/向量）。"""
+        """枚举本角色所有受 Dream 管理的轻量化文本/JSON 资产（排除大体积二进制/向量）。"""
         files: List[Path] = []
-        for top_name in ("USER.md", "REFLECTIONS.md", "MEMORY.md"):
-            p = self.base_dir / top_name
-            if p.is_file():
+        seen: Set[Path] = set()
+
+        def _add_if_file(p: Path) -> None:
+            if not p.is_file():
+                return
+            resolved = p.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
                 files.append(p)
-            p2 = self.memory_dir / top_name
-            if p2.is_file() and p2.resolve() != p.resolve():
-                files.append(p2)
+
+        for top_name in ("USER.md", "REFLECTIONS.md", "MEMORY.md"):
+            _add_if_file(self.base_dir / top_name)
+            _add_if_file(self.memory_dir / top_name)
+
+        # v2 结构化行为准则与第一人称伙伴印象（纳入快照支持一键回滚）
+        for json_name in ("reflections.json", "peers.json"):
+            _add_if_file(self.memory_dir / json_name)
+            _add_if_file(self.base_dir / json_name)
 
         ns = getattr(self.memory_manager, "namespace_manager", None)
         ns_dir = getattr(ns, "dir", None) or getattr(ns, "base_dir", None) if ns is not None else None
         if isinstance(ns_dir, Path) and ns_dir.exists():
             for fixed in ("REGISTRY.json", "GLOBAL.md"):
-                fp = ns_dir / fixed
-                if fp.is_file():
-                    files.append(fp)
+                _add_if_file(ns_dir / fixed)
             try:
                 for sub in sorted(ns_dir.iterdir(), key=lambda x: x.name):
                     if not sub.is_dir() or sub.name.startswith("_"):
                         continue
-                    card = sub / "FACTS.md"
-                    if card.is_file():
-                        files.append(card)
+                    _add_if_file(sub / "FACTS.md")
                     tdir = sub / "topics"
                     if tdir.is_dir():
                         for tp in sorted(tdir.glob("*.md"), key=lambda x: x.name):
-                            files.append(tp)
+                            _add_if_file(tp)
             except OSError:
                 pass
         return files
@@ -635,16 +653,22 @@ class MemoryDreamEngine:
 
     def _audit(self, uncovered_sessions: List[Tuple[Path, Dict[str, Any], float]]) -> Dict[str, Any]:
         from .namespace_topics import build_topic_link_graph
+        from .reflection_lessons import audit_lessons_at_path
 
         policy = self._governance_policy()
         topics_limit = policy.topics_soft_limit
 
         reflections = self.memory_manager.read_reflections() or ""
         ref_lines = reflections.splitlines()
-        bloated_reflections = (
-            len(ref_lines) > REFLECTIONS_DISTILL_MIN_LINES
-            or len(reflections) > REFLECTIONS_DISTILL_MIN_CHARS
-        )
+        v2_ref_audit = audit_lessons_at_path(self.memory_dir / "reflections.json", reflections)
+        if v2_ref_audit["managed_v2"]:
+            # v2 结构化行为准则由 reflections.json 限量托管，严禁用旧版文本阈值误判臃肿
+            bloated_reflections = False
+        else:
+            bloated_reflections = (
+                len(ref_lines) > REFLECTIONS_DISTILL_MIN_LINES
+                or len(reflections) > REFLECTIONS_DISTILL_MIN_CHARS
+            )
 
         ns = getattr(self.memory_manager, "namespace_manager", None)
         ns_active = bool(ns is not None and ns.is_active())
@@ -718,6 +742,9 @@ class MemoryDreamEngine:
             "reflections_lines": len(ref_lines),
             "reflections_chars": len(reflections),
             "bloated_reflections": bloated_reflections,
+            "reflections_v2_managed": v2_ref_audit["managed_v2"],
+            "reflections_v2_count": v2_ref_audit["lesson_count"],
+            "reflections_v2_needs_consolidate": v2_ref_audit["needs_consolidate"],
             "bloated_global": bloated_global,
             "projects": projects_audit,
         }
@@ -967,6 +994,7 @@ class MemoryDreamEngine:
             audit = self._audit(uncovered)
             has_hygiene_work = bool(
                 audit["bloated_reflections"]
+                or audit.get("reflections_v2_needs_consolidate")
                 or audit["bloated_global"]
                 or any(
                     p["bloated_card"] or p["excess_topics"] or p["overlap_pairs"] or p["broken_links"]
@@ -1121,8 +1149,34 @@ class MemoryDreamEngine:
                         ns.write_global(new_global)
                         actions_taken.append(f"精炼 GLOBAL.md ({len(cur_global)}->{len(new_global)}字)")
 
-            # Stage 3c: REFLECTIONS.md 蒸馏（替代暴力截尾）
-            if audit["bloated_reflections"]:
+            # Stage 3c: 行为准则整合
+            # - v2 托管（reflections.json / <!-- reflection-lessons:v2 -->）：严禁跑旧版自由文本 LLM 蒸馏，
+            #   仅按需对 reflections.json 做确定性清洗/去重/限容并重投影 REFLECTIONS.md；
+            # - 旧版流水账 REFLECTIONS.md：保持原有 LLM / 确定性蒸馏路径向后兼容。
+            if audit.get("reflections_v2_managed"):
+                if audit.get("reflections_v2_needs_consolidate"):
+                    lessons_path = self.memory_dir / "reflections.json"
+                    if lessons_path.is_file():
+                        from .reflection_lessons import consolidate_lessons_at_path
+
+                        _ensure_snapshot()
+                        res = consolidate_lessons_at_path(lessons_path, agent_id=self.agent_id)
+                        cur_ref = self.memory_manager.read_reflections() or ""
+                        new_md = res["markdown"]
+                        md_changed = cur_ref.strip() != new_md.strip()
+                        if md_changed:
+                            self.memory_manager.write_reflections(new_md)
+                        if res["changed_json"] or md_changed:
+                            parts = []
+                            if res["merged_count"] > 0:
+                                parts.append(f"合并 {res['merged_count']} 条重复")
+                            if res["evicted_count"] > 0:
+                                parts.append(f"淘汰 {res['evicted_count']} 条超限")
+                            if md_changed:
+                                parts.append("同步 REFLECTIONS.md 投影")
+                            detail = "、".join(parts) if parts else "清洗规范化"
+                            actions_taken.append(f"结构化整理行为准则（{detail}）")
+            elif audit["bloated_reflections"]:
                 cur_ref = self.memory_manager.read_reflections()
                 new_ref = (
                     self._distill_text_with_llm(

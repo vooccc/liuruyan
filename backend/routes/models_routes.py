@@ -243,6 +243,27 @@ async def test_model_connection(request: TestConnectionRequest):
             raise RuntimeError(f"send_completion returned invalid result: {type(result).__name__}")
         identified_model = result.get("model")
 
+        # 连通性测试也是真实上游调用，若有返回真实 usage 则计入全局用量账本（失败不影响测试结果）
+        try:
+            probe_usage = result.get("usage")
+            if probe_usage is not None:
+                from backend.llm_client import LLMClient
+                from backend.session import get_session_manager
+                normalized = LLMClient._normalize_openai_usage(probe_usage)
+                if normalized:
+                    await get_session_manager().record_token_usage(
+                        None,
+                        input_tokens=normalized["input_tokens"],
+                        output_tokens=normalized["output_tokens"],
+                        cache_read=normalized["cache_read"],
+                        cache_create=normalized["cache_create"],
+                        agent_id="model_probe",
+                        model=request.model,
+                        update_context_breakdown=False,
+                    )
+        except Exception:
+            pass
+
         # ── 中继转接探测（A + B）────────────────────────────────────────
         # transport：前端 ProviderSettings 显式传 provider.transport；老 caller
         # 没传时按 provider 字段推断（仅 anthropic / 非 anthropic 二分够用）。
@@ -447,6 +468,29 @@ async def test_model_connection_deep(request: TestConnectionRequest):
 
         usage1 = getattr(resp1, "usage", None)
         usage2 = getattr(resp2, "usage", None)
+
+        # 深度缓存探测发起的 2 次真实 Anthropic 请求同步计入全局用量账本（失败静默）
+        try:
+            from backend.llm_client import LLMClient
+            from backend.session import get_session_manager
+            _sm = get_session_manager()
+            for _u in (usage1, usage2):
+                if _u is None:
+                    continue
+                _norm = LLMClient._normalize_openai_usage(_u)
+                if _norm:
+                    await _sm.record_token_usage(
+                        None,
+                        input_tokens=_norm["input_tokens"],
+                        output_tokens=_norm["output_tokens"],
+                        cache_read=_norm["cache_read"],
+                        cache_create=_norm["cache_create"],
+                        agent_id="model_probe",
+                        model=request.model,
+                        update_context_breakdown=False,
+                    )
+        except Exception:
+            pass
 
         cache_create = (
             getattr(usage1, "cache_creation_input_tokens", None)

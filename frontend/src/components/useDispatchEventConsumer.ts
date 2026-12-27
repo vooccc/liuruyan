@@ -10,7 +10,7 @@
  */
 
 import { useEffect } from 'react'
-import { useAppStore, type BackendToast, type TokenUsageState } from '../stores/useAppStore'
+import { parseTokenUsagePayload, useAppStore, type BackendToast } from '../stores/useAppStore'
 import { API_BASE } from '../api/base'
 import { subscribeEventChannel } from '../lib/eventSocket'
 
@@ -35,17 +35,33 @@ const KNOWN_EVENT_TYPES = [
 export interface ParsedEvent {
   type: string
   kind?: string
-  payload?: Record<string, unknown>
+  /** 统一归一化后的业务载荷（所有业务 reducer 只需读 payload，不再翻 event.raw） */
+  payload: Record<string, unknown>
   event_id?: number
   raw: Record<string, unknown>
 }
 
+const ENVELOPE_KEYS = new Set(['type', 'event_id', 'event_seq', 'kind', 'ts', 'trace_id', 'payload'])
+
 export function normalizeEventFrame(obj: Record<string, unknown> | null | undefined): ParsedEvent | null {
   if (!obj || typeof obj !== 'object') return null
+  let payload: Record<string, unknown>
+  if (typeof obj.payload === 'object' && obj.payload !== null && !Array.isArray(obj.payload)) {
+    payload = obj.payload as Record<string, unknown>
+  } else {
+    // 兼容控制帧（如 replay_control）或极少数未包裹 payload 的平铺事件：
+    // 在唯一入口层统一归一化到 payload，下游业务代码彻底摆脱双层字段兼容负担。
+    payload = {}
+    for (const [k, v] of Object.entries(obj)) {
+      if (!ENVELOPE_KEYS.has(k)) {
+        payload[k] = v
+      }
+    }
+  }
   return {
     type: String(obj.type || ''),
     kind: typeof obj.kind === 'string' ? obj.kind : undefined,
-    payload: typeof obj.payload === 'object' && obj.payload !== null ? (obj.payload as Record<string, unknown>) : undefined,
+    payload,
     event_id: typeof obj.event_id === 'number' ? obj.event_id : undefined,
     raw: obj,
   }
@@ -66,10 +82,10 @@ export function nextReplayCursor(
   event: ParsedEvent,
 ): { accept: boolean; cursor: number; fullSnapshot: boolean } {
   if (event.type === 'replay_control') {
-    if (event.raw.resume_mode !== 'full_snapshot') {
+    if (event.payload.resume_mode !== 'full_snapshot') {
       return { accept: false, cursor: currentCursor, fullSnapshot: false }
     }
-    const latestEventId = Number(event.raw.latest_event_id)
+    const latestEventId = Number(event.payload.latest_event_id)
     return {
       accept: false,
       cursor: Number.isFinite(latestEventId) ? latestEventId : 0,
@@ -91,57 +107,33 @@ export function nextReplayCursor(
  */
 export function reduceTokenUsageEvent(sid: string, event: ParsedEvent) {
   if (event.type !== 'session_token_usage') return
-  const p = (event.payload || {}) as Record<string, unknown>
-  // 上下文构成（估算）：后端 build_messages 生成，随 usage 事件同步到达。
-  // 缺失（旧后端 / 会话首轮前）保持 undefined，徽章只渲染账单区。
-  const cb = p.context_breakdown as Record<string, unknown> | null | undefined
-  const usage: TokenUsageState = {
-    input: Number(p.input) || 0,
-    output: Number(p.output) || 0,
-    cacheRead: Number(p.cache_read) || 0,
-    cacheCreate: Number(p.cache_create) || 0,
-    total: Number(p.total) || 0,
-    calls: Number(p.calls) || 0,
-    lastCallAt: typeof p.last_call_at === 'string' ? p.last_call_at : undefined,
-    contextBreakdown: cb
-      ? {
-          system: Number(cb.system) || 0,
-          extra: Number(cb.extra) || 0,
-          messages: Number(cb.messages) || 0,
-          tools: Number(cb.tools) || 0,
-          total: Number(cb.total) || 0,
-          model: typeof cb.model === 'string' && cb.model ? cb.model : undefined,
-          contextLength: Number(cb.context_length) || undefined,
-          compactThreshold: Number(cb.compact_threshold) || undefined,
-        }
-      : undefined,
-  }
+  const usage = parseTokenUsagePayload(event.payload)
   useAppStore.getState().setSessionTokenUsage(sid, usage)
 }
 
 /**
  * backend_modified：角色写改了 backend 文件（write_file/patch/edit_file/notebook_edit）。
  *
- * 字段在事件根（不在 payload 里）——backup.emit_backend_modified_sse 直接把字典塞 send_event。
+ * 统一从归一化后的 `parsed.payload` 读取（入口层已兼容平铺老帧）。
  * Toast 全局队列（不挂 session），UI 层从 store.backendToasts 渲染。
  */
 export function reduceBackendModifiedEvent(parsed: ParsedEvent) {
-  const r = parsed.raw
-  const path = typeof r.path === 'string' ? r.path : ''
+  const p = parsed.payload
+  const path = typeof p.path === 'string' ? p.path : ''
   if (!path) return
   const toast: BackendToast = {
     id: `bw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     ts: Date.now(),
-    agentId: typeof r.agent_id === 'string' ? r.agent_id : undefined,
-    toolName: typeof r.tool_name === 'string' ? r.tool_name : 'write',
+    agentId: typeof p.agent_id === 'string' ? p.agent_id : undefined,
+    toolName: typeof p.tool_name === 'string' ? p.tool_name : 'write',
     path,
-    filename: typeof r.filename === 'string' ? r.filename : path.split(/[\\/]/).pop() || path,
-    charsBefore: Number(r.chars_before) || 0,
-    charsAfter: Number(r.chars_after) || 0,
-    linesBefore: Number(r.lines_before) || 0,
-    linesAfter: Number(r.lines_after) || 0,
-    created: Boolean(r.created),
-    backupPath: typeof r.backup_path === 'string' ? r.backup_path : undefined,
+    filename: typeof p.filename === 'string' ? p.filename : path.split(/[\\/]/).pop() || path,
+    charsBefore: Number(p.chars_before) || 0,
+    charsAfter: Number(p.chars_after) || 0,
+    linesBefore: Number(p.lines_before) || 0,
+    linesAfter: Number(p.lines_after) || 0,
+    created: Boolean(p.created),
+    backupPath: typeof p.backup_path === 'string' ? p.backup_path : undefined,
   }
   useAppStore.getState().pushBackendToast(toast)
 }
@@ -151,9 +143,9 @@ export function reduceBackendModifiedEvent(parsed: ParsedEvent) {
  * 派发全局 window 事件供 Sidebar 及相关面板即时更新标题状态。
  */
 export function reduceSessionTitleUpdatedEvent(sid: string, event: ParsedEvent) {
-  const p = (event.payload || {}) as Record<string, unknown>
-  const title = (p.title as string) || (event.raw?.title as string) || ''
-  const sessionId = (p.session_id as string) || (event.raw?.session_id as string) || sid
+  const p = event.payload
+  const title = typeof p.title === 'string' ? p.title : ''
+  const sessionId = (typeof p.session_id === 'string' && p.session_id) || sid
   if (!title || !sessionId) return
   window.dispatchEvent(
     new CustomEvent('session_title_updated', {

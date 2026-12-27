@@ -111,9 +111,10 @@ export default function MemoryDreamHubView({
   const [providers, setProviders] = useState<ProviderView[]>([])
   const [loading, setLoading] = useState(false)
 
-  // AutoDream 配置表单状态
+  // AutoDream 与后台提炼配置表单状态
   const [config, setConfig] = useState<DreamConfig>({
     auto_enabled: false,
+    online_refine_enabled: true,
     provider_id: '',
     model: '',
     min_interval_hours: 24,
@@ -160,6 +161,9 @@ export default function MemoryDreamHubView({
 
   useEffect(() => {
     setLastRunReport(null)
+  }, [agentId])
+
+  useEffect(() => {
     void loadAll()
   }, [loadAll])
 
@@ -204,6 +208,11 @@ export default function MemoryDreamHubView({
 
   async function handleToggleAuto() {
     await applyConfigPatch({ auto_enabled: !config.auto_enabled })
+  }
+
+  async function handleToggleOnlineRefine() {
+    const current = config.online_refine_enabled !== false
+    await applyConfigPatch({ online_refine_enabled: !current })
   }
 
   async function handleModelChange(encoded: string) {
@@ -385,6 +394,64 @@ export default function MemoryDreamHubView({
           </div>
         </div>
       </div>
+
+      {/* 1.5 后台逐轮提炼（项目卡 / 全局记忆）开关 */}
+      {(() => {
+        const onlineRefineOn = config.online_refine_enabled !== false
+        return (
+          <div className="dream-card dream-console-card">
+            <div className="dream-console-header">
+              <div className="dream-console-title-wrap">
+                <Activity size={16} className="dream-accent-icon" />
+                <div>
+                  <h4>后台逐轮提炼（项目卡 / 全局记忆）</h4>
+                  <p className="dream-console-desc">
+                    用户画像与行为准则已由主模型通过 <code>memory_hub</code> 自主维护；此开关仅控制对话结束后是否异步提炼项目记忆卡与 <code>GLOBAL.md</code>
+                  </p>
+                </div>
+              </div>
+
+              <label
+                className="dream-switch-wrap"
+                title="关闭后对话结束零后台模型调用，完全由主模型主动沉淀与睡眠整理兜底"
+              >
+                <span className="dream-switch-label">
+                  后台逐轮提炼
+                  <strong>{onlineRefineOn ? '已开启' : '已关闭'}</strong>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={onlineRefineOn}
+                  className={`dream-switch ${onlineRefineOn ? 'is-checked' : ''}`}
+                  disabled={savingConfig}
+                  onClick={() => void handleToggleOnlineRefine()}
+                >
+                  <span className="dream-switch-thumb" />
+                </button>
+              </label>
+            </div>
+
+            <div className={`dream-safety-note ${onlineRefineOn ? 'is-active' : ''}`}>
+              {onlineRefineOn ? (
+                <>
+                  <CheckCircle2 size={14} />
+                  <span>
+                    <strong>按会话冷却节流中：</strong>每 5 轮或检测到里程碑决策时才入队提炼一次；若本轮主模型已亲自归档项目，会自动跳过重复提炼。
+                  </span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck size={14} />
+                  <span>
+                    <strong>零后台小模型调用：</strong>已停用每轮静默提炼；所有记忆沉淀完全交给主模型按需调用 <code>memory_hub</code>，配合下方手动或定时睡眠整理收口。
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        )
+      })()}
 
       {/* 2. AutoDream 睡眠记忆整合控制台 */}
       <div className="dream-card dream-console-card">
@@ -762,6 +829,11 @@ function DreamDryRunResult({
         {audit.bloated_reflections && (
           <span className="dream-audit-pill is-warn">
             REFLECTIONS.md 偏臃肿（{audit.reflections_lines} 行 / {audit.reflections_chars} 字）
+          </span>
+        )}
+        {audit.reflections_v2_needs_consolidate && (
+          <span className="dream-audit-pill is-warn">
+            行为准则待去重或投影同步（{audit.reflections_v2_count ?? 0} 条）
           </span>
         )}
         {audit.bloated_global && (

@@ -44,15 +44,90 @@ idle timeout 写法是：
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
-from typing import AsyncIterator, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from .anthropic_client import LLMError, LLMErrorCode
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 DEFAULT_MAX_OUTPUT_TOKENS = 32768
 DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 600.0
+
+# 持有在途结算 Task 的强引用，防止超时回退后被 GC 回收导致半途终止；完成后自动移除。
+_PENDING_SETTLEMENT_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _finalize_settlement_task(task: asyncio.Task[Any]) -> None:
+    _PENDING_SETTLEMENT_TASKS.discard(task)
+    if not task.cancelled():
+        exc = task.exception()
+        if exc is not None:
+            logger.debug("[llm_stream_utils] usage settlement task failed: %s", exc)
+
+
+class UsageSettler:
+    """单次 LLM 请求/轮次的幂等防取消记账结算器。
+
+    - 每次请求最多创建一个结算 Task，保证同一次结算只执行一次（绝不因取消重跑导致会话重复累计）。
+    - 通过 `asyncio.shield` 保护已启动的结算任务：即使外层请求在等待会话锁或 IO 线程返回时被
+      `task.cancel()`，已开始的结算仍能完整跑完会话与全局账本落盘。
+    - 收到 `CancelledError` 时有界等待同一个结算 Task 完成，随后原样重新抛出 `CancelledError`。
+    """
+
+    def __init__(self, *, cancel_wait_timeout: float = 2.0) -> None:
+        self._task: Optional[asyncio.Task[Any]] = None
+        self._cancel_wait_timeout = cancel_wait_timeout
+
+    @property
+    def started(self) -> bool:
+        return self._task is not None
+
+    def _ensure_task(self, coro_factory: Callable[[], Awaitable[Any]]) -> asyncio.Task[Any]:
+        if self._task is None:
+            task = asyncio.create_task(coro_factory())
+            _PENDING_SETTLEMENT_TASKS.add(task)
+            task.add_done_callback(_finalize_settlement_task)
+            self._task = task
+        return self._task
+
+    async def settle(self, coro_factory: Callable[[], Awaitable[Any]]) -> None:
+        """正常路径结算：启动受 shield 保护的单次结算任务；取消时有界等待同一任务完成再重抛。"""
+        task = self._ensure_task(coro_factory)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await self._await_existing_bounded(task)
+            raise
+
+    async def settle_on_abort(
+        self,
+        coro_factory: Optional[Callable[[], Awaitable[Any]]] = None,
+    ) -> None:
+        """异常/取消补偿入口：已启动结算则只等同一任务不重跑；未启动且有有效用量则启动唯一一次补偿。"""
+        task = self._task
+        if task is None:
+            if coro_factory is None:
+                return
+            task = self._ensure_task(coro_factory)
+        await self._await_existing_bounded(task)
+
+    async def _await_existing_bounded(self, task: asyncio.Task[Any]) -> None:
+        if task.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=self._cancel_wait_timeout)
+        except BaseException as exc:
+            logger.debug("[llm_stream_utils] bounded wait for usage settlement ended early: %s", exc)
+
+
+async def settle_interrupted_usage(coro: Awaitable[Any], *, timeout: float = 2.0) -> None:
+    """在流中断/超时/取消时对已收到的真实用量执行受 shield 保护的有界等待落账，绝不掩盖原异常或取消信号。"""
+    settler = UsageSettler(cancel_wait_timeout=timeout)
+    await settler.settle_on_abort(lambda: coro)
 
 
 def get_effective_stream_idle_timeout(provider: str = "openai") -> float:

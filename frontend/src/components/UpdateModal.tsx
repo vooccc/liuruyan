@@ -1,3 +1,4 @@
+import './UpdateModal.css'
 import { useEffect } from 'react'
 import {
   ArrowRight,

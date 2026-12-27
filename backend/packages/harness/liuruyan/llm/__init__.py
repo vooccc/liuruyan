@@ -23,7 +23,11 @@
 from __future__ import annotations
 
 from .api_client import ApiClient, CoreRequest, RequestContext
-from .context import ParseContext
+from .context import (
+    ParseContext,
+    record_stream_usage_snapshot,
+    use_stream_usage_slot,
+)
 from .outgoing_plugins import (
     AnthropicCachePlugin,
     AnthropicThinkingPlugin,
@@ -65,6 +69,8 @@ __all__ = [
     "get_parser",
     # context
     "ParseContext",
+    "use_stream_usage_slot",
+    "record_stream_usage_snapshot",
     # protocols
     "StreamParser",
     "StreamPlugin",

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, forwardRef, useImperativeHandle, type KeyboardEvent, type FormEvent } from 'react'
+import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, forwardRef, useImperativeHandle, type KeyboardEvent, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Message as MessageType, Session, getAgents, respondToolPermission, type Agent, type ToolPermissionDecision, type ToolPermissionRequestEvent } from '../api/chat'
 import { useAppStore } from '../stores/useAppStore'
@@ -9,7 +9,7 @@ import { useChatModelManager } from './useChatModelManager'
 import { resetTtsStreaming } from './ttsStreamingSpeaker'
 import { useCopyFeedback } from './useCopyFeedback'
 import ChatCommandsPanel from './ChatCommandsPanel'
-import ChatInputTopToolbar, { ChatCorridorTrigger } from './ChatInputTopToolbar'
+import ChatInputTopToolbar from './ChatInputTopToolbar'
 import ChatInputBottomToolbar from './ChatInputBottomToolbar'
 import type { ModelTuningPatch } from './ChatModelPicker'
 import {
@@ -147,10 +147,6 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   const [pendingPermissions, setPendingPermissions] = useState<ToolPermissionRequestEvent[]>([])
   const [permissionSubmitting, setPermissionSubmitting] = useState(false)
   const [acpSteering, setAcpSteering] = useState(false)
-  const [showCorridorPanel, setShowCorridorPanel] = useState(false)
-  const [corridorTarget, setCorridorTarget] = useState<string | null>(null)
-  const [corridorContent, setCorridorContent] = useState('')
-  const [corridorSending, setCorridorSending] = useState(false)
   const [expandedToolCalls, setExpandedToolCalls] = useState<Set<string>>(new Set())
   const [expandedThinking, setExpandedThinking] = useState<Set<string>>(new Set())
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -463,21 +459,27 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       targetModel.id === effectiveReasoningKeyModel &&
       (!effectiveReasoningKeyProvider || targetProvider === effectiveReasoningKeyProvider)
     )
+    const targetEffortOpts = getModelReasoningEffortOptions(targetModel)
+    const targetContextOpts = getModelContextWindowOptions(targetModel)
+    const keepOpen = targetEffortOpts.length >= 2 && targetContextOpts.length >= 2
+
     if (patch.reasoningEffort !== undefined) {
       saveModelReasoningEffort(targetProvider, targetModel.id, patch.reasoningEffort)
-      if (isSameModel) {
-        setReasoningEffort(patch.reasoningEffort)
-      }
+      setReasoningEffort(patch.reasoningEffort)
+    } else if (!isSameModel) {
+      setReasoningEffort(loadModelReasoningEffort(targetProvider, targetModel.id, targetEffortOpts))
     }
+
     if (patch.contextWindow !== undefined) {
       saveModelContextWindow(targetProvider, targetModel.id, patch.contextWindow)
-      if (isSameModel) {
-        setContextWindow(patch.contextWindow)
-      }
+      setContextWindow(patch.contextWindow)
+    } else if (!isSameModel) {
+      setContextWindow(loadModelContextWindow(targetProvider, targetModel.id, targetContextOpts))
     }
+
     if (!isSameModel) {
-      switchCustomModel(targetModel)
-    } else {
+      switchCustomModel(targetModel, { keepOpen })
+    } else if (!keepOpen) {
       setShowModelPicker(false)
     }
   }, [
@@ -764,6 +766,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     currentSession,
     currentAgentId,
     currentAgent,
+    agents,
     // submitModel：仅当用户在该会话主动 override 过才有值；为空时不传，
     // 让后端 resolve_call_model_config 走 agent.active_model / global fallback。
     // ACP 角色不混传普通 LLM 模型覆盖，走角色自身的官方原生模型配置。
@@ -878,8 +881,8 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   // latest-ref 回填（见上方 onBeforeSendProxy 注释）
   onBeforeSendRef.current = performMarkedTruncate
 
-  const handleSessionMessageAdded = useCallback((sid: string, event: { raw: Record<string, unknown> }) => {
-    if (event.raw.source !== 'cron_subagent') return
+  const handleSessionMessageAdded = useCallback((sid: string, event: { payload: Record<string, unknown> }) => {
+    if (event.payload.source !== 'cron_subagent') return
     void refreshSessionState(sid).catch(() => null)
   }, [refreshSessionState])
 
@@ -993,27 +996,21 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     mention.handleSelect(item)
   }, [mention])
 
+  const handleMentionSelectAgent = useCallback((agent: Agent) => {
+    mention.handleSelectAgent(agent)
+  }, [mention])
+
   const {
     handleKeyDown: rawHandleKeyDown,
     selectCommand,
     handleInputChange,
     handleToggleModelPicker,
-    handleToggleCorridorPanel,
-    handleCancelCorridor,
-    handleSendCorridor,
   } = useChatInteractions({
     input,
-    currentAgentId,
     inputRef,
-    corridorTarget,
-    corridorContent,
     handleSubmit,
     setInput,
     setShowCommands,
-    setShowCorridorPanel,
-    setCorridorTarget,
-    setCorridorContent,
-    setCorridorSending,
     setShowModelPicker,
   })
 
@@ -1242,6 +1239,9 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
           anchor={mention.state.anchor}
           onSelect={handleMentionSelect}
           onClose={mention.handleClose}
+          agents={agents}
+          currentAgentId={currentAgentId}
+          onSelectAgent={handleMentionSelectAgent}
         />
       )}
 
@@ -1255,22 +1255,6 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             sessionId={currentSession?.id || null}
             isBusy={isLoading}
             onEnsureSession={handleEnsureSession}
-          />
-        )}
-        trayRightSlot={(
-          <ChatCorridorTrigger
-            currentAgentId={currentAgentId}
-            currentAgentName={currentAgentName}
-            agents={agents}
-            showCorridorPanel={showCorridorPanel}
-            corridorTarget={corridorTarget}
-            corridorContent={corridorContent}
-            corridorSending={corridorSending}
-            onToggleCorridorPanel={handleToggleCorridorPanel}
-            onTargetChange={setCorridorTarget}
-            onContentChange={setCorridorContent}
-            onCancelCorridor={handleCancelCorridor}
-            onSendCorridor={handleSendCorridor}
           />
         )}
         commandsPanel={showCommands ? (
@@ -1382,4 +1366,4 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   )
 })
 
-export default Chat
+export default memo(Chat)

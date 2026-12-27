@@ -511,6 +511,8 @@ class AcpTurnEventTranslator:
         self._tool_names: Dict[str, str] = {}
         self._emitted_tool_calls: set[str] = set()
         self._emitted_tool_results: set[str] = set()
+        self.last_usage_model: Optional[str] = None
+        self.last_turn_usage: Optional[Dict[str, Any]] = None
 
     def translate(self, update: Any) -> List[Dict[str, Any]]:
         kind = str(_get(update, "session_update", "sessionUpdate", "type") or "")
@@ -620,6 +622,33 @@ class AcpTurnEventTranslator:
         if kind == "usage_update":
             used = _get(update, "used")
             size = _get(update, "size")
+            meta = _to_plain(_get(update, "field_meta", "_meta", "meta"))
+            if isinstance(meta, dict):
+                hint_model = meta.get("_claude/model") or meta.get("model")
+                if isinstance(hint_model, str) and hint_model.strip():
+                    self.last_usage_model = hint_model.strip()
+                # Antigravity (agy v1.6.4+) 通过 usage_update._meta.antigravity.turnUsage
+                # 传递本轮真实 Token 明细（其 PromptResult 本身不携带 usage 字段）。
+                # 严禁将 usage_update.used（上下文窗口占用量）当成本轮增量消耗。
+                turn_usage_raw = None
+                agy_meta = meta.get("antigravity")
+                if isinstance(agy_meta, dict):
+                    turn_usage_raw = agy_meta.get("turnUsage") or agy_meta.get("turn_usage")
+                if turn_usage_raw is None:
+                    turn_usage_raw = meta.get("turnUsage") or meta.get("turn_usage")
+                if isinstance(turn_usage_raw, dict):
+                    if any(
+                        _nonneg_int(turn_usage_raw, k) > 0
+                        for k in (
+                            "inputTokens", "input_tokens",
+                            "outputTokens", "output_tokens",
+                            "cachedReadTokens", "cached_read_tokens",
+                            "cachedWriteTokens", "cached_write_tokens",
+                            "thoughtTokens", "thought_tokens",
+                            "totalTokens", "total_tokens",
+                        )
+                    ):
+                        self.last_turn_usage = dict(turn_usage_raw)
             if used is not None:
                 events.append({
                     "type": "acp_usage",
@@ -643,3 +672,181 @@ class AcpTurnEventTranslator:
                     "result": "已完成",
                 })
         return events
+
+
+def _nonneg_int(obj: Any, *names: str) -> int:
+    val = _get(obj, *names)
+    if val is None or isinstance(val, bool):
+        return 0
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
+
+
+def _normalize_acp_usage_bucket(raw: Any, *, engine_id: str) -> Optional[Dict[str, int]]:
+    """将 ACP `Usage` / `_meta.quota.token_count` 归一为柳如烟统一四项口径（不重复算缓存，不漏思考 token）。
+
+    跨引擎实测口径：
+    - claude (`claude-agent-acp`): `inputTokens` 已排除缓存；`outputTokens` 已含思考。
+    - codex (`codex-acp`): `toTokenCount` 已排除缓存；`outputTokens` 已含 `reasoningOutputTokens`。
+    - gemini (`gemini --acp`): `inputTokens` = `promptTokenCount`（含缓存）；`outputTokens` = `candidatesTokenCount`（不含 `thoughtTokens`）。
+    - antigravity / 其他自定义 ACP 引擎: 结合 `totalTokens` 代数一致性自动消歧。
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) and not hasattr(raw, "__dict__") and not hasattr(raw, "model_dump"):
+        return None
+
+    in_raw = _nonneg_int(raw, "input_tokens", "inputTokens", "prompt_tokens", "promptTokens")
+    out_raw = _nonneg_int(raw, "output_tokens", "outputTokens", "completion_tokens", "completionTokens")
+    cr_raw = _nonneg_int(
+        raw,
+        "cached_read_tokens",
+        "cachedReadTokens",
+        "cached_input_tokens",
+        "cachedInputTokens",
+        "cache_read_input_tokens",
+        "cacheReadInputTokens",
+        "cached_tokens",
+        "cachedTokens",
+    )
+    cc_raw = _nonneg_int(
+        raw,
+        "cached_write_tokens",
+        "cachedWriteTokens",
+        "cache_write_input_tokens",
+        "cacheWriteInputTokens",
+        "cache_creation_input_tokens",
+        "cacheCreationInputTokens",
+    )
+    thought_raw = _nonneg_int(
+        raw,
+        "thought_tokens",
+        "thoughtTokens",
+        "reasoning_output_tokens",
+        "reasoningOutputTokens",
+        "reasoning_tokens",
+        "reasoningTokens",
+    )
+    total_raw = _nonneg_int(raw, "total_tokens", "totalTokens")
+
+    eid = (engine_id or "").strip().lower()
+    if eid == "gemini":
+        # gemini-cli 的 inputTokens 含 cachedReadTokens，outputTokens 不含 thoughtTokens
+        input_tokens = (in_raw - cr_raw - cc_raw) if in_raw >= (cr_raw + cc_raw) else in_raw
+        output_tokens = out_raw + thought_raw
+    elif eid in ("claude", "codex"):
+        # claude-agent-acp 与 codex-acp 均已将 inputTokens 扣除缓存且 outputTokens 含推理
+        input_tokens = in_raw
+        output_tokens = out_raw
+        if (
+            total_raw > 0
+            and thought_raw > 0
+            and (in_raw + cr_raw + cc_raw + out_raw + thought_raw) == total_raw
+        ):
+            output_tokens = out_raw + thought_raw
+    else:
+        # antigravity 或自定义引擎：按 totalTokens 一致性精确消歧
+        cache_sum = cr_raw + cc_raw
+        sum_excl_in_incl_thought = in_raw + cache_sum + out_raw
+        sum_excl_in_excl_thought = in_raw + cache_sum + out_raw + thought_raw
+        can_subtract_cache = cache_sum > 0 and in_raw >= cache_sum
+        sum_incl_in_incl_thought = in_raw + out_raw
+        sum_incl_in_excl_thought = in_raw + out_raw + thought_raw
+
+        if total_raw > 0:
+            if total_raw == sum_excl_in_incl_thought:
+                input_tokens, output_tokens = in_raw, out_raw
+            elif thought_raw > 0 and total_raw == sum_excl_in_excl_thought:
+                input_tokens, output_tokens = in_raw, out_raw + thought_raw
+            elif can_subtract_cache and thought_raw > 0 and total_raw == sum_incl_in_excl_thought:
+                input_tokens, output_tokens = in_raw - cache_sum, out_raw + thought_raw
+            elif can_subtract_cache and total_raw == sum_incl_in_incl_thought:
+                input_tokens, output_tokens = in_raw - cache_sum, out_raw
+            else:
+                input_tokens, output_tokens = in_raw, out_raw
+        else:
+            input_tokens = in_raw
+            output_tokens = out_raw
+
+    if not (input_tokens or output_tokens or cr_raw or cc_raw):
+        return None
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read": cr_raw,
+        "cache_create": cc_raw,
+    }
+
+
+def extract_acp_turn_usage_entries(
+    prompt_response: Any,
+    *,
+    engine_id: str,
+    fallback_model: Optional[str] = None,
+    fallback_turn_usage: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """从 ACP `PromptResponse` 或 `usage_update._meta.antigravity.turnUsage` 提取本轮真实 Token 消耗明细。
+
+    原则：
+    - 绝不估算或伪造；上游未返回真实用量时返回空列表。
+    - 绝不拿 `usage_update.used`（上下文窗口占用量）冒充本轮新增消耗。
+    - 当 `_meta.quota.model_usage` 含完整分模型统计（例如 Claude Code 主模型 + Haiku 子代理）
+      且未丢失缓存/总量时，按实际模型分别入账；否则使用顶层 `PromptResponse.usage`。
+    - 当 `PromptResponse` 不带 `usage`（如 Antigravity `agy` v1.6.4）时，回退到本轮
+      `usage_update._meta.antigravity.turnUsage`（若两者同时存在只取 `PromptResponse`，绝不双算）。
+    """
+    if prompt_response is None and fallback_turn_usage is None:
+        return []
+
+    clean_fallback = str(fallback_model or "").strip()
+    if not clean_fallback or clean_fallback == "default":
+        clean_fallback = f"acp:{engine_id}"
+
+    usage_obj = _get(prompt_response, "usage") if prompt_response is not None else None
+    meta = _get(prompt_response, "field_meta", "_meta", "meta") if prompt_response is not None else None
+    primary = _normalize_acp_usage_bucket(usage_obj, engine_id=engine_id)
+
+    quota = _get(meta, "quota") if meta is not None else None
+    if quota is not None:
+        raw_model_usage = _get(quota, "model_usage", "modelUsage")
+        if isinstance(raw_model_usage, list) and raw_model_usage and (engine_id or "").lower() != "gemini":
+            parsed_rows: List[Dict[str, Any]] = []
+            for row in raw_model_usage:
+                tc = _get(row, "token_count", "tokenCount", "usage")
+                bucket = _normalize_acp_usage_bucket(tc, engine_id=engine_id)
+                if bucket is None:
+                    continue
+                m_name = str(_get(row, "model", "model_id", "modelId") or "").strip() or clean_fallback
+                parsed_rows.append({"model": m_name, **bucket})
+            if parsed_rows:
+                mu_total = sum(
+                    r["input_tokens"] + r["output_tokens"] + r["cache_read"] + r["cache_create"]
+                    for r in parsed_rows
+                )
+                mu_cache = sum(r["cache_read"] + r["cache_create"] for r in parsed_rows)
+                primary_total = sum(primary.values()) if primary else 0
+                primary_cache = (primary["cache_read"] + primary["cache_create"]) if primary else 0
+                if mu_total >= primary_total and mu_cache >= primary_cache:
+                    return parsed_rows
+
+        if primary is None:
+            primary = _normalize_acp_usage_bucket(_get(quota, "token_count", "tokenCount"), engine_id=engine_id)
+
+    if primary is None and meta is not None:
+        agy_meta = _get(meta, "antigravity")
+        meta_turn = (
+            _get(agy_meta, "turnUsage", "turn_usage")
+            if agy_meta is not None
+            else None
+        ) or _get(meta, "turnUsage", "turn_usage") or _get(meta, "usage")
+        primary = _normalize_acp_usage_bucket(meta_turn, engine_id=engine_id)
+
+    if primary is None and fallback_turn_usage is not None:
+        primary = _normalize_acp_usage_bucket(fallback_turn_usage, engine_id=engine_id)
+
+    if primary is None:
+        return []
+    return [{"model": clean_fallback, **primary}]

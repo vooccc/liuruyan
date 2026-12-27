@@ -13,10 +13,178 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 _LOOP_CTL_EVENT = "_tool_loop_ctl"
+_BATCH_EXECUTED_EVENT = "_tool_batch_executed"
 
 
 def loop_control(action: str) -> Dict[str, str]:
     return {"type": _LOOP_CTL_EVENT, "action": action}
+
+
+async def execute_tool_batch_streaming(
+    *,
+    tool_registry: Any,
+    tool_calls: List[Dict[str, Any]],
+    stream: bool,
+    agent_id: Optional[str],
+    session_id: Optional[str],
+    llm_client: Any,
+    include_id_and_trace: bool = False,
+    error_prefix: str = "Tool execution failed",
+    downgrade_images: Optional[
+        Callable[[str, List[Dict[str, Any]]], Tuple[str, List[Dict[str, Any]]]]
+    ] = None,
+) -> AsyncIterator[Dict[str, Any]]:
+    """OpenAI / Anthropic 共用的单轮工具批调度、真流式事件推送与图片附件拆块。
+
+    只负责完全一致的执行与事件发射阶段，末尾产出一个 `_tool_batch_executed` 内部摘要事件，
+    由调用方按各自协议封装 `tool_result_msgs`（OpenAI: 多条 role=tool；Anthropic: 单条 role=user）。
+    """
+    from backend.llm_client import (
+        _TOOL_RESULT_IMAGE_ANCHOR,
+        _build_tool_image_user_message,
+        _build_tool_result_stream_event,
+        _extract_content_blocks_from_tool_result,
+        _split_text_and_image_blocks,
+    )
+    from backend.tools.builtin.registry_core import (
+        build_tool_call_meta_list,
+        stream_dispatch_batch,
+    )
+
+    batch_meta_list = build_tool_call_meta_list(tool_registry, tool_calls)
+    meta_by_id = {
+        tc.get("id"): batch_meta_list[idx]
+        for idx, tc in enumerate(tool_calls)
+        if tc.get("id")
+    }
+
+    if stream:
+        for idx, tc in enumerate(tool_calls):
+            tid = tc.get("id")
+            tc_event: Dict[str, Any] = {
+                "type": "tool_call",
+                "name": tc["name"],
+                "input": tc["arguments"],
+                "tool_use_id": tid,
+                **batch_meta_list[idx],
+            }
+            if include_id_and_trace:
+                tc_event["id"] = tid
+                tc_event["trace_id"] = tid
+            if tc.get("thought_signature"):
+                tc_event["thought_signature"] = tc["thought_signature"]
+            yield tc_event
+
+    results_by_id: Dict[str, Dict[str, Any]] = {}
+    streamed_result_ids: set[str] = set()
+    async for batch_ev in stream_dispatch_batch(
+        tool_registry,
+        tool_calls,
+        stream=stream,
+        agent_id=agent_id,
+        session_id=session_id,
+        llm_client=llm_client,
+    ):
+        btype = batch_ev.get("type")
+        if btype == "_batch_results":
+            results_by_id = batch_ev.get("results_by_id") or {}
+        elif btype == "tool_exec_started" and stream:
+            yield batch_ev
+        elif btype == "tool_exec_finished" and stream:
+            tid = batch_ev.get("tool_use_id")
+            entry = batch_ev.get("entry") or {}
+            yield _build_tool_result_stream_event(
+                batch_ev.get("name") or "",
+                tid,
+                entry,
+                fallback_meta=meta_by_id.get(tid),
+                include_trace_id=include_id_and_trace,
+            )
+            if tid:
+                streamed_result_ids.add(tid)
+
+    item_results: List[Dict[str, Any]] = []
+    executed_tool_calls: List[Dict[str, Any]] = []
+    executed_tool_results: List[str] = []
+    deferred_image_blocks: List[Dict[str, Any]] = []
+    deferred_image_tool_names: List[str] = []
+    deferred_image_tool_use_ids: List[str] = []
+
+    for idx, tc in enumerate(tool_calls):
+        fn_name = tc["name"]
+        fn_args = tc["arguments"]
+        tc_id = tc.get("id")
+        executed_tool_calls.append({"name": fn_name, "arguments": fn_args})
+
+        try:
+            res_entry = results_by_id.get(tc_id) or {}
+            if "exception" in res_entry:
+                raise res_entry["exception"]
+            result = res_entry.get("result", "")
+
+            content_blocks = _extract_content_blocks_from_tool_result(result)
+            if content_blocks is not None:
+                text_str, this_round_images = _split_text_and_image_blocks(content_blocks)
+                if downgrade_images is not None:
+                    text_str, this_round_images = downgrade_images(text_str, this_round_images)
+                if this_round_images:
+                    tool_result_content: Any = (
+                        (text_str or "(image attached)") + _TOOL_RESULT_IMAGE_ANCHOR
+                    )
+                    deferred_image_blocks.extend(this_round_images)
+                    deferred_image_tool_names.append(fn_name)
+                    if tc_id:
+                        deferred_image_tool_use_ids.append(tc_id)
+                else:
+                    tool_result_content = text_str or result
+            else:
+                tool_result_content = result
+
+            if stream and (not tc_id or tc_id not in streamed_result_ids):
+                yield _build_tool_result_stream_event(
+                    fn_name,
+                    tc_id,
+                    res_entry,
+                    fallback_meta=batch_meta_list[idx],
+                    include_trace_id=include_id_and_trace,
+                )
+
+            item_results.append({"id": tc_id, "name": fn_name, "content": tool_result_content})
+            executed_tool_results.append(str(result))
+        except Exception as tool_exc:
+            err_text = f"{error_prefix}: {type(tool_exc).__name__}: {tool_exc}"
+            item_results.append({"id": tc_id, "name": fn_name, "content": err_text})
+            executed_tool_results.append(err_text)
+            if stream and (not tc_id or tc_id not in streamed_result_ids):
+                yield _build_tool_result_stream_event(
+                    fn_name,
+                    tc_id,
+                    {"exception": tool_exc, **(results_by_id.get(tc_id) or {})},
+                    fallback_meta=batch_meta_list[idx],
+                    include_trace_id=include_id_and_trace,
+                )
+
+    tool_image_user_msg: Optional[Dict[str, Any]] = None
+    if deferred_image_blocks:
+        tool_image_user_msg = _build_tool_image_user_message(
+            deferred_image_blocks,
+            deferred_image_tool_names,
+        )
+        if stream:
+            yield {
+                "type": "tool_image_attachment",
+                "tool_use_ids": list(deferred_image_tool_use_ids),
+                "tool_names": list(deferred_image_tool_names),
+                "content_blocks": tool_image_user_msg["content"],
+            }
+
+    yield {
+        "type": _BATCH_EXECUTED_EVENT,
+        "item_results": item_results,
+        "executed_tool_calls": executed_tool_calls,
+        "executed_tool_results": executed_tool_results,
+        "tool_image_user_msg": tool_image_user_msg,
+    }
 
 
 def resolve_agent_tool_scope(
@@ -131,6 +299,19 @@ async def run_tool_loop(
                     log_tag, round_num, mc.level, mc.pre_tokens, mc.post_tokens, mc.tokens_saved,
                 )
                 messages[:] = mc.messages
+
+            if session_id:
+                from backend.context_breakdown import refresh_round_context_breakdown
+
+                refresh_round_context_breakdown(
+                    session_id=session_id,
+                    messages=messages,
+                    system_text=system_text,
+                    tools=tools,
+                    agent_id=agent_id,
+                    model_name=model_name,
+                    round_num=round_num,
+                )
 
             round_done: Optional[Dict[str, Any]] = None
             async for event in run_one_round(round_num, tools):

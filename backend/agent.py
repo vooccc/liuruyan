@@ -50,7 +50,6 @@ from .runtime_protocol import build_runtime_trace_event
 from .skill_loader import get_skill_loader
 from .agent_config import get_agent_manager
 from .memory_refiner_v2 import MemoryRefinerV2
-from .skill_growth import get_skill_growth_manager
 from .llm_adapters import (
     history_entry_to_openai_std,
     normalize_history_to_openai_std,
@@ -411,70 +410,39 @@ def compute_context_breakdown(
     agent_id: Optional[str] = None,
     model_id: Optional[str] = None,
     context_length: Optional[int] = None,
+    *,
+    prompt_segments: Optional[Dict[str, Any]] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    use_tools: bool = True,
+    session_id: Optional[str] = None,
+    compaction_meta: Optional[Dict[str, Any]] = None,
+    checkpoint_summary: str = "",
+    round_num: int = 0,
 ) -> Dict[str, Any]:
-    """估算本轮请求的上下文构成（分段 token），给前端徽章的展开面板。
+    """估算本轮请求的上下文构成（v2 严格互斥分段 + 历史压缩水位），给前端圆环仪表盘。
 
-    分段口径（与注入路径一一对应）：
-    - system: 主人格提示词（GENOME/IDENTITY/SOUL/... + checkpoint）
-    - extra: 动态注入（工作模式 hint / cron hint / PROJECT_NOTES 等）
-    - messages: 消息历史（含本条 user 消息和 tool 消息）
-    - tools: 该角色生效白名单的工具 description+schema 总和（与 LLM 实际注入一致，
-      档位/白名单经 get_allowed_tools 展开，未配置 = 全部工具）
-
-    context_length 走 Agent.get_active_context_length()（active call config 的
-    ModelEntry.context_length 显式值，或 capabilities 能力表按模型名推断）。
-    全部 token 走 backend.token_estimation 校准估算器；只做 UI 展示，不参与业务
-    决策。任何一段估算失败都静默归零，绝不阻断 chat 主流程。
+    委托给 `backend.context_breakdown.compute_context_breakdown_v2`：
+    - 跳过已由 `base_system` / `prompt_segments` 统计的主 system（messages[0]），消除重复计数；
+    - 拆分工具定义、系统提示、压缩摘要、规则与技能、记忆上下文、对话消息、工具结果、动态注入；
+    - 保留旧四键兼容（`extra` 镜像 `dynamic`，`total` 为互斥总和绝不重复加）。
     """
-    from backend.token_estimation import approx_tokens, message_tokens, tool_token_estimate
+    from backend.context_breakdown import compute_context_breakdown_v2
 
-    try:
-        system_tokens = approx_tokens(base_system or "")
-    except Exception:
-        system_tokens = 0
-    try:
-        extra_tokens = approx_tokens(system_extra or "")
-    except Exception:
-        extra_tokens = 0
-    try:
-        messages_tokens = sum(message_tokens(m) for m in (messages or []))
-    except Exception:
-        messages_tokens = 0
-
-    tools_tokens = 0
-    try:
-        from backend.agent_config import get_agent_manager
-        from backend.tools.builtin.clean_registry import registry
-        allowed = get_agent_manager().get_allowed_tools(agent_id) if agent_id else None
-        if allowed is None:
-            names = list(registry.tools.keys())
-        else:
-            names = [n for n in allowed if n in registry.tools]
-        for n in names:
-            t = registry.tools.get(n) or {}
-            tools_tokens += tool_token_estimate(
-                t.get("description") or "", t.get("input_schema") or {}
-            )
-    except Exception:
-        tools_tokens = 0
-
-    # 压缩触发线与 memory_manager.resolve_conversation_thresholds 口径一致（含安全上限）
-    if context_length:
-        from .memory_manager import resolve_conversation_thresholds
-        _, compact_threshold = resolve_conversation_thresholds(context_length)
-    else:
-        compact_threshold = None
-
-    return {
-        "system": system_tokens,
-        "extra": extra_tokens,
-        "messages": messages_tokens,
-        "tools": tools_tokens,
-        "total": system_tokens + extra_tokens + messages_tokens + tools_tokens,
-        "model": model_id,
-        "context_length": context_length,
-        "compact_threshold": compact_threshold,
-    }
+    return compute_context_breakdown_v2(
+        messages=messages,
+        base_system=base_system or "",
+        system_extra=system_extra or "",
+        prompt_segments=prompt_segments,
+        tools=tools,
+        use_tools=use_tools,
+        agent_id=agent_id,
+        session_id=session_id,
+        model_id=model_id,
+        context_length=context_length,
+        compaction_meta=compaction_meta,
+        checkpoint_summary=checkpoint_summary,
+        round_num=round_num,
+    )
 
 
 class Agent:
@@ -579,6 +547,14 @@ class Agent:
             dict with keys: full, static, dynamic, enable_caching
         """
         prompt_data = self.config_loader.build_system_prompt(self.agent_id)
+        _raw_persona_static = prompt_data.get("static") or ""
+        _raw_persona_dynamic = prompt_data.get("dynamic") or ""
+        _raw_static_items = list(prompt_data.get("static_items") or [])
+        _raw_dynamic_items = list(prompt_data.get("dynamic_items") or [])
+        _project_static_text = ""
+        _rules_text = ""
+        _wf_index = ""
+        _codemap_text = ""
 
         # 注入 .lry/rules/ + workflow index 到 static prefix（保证 prompt cache 命中）。
         # 拼到 static 末尾、dynamic 之前——这样：
@@ -599,13 +575,13 @@ class Agent:
             _wd_root = resolve_workspace_root()
             if _wd_root is not None:
                 _project_static_parts: list[str] = []
-                _rules_text = load_project_rules(_wd_root)
+                _rules_text = load_project_rules(_wd_root) or ""
                 if _rules_text:
                     _project_static_parts.append(_rules_text)
-                _wf_index = load_workflow_index(_wd_root)
+                _wf_index = load_workflow_index(_wd_root) or ""
                 if _wf_index:
                     _project_static_parts.append(_wf_index)
-                _codemap_text = load_codemap_pointer(_wd_root)
+                _codemap_text = load_codemap_pointer(_wd_root) or ""
                 if _codemap_text:
                     _project_static_parts.append(_codemap_text)
 
@@ -628,36 +604,31 @@ class Agent:
         # 按变化频率升序收集附加上下文，并同步合并进 prompt_data["dynamic"] 和
         # prompt_data["full"] —— 彻底修复两处问题：
         # 1) 旧版仅拼到 base_prompt 而不入 dynamic，触发 checkpoint 压缩后这 7 段全部静默丢失；
-        # 2) 准静态段（社交关系 / 技能清单 / MCP 路由）排在易变段（情绪 / 面具 / 跨会话 / 收件箱）之前，
+        # 2) 准静态段（社交关系 / 技能清单 / MCP 路由）排在易变段（情绪 / 面具 / 跨会话）之前，
         #    最大化 OpenAI / DeepSeek / Gemini 的前缀缓存命中长度。
         semi_stable_extras: list[str] = []
         volatile_extras: list[str] = []
+        _peer_summary_text = ""
+        _skills_prompt_text = ""
+        _routing_block_text = ""
 
-        # 添加社交关系信息（让角色知道自己认识谁）
-        try:
-            from .social_graph import get_social_graph
-            from . import paths
-            sg = get_social_graph(str(paths.memory_dir()))
-            # 确保已初始化
-            if not sg._agent_ids:
-                from .agent_config import get_agent_manager
-                manager = get_agent_manager()
-                agent_ids = [a["id"] for a in manager.list_agents()]
-                for tmpl in manager.list_templates():
-                    tid = tmpl.get("template_id", "")
-                    if tid and tid not in agent_ids:
-                        agent_ids.append(tid)
-                sg.initialize(agent_ids)
-            relation_prompt = sg.build_relation_prompt(self.agent_id)
-            if relation_prompt:
-                semi_stable_extras.append(relation_prompt.strip())
-        except Exception:
-            logger.debug("[PROMPT] build_relation_prompt skipped", exc_info=True)
+        # 添加身份锚定与已结识伙伴极简索引（第一人称 Peer Memory；纯盲审跳过，陌生人不列出）
+        if not _skip_memory_context_var.get():
+            try:
+                from .peer_impressions import build_peer_summary_prompt
+
+                peer_summary = build_peer_summary_prompt(self.agent_id)
+                if peer_summary:
+                    _peer_summary_text = peer_summary.strip()
+                    semi_stable_extras.append(_peer_summary_text)
+            except Exception:
+                logger.debug("[PROMPT] build_peer_summary_prompt skipped", exc_info=True)
 
         # 添加技能提示（基于角色装备槽，无装备则注入全局技能池）
         skills_prompt = self.skill_loader.get_skills_prompt(agent_id=self.agent_id)
         if skills_prompt:
-            semi_stable_extras.append(skills_prompt.strip())
+            _skills_prompt_text = skills_prompt.strip()
+            semi_stable_extras.append(_skills_prompt_text)
 
         # 工具路由提示：根据 MCP server 当前 running 状态动态注入。
         # 关掉某 server，对应 hint 自动消失；不改角色 .md 任何文件，零污染。
@@ -684,33 +655,10 @@ class Agent:
                     + "\n\n".join(f"- {h}" for h in hints)
                     + "\n\n（这些工具关闭时此清单会自动消失，不必特别声明。）"
                 )
+                _routing_block_text = routing_block
                 semi_stable_extras.append(routing_block)
         except Exception:
             pass  # 工具路由提示不是必需的
-
-        # 添加情感上下文
-        emotion_prompt = self.config_loader.get_emotion_prompt(self.agent_id)
-        if emotion_prompt and emotion_prompt.strip():
-            volatile_extras.append(emotion_prompt.strip())
-
-        # 添加面具状态提示（若角色已启用通用 LORE.json 境遇词条，则交由 Lorebook 统一按需触发，避免双重注入）
-        try:
-            from .agent_config import get_agent_manager
-            from .lorebook import has_active_lorebook
-            _agent_cfg = get_agent_manager().get_agent_config(self.agent_id)
-            _use_lorebook = bool(_agent_cfg and has_active_lorebook(_agent_cfg.agent_dir))
-        except Exception:
-            _use_lorebook = False
-
-        if not _use_lorebook:
-            try:
-                from .mask_system import get_mask_system
-                mask_sys = get_mask_system()
-                mask_prompt = mask_sys.get_mask_prompt(self.agent_id)
-                if mask_prompt and mask_prompt.strip():
-                    volatile_extras.append(mask_prompt.strip())
-            except Exception:
-                pass  # 面具系统不是必需的
 
         # 添加跨会话感知提示（Phase 1；纯净盲审模式下跳过，避免跨会话信息干扰）
         if session_id and not _skip_memory_context_var.get():
@@ -725,8 +673,7 @@ class Agent:
                         peer_lines = []
                         for p in peers:
                             status_text = "活跃中" if p["status"] == "active" else "空闲"
-                            emotion_text = p.get("emotion_label", "")
-                            peer_lines.append(f'- "{p["title"]}" — {status_text}，情感：{emotion_text}')
+                            peer_lines.append(f'- "{p["title"]}" — {status_text}')
                         awareness_text = "\n".join(peer_lines)
                         volatile_extras.append(
                             f"## 跨会话感知\n\n【当前你还有其他对话正在进行】\n{awareness_text}\n\n你可以感知这些对话的存在，但不应提及它们的具体内容。"
@@ -734,20 +681,10 @@ class Agent:
             except Exception:
                 pass  # 跨会话感知不是必需的
 
-        # 注入走廊收件箱消息（Phase 3 走廊模式）
-        try:
-            from .social_bus import get_message_bus
-            bus = get_message_bus()
-            inbox_prompt = bus.get_inbox_prompt(self.agent_id)
-            if inbox_prompt and inbox_prompt.strip():
-                volatile_extras.append(inbox_prompt.strip())
-        except Exception:
-            pass  # 消息总线不是必需的
-
         # Phase 0 动静分离：
-        # - dynamic（放入 system 前缀）只保留会话级准静态内容（社交关系 / 技能清单 / MCP 路由 /
+        # - dynamic（放入 system 前缀）只保留会话级准静态内容（伙伴印象 / 技能清单 / MCP 路由 /
         #   REFLECTIONS / USER / 粗时段），并按 session_id 冻结快照，防止后台 Refiner 写盘击穿缓存；
-        # - volatile（情绪 / 面具 / 跨会话感知 / 走廊收件箱）每轮易变，单独返回由 build_messages
+        # - volatile（跨会话感知等每轮易变上下文）单独返回由 build_messages
         #   以 append-only 方式挂在当轮 user 消息尾部，绝不污染历史对话前缀！
         stable_dynamic_parts = [
             *semi_stable_extras,
@@ -760,13 +697,40 @@ class Agent:
         combined_dynamic = "\n\n".join(p for p in stable_dynamic_parts if p)
         volatile_text = "\n\n".join(p for p in volatile_extras if p)
 
+        from backend.token_estimation import approx_tokens as _approx_tokens
+
+        _dyn_persona_tokens = _approx_tokens(_raw_persona_dynamic) + _approx_tokens(_peer_summary_text)
+        _dyn_skills_tokens = _approx_tokens(_skills_prompt_text) + _approx_tokens(_routing_block_text)
+        _dyn_system_items: list[dict] = list(_raw_dynamic_items)
+        if _peer_summary_text:
+            _dyn_system_items.append({"label": "伙伴印象索引", "tokens": _approx_tokens(_peer_summary_text)})
+        _dyn_rules_items: list[dict] = []
+        if _skills_prompt_text:
+            _dyn_rules_items.append({"label": "技能清单", "tokens": _approx_tokens(_skills_prompt_text)})
+        if _routing_block_text:
+            _dyn_rules_items.append({"label": "MCP 工具路由", "tokens": _approx_tokens(_routing_block_text)})
+
         if session_id:
             snap = _get_or_init_session_snapshot(session_id, self.agent_id)
             with _SESSION_SNAPSHOT_LOCK:
                 if snap.get("dynamic_prompt") is None:
                     snap["dynamic_prompt"] = combined_dynamic
+                    snap["dynamic_breakdown"] = {
+                        "persona_dynamic": _dyn_persona_tokens,
+                        "skills_routing": _dyn_skills_tokens,
+                        "system_items": _dyn_system_items,
+                        "rules_items": _dyn_rules_items,
+                    }
                 else:
                     combined_dynamic = snap["dynamic_prompt"]
+                    frozen_bd = snap.get("dynamic_breakdown")
+                    if isinstance(frozen_bd, dict):
+                        _dyn_persona_tokens = int(frozen_bd.get("persona_dynamic") or 0)
+                        _dyn_skills_tokens = int(frozen_bd.get("skills_routing") or 0)
+                        if isinstance(frozen_bd.get("system_items"), list):
+                            _dyn_system_items = list(frozen_bd["system_items"])
+                        if isinstance(frozen_bd.get("rules_items"), list):
+                            _dyn_rules_items = list(frozen_bd["rules_items"])
 
         static_part = (prompt_data.get("static") or "").strip()
         if static_part and combined_dynamic:
@@ -774,12 +738,28 @@ class Agent:
         else:
             full_prompt = static_part or combined_dynamic
 
+        _static_persona_tokens = _approx_tokens(_raw_persona_static)
+        _static_rules_tokens = _approx_tokens(_project_static_text)
+        _static_rules_items: list[dict] = []
+        if _rules_text:
+            _static_rules_items.append({"label": "项目规则 (.lry/rules)", "tokens": _approx_tokens(_rules_text)})
+        if _wf_index:
+            _static_rules_items.append({"label": "工作流索引", "tokens": _approx_tokens(_wf_index)})
+        if _codemap_text:
+            _static_rules_items.append({"label": "代码地图指针", "tokens": _approx_tokens(_codemap_text)})
+
         return {
             "full": full_prompt,
             "static": prompt_data["static"],
             "dynamic": combined_dynamic,
             "volatile": volatile_text,
             "enable_caching": enable_caching,
+            "breakdown_segments": {
+                "system": _static_persona_tokens + _dyn_persona_tokens,
+                "rules_skills": _static_rules_tokens + _dyn_skills_tokens,
+                "system_items": [*_raw_static_items, *_dyn_system_items],
+                "rules_items": [*_static_rules_items, *_dyn_rules_items],
+            },
         }
 
     def get_memory_context_split(
@@ -860,6 +840,29 @@ class Agent:
                     snap["stable_memory"] = stable
                 if newly_surfaced:
                     snap.setdefault("surfaced_keys", set()).update(newly_surfaced)
+
+        # v2 路径下记录系统实际要挂载的精确 <turn-memory> 后缀（零改写模型正文，供统计器精确区分用户正文与动态记忆）
+        if effective_sid and self._should_use_v2_chain():
+            try:
+                from backend.session import get_session_manager
+                from liuruyan.middlewares.user_memory_inject import (
+                    _TURN_MEMORY_CLOSE,
+                    _TURN_MEMORY_HEADER,
+                    _TURN_MEMORY_OPEN,
+                    defang_memory_tags,
+                )
+
+                clean_td = (turn_delta or "").strip()
+                exact_tm_tail = (
+                    f"{_TURN_MEMORY_OPEN}\n{_TURN_MEMORY_HEADER}{defang_memory_tags(clean_td)}\n{_TURN_MEMORY_CLOSE}"
+                    if clean_td
+                    else ""
+                )
+                get_session_manager().update_context_breakdown_prompt_segment(
+                    effective_sid, "turn_memory_tail_text", exact_tm_tail
+                )
+            except Exception:
+                pass
 
         return stable, turn_delta
 
@@ -978,9 +981,14 @@ class Agent:
         # Phase 0：本轮易变上下文统一收集到 turn_tail_parts，以 append-only 方式
         # 挂在最后一条 user 消息尾部，绝不改动 system 前缀击穿历史对话 KV-Cache。
         turn_tail_parts: list[str] = []
+        _turn_tail_named: list[tuple[str, str]] = []
+        _sys_extra_named: list[tuple[str, str]] = []
+        if system_extra:
+            _sys_extra_named.append(("场景附加指令", system_extra))
         volatile_prompt = str(prompt_data.get("volatile") or "").strip()
         if volatile_prompt:
             turn_tail_parts.append(volatile_prompt)
+            _turn_tail_named.append(("跨会话感知", volatile_prompt))
 
         # cron 三件套 + sleep（FEATURE_CRON_TOOL 门控）
         _cron_env = os.getenv("FEATURE_CRON_TOOL", "")
@@ -1000,6 +1008,7 @@ class Agent:
                 "查/删/停 → cron_list / cron_delete / cron_set_enabled。"
             )
             system_extra = (system_extra or "") + cron_hint
+            _sys_extra_named.append(("定时工具指引", cron_hint))
 
         # 工作模式检测 → 硬注入纪律（FEATURE_WORK_MODE_HINT 门控，默认 ON）
         # 设计：SOUL.md 里的纪律是 always-on 软规则；这里在检测到"做事场景"时
@@ -1085,7 +1094,9 @@ class Agent:
                     _avail = {str(t) for t in _allowed} if _allowed is not None else None
                     work_hint = build_fallback_work_hint(reason, _avail)
                 # 工作模式按轮次动态开关，放当轮尾部挂载而非 system_extra，既保最高注意力权重又不击穿前缀缓存
-                turn_tail_parts.append(work_hint.strip())
+                _clean_wh = work_hint.strip()
+                turn_tail_parts.append(_clean_wh)
+                _turn_tail_named.append(("工作模式纪律", _clean_wh))
 
         # Phase 2/3 陪伴态动态增强（表达短指令 + 按需境遇词条 Lorebook）：
         # 非工作模式时挂到 turn_tail_parts 末尾——紧贴最新 user 消息对抗长对话稀释、
@@ -1105,6 +1116,7 @@ class Agent:
                         _lore_names,
                     )
                     turn_tail_parts.append(_lore_block)
+                    _turn_tail_named.append(("境遇词条 (Lorebook)", _lore_block))
             except Exception as _lore_exc:
                 logger.debug("[LOREBOOK] match failed: %s", _lore_exc)
 
@@ -1119,10 +1131,32 @@ class Agent:
             except Exception:
                 _directive = ""
             if _directive:
-                turn_tail_parts.append(
+                _dir_block = (
                     "[陪伴表达短指令]\n"
                     f"{_directive}"
                 )
+                turn_tail_parts.append(_dir_block)
+                _turn_tail_named.append(("陪伴表达指令", _dir_block))
+
+        # 按需召回本轮提及的已结识伙伴完整印象卡（类 Lorebook，贴 user 消息尾部，零缓存击穿）
+        if not _skip_memory_context_var.get():
+            try:
+                from .peer_impressions import build_peer_recall_for_turn
+
+                _peer_recall, _peer_hits = build_peer_recall_for_turn(
+                    self.agent_id,
+                    user_message=user_message,
+                )
+                if _peer_recall:
+                    logger.info(
+                        "[PEER_MEMORY] recalled agent=%s peers=%s",
+                        self.agent_id,
+                        _peer_hits,
+                    )
+                    turn_tail_parts.append(_peer_recall)
+                    _turn_tail_named.append(("伙伴完整印象", _peer_recall))
+            except Exception as _peer_exc:
+                logger.debug("[PEER_MEMORY] recall failed: %s", _peer_exc)
 
         # 注入 .lry/PROJECT_NOTES.md 到 system_extra（动态段，不缓存）。
         # 放在 system_extra 末尾、紧贴 user message 之前，注意力权重最高，
@@ -1135,6 +1169,7 @@ class Agent:
                 _notes_text = await asyncio.to_thread(load_project_notes, _wd_root)
                 if _notes_text:
                     system_extra = (system_extra or "") + "\n\n" + _notes_text
+                    _sys_extra_named.append(("项目笔记 (PROJECT_NOTES)", _notes_text))
         except Exception as _exc:
             logger.warning("[LRY_WORKSPACE] load_project_notes failed: %s", _exc)
 
@@ -1149,6 +1184,12 @@ class Agent:
         checkpoint = None
         checkpoint_manager = None
         covered_message_count = 0
+        if session_id:
+            try:
+                from .living_session_memory import cancel_idle_compact
+                cancel_idle_compact(session_id)
+            except Exception:
+                pass
         if session_id and raw_history:
             try:
                 from .session import get_session_manager
@@ -1197,19 +1238,26 @@ class Agent:
             stable_mem, delta_mem = self.get_memory_context_split(
                 session_id=session_id, user_message=user_message
             )
-            if stable_mem:
-                messages.append({
-                    "role": "system",
-                    "content": f"以下是你的记忆上下文：\n\n{stable_mem}"
-                })
-            if delta_mem:
-                turn_tail_parts.append(f"## 本轮动态补充记忆（仅本轮参考）\n\n{delta_mem}")
+            if stable_mem or delta_mem:
+                from liuruyan.middlewares.user_memory_inject import (
+                    MEMORY_CONTEXT_PREFIX,
+                    defang_memory_tags,
+                )
+                if stable_mem:
+                    messages.append({
+                        "role": "system",
+                        "content": MEMORY_CONTEXT_PREFIX + defang_memory_tags(stable_mem),
+                    })
+                if delta_mem:
+                    _delta_mem_block = f"## 本轮动态补充记忆（仅本轮参考）\n\n{defang_memory_tags(delta_mem)}"
+                    turn_tail_parts.append(_delta_mem_block)
+                    _turn_tail_named.append(("本轮动态记忆", _delta_mem_block))
 
         # 临时回忆上下文：每轮变化，同样走尾部挂载不击穿前缀缓存
         if recall_context:
-            turn_tail_parts.append(
-                f"## 本轮临时回忆到的历史片段（仅用于回答这一次回忆请求）\n\n{recall_context}"
-            )
+            _recall_block = f"## 本轮临时回忆到的历史片段（仅用于回答这一次回忆请求）\n\n{recall_context}"
+            turn_tail_parts.append(_recall_block)
+            _turn_tail_named.append(("临时回忆片段", _recall_block))
 
         # 对话历史：transcript 原文与模型工作上下文分轨。
         # checkpoint 只替代已覆盖前缀进入模型，不修改 raw_history / transcript。
@@ -1249,6 +1297,7 @@ class Agent:
             budget_history,
             context_length=context_length,
         )
+        _last_compaction_check = overflow
         keep_recent = None
         if overflow["status"] == "overflow":
             keep_recent = CONVERSATION_KEEP_RECENT_OVERFLOW
@@ -1411,6 +1460,7 @@ class Agent:
                     committed = None
 
                 if committed is not None:
+                    checkpoint = committed
                     # 压缩边界推进后失效本会话快照：释放已压缩历史中的 surfaced_keys 去重集，
                     # 并让下一轮顺势刷新已沉淀的稳定记忆与画像（不额外多付一次 cache miss）。
                     invalidate_session_context_snapshot(session_id=session_id)
@@ -1446,6 +1496,7 @@ class Agent:
                 final_budget_history,
                 context_length=context_length,
             )
+            _last_compaction_check = after
             if compression_progress is not None:
                 try:
                     await compression_progress({
@@ -1615,17 +1666,23 @@ class Agent:
                 )
                 if _todo_ctx:
                     turn_tail_parts.append(_todo_ctx)
+                    _turn_tail_named.append(("活跃执行计划 (Todo)", _todo_ctx))
             except Exception:
                 logger.debug("inject active todos into turn tail failed", exc_info=True)
 
         # Phase 0 尾部挂载：把本轮易变上下文（情绪/面具/跨会话感知/收件箱/工作模式/临时回忆/
         # v1 路径下的本轮动态记忆）附加到最后一条 user 消息尾部，历史前缀 100% 字节不变。
+        _runtime_tail_wrapped = ""
         if turn_tail_parts:
-            _attach_tail_context_to_last_user(
+            _joined_tail = "\n\n".join(p for p in turn_tail_parts if p).strip()
+            if _joined_tail and _attach_tail_context_to_last_user(
                 messages,
-                "\n\n".join(p for p in turn_tail_parts if p),
+                _joined_tail,
                 provider_kind=str(provider_kind or "openai_compat"),
-            )
+            ):
+                _runtime_tail_wrapped = (
+                    f"{_RUNTIME_CONTEXT_OPEN}\n{_joined_tail}\n{_RUNTIME_CONTEXT_CLOSE}"
+                )
 
         prompt_cache_info = {
             "enable_caching": prompt_data["enable_caching"],
@@ -1634,31 +1691,96 @@ class Agent:
             "context_checkpoint": active_checkpoint_summary or "",
         }
 
-        # 上下文构成估算：写进会话内存态，record_token_usage 发 SSE 时附带。
-        # 放在 return 前——此时 messages / system / system_extra 都是本轮最终形态，
-        # 估算结果即"本轮请求构成"。窗口大小复用现成的 get_active_context_length
-        # （active call config 的 context_length / capabilities 能力表推断）。
+        # 上下文构成估算：写进会话内存态，record_token_usage 发 SSE 时附带；
+        # 同时保存静态分段与压缩元信息，供 tool_loop_runner 每轮发请求前结合真实
+        # tools、v2 中间件注入与轮中微压缩实时刷新。
         if session_id:
             try:
                 from backend.runtime_model_config import _resolve_runtime_model_id
-                # 模型名取本次请求实际路由的 model：优先 active call config
-                # （chat handler 注入的 per-call 配置，含会话级 picker override），
-                # 回落 _resolve_runtime_model_id（agent.active_model / global）。
-                # 只用后者会在"会话切过模型"时显示角色默认模型而不是真用的那个。
+                from backend.token_estimation import approx_tokens as _approx_tokens
+
                 _cc = _active_call_config_var.get()
                 _model_id = (
                     _cc.model if _cc is not None and getattr(_cc, "model", None) else None
                 ) or _resolve_runtime_model_id(agent_id=self.agent_id)
+                _active_ctx_len = self.get_active_context_length()
+
+                _pseg = prompt_data.get("breakdown_segments") if isinstance(prompt_data, dict) else None
+                _base_sys_tok = (
+                    int(_pseg.get("system") or 0)
+                    if isinstance(_pseg, dict)
+                    else _approx_tokens(refreshed_base_system or "")
+                )
+                _base_rules_tok = (
+                    int(_pseg.get("rules_skills") or 0)
+                    if isinstance(_pseg, dict)
+                    else 0
+                )
+                _checkpoint_tok = _approx_tokens(active_checkpoint_summary or "")
+                _sys_extra_tok = _approx_tokens(system_extra or "")
+
+                _sys_items = list(_pseg.get("system_items") or []) if isinstance(_pseg, dict) else []
+                _rules_items = list(_pseg.get("rules_items") or []) if isinstance(_pseg, dict) else []
+                for _lbl, _txt in _sys_extra_named:
+                    _t = _approx_tokens(_txt)
+                    if _t > 0:
+                        _rules_items.append({"label": _lbl, "tokens": _t})
+                _dyn_items = [
+                    {"label": _lbl, "tokens": _approx_tokens(_txt)}
+                    for _lbl, _txt in _turn_tail_named
+                    if _txt and _approx_tokens(_txt) > 0
+                ]
+
+                _prompt_segments = {
+                    "system": _base_sys_tok,
+                    "checkpoint": _checkpoint_tok,
+                    "rules_skills": _base_rules_tok + _sys_extra_tok,
+                    "primary_system_text": refreshed_system_content or "",
+                    "runtime_tail_text": _runtime_tail_wrapped,
+                    "turn_memory_tail_text": "",
+                    "system_items": _sys_items,
+                    "rules_items": _rules_items,
+                    "dynamic_items": _dyn_items,
+                }
+                _compaction_meta = {
+                    "count": int((checkpoint or {}).get("generation") or 0),
+                    "last_tokens_before": (checkpoint or {}).get("tokens_before"),
+                    "last_tokens_after": (checkpoint or {}).get("tokens_after"),
+                    "covered_messages": int((checkpoint or {}).get("covered_message_count") or 0),
+                    "last_decision_tokens": _last_compaction_check.get("tokens")
+                    if isinstance(_last_compaction_check, dict)
+                    else None,
+                    "last_decision_status": _last_compaction_check.get("status")
+                    if isinstance(_last_compaction_check, dict)
+                    else None,
+                }
+
                 _breakdown = compute_context_breakdown(
                     base_system=refreshed_base_system or "",
                     system_extra=system_extra or "",
                     messages=messages,
                     agent_id=self.agent_id,
                     model_id=_model_id,
-                    context_length=self.get_active_context_length(),
+                    context_length=_active_ctx_len,
+                    prompt_segments=_prompt_segments,
+                    session_id=session_id,
+                    compaction_meta=_compaction_meta,
+                    checkpoint_summary=active_checkpoint_summary or "",
+                    round_num=0,
                 )
                 from backend.session import get_session_manager
-                get_session_manager().set_latest_context_breakdown(session_id, _breakdown)
+                _sm = get_session_manager()
+                _sm.set_context_breakdown_context(
+                    session_id,
+                    {
+                        "model": _model_id,
+                        "context_length": _active_ctx_len,
+                        "prompt_segments": _prompt_segments,
+                        "compaction_meta": _compaction_meta,
+                        "checkpoint_summary": active_checkpoint_summary or "",
+                    },
+                )
+                _sm.set_latest_context_breakdown(session_id, _breakdown)
             except Exception:
                 logger.debug("context breakdown computation failed", exc_info=True)
 
@@ -1800,16 +1922,13 @@ class Agent:
                 if full_thinking:
                     save_content = f"## 思考过程\n\n{full_thinking}\n\n---\n\n{full_response}"
                 if not defer_refine:
-                    growth_result = self._log_conversation(
+                    self._log_conversation(
                         user_message,
                         save_content,
                         session_id=session_id,
                         turn_events=turn_events,
-                        equipped_skills=self.skill_loader.get_equipped_skills(self.agent_id),
                         growth_response=full_response,
                     )
-                    for notice in self._build_skill_growth_notices(growth_result):
-                        yield notice
             else:
                 collected = await self.run_collected(
                     user_message,
@@ -1896,27 +2015,13 @@ class Agent:
             turn_events = list(result.get("trace_events") or [])
 
             if not defer_refine:
-                growth_result = self._log_conversation(
+                self._log_conversation(
                     user_message,
                     response,
                     session_id=session_id,
                     turn_events=turn_events,
-                    equipped_skills=self.skill_loader.get_equipped_skills(self.agent_id),
                     growth_response=response,
                 )
-                growth_notices = self._build_skill_growth_notices(growth_result)
-                notice_events.extend(growth_notices)
-                if collect_events:
-                    next_seq = len(turn_events)
-                    for notice in growth_notices:
-                        events.append({
-                            "seq": next_seq,
-                            "type": "system_notice",
-                            "timestamp": datetime.now().isoformat(),
-                            "kind": notice.get("kind"),
-                            "content": notice.get("content", ""),
-                        })
-                        next_seq += 1
 
             return {
                 "text": response,
@@ -2004,17 +2109,6 @@ class Agent:
             # diary_entry=None  ← v4 不再传，停止写入 memory/{date}.md
         )
 
-        growth_result: Dict[str, Any] = {"updated_skills": [], "leveled_up": []}
-        try:
-            growth_result = get_skill_growth_manager(self.agent_id).record_turn(
-                user_message=user_message,
-                assistant_response=growth_response if growth_response is not None else assistant_response,
-                turn_events=turn_events or [],
-                equipped_skills=equipped_skills or self.skill_loader.get_equipped_skills(self.agent_id),
-            )
-        except Exception as e:
-            logger.warning("[Agent:%s] skill growth update failed: %s", self.agent_id, e)
-
         # 异步触发记忆提炼（不阻塞聊天流程）
         self._trigger_refine(
             user_message,
@@ -2026,31 +2120,15 @@ class Agent:
         # Phase 1: 非阻塞检查是否预热活会话检查点（跨过软阈值才后台跑）
         if session_id:
             try:
-                from .living_session_memory import maybe_schedule_living_checkpoint
+                from .living_session_memory import (
+                    maybe_schedule_idle_compact,
+                    maybe_schedule_living_checkpoint,
+                )
                 maybe_schedule_living_checkpoint(self, session_id)
+                maybe_schedule_idle_compact(self, session_id)
             except Exception:
                 pass
-        return growth_result
-
-    def _build_skill_growth_notices(self, growth_result: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        leveled_up = list((growth_result or {}).get("leveled_up") or [])
-        if not leveled_up:
-            return []
-
-        notices: List[Dict[str, Any]] = []
-        growth_manager = get_skill_growth_manager(self.agent_id)
-        for skill_name in leveled_up:
-            record = growth_manager.get_skill_record(skill_name)
-            notices.append({
-                "type": "system_notice",
-                "kind": "skill_level_up",
-                "content": f"技能成长：{skill_name} 已提升到 Lv{record['level']} {record['level_label']}。",
-                "skill_name": skill_name,
-                "level": record["level"],
-                "level_label": record["level_label"],
-                "xp": record["xp"],
-            })
-        return notices
+        return {}
 
     def _get_refiner(self) -> Optional[MemoryRefinerV2]:
         """延迟初始化记忆提炼器"""
@@ -2088,6 +2166,16 @@ class Agent:
             cited = extract_memory_citations(clean_asst)
             if cited:
                 get_memory_telemetry(self.agent_id).record_citations(cited)
+        except Exception:
+            pass
+
+        # 后台逐轮提炼总开关：用户可在记忆中枢关闭，实现「零后台小模型静默调用」
+        try:
+            from .memory_dream import load_dream_config
+
+            if not load_dream_config().get("online_refine_enabled", True):
+                logger.debug("[Agent:%s] online_refine_enabled=False, skip background refiner", self.agent_id)
+                return
         except Exception:
             pass
         effective_events = turn_events if turn_events is not None else embedded_segs
@@ -2233,8 +2321,12 @@ class Agent:
         )
         if session_id:
             try:
-                from .living_session_memory import maybe_schedule_living_checkpoint
+                from .living_session_memory import (
+                    maybe_schedule_idle_compact,
+                    maybe_schedule_living_checkpoint,
+                )
                 maybe_schedule_living_checkpoint(self, session_id)
+                maybe_schedule_idle_compact(self, session_id)
             except Exception:
                 pass
 

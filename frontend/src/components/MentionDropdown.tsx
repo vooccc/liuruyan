@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { File, Folder, ScrollText, Map as MapIcon, Code2, ChevronRight, ArrowLeft } from 'lucide-react'
-import { matchScopeItems, type ScopeItem, type ScopeItemType } from '../api/chat'
+import { File, Folder, ScrollText, Map as MapIcon, Code2, ChevronRight, ArrowLeft, Users } from 'lucide-react'
+import { matchScopeItems, type Agent, type ScopeItem, type ScopeItemType } from '../api/chat'
+import AgentAvatar from './AgentAvatar'
+import { getAvatarSrc } from './avatarUtils'
+import { getOtherMentionableAgents, matchMentionAgents } from './chatMentionSummon'
 
 const TYPE_ICONS: Record<ScopeItemType, JSX.Element> = {
   file: <File size={14} />,
@@ -42,14 +45,21 @@ interface MentionDropdownProps {
   anchor: MentionAnchor | null
   onSelect: (item: ScopeItem) => void
   onClose: () => void
+  /** 可选伙伴花名册：传入后 `@` 支持召唤另一位伙伴说一句 */
+  agents?: Agent[]
+  currentAgentId?: string | null
+  onSelectAgent?: (agent: Agent) => void
 }
 
 type Page =
   | { kind: 'categories' }
+  | { kind: 'agents'; label: string }
   | { kind: 'category'; type: ScopeItemType; label: string }
 
-/** 统一的行类型：categories 页显示 'category' 行，其它时候显示 'item' 行。 */
+/** 统一的行类型：categories 页显示分类行，其它时候显示伙伴/上下文 item 行。 */
 type Row =
+  | { kind: 'agent_category' }
+  | { kind: 'agent'; agent: Agent }
   | { kind: 'category'; category: Category }
   | { kind: 'item'; item: ScopeItem }
 
@@ -64,7 +74,15 @@ type Row =
  * - ArrowLeft / Backspace(空 query 时) 从子类退回 categories
  * - Esc 关闭
  */
-export default function MentionDropdown({ query, anchor, onSelect, onClose }: MentionDropdownProps) {
+export default function MentionDropdown({
+  query,
+  anchor,
+  onSelect,
+  onClose,
+  agents,
+  currentAgentId,
+  onSelectAgent,
+}: MentionDropdownProps) {
   const [items, setItems] = useState<ScopeItem[]>([])
   const [loading, setLoading] = useState(false)
   const [activeIdx, setActiveIdx] = useState(0)
@@ -73,12 +91,22 @@ export default function MentionDropdown({ query, anchor, onSelect, onClose }: Me
   const abortRef = useRef<AbortController | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
 
-  // 是否要显示 categories（空 query + categories 页）——这时不需要后端检索
-  const showCategories = page.kind === 'categories' && query.length === 0
+  const otherAgents = useMemo(
+    () => (onSelectAgent ? getOtherMentionableAgents(agents, currentAgentId) : []),
+    [agents, currentAgentId, onSelectAgent],
+  )
+  const matchedAgents = useMemo(
+    () => (onSelectAgent ? matchMentionAgents(query, agents, currentAgentId) : []),
+    [query, agents, currentAgentId, onSelectAgent],
+  )
 
-  // 后端检索：仅在需要 items 时才拉
+  // 是否要显示 categories（空 query + categories 页）或纯伙伴列表页——这时不需要后端文件检索
+  const showCategories = page.kind === 'categories' && query.length === 0
+  const isAgentsPage = page.kind === 'agents'
+
+  // 后端检索：仅在需要文件/符号 items 时才拉
   useEffect(() => {
-    if (showCategories) {
+    if (showCategories || isAgentsPage) {
       setItems([])
       setLoading(false)
       return
@@ -118,7 +146,7 @@ export default function MentionDropdown({ query, anchor, onSelect, onClose }: Me
         debounceTimerRef.current = null
       }
     }
-  }, [query, page, showCategories])
+  }, [query, page, showCategories, isAgentsPage])
 
   // 页面切换时把高亮归零（useEffect 深 compare 比较复杂；直接 page 变就重置）
   useEffect(() => {
@@ -127,19 +155,38 @@ export default function MentionDropdown({ query, anchor, onSelect, onClose }: Me
 
   // 构造当前要显示的行（union 类型，键盘统一处理）
   const rows = useMemo<Row[]>(() => {
-    if (showCategories) {
-      return CATEGORIES.map((c) => ({ kind: 'category' as const, category: c }))
+    if (isAgentsPage) {
+      return matchedAgents.map((agent) => ({ kind: 'agent' as const, agent }))
     }
-    return items.map((it) => ({ kind: 'item' as const, item: it }))
-  }, [showCategories, items])
+    if (showCategories) {
+      const catRows: Row[] = CATEGORIES.map((c) => ({ kind: 'category' as const, category: c }))
+      if (otherAgents.length > 0) {
+        return [{ kind: 'agent_category' as const }, ...catRows]
+      }
+      return catRows
+    }
+    const itemRows: Row[] = items.map((it) => ({ kind: 'item' as const, item: it }))
+    // 全类型搜索态（categories 页 + 有 query）：把命中的伙伴排在最前面，即打即现
+    if (page.kind === 'categories' && matchedAgents.length > 0) {
+      return [
+        ...matchedAgents.map((agent) => ({ kind: 'agent' as const, agent })),
+        ...itemRows,
+      ]
+    }
+    return itemRows
+  }, [isAgentsPage, showCategories, otherAgents.length, matchedAgents, items, page.kind])
 
   const selectRow = useCallback((row: Row) => {
-    if (row.kind === 'category') {
+    if (row.kind === 'agent_category') {
+      setPage({ kind: 'agents', label: '召唤伙伴' })
+    } else if (row.kind === 'agent') {
+      onSelectAgent?.(row.agent)
+    } else if (row.kind === 'category') {
       setPage({ kind: 'category', type: row.category.type, label: row.category.label })
     } else {
       onSelect(row.item)
     }
-  }, [onSelect])
+  }, [onSelect, onSelectAgent])
 
   const goBackToCategories = useCallback(() => {
     setPage({ kind: 'categories' })
@@ -194,16 +241,18 @@ export default function MentionDropdown({ query, anchor, onSelect, onClose }: Me
   if (!anchor || !style) return null
 
   const headerText = showCategories
-    ? 'Pin context'
-    : page.kind === 'category'
-      ? (query ? `${page.label} · "${query}"` : page.label)
-      : (query ? `匹配 "${query}"` : '推荐')
+    ? (otherAgents.length > 0 ? '引用上下文或召唤伙伴' : 'Pin context')
+    : page.kind === 'agents'
+      ? (query ? `召唤伙伴 · "${query}"` : '召唤伙伴（补充一句建议）')
+      : page.kind === 'category'
+        ? (query ? `${page.label} · "${query}"` : page.label)
+        : (query ? `匹配 "${query}"` : '推荐')
 
   return (
     <div ref={containerRef} className="mention-dropdown" style={style}>
       <div className="mention-dropdown-header">
         <div className="mention-dropdown-header-left">
-          {page.kind === 'category' && (
+          {page.kind !== 'categories' && (
             <button
               type="button"
               className="mention-back-btn"
@@ -225,12 +274,47 @@ export default function MentionDropdown({ query, anchor, onSelect, onClose }: Me
           <div className="mention-dropdown-empty">
             {query
               ? '未匹配到候选'
-              : page.kind === 'category' && page.type === 'code_context'
-                ? '键入要查找的符号名（类 / 函数）…'
-                : '开始打字搜索…'}
+              : page.kind === 'agents'
+                ? '暂无其他可召唤伙伴'
+                : page.kind === 'category' && page.type === 'code_context'
+                  ? '键入要查找的符号名（类 / 函数）…'
+                  : '开始打字搜索…'}
           </div>
         )}
         {rows.map((row, idx) => {
+          if (row.kind === 'agent_category') {
+            return (
+              <div
+                key="cat:agents"
+                className={`mention-row mention-row--category ${idx === activeIdx ? 'mention-row--active' : ''}`}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  selectRow(row)
+                }}
+              >
+                <span className="mention-row-icon"><Users size={14} /></span>
+                <span className="mention-category-label">
+                  召唤伙伴
+                  <span className="mention-category-hint">@{otherAgents.length} 位可喊来补充意见</span>
+                </span>
+                <span className="mention-category-chevron" aria-hidden="true">
+                  <ChevronRight size={14} />
+                </span>
+              </div>
+            )
+          }
+          if (row.kind === 'agent') {
+            return (
+              <AgentMentionRow
+                key={`agent:${row.agent.id}`}
+                agent={row.agent}
+                active={idx === activeIdx}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onSelect={() => selectRow(row)}
+              />
+            )
+          }
           if (row.kind === 'category') {
             return (
               <CategoryRow
@@ -254,6 +338,44 @@ export default function MentionDropdown({ query, anchor, onSelect, onClose }: Me
         })}
       </div>
       <MentionStyle />
+    </div>
+  )
+}
+
+function AgentMentionRow({
+  agent,
+  active,
+  onMouseEnter,
+  onSelect,
+}: {
+  agent: Agent
+  active: boolean
+  onMouseEnter: () => void
+  onSelect: () => void
+}) {
+  return (
+    <div
+      className={`mention-row mention-row--agent ${active ? 'mention-row--active' : ''}`}
+      onMouseEnter={onMouseEnter}
+      onMouseDown={(e) => {
+        e.preventDefault()
+        onSelect()
+      }}
+    >
+      <span className="mention-row-icon mention-agent-avatar">
+        <AgentAvatar
+          name={agent.name}
+          src={getAvatarSrc(agent)}
+          wrapperClassName="mention-agent-avatar-wrap"
+          imageClassName="mention-agent-avatar-img"
+          plainClassName="mention-agent-avatar-fallback"
+        />
+      </span>
+      <span className="mention-row-name mention-agent-name">@{agent.name}</span>
+      <span className="mention-row-type mention-agent-badge">召唤</span>
+      {agent.description && (
+        <span className="mention-row-subtitle">{agent.description}</span>
+      )}
     </div>
   )
 }
@@ -425,6 +547,30 @@ export function useMentionController({ textareaRef, input, onInputChange }: UseM
     })
   }, [input, onInputChange, state.atIndex, textareaRef])
 
+  const handleSelectAgent = useCallback((agent: Agent) => {
+    const ta = textareaRef.current
+    if (!ta) {
+      setState(INITIAL_STATE)
+      return
+    }
+    if (state.atIndex < 0) {
+      setState(INITIAL_STATE)
+      return
+    }
+    const cursor = ta.selectionStart ?? input.length
+    const before = input.slice(0, state.atIndex)
+    const after = input.slice(cursor)
+    const insertText = `@${agent.name}`
+    const nextInput = `${before}${insertText} ${after.replace(/^\s+/, '')}`
+    onInputChange(nextInput)
+    setState(INITIAL_STATE)
+    requestAnimationFrame(() => {
+      ta.focus()
+      const pos = before.length + insertText.length + 1
+      ta.setSelectionRange(pos, pos)
+    })
+  }, [input, onInputChange, state.atIndex, textareaRef])
+
   const handleClose = useCallback(() => {
     setState(INITIAL_STATE)
   }, [])
@@ -447,6 +593,7 @@ export function useMentionController({ textareaRef, input, onInputChange }: UseM
   return {
     state,
     handleSelect,
+    handleSelectAgent,
     handleClose,
     handleKeyDownIntercept,
   }
@@ -593,6 +740,32 @@ function MentionStyle() {
       }
       .mention-row--category.mention-row--active .mention-category-chevron {
         color: var(--text-primary, #333);
+      }
+      .mention-category-hint {
+        margin-left: 8px;
+        font-size: 11px;
+        color: var(--text-secondary, #888);
+      }
+      .mention-agent-avatar {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        overflow: hidden;
+        background: var(--bg-tertiary, rgba(0,0,0,0.06));
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .mention-agent-avatar-wrap { width: 100%; height: 100%; display: block; }
+      .mention-agent-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .mention-agent-avatar-fallback { width: 100%; height: 100%; display: inline-flex; align-items: center; justify-content: center; }
+      .mention-agent-name {
+        font-family: inherit;
+        font-weight: 600;
+      }
+      .mention-agent-badge {
+        background: rgba(139, 92, 246, 0.12);
+        color: #8b5cf6;
+        font-weight: 600;
       }
     `}</style>
   )

@@ -1336,12 +1336,14 @@ class MemoryManager:
 
     def write_diary(self, content: str, date: str = None, append: bool = True):
         """写入日记"""
-        self.provider.write_diary(content, date=date, append=append)
+        from .memory_secret_guard import scrub_text
+        self.provider.write_diary(scrub_text(content), date=date, append=append)
 
     def append_to_diary(self, entry: str):
         """追加一条日记记录"""
+        from .memory_secret_guard import scrub_text
         timestamp = datetime.now().strftime("%H:%M:%S")
-        formatted_entry = f"\n### [{timestamp}]\n{entry}\n"
+        formatted_entry = f"\n### [{timestamp}]\n{scrub_text(entry)}\n"
         self.provider.append_to_diary_entry(formatted_entry)
 
     def read_long_term_memory(self) -> str:
@@ -1350,7 +1352,8 @@ class MemoryManager:
 
     def write_long_term_memory(self, content: str) -> None:
         """覆盖写入长期记忆。"""
-        self.provider.write_long_term_memory(content)
+        from .memory_secret_guard import scrub_text
+        self.provider.write_long_term_memory(scrub_text(content))
 
     def update_long_term_memory(self, content: str, section: str = None):
         """更新长期记忆"""
@@ -1368,7 +1371,8 @@ class MemoryManager:
 
     def write_reflections(self, content: str) -> None:
         """写入行为洞察。"""
-        self.provider.write_reflections(content)
+        from .memory_secret_guard import scrub_text
+        self.provider.write_reflections(scrub_text(content))
 
     def read_user_profile(self) -> str:
         """读取用户画像 USER.md。"""
@@ -1376,7 +1380,8 @@ class MemoryManager:
 
     def write_user_profile(self, content: str) -> None:
         """写入用户画像 USER.md。"""
-        self.provider.write_user_profile(content)
+        from .memory_secret_guard import scrub_text
+        self.provider.write_user_profile(scrub_text(content))
 
     def list_diary_files(self) -> List[Path]:
         """列出全部日记文件。"""

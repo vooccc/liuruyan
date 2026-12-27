@@ -244,6 +244,33 @@ async def _do_read(
     )
     tgt = (target or "overview").strip().lower()
 
+    if tgt in ("reflection", "reflections", "lessons"):
+        from backend.reflection_lessons import list_lessons, MAX_LESSONS
+
+        lessons, legacy = await asyncio.to_thread(list_lessons, agent_id)
+        return {
+            "ok": True,
+            "target": "reflections",
+            "total": len(lessons),
+            "max_lessons": MAX_LESSONS,
+            "lessons": lessons,
+            "has_legacy_markdown": bool(legacy),
+        }
+
+    if tgt in ("user", "user_profile", "profile"):
+        from backend.user_profile_evolver import USER_PROFILE_MAX_CHARS, extract_profile_sections
+
+        content = await asyncio.to_thread(mm.read_user_profile)
+        text = content or ""
+        return {
+            "ok": True,
+            "target": "user",
+            "chars": len(text),
+            "max_chars": USER_PROFILE_MAX_CHARS,
+            "sections": extract_profile_sections(text),
+            "content": text,
+        }
+
     if tgt == "global":
         if ns is None or not ns.is_active():
             return {"ok": True, "target": "global", "content": mm.read_long_term_memory()}
@@ -336,7 +363,7 @@ async def _do_read(
             "content": content,
         }
 
-    return {"ok": False, "error": f"不支持的 read target: {target!r}（可选: overview/card/topic/graph/global）"}
+    return {"ok": False, "error": f"不支持的 read target: {target!r}（可选: overview/card/topic/graph/global/reflections/user）"}
 
 
 async def _do_write(
@@ -352,11 +379,70 @@ async def _do_write(
     agent_id: str,
     session_id: Optional[str],
 ) -> Dict[str, Any]:
+    tgt = (target or "kv").strip().lower()
     text = (content or "").strip()
-    if not text:
+    if not text and not (tgt in ("reflection", "reflections", "lesson") and mode == "delete"):
         return {"ok": False, "error": "write 需要提供非空 content"}
 
-    tgt = (target or "kv").strip().lower()
+    if tgt in ("reflection", "reflections", "lesson"):
+        from backend.reflection_lessons import delete_lesson, upsert_lesson
+
+        lesson_id = None
+        for tag in (tags or []):
+            s = str(tag or "").strip()
+            if s.startswith("id:"):
+                lesson_id = s[3:].strip()
+                break
+
+        if mode == "delete":
+            if not lesson_id:
+                return {"ok": False, "error": "删除行为准则需在 tags 中传入 'id:<lesson_id>'"}
+            removed = await asyncio.to_thread(delete_lesson, agent_id, lesson_id)
+            return {"ok": removed, "deleted_id": lesson_id}
+
+        trigger_text = (title or "").strip()
+        if not trigger_text:
+            return {
+                "ok": False,
+                "error": "写入行为准则需提供 title（触发场景，如「在 Windows PowerShell 跑命令时」）与 content（下次具体怎么做）。",
+            }
+        try:
+            return await asyncio.to_thread(
+                upsert_lesson,
+                agent_id,
+                trigger=trigger_text,
+                rule=text,
+                category=topic or "pitfall",
+                lesson_id=lesson_id,
+                source="agent",
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if tgt in ("user", "user_profile", "profile"):
+        from backend.memory_manager import get_memory_manager
+        from backend.user_profile_evolver import UserProfileEvolver
+
+        mm = get_memory_manager(agent_id=agent_id)
+        evolver = UserProfileEvolver(None, mm)
+        res = await asyncio.to_thread(
+            evolver.apply_direct_update,
+            text,
+            mode="replace" if mode == "replace" else "append",
+            section=(topic or "").strip(),
+            reason=(title or "").strip(),
+            session_id=session_id or "",
+            kind="agent",
+        )
+        if res.get("updated"):
+            try:
+                from backend.agent import invalidate_session_context_snapshot
+
+                invalidate_session_context_snapshot(agent_id=agent_id)
+            except Exception:
+                pass
+        return {"ok": bool(res.get("updated") or res.get("skipped_reason") in ("duplicate", "identical")), "target": "user", **res}
+
     if tgt == "kv":
         from backend.tools.builtin.agent_memory_tool import save_memory_async
 
@@ -429,7 +515,7 @@ async def _do_write(
         )
         return json.loads(raw)
 
-    return {"ok": False, "error": f"不支持的 write target: {target!r}（可选: project/kv/workspace）"}
+    return {"ok": False, "error": f"不支持的 write target: {target!r}（可选: project/kv/workspace/reflection/user）"}
 
 
 async def _do_maintain(

@@ -2324,6 +2324,15 @@ try:
 except Exception as _collab_reg_exc:  # noqa: BLE001
     logger.warning("Failed to register autonomous collab tools: %s", _collab_reg_exc)
 
+# Scoped Peer Impression tool (invisible outside interactive multi-agent collaborations)
+try:
+    from backend.tools.builtin.peer_impression_tool import (
+        register_peer_impression_tool as _register_peer_impression_tool,
+    )
+    _register_peer_impression_tool(registry)
+except Exception as _peer_reg_exc:  # noqa: BLE001
+    logger.warning("Failed to register peer impression tool: %s", _peer_reg_exc)
+
 
 def get_tool_registry():
     """获取工具注册表（全局单例）"""

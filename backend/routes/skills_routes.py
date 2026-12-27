@@ -3,17 +3,10 @@
 从 main.py 拆出（路由瘦身），路径与行为保持完全一致。
 依赖均可直接 import，不反向依赖 main.py：
 - get_skill_loader（backend.skill_loader）
-- get_skill_growth_manager（backend.skill_growth）
-- get_skill_promotion_manager（backend.skill_promotion）
 - get_agent_manager（backend.agent_config）/ clear_agent_cache（backend.agent）
 - require_dev_mode（backend.dev_mode）
 
-注意：原 main.py 中 equip/unequip/set_agent_skills 用 `from .agent import
-clear_agent_cache` 相对导入，迁到 routes/ 包后改用模块级 import（同一函数，
-行为不变）。
-
-端点：技能列表/开关/重载、skill-pack 安装管理、技能内容编辑、
-角色技能装备、技能晋升评审。
+端点：技能列表/开关/重载、skill-pack 安装管理、技能内容编辑、角色技能装备。
 """
 from __future__ import annotations
 
@@ -26,9 +19,7 @@ from pydantic import BaseModel
 from backend.agent import clear_agent_cache
 from backend.agent_config import get_agent_manager
 from backend.dev_mode import require_dev_mode
-from backend.skill_growth import get_skill_growth_manager
 from backend.skill_loader import get_skill_loader
-from backend.skill_promotion import get_skill_promotion_manager
 
 router = APIRouter(tags=["skills"])
 
@@ -48,10 +39,6 @@ class EquipSkillRequest(BaseModel):
 
 class SetSkillsRequest(BaseModel):
     skill_names: List[str]
-
-
-class SkillPromotionReviewRequest(BaseModel):
-    review_notes: str = ""
 
 
 # ----- 技能管理 -----
@@ -289,14 +276,12 @@ async def get_agent_skills(agent_id: str):
     if not agent:
         raise HTTPException(status_code=404, detail=f"角色 '{agent_id}' 不存在")
 
-    growth_manager = get_skill_growth_manager(agent_id)
     equipped = skill_loader.get_equipped_skills(agent_id)
     recommended_names = {
         item["name"] for item in skill_loader.get_recommended_skills(agent_id)
     }
 
     def _serialize_skill(skill, *, is_equipped: bool) -> Dict[str, object]:
-        mastery = growth_manager.get_skill_record(skill.name)
         return {
             "name": skill.name,
             "display_name": skill.display_name or skill.name,
@@ -306,18 +291,6 @@ async def get_agent_skills(agent_id: str):
             "discipline_role": skill.discipline_role or "",
             "trigger_patterns": skill.trigger_patterns or [],
             "equipped": is_equipped,
-            "level": mastery["level"],
-            "level_label": mastery["level_label"],
-            "xp": mastery["xp"],
-            "xp_to_next": mastery["xp_to_next"],
-            "next_level_xp": mastery["next_level_xp"],
-            "progress_percent": mastery["progress_percent"],
-            "total_uses": mastery["total_uses"],
-            "successful_uses": mastery["successful_uses"],
-            "failed_uses": mastery["failed_uses"],
-            "promotable": mastery["promotable"],
-            "last_used_at": mastery.get("last_used_at"),
-            "last_summary": mastery.get("last_summary", ""),
         }
 
     # 全局技能池（标注是否已装备）
@@ -350,99 +323,6 @@ async def get_agent_skills(agent_id: str):
         "by_category": by_category,
         "total_available": len(all_skills),
         "discipline_stance": agent.get("discipline_stance") or None,
-    }
-
-
-@router.get("/skills/promotions")
-async def list_skill_promotions(
-    agent_id: Optional[str] = None,
-    status: Optional[str] = None,
-    skill_name: Optional[str] = None,
-):
-    """列出技能晋升候选。支持按角色、状态、技能过滤。"""
-    promotion_manager = get_skill_promotion_manager()
-    candidates = promotion_manager.list_candidates(
-        agent_id=agent_id,
-        status=status,
-        skill_name=skill_name,
-    )
-    return {
-        "candidates": candidates,
-        "count": len(candidates),
-    }
-
-
-@router.post("/agents/{agent_id}/skills/{skill_name}/promote")
-async def submit_skill_promotion(agent_id: str, skill_name: str):
-    """把角色私有技能经验提交为系统级晋升候选。"""
-    agent_mgr = get_agent_manager()
-    agent = agent_mgr.get_agent(agent_id)
-    if not agent:
-        raise HTTPException(status_code=404, detail=f"角色 '{agent_id}' 不存在")
-
-    promotion_manager = get_skill_promotion_manager()
-    try:
-        result = promotion_manager.create_candidate(agent_id, skill_name)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    return {
-        "status": "success",
-        "created": result["created"],
-        "candidate": result["candidate"],
-    }
-
-
-@router.post("/skills/promotions/{candidate_id}/approve")
-async def approve_skill_promotion(candidate_id: str, request: SkillPromotionReviewRequest):
-    """批准技能晋升候选。批准后才能应用到全局技能。"""
-    try:
-        candidate = get_skill_promotion_manager().review_candidate(
-            candidate_id,
-            approved=True,
-            review_notes=request.review_notes,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    return {
-        "status": "success",
-        "candidate": candidate,
-    }
-
-
-@router.post("/skills/promotions/{candidate_id}/reject")
-async def reject_skill_promotion(candidate_id: str, request: SkillPromotionReviewRequest):
-    """驳回技能晋升候选。"""
-    try:
-        candidate = get_skill_promotion_manager().review_candidate(
-            candidate_id,
-            approved=False,
-            review_notes=request.review_notes,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    return {
-        "status": "success",
-        "candidate": candidate,
-    }
-
-
-@router.post("/skills/promotions/{candidate_id}/apply")
-async def apply_skill_promotion(candidate_id: str, request: SkillPromotionReviewRequest):
-    """将已批准的候选应用到共享技能文件，并重新加载技能池。"""
-    try:
-        candidate = get_skill_promotion_manager().apply_candidate(
-            candidate_id,
-            review_notes=request.review_notes,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    return {
-        "status": "success",
-        "candidate": candidate,
     }
 
 

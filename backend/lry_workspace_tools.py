@@ -57,7 +57,7 @@ def _maybe_regenerate_index(root: Optional[Path]) -> None:
 # === 常量 ===
 
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,63}$")
-_SEVERITY_VALID = {"critical", "warning", "info"}
+_SEVERITY_VALID = {"critical", "high", "warning", "info"}
 _MEMORY_KIND_VALID = {"handover", "insight", "adr", "note"}
 
 # 单条 rule / workflow 软上限（整篇内容字符数）
@@ -543,11 +543,12 @@ def list_project_rules() -> str:
     if not rules_dir.is_dir():
         return _ok(items=[], total=0, message=".lry/rules/ does not exist yet")
 
+    from .lry_workspace import parse_frontmatter
+
     items: list[dict] = []
     for path in sorted(rules_dir.glob("*.md"), key=lambda p: p.name):
         if not path.is_file():
             continue
-        # 简单解析 frontmatter severity / topic
         text_head = ""
         try:
             with path.open("r", encoding="utf-8-sig") as fh:
@@ -555,12 +556,10 @@ def list_project_rules() -> str:
                 text_head = fh.read(2048)
         except OSError:
             continue
-        severity = "unknown"
-        for line in text_head.splitlines()[:30]:
-            stripped = line.strip()
-            if stripped.lower().startswith("severity:"):
-                severity = stripped.split(":", 1)[1].strip()
-                break
+        fm, _ = parse_frontmatter(text_head)
+        severity = next(
+            (v for k, v in fm.items() if k.lower() == "severity"), "unknown"
+        ) or "unknown"
         items.append(
             {
                 "slug": path.stem,

@@ -14,25 +14,47 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import {
+  Bookmark,
   Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   Loader2,
+  Pin,
+  Plus,
   Shield,
   Sparkles,
+  Trash2,
   Wrench,
 } from 'lucide-react'
 
 import { API_BASE } from '../../api/base'
 import {
   AgentSkillInfo,
+  createReflectionLesson,
   equipSkill,
   getAgentSkills,
+  getReflectionLessons,
   unequipSkill,
+  type ReflectionLessonCategory,
+  type ReflectionLesson,
 } from '../../api/chat'
 
 export type WorkshopToolPresetChoice = 'companion' | 'minimal' | 'full' | 'custom'
+
+export interface InitialLessonDraft {
+  category: ReflectionLessonCategory
+  trigger: string
+  rule: string
+}
+
+const MAX_INITIAL_LESSONS = 3
+
+const LESSON_CATEGORY_OPTIONS: Array<{ value: ReflectionLessonCategory; label: string }> = [
+  { value: 'pitfall', label: '避坑' },
+  { value: 'collab', label: '协作' },
+  { value: 'style', label: '表达' },
+]
 
 interface CapabilityTabProps {
   mode: 'create' | 'edit'
@@ -40,10 +62,13 @@ interface CapabilityTabProps {
   toolPresetChoice: WorkshopToolPresetChoice
   customToolCount?: number
   disciplineStance?: string | null
+  initialLessons?: InitialLessonDraft[]
+  onInitialLessonsChange?: (next: InitialLessonDraft[]) => void
   onToolPresetChange: (choice: 'companion' | 'minimal' | 'full') => void
   onDisciplineStanceChange?: (stance: string | null) => void
   onOpenSkillPanel?: () => void
   onOpenToolsInventory?: () => void
+  onOpenReflectionsBrowser?: () => void
 }
 
 const TOOL_PRESET_OPTIONS: Array<{
@@ -61,8 +86,8 @@ const TOOL_PRESET_OPTIONS: Array<{
   {
     id: 'minimal',
     title: '极简开发',
-    badge: '6 核心工具',
-    desc: '文件读写、精准搜索与命令执行，兼顾编程干活与轻量上下文。',
+    badge: '7 核心工具',
+    desc: '文件读写、精准搜索、命令执行与记忆门面（含自驱行为准则沉淀），兼顾干活与轻量上下文。',
   },
   {
     id: 'full',
@@ -93,10 +118,13 @@ export default function CapabilityTab({
   toolPresetChoice,
   customToolCount,
   disciplineStance,
+  initialLessons = [],
+  onInitialLessonsChange,
   onToolPresetChange,
   onDisciplineStanceChange,
   onOpenSkillPanel,
   onOpenToolsInventory,
+  onOpenReflectionsBrowser,
 }: CapabilityTabProps) {
   const [skillsLoading, setSkillsLoading] = useState(false)
   const [disciplines, setDisciplines] = useState<AgentSkillInfo[]>([])
@@ -104,6 +132,56 @@ export default function CapabilityTab({
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [skillError, setSkillError] = useState<string | null>(null)
   const [showDisciplinesInCompanion, setShowDisciplinesInCompanion] = useState(false)
+  // 行为准则（新建态折叠预置 / 编辑态展示置顶快览与快捷新增）
+  const [lessonsOpen, setLessonsOpen] = useState(false)
+  const [existingLessons, setExistingLessons] = useState<ReflectionLesson[]>([])
+  const [lessonsLoading, setLessonsLoading] = useState(false)
+  const [quickAddOpen, setQuickAddOpen] = useState(false)
+  const [quickCat, setQuickCat] = useState<ReflectionLessonCategory>('pitfall')
+  const [quickTrigger, setQuickTrigger] = useState('')
+  const [quickRule, setQuickRule] = useState('')
+  const [quickBusy, setQuickBusy] = useState(false)
+  const [quickError, setQuickError] = useState<string | null>(null)
+
+  const loadExistingLessons = useCallback(async () => {
+    if (mode !== 'edit' || !agentId) return
+    setLessonsLoading(true)
+    try {
+      const res = await getReflectionLessons(agentId)
+      setExistingLessons(res.lessons || [])
+    } catch {
+      setExistingLessons([])
+    } finally {
+      setLessonsLoading(false)
+    }
+  }, [mode, agentId])
+
+  useEffect(() => {
+    void loadExistingLessons()
+  }, [loadExistingLessons])
+
+  async function handleQuickCreatePinnedLesson() {
+    if (!agentId || quickBusy) return
+    const t = quickTrigger.trim()
+    const r = quickRule.trim()
+    if (t.length < 2 || r.length < 4) {
+      setQuickError('触发场景至少 2 字，下次怎么做至少 4 字')
+      return
+    }
+    setQuickBusy(true)
+    setQuickError(null)
+    try {
+      await createReflectionLesson({ category: quickCat, trigger: t, rule: r, pinned: true }, agentId)
+      setQuickTrigger('')
+      setQuickRule('')
+      setQuickAddOpen(false)
+      await loadExistingLessons()
+    } catch (e: any) {
+      setQuickError(e?.message || '添加置顶准则失败')
+    } finally {
+      setQuickBusy(false)
+    }
+  }
 
   const loadSkills = useCallback(async () => {
     if (mode !== 'edit' || !agentId) return
@@ -475,13 +553,211 @@ export default function CapabilityTab({
               {equippedNormalSkills.map(s => (
                 <span key={s.name} className="ws-normal-skill-chip" title={s.description}>
                   <span>{s.display_name || s.name}</span>
-                  <span className="ws-normal-skill-lv">Lv{s.level}</span>
                 </span>
               ))}
             </div>
           )}
         </section>
       )}
+
+      {/* === 4. 行为准则（新建态折叠预置置顶硬规矩；编辑态展示置顶快览 + 一键直达）=== */}
+      <section className="ws-cap-section">
+        <div className="ws-cap-header">
+          <div className="ws-cap-header-left">
+            <Bookmark size={14} className="tab-md-icon" />
+            <h3>{mode === 'create' ? '初始置顶行为准则（可选）' : '个人行为准则'}</h3>
+            {mode === 'edit' && !lessonsLoading && (
+              <span className="ws-cap-pill">
+                共 {existingLessons.length} 条 · 置顶 {existingLessons.filter(l => l.pinned).length} 条
+              </span>
+            )}
+          </div>
+          {mode === 'edit' ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="ws-link-btn"
+                onClick={() => { setQuickAddOpen(v => !v); setQuickError(null) }}
+              >
+                <Plus size={11} />
+                <span>{quickAddOpen ? '收起' : '新增置顶'}</span>
+              </button>
+              {onOpenReflectionsBrowser && (
+                <button type="button" className="ws-link-btn" onClick={onOpenReflectionsBrowser}>
+                  <span>管理全部</span>
+                  <ExternalLink size={11} />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="ws-link-btn"
+              onClick={() => setLessonsOpen(v => !v)}
+            >
+              <span>{lessonsOpen ? '收起' : (initialLessons.length > 0 ? `已填 ${initialLessons.length} 条` : '展开预置')}</span>
+              {lessonsOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+          )}
+        </div>
+
+        {mode === 'create' ? (
+          lessonsOpen ? (
+            <div className="ws-seed-box">
+              <p className="ws-cap-desc" style={{ margin: 0 }}>
+                给新角色预先钉上 1~3 条硬规矩（创建时自动写入「行为准则」并置顶，避免从零踩坑）。
+              </p>
+              {initialLessons.map((draft, idx) => (
+                <div key={idx} className="ws-seed-row">
+                  <div className="ws-seed-row-top">
+                    <select
+                      className="ws-seed-select"
+                      value={draft.category}
+                      onChange={e => {
+                        const next = initialLessons.map((item, i) =>
+                          i === idx ? { ...item, category: e.target.value as ReflectionLessonCategory } : item,
+                        )
+                        onInitialLessonsChange?.(next)
+                      }}
+                    >
+                      {LESSON_CATEGORY_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      className="ws-seed-input"
+                      value={draft.trigger}
+                      maxLength={48}
+                      placeholder="触发场景（如：代码审查提出问题时）"
+                      onChange={e => {
+                        const next = initialLessons.map((item, i) =>
+                          i === idx ? { ...item, trigger: e.target.value } : item,
+                        )
+                        onInitialLessonsChange?.(next)
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="ws-seed-del"
+                      title="移除此条"
+                      onClick={() => {
+                        onInitialLessonsChange?.(initialLessons.filter((_, i) => i !== idx))
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    className="ws-seed-input"
+                    value={draft.rule}
+                    maxLength={120}
+                    placeholder="下次具体怎么做（如：必须先 read_file 核实源码行号，严禁凭记忆猜路径）"
+                    onChange={e => {
+                      const next = initialLessons.map((item, i) =>
+                        i === idx ? { ...item, rule: e.target.value } : item,
+                      )
+                      onInitialLessonsChange?.(next)
+                    }}
+                  />
+                </div>
+              ))}
+              {initialLessons.length < MAX_INITIAL_LESSONS && (
+                <button
+                  type="button"
+                  className="ws-seed-add-btn"
+                  onClick={() => {
+                    onInitialLessonsChange?.([
+                      ...initialLessons,
+                      { category: 'pitfall', trigger: '', rule: '' },
+                    ])
+                  }}
+                >
+                  <Plus size={12} />
+                  <span>添加置顶行为准则（{initialLessons.length}/{MAX_INITIAL_LESSONS}）</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="ws-cap-muted-box">
+              可按需展开预置最多 3 条置顶准则；日常相处中被你纠正后角色也会自行沉淀。
+            </div>
+          )
+        ) : (
+          <div className="ws-seed-box">
+            {quickAddOpen && (
+              <div className="ws-seed-row">
+                <div className="ws-seed-row-top">
+                  <select
+                    className="ws-seed-select"
+                    value={quickCat}
+                    onChange={e => setQuickCat(e.target.value as ReflectionLessonCategory)}
+                  >
+                    {LESSON_CATEGORY_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    className="ws-seed-input"
+                    value={quickTrigger}
+                    maxLength={48}
+                    placeholder="触发场景（如：汇报架构方案时）"
+                    onChange={e => setQuickTrigger(e.target.value)}
+                  />
+                </div>
+                <input
+                  type="text"
+                  className="ws-seed-input"
+                  value={quickRule}
+                  maxLength={120}
+                  placeholder="具体准则（如：先给直接结论和利弊对比表，避免泛泛而谈）"
+                  onChange={e => setQuickRule(e.target.value)}
+                />
+                {quickError && <div className="ws-seed-err">{quickError}</div>}
+                <div className="ws-seed-actions">
+                  <button
+                    type="button"
+                    className="ws-seed-submit"
+                    disabled={quickBusy}
+                    onClick={() => { void handleQuickCreatePinnedLesson() }}
+                  >
+                    {quickBusy ? <Loader2 size={12} className="spin" /> : <Pin size={11} />}
+                    <span>保存并置顶</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {lessonsLoading ? (
+              <div className="ws-cap-muted-box">加载行为准则中…</div>
+            ) : existingLessons.length === 0 ? (
+              <div className="ws-cap-muted-box">
+                暂无沉淀的行为准则；可点右上角「新增置顶」提前立规矩，或在对话中由角色自主积累。
+              </div>
+            ) : (
+              <div className="ws-lesson-preview-list">
+                {existingLessons.slice(0, 3).map(item => (
+                  <div key={item.id} className="ws-lesson-preview-item">
+                    <span className="ws-lesson-preview-cat">
+                      {item.pinned && <Pin size={10} />}
+                      {item.category_label}
+                    </span>
+                    <span className="ws-lesson-preview-text">
+                      <strong>{item.trigger}</strong> → {item.rule}
+                    </span>
+                  </div>
+                ))}
+                {existingLessons.length > 3 && (
+                  <div className="ws-lesson-preview-more">
+                    还有 {existingLessons.length - 3} 条准则，可在记忆浏览器中查看与管理
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   )
 }

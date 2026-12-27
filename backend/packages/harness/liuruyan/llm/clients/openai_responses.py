@@ -1048,6 +1048,18 @@ class OpenAIResponsesApiClient:
                             if isinstance(u, dict) and u:
                                 _accumulate_usage(usage_acc, u)
                                 had_any_usage = True
+                                from ..context import record_stream_usage_snapshot
+                                total_tok = usage_acc["prompt_tokens"] + usage_acc["completion_tokens"]
+                                if total_tok > 0 or usage_acc["cached_tokens"] > 0:
+                                    record_stream_usage_snapshot(
+                                        "openai",
+                                        {
+                                            "prompt_tokens": usage_acc["prompt_tokens"],
+                                            "completion_tokens": usage_acc["completion_tokens"],
+                                            "total_tokens": total_tok,
+                                            "prompt_tokens_details": {"cached_tokens": usage_acc["cached_tokens"]},
+                                        },
+                                    )
                             if etype == "response.incomplete":
                                 last_finish_reason = "length"
 

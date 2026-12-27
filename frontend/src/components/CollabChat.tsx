@@ -1,4 +1,7 @@
+import '../styles/collabViews.css'
 import {
+  Suspense,
+  lazy,
   useState,
   useRef,
   useEffect,
@@ -44,7 +47,6 @@ import type { AskStateEntry, AskStatesByAskId } from './runtimeBlocks'
 import { useConfirmDialog } from './ConfirmDialog'
 import { useToast } from './ToastSystem'
 import { useCopyFeedback } from './useCopyFeedback'
-import CollabAutonomousPanel from './CollabAutonomousPanel'
 import CollabEmptyState from './CollabEmptyState'
 import CollabHeaderBar from './CollabHeaderBar'
 import CollabInputComposer from './CollabInputComposer'
@@ -52,11 +54,13 @@ import CollabMessageItem, { type CollabBubble } from './CollabMessageItem'
 import CollabParallelDeck from './CollabParallelDeck'
 import CouncilArchiveModal from './CouncilArchiveModal'
 import CouncilHandoffModal, { type CouncilHandoffPayload } from './CouncilHandoffModal'
-import UndercoverGamePanel from './UndercoverGamePanel'
-import WerewolfGamePanel from './WerewolfGamePanel'
 import CouncilRolesModal from './CouncilRolesModal'
 import CouncilWorktreeModal from './CouncilWorktreeModal'
 import ToolPermissionCard from './ToolPermissionCard'
+
+const CollabAutonomousPanel = lazy(() => import('./CollabAutonomousPanel'))
+const UndercoverGamePanel = lazy(() => import('./UndercoverGamePanel'))
+const WerewolfGamePanel = lazy(() => import('./WerewolfGamePanel'))
 import {
   DEFAULT_MATRIX_CONVERGENCE_PROMPT,
   extractScenePlaybook,
@@ -654,10 +658,13 @@ export function CollabChat({
     () => (followUpAgentId ? agents.find((agent) => agent.id === followUpAgentId) ?? null : null),
     [agents, followUpAgentId],
   )
+  const prevParallelGroupsRef = useRef<Map<string, { bubbles: CollabBubble[]; wavePrompt?: string }>>(new Map())
+
   // 把同 parallelGroupId 的所有气泡（含首轮并行角色气泡 + 后续列内用户追问与角色回复）
   // 聚合成同一个多泳道对比组：即便中途插入了 __system__ 报错/阶段通知气泡，
   // 也不会把同一个 parallelGroupId 撕裂成两个卡片组。
   // 最后一个非系统项若为并行组，标记为活跃未合流波次（可继续列内追问）。
+  // 性能关键：对历史未变化的并行组复用上一帧的 bubbles 数组引用，避免 memo(CollabParallelDeck) 失效。
   const { renderItems, hasActiveParallelWave, activeParallelWave } = useMemo(() => {
     type ParallelRenderItem = {
       kind: 'parallel'
@@ -702,6 +709,8 @@ export function CollabChat({
       rawOut.push({ kind: 'single', bubble: b, index: i })
     }
 
+    const prevGroups = prevParallelGroupsRef.current
+    const nextGroups = new Map<string, { bubbles: CollabBubble[]; wavePrompt?: string }>()
     const out: RenderItem[] = []
     for (const item of rawOut) {
       if (item.kind === 'parallel') {
@@ -711,6 +720,15 @@ export function CollabChat({
             .filter((id): id is string => Boolean(id)),
         )
         if (laneOwners.size >= 2 || item.bubbles.some((entry) => Boolean(entry.laneAgentId))) {
+          const prev = prevGroups.get(item.groupId)
+          const sameBubbles =
+            prev !== undefined
+            && prev.bubbles.length === item.bubbles.length
+            && prev.bubbles.every((pb, idx) => pb === item.bubbles[idx])
+          if (sameBubbles) {
+            item.bubbles = prev.bubbles
+          }
+          nextGroups.set(item.groupId, { bubbles: item.bubbles, wavePrompt: item.wavePrompt })
           out.push(item)
         } else {
           item.bubbles.forEach((entry, offset) => {
@@ -721,6 +739,7 @@ export function CollabChat({
         out.push(item)
       }
     }
+    prevParallelGroupsRef.current = nextGroups
 
     let lastNonSystemIdx = -1
     for (let idx = out.length - 1; idx >= 0; idx -= 1) {
@@ -745,6 +764,23 @@ export function CollabChat({
 
     return { renderItems: out, hasActiveParallelWave: activeWave, activeParallelWave: activeWaveInfo }
   }, [bubbles, sceneEnded])
+
+  const handleOpenWorktreeCompare = useCallback((gid: string, focusAid?: string) => {
+    setWorktreeModalState({ groupId: gid, agentId: focusAid })
+  }, [])
+
+  // 议事厅尾窗渲染：长会话只挂载最近 30 项，支持按需展开更早记录，避免 200+ 气泡一次性撑爆 DOM
+  const COLLAB_INITIAL_VISIBLE = 30
+  const COLLAB_LOAD_STEP = 30
+  const [collabVisibleCount, setCollabVisibleCount] = useState(COLLAB_INITIAL_VISIBLE)
+  useEffect(() => {
+    setCollabVisibleCount(COLLAB_INITIAL_VISIBLE)
+  }, [sessionKey])
+  const hiddenCollabItemCount = Math.max(0, renderItems.length - collabVisibleCount)
+  const visibleRenderItems = useMemo(
+    () => (hiddenCollabItemCount > 0 ? renderItems.slice(hiddenCollabItemCount) : renderItems),
+    [renderItems, hiddenCollabItemCount],
+  )
 
   // 为当前会话每位角色稳定分配一枚沉稳矿物色（优先按参与者顺序，确保与并行泳道同色连贯；
   // 历史会话若 scene 已散会无 participants，则按发言先后去重分配，保证相邻角色必不同色）
@@ -1898,60 +1934,64 @@ export function CollabChat({
       />
 
       {isGameScene ? (
-        gameType === 'werewolf' ? (
-          <WerewolfGamePanel
-            sceneId={scene?.id}
-            sessionId={effectiveSessionId}
-            participants={activeParticipants}
-            agents={agents}
-            initialConfig={gameConfig}
-          />
-        ) : (
-          <UndercoverGamePanel
-            sceneId={scene?.id}
-            sessionId={effectiveSessionId}
-            participants={activeParticipants}
-            agents={agents}
-            initialConfig={gameConfig}
-          />
-        )
+        <Suspense fallback={null}>
+          {gameType === 'werewolf' ? (
+            <WerewolfGamePanel
+              sceneId={scene?.id}
+              sessionId={effectiveSessionId}
+              participants={activeParticipants}
+              agents={agents}
+              initialConfig={gameConfig}
+            />
+          ) : (
+            <UndercoverGamePanel
+              sceneId={scene?.id}
+              sessionId={effectiveSessionId}
+              participants={activeParticipants}
+              agents={agents}
+              initialConfig={gameConfig}
+            />
+          )}
+        </Suspense>
       ) : (
         <>
       {activeAutoRun && autoScopeKey && (
-        <CollabAutonomousPanel
-          run={activeAutoRun}
-          expanded={showAutoWorkbench}
-          agents={agents}
-          memberLive={autoBucket?.memberLive || {}}
-          memberTraces={autoBucket?.memberTraces || {}}
-          permissionDialog={showAutoWorkbench && activePermissionRequest ? (
-            <ToolPermissionCard
-              request={activePermissionRequest}
-              agentName={
-                activePermissionRequest.agent_id
-                  ? (agents.find((a) => a.id === activePermissionRequest.agent_id)?.name || activePermissionRequest.agent_id)
-                  : undefined
-              }
-              pendingCount={pendingPermissions.length}
-              submitting={permissionSubmitting}
-              onDecision={(decision) => { void handlePermissionDecision(decision) }}
-            />
-          ) : null}
-          onToggleExpanded={(next) => setAutonomousExpanded(autoScopeKey, next)}
-          onStartNewRun={() => {
-            setAutonomousExpanded(autoScopeKey, false)
-            setAutonomousMode(true)
-            setFocusSignal((n) => n + 1)
-          }}
-          onLoadMemberTrace={handleLoadAutonomousMemberTrace}
-          onPauseRun={() => pauseAutonomousRun(autoScopeKey)}
-          onResumeRun={(opts) => resumeAutonomousRun(autoScopeKey, opts)}
-          onStopRun={() => stopAutonomousRun(autoScopeKey)}
-          onToggleMemberPause={(aid, paused) => toggleAutonomousMemberPause(autoScopeKey, aid, paused)}
-          onSendInterjection={(text, targetId) => sendAutonomousInterjection(autoScopeKey, text, targetId)}
-          onSubmitDecision={(ans, decId) => submitAutonomousDecision(autoScopeKey, ans, decId)}
-          onMarkSeen={() => markAutonomousSeen(autoScopeKey)}
-        />
+        <Suspense fallback={null}>
+          <CollabAutonomousPanel
+            run={activeAutoRun}
+            expanded={showAutoWorkbench}
+            agents={agents}
+            memberLive={autoBucket?.memberLive || {}}
+            memberTraces={autoBucket?.memberTraces || {}}
+            permissionDialog={showAutoWorkbench && activePermissionRequest ? (
+              <ToolPermissionCard
+                request={activePermissionRequest}
+                agentName={
+                  activePermissionRequest.agent_id
+                    ? (agents.find((a) => a.id === activePermissionRequest.agent_id)?.name || activePermissionRequest.agent_id)
+                    : undefined
+                }
+                pendingCount={pendingPermissions.length}
+                submitting={permissionSubmitting}
+                onDecision={(decision) => { void handlePermissionDecision(decision) }}
+              />
+            ) : null}
+            onToggleExpanded={(next) => setAutonomousExpanded(autoScopeKey, next)}
+            onStartNewRun={() => {
+              setAutonomousExpanded(autoScopeKey, false)
+              setAutonomousMode(true)
+              setFocusSignal((n) => n + 1)
+            }}
+            onLoadMemberTrace={handleLoadAutonomousMemberTrace}
+            onPauseRun={() => pauseAutonomousRun(autoScopeKey)}
+            onResumeRun={(opts) => resumeAutonomousRun(autoScopeKey, opts)}
+            onStopRun={() => stopAutonomousRun(autoScopeKey)}
+            onToggleMemberPause={(aid, paused) => toggleAutonomousMemberPause(autoScopeKey, aid, paused)}
+            onSendInterjection={(text, targetId) => sendAutonomousInterjection(autoScopeKey, text, targetId)}
+            onSubmitDecision={(ans, decId) => submitAutonomousDecision(autoScopeKey, ans, decId)}
+            onMarkSeen={() => markAutonomousSeen(autoScopeKey)}
+          />
+        </Suspense>
       )}
 
       <div className="collab-timeline-wrapper" style={showAutoWorkbench ? { display: 'none' } : undefined}>
@@ -1975,7 +2015,18 @@ export function CollabChat({
             />
           ) : (
             <div ref={messageListRef} className="collab-message-list">
-              {renderItems.map((item) => {
+              {hiddenCollabItemCount > 0 && (
+                <div className="chat-history-load-more-row">
+                  <button
+                    type="button"
+                    className="chat-history-load-more-btn"
+                    onClick={() => setCollabVisibleCount((c) => c + COLLAB_LOAD_STEP)}
+                  >
+                    <span>查看更早的议事记录 · 剩余 {hiddenCollabItemCount} 组</span>
+                  </button>
+                </div>
+              )}
+              {visibleRenderItems.map((item) => {
                 if (item.kind === 'parallel') {
                   return (
                     <CollabParallelDeck
@@ -2008,9 +2059,7 @@ export function CollabChat({
                       onDelete={handleDeleteCollabMessage}
                       roleAssignments={sceneRoleAssignments}
                       waveWorktrees={sceneWaveWorktrees[item.groupId] || null}
-                      onOpenWorktreeCompare={(gid, focusAid) => {
-                        setWorktreeModalState({ groupId: gid, agentId: focusAid })
-                      }}
+                      onOpenWorktreeCompare={handleOpenWorktreeCompare}
                       onSynthesize={handleParallelSynthesize}
                       onCritique={handleParallelCritique}
                       onMatrixConverge={handleParallelMatrixConverge}
@@ -2131,7 +2180,7 @@ export function CollabChat({
       {confirmDialog}
 
       {/* 采纳方案 → 一键派去单聊执行弹窗 */}
-      {onHandoffToChat && (
+      {onHandoffToChat && Boolean(handoffBubble) && (
         <CouncilHandoffModal
           open={Boolean(handoffBubble)}
           onClose={() => setHandoffBubble(null)}
@@ -2147,61 +2196,67 @@ export function CollabChat({
       )}
 
       {/* 会中查看/调整角色视角分工弹窗 */}
-      <CouncilRolesModal
-        open={rolesModalOpen}
-        onClose={() => setRolesModalOpen(false)}
-        participants={activeParticipants}
-        agents={agents}
-        initialRoles={sceneRoleAssignments}
-        onSave={handleSaveRoleAssignments}
-      />
+      {rolesModalOpen && (
+        <CouncilRolesModal
+          open={rolesModalOpen}
+          onClose={() => setRolesModalOpen(false)}
+          participants={activeParticipants}
+          agents={agents}
+          initialRoles={sceneRoleAssignments}
+          onSave={handleSaveRoleAssignments}
+        />
+      )}
 
       {/* 每泳道独立 Git Worktree 沙箱 Diff / 单测横评 / 一键合并抽屉 */}
-      <CouncilWorktreeModal
-        open={Boolean(worktreeModalState)}
-        onClose={() => setWorktreeModalState(null)}
-        groupId={worktreeModalState?.groupId || ''}
-        wave={worktreeModalState ? (sceneWaveWorktrees[worktreeModalState.groupId] || null) : null}
-        initialAgentId={worktreeModalState?.agentId || null}
-        agents={agents}
-        sceneId={scene?.id}
-        onWorktreeStatusChanged={handleWorktreeStatusChanged}
-        onMergedSuccess={(summary) => {
-          addToast({
-            type: 'info',
-            title: '沙箱分支已合并入主仓',
-            desc: summary,
-            icon: '✓',
-            urgency: 'low',
-            color: '#2e6b53',
-          })
-        }}
-      />
+      {Boolean(worktreeModalState) && (
+        <CouncilWorktreeModal
+          open={Boolean(worktreeModalState)}
+          onClose={() => setWorktreeModalState(null)}
+          groupId={worktreeModalState?.groupId || ''}
+          wave={worktreeModalState ? (sceneWaveWorktrees[worktreeModalState.groupId] || null) : null}
+          initialAgentId={worktreeModalState?.agentId || null}
+          agents={agents}
+          sceneId={scene?.id}
+          onWorktreeStatusChanged={handleWorktreeStatusChanged}
+          onMergedSuccess={(summary) => {
+            addToast({
+              type: 'info',
+              title: '沙箱分支已合并入主仓',
+              desc: summary,
+              icon: '✓',
+              urgency: 'low',
+              color: '#2e6b53',
+            })
+          }}
+        />
+      )}
 
       {/* 一键沉淀决议纪要到 .lry/ 弹窗 */}
-      <CouncilArchiveModal
-        open={archiveOpen}
-        onClose={() => {
-          setArchiveOpen(false)
-          setArchiveFocusedBubble(null)
-        }}
-        councilTitle={title}
-        participantNames={participantNames}
-        sessionId={effectiveSessionId}
-        workspacePath={modalWorkspacePath}
-        bubbles={bubbles}
-        focusedBubble={archiveFocusedBubble}
-        onSaved={(res) => {
-          addToast({
-            type: 'info',
-            title: '决议纪要已沉淀到 .lry/',
-            desc: res.relative_path || res.path,
-            icon: '✓',
-            urgency: 'low',
-            color: '#2e6b53',
-          })
-        }}
-      />
+      {archiveOpen && (
+        <CouncilArchiveModal
+          open={archiveOpen}
+          onClose={() => {
+            setArchiveOpen(false)
+            setArchiveFocusedBubble(null)
+          }}
+          councilTitle={title}
+          participantNames={participantNames}
+          sessionId={effectiveSessionId}
+          workspacePath={modalWorkspacePath}
+          bubbles={bubbles}
+          focusedBubble={archiveFocusedBubble}
+          onSaved={(res) => {
+            addToast({
+              type: 'info',
+              title: '决议纪要已沉淀到 .lry/',
+              desc: res.relative_path || res.path,
+              icon: '✓',
+              urgency: 'low',
+              color: '#2e6b53',
+            })
+          }}
+        />
+      )}
     </div>
   )
 

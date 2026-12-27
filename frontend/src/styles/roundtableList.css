@@ -1,0 +1,442 @@
+/* ================================================================== */
+/* ========== Roundtable Panel（议事厅侧栏内容）=================== */
+/* ================================================================== */
+
+.roundtable-panel {
+  /* 默认 280，用户拖动后由内联 style 覆写 */
+  width: var(--roundtable-panel-width, 280px);
+  min-width: var(--roundtable-panel-width, 280px);
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--border-light);
+  overflow: hidden;
+  position: relative;
+}
+
+.roundtable-header {
+  flex-shrink: 0;
+  padding: 14px 12px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-light) 78%, transparent);
+  background:
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--primary-color) 4%, transparent),
+      transparent 60%),
+    var(--sidebar-bg);
+}
+
+.roundtable-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text-color);
+}
+
+.roundtable-title-icon {
+  color: var(--primary-color);
+  opacity: 0.9;
+}
+
+.roundtable-title-count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary-color) 20%, transparent);
+}
+
+.roundtable-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  letter-spacing: 0.01em;
+}
+
+.roundtable-search {
+  flex-shrink: 0;
+  position: relative;
+  margin: 10px 12px 6px;
+}
+
+.roundtable-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.roundtable-search-input {
+  width: 100%;
+  padding: 7px 12px 7px 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--input-bg);
+  color: var(--text-color);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.roundtable-search-input:focus {
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 14%, transparent);
+}
+
+.roundtable-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.roundtable-list {
+  flex: 1;
+  overflow-y: auto;
+  /* 左右内边距与 .roundtable-search / .roundtable-launch（margin 12px）对齐，
+     卡片视觉上才会跟搜索框/发起协作按钮共一条左/右基线。
+     不预留 scrollbar-gutter：滚动条仅在内容溢出时才出现，对齐优先。 */
+  padding: 6px 12px 14px;
+}
+
+.roundtable-group + .roundtable-group {
+  margin-top: 10px;
+}
+
+.roundtable-group-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 6px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.roundtable-group-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 70%, transparent);
+}
+
+.roundtable-group-dot-live {
+  background: var(--collab-jade);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--collab-jade) 22%, transparent);
+  animation: roundtable-live-pulse 2s ease-in-out infinite;
+}
+
+@keyframes roundtable-live-pulse {
+  0%, 100% { box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--collab-jade) 22%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--collab-jade) 8%, transparent); }
+}
+
+/* —— 协作卡片（双行精致版：静谧暖白/墨底 + 2px 矿物色左标） —— */
+.roundtable-card {
+  --card-accent: var(--primary-color);
+  position: relative;
+  padding: 8px 12px 9px 14px;
+  margin: 4px 0;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border-color) 52%, transparent);
+  background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease;
+  outline: none;
+}
+
+.roundtable-card:hover {
+  border-color: color-mix(in srgb, var(--primary-color) 28%, var(--border-color));
+  background: color-mix(in srgb, var(--primary-color) 3.5%, var(--bg-card));
+}
+
+.roundtable-card:focus-visible {
+  border-color: color-mix(in srgb, var(--primary-color) 45%, var(--border-color));
+}
+
+.roundtable-card.active {
+  border-color: color-mix(in srgb, var(--primary-color) 34%, var(--border-color));
+  background: color-mix(in srgb, var(--primary-color) 5.5%, var(--bg-card));
+}
+
+.roundtable-card-accent {
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--card-accent);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.roundtable-card.active .roundtable-card-accent,
+.roundtable-card.running .roundtable-card-accent {
+  opacity: 1;
+}
+
+/* row1: 标题 + live dot；row2: tag + 头像 + 时间 */
+.roundtable-card-row1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.roundtable-card-row2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.roundtable-card-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--card-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--card-accent) 7%, transparent);
+  color: var(--card-accent);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+.roundtable-card-live-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--collab-jade);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--collab-jade) 22%, transparent);
+  animation: roundtable-live-pulse 2s ease-in-out infinite;
+}
+
+.roundtable-card-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: 0.01em;
+  /* 给右上角操作组（编辑+删除，hover 显示）预留空间，避免 hover 时遮挡标题尾巴。
+     总是预留可避免悬停瞬间标题忽然变短的"跳一下"。 */
+  padding-right: 52px;
+}
+
+.roundtable-card-bottom {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.roundtable-card-avatars {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.roundtable-card-avatar {
+  width: 20px;
+  height: 20px;
+  margin-left: -7px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1.5px solid color-mix(in srgb, var(--bg-card) 70%, var(--border-color));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.roundtable-card-avatar:first-child {
+  margin-left: 0;
+}
+
+.roundtable-card-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 999px;
+}
+
+.roundtable-card-avatar-plain {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.roundtable-card-avatar-more {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg-tertiary) 86%, transparent);
+}
+
+.roundtable-card-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 卡片右上角操作组：hover 显示编辑 + 删除两个图标按钮 */
+.roundtable-card-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.roundtable-card:hover .roundtable-card-actions,
+.roundtable-card:focus-within .roundtable-card-actions {
+  opacity: 1;
+}
+
+.roundtable-card-action {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: color-mix(in srgb, var(--bg-tertiary) 70%, transparent);
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.roundtable-card-action:hover {
+  color: var(--text-color);
+  background: color-mix(in srgb, var(--text-color) 10%, transparent);
+}
+
+.roundtable-card-action-danger:hover {
+  color: var(--accent-red);
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
+}
+
+/* 重命名 input：嵌进 row1 标题位置，视觉跟标题等高 */
+.roundtable-card-edit-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  background: var(--bg-secondary);
+  border: 1px solid color-mix(in srgb, var(--card-accent) 40%, var(--border-color));
+  border-radius: 6px;
+  padding: 2px 6px;
+  outline: none;
+}
+
+.roundtable-card-edit-input:focus {
+  border-color: var(--card-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--card-accent) 25%, transparent);
+}
+
+/* 兼容残留旧类名（不再渲染但保留以防其它地方引用） */
+.roundtable-card-del {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.roundtable-card:hover .roundtable-card-del {
+  opacity: 1;
+}
+
+.roundtable-card-del:hover {
+  color: var(--accent-red);
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
+}
+
+/* —— 空态 —— */
+.roundtable-empty {
+  padding: 40px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.roundtable-empty-icon {
+  color: color-mix(in srgb, var(--primary-color) 60%, var(--text-muted));
+  margin-bottom: 12px;
+}
+
+.roundtable-empty-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.roundtable-empty-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  max-width: 220px;
+}
+
+/* —— 头部发起协作主入口 —— */
+.roundtable-launch {
+  margin-top: 10px;
+  display: flex;
+}
+.roundtable-launch > * { width: 100%; }
+.roundtable-launch .cl-trigger-primary { width: 100%; justify-content: center; }
+
+/* —— 空态 CTA —— */
+.roundtable-empty-cta {
+  margin-top: 16px;
+  display: flex;
+  justify-content: center;
+}
+
+/* —— 响应式 —— */

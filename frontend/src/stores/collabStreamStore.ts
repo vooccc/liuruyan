@@ -109,6 +109,31 @@ interface CollabStreamActions {
 
 export type CollabStreamStore = CollabStreamState & CollabStreamActions
 
+const MAX_COLLAB_BUCKETS = 20
+const bucketTouchOrder: string[] = []
+
+function touchBucketKey(key: string) {
+  const idx = bucketTouchOrder.indexOf(key)
+  if (idx >= 0) bucketTouchOrder.splice(idx, 1)
+  bucketTouchOrder.push(key)
+}
+
+function pruneIdleBuckets(buckets: Record<string, CollabBucket>, activeKey: string) {
+  touchBucketKey(activeKey)
+  if (Object.keys(buckets).length <= MAX_COLLAB_BUCKETS) return
+  for (let i = 0; i < bucketTouchOrder.length; i += 1) {
+    if (Object.keys(buckets).length <= MAX_COLLAB_BUCKETS) break
+    const candidate = bucketTouchOrder[i]
+    if (candidate === activeKey) continue
+    const b = buckets[candidate]
+    if (!b || b.isChatting || abortControllers.has(candidate)) continue
+    delete buckets[candidate]
+    clearAllCollapseTimers(candidate)
+    bucketTouchOrder.splice(i, 1)
+    i -= 1
+  }
+}
+
 export const useCollabStreamStore = create<CollabStreamStore>()(
   immer((set, get) => ({
     buckets: {},
@@ -116,12 +141,14 @@ export const useCollabStreamStore = create<CollabStreamStore>()(
     ensureBucket: (key) =>
       set((state) => {
         if (!state.buckets[key]) state.buckets[key] = emptyBucket()
+        pruneIdleBuckets(state.buckets, key)
       }),
 
     setBubbles: (key, bubbles) =>
       set((state) => {
         if (!state.buckets[key]) state.buckets[key] = emptyBucket()
         state.buckets[key].bubbles = bubbles
+        pruneIdleBuckets(state.buckets, key)
       }),
 
     appendBubble: (key, bubble) =>
@@ -272,6 +299,7 @@ export function clearAllCollapseTimers(key: string) {
   if (!map) return
   map.forEach((t) => clearTimeout(t))
   map.clear()
+  collapseTimers.delete(key)
 }
 
 /** 同步把一个 key 持有的副作用资源 rekey（abort + timers 跟随 bucket 迁） */

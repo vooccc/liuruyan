@@ -187,7 +187,7 @@ export function createWsClient(url: string): WsClient {
     }
     setStatus('connecting');
     try {
-      ws = new WebSocket(url);
+      ws = new WebSocket(appendAuthToken(url));
     } catch (err) {
       console.error('[wsClient] WebSocket constructor failed', err);
       scheduleReconnect();
@@ -302,7 +302,7 @@ export function createWsClient(url: string): WsClient {
 
 // ─────── 默认单例（基于 API_BASE 推导 WS URL）─────────
 
-import { API_BASE } from '../api/base';
+import { API_BASE, appendAuthToken } from '../api/base';
 
 let _defaultClient: WsClient | null = null;
 

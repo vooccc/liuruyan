@@ -244,21 +244,32 @@ class ComputeAccountsManager:
         )
 
     def _save(self) -> None:
-        """持久化保存至磁盘"""
+        """原子持久化保存至受控用户数据目录（禁止写入工作区相对路径 memory/ 造成凭据泄漏）。"""
         payload = dict(self._accounts)
         payload["enabled_models"] = self._enabled_models
         payload["synced_models"] = self._synced_models
         if getattr(self, "_plugin_settings", None):
             payload["plugin_settings"] = self._plugin_settings
-        for target_path in [ACCOUNTS_STORE_FILE, Path("memory") / "compute_accounts.json"]:
-            try:
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(target_path, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, ensure_ascii=False, indent=2)
-                if target_path == ACCOUNTS_STORE_FILE:
-                    self._store_mtime_ns = target_path.stat().st_mtime_ns
-            except Exception as e:
-                logger.error("[ComputeAccounts] 保存账号数据至 %s 异常: %s", target_path, e)
+        target_path = ACCOUNTS_STORE_FILE
+        try:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp_path, 0o600)
+                except OSError:
+                    pass
+            tmp_path.replace(target_path)
+            if os.name != "nt":
+                try:
+                    os.chmod(target_path, 0o600)
+                except OSError:
+                    pass
+            self._store_mtime_ns = target_path.stat().st_mtime_ns
+        except Exception as e:
+            logger.error("[ComputeAccounts] 保存账号数据至 %s 异常: %s", target_path, e)
 
     def get_enabled_models(self, provider_id: str) -> Optional[List[str]]:
         """获取该提供商配置的显示模型列表（None 表示全部开启）"""

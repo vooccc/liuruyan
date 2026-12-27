@@ -46,19 +46,48 @@ def _find_bash() -> str:
     )
 
 
-def _sanitize_env() -> dict:
-    """Build a clean environment without sensitive API keys."""
-    # 敏感环境变量黑名单
-    blocklist = {
-        "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE",
-        "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
-        "DEEPSEEK_API_KEY", "GOOGLE_API_KEY", "MISTRAL_API_KEY",
-        "GROQ_API_KEY", "TOGETHER_API_KEY", "COHERE_API_KEY",
-        "FIRECRAWL_API_KEY", "TAVILY_API_KEY", "EXA_API_KEY",
-        "GH_TOKEN", "GITHUB_TOKEN", "SLACK_TOKEN",
-    }
+_SENSITIVE_ENV_EXACT = frozenset({
+    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
+    "DEEPSEEK_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY", "DASHSCOPE_API_KEY", "MISTRAL_API_KEY",
+    "GROQ_API_KEY", "TOGETHER_API_KEY", "COHERE_API_KEY",
+    "FIRECRAWL_API_KEY", "TAVILY_API_KEY", "EXA_API_KEY",
+    "GH_TOKEN", "GITHUB_TOKEN", "SLACK_TOKEN",
+    "LIURUYAN_API_TOKEN", "VITE_API_TOKEN",
+    "GOOGLE_ANTIGRAVITY_CLIENT_SECRET", "GOOGLE_ANTIGRAVITY_CLIENT_ID",
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+})
 
-    return {k: v for k, v in os.environ.items() if k not in blocklist}
+_SENSITIVE_ENV_ALLOWLIST = frozenset({
+    "SSH_AUTH_SOCK",
+})
+
+_SENSITIVE_ENV_SUBSTRINGS = (
+    "_API_KEY",
+    "_SECRET",
+    "_TOKEN",
+    "_PASSWORD",
+    "_PASSWD",
+    "_PRIVATE_KEY",
+    "_ACCESS_KEY",
+    "_CREDENTIAL",
+    "AUTH_TOKEN",
+)
+
+
+def _is_sensitive_env_key(name: str) -> bool:
+    upper = name.upper()
+    if upper in _SENSITIVE_ENV_ALLOWLIST:
+        return False
+    if upper in _SENSITIVE_ENV_EXACT:
+        return True
+    return any(marker in upper for marker in _SENSITIVE_ENV_SUBSTRINGS)
+
+
+def _sanitize_env() -> dict:
+    """Build a clean environment without sensitive API keys, OAuth secrets, or backend session tokens."""
+    return {k: v for k, v in os.environ.items() if not _is_sensitive_env_key(k)}
 
 
 def _clean_ansi(text: str) -> str:

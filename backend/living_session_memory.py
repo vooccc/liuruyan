@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import threading
+import time
 from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -24,13 +25,102 @@ logger = logging.getLogger(__name__)
 _DEFAULT_SOFT_RATIO = 0.65
 _DEFAULT_MIN_NEW_MESSAGES = 6
 
+# Idle Compact：在 Prompt Cache TTL 到期前趁热预热检查点，降低用户回来首轮 cache miss 成本。
+_DEFAULT_IDLE_COMPACT_RATIO = 0.50
+_DEFAULT_IDLE_COMPACT_MIN_NEW_MESSAGES = 2
+_DEFAULT_PROMPT_CACHE_TTL_SEC = 300.0
+_IDLE_COMPACT_LEAD_SEC = 60.0
+_IDLE_COMPACT_LEAD_SHARE = 0.2
+_IDLE_COMPACT_MIN_LEFT_SEC = 10.0
+
 _INFLIGHT_SESSIONS: Set[str] = set()
 _INFLIGHT_LOCK = threading.Lock()
+
+# 按 session_id 索引的空闲压缩状态（避免挂在全局单例实例上造成并发覆盖）
+_CACHE_ACTIVITY_AT: Dict[str, float] = {}
+_IDLE_TIMERS: Dict[str, asyncio.TimerHandle] = {}
+_IDLE_GENERATIONS: Dict[str, int] = {}
+_IDLE_LOCK = threading.Lock()
 
 
 def is_living_checkpoint_enabled() -> bool:
     raw = (os.getenv("LIURUYAN_LIVING_CHECKPOINT", "1") or "").strip().lower()
     return raw in ("1", "true", "yes", "on")
+
+
+def is_idle_compact_enabled() -> bool:
+    raw = (os.getenv("LIURUYAN_IDLE_COMPACT", "1") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def get_prompt_cache_ttl_sec() -> float:
+    raw = (os.getenv("LIURUYAN_PROMPT_CACHE_TTL_SEC") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return _DEFAULT_PROMPT_CACHE_TTL_SEC
+
+
+def _get_idle_compact_min_ratio() -> float:
+    raw = (os.getenv("LIURUYAN_IDLE_COMPACT_MIN_RATIO") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if 0.0 < val <= 1.0:
+                return val
+        except ValueError:
+            pass
+    return _DEFAULT_IDLE_COMPACT_RATIO
+
+
+def record_cache_activity(session_id: Optional[str], *, now: Optional[float] = None) -> None:
+    """记录某会话刚刚发生过真实的 Prompt Cache 读/写活动（O(1)、无阻塞）。"""
+    clean_sid = str(session_id or "").strip()
+    if not clean_sid:
+        return
+    ts = time.monotonic() if now is None else float(now)
+    with _IDLE_LOCK:
+        _CACHE_ACTIVITY_AT[clean_sid] = ts
+
+
+def compute_idle_compact_delay(
+    last_activity_at: float,
+    *,
+    ttl_sec: float,
+    now: float,
+) -> Optional[float]:
+    """计算距 Prompt Cache 到期前触发空闲压缩的等待秒数；若已过期或窗口不足则返回 None。"""
+    if ttl_sec <= _IDLE_COMPACT_MIN_LEFT_SEC:
+        return None
+    expires_at = last_activity_at + ttl_sec
+    remaining_ttl = expires_at - now
+    if remaining_ttl < _IDLE_COMPACT_MIN_LEFT_SEC:
+        return None
+    lead = min(_IDLE_COMPACT_LEAD_SEC, ttl_sec * _IDLE_COMPACT_LEAD_SHARE)
+    due = expires_at - lead
+    delay = due - now
+    if delay <= 0.0:
+        return 0.0
+    return delay
+
+
+def cancel_idle_compact(session_id: Optional[str]) -> None:
+    """取消指定会话已预约的空闲压缩定时器并递增代数，杜绝竞态误触。"""
+    clean_sid = str(session_id or "").strip()
+    if not clean_sid:
+        return
+    with _IDLE_LOCK:
+        _IDLE_GENERATIONS[clean_sid] = _IDLE_GENERATIONS.get(clean_sid, 0) + 1
+        handle = _IDLE_TIMERS.pop(clean_sid, None)
+    if handle is not None:
+        try:
+            handle.cancel()
+        except Exception:
+            pass
 
 
 def _advance_history_index_by_non_system(
@@ -217,3 +307,92 @@ def maybe_schedule_living_checkpoint(
                 _INFLIGHT_SESSIONS.discard(session_id)
 
     return loop.create_task(_runner(), name=f"living-checkpoint-{session_id[:12]}")
+
+
+def maybe_schedule_idle_compact(
+    agent: Any,
+    session_id: Optional[str],
+    *,
+    now: Optional[float] = None,
+) -> Optional[asyncio.TimerHandle]:
+    """在 Prompt Cache TTL 到期前预约一次空闲检查点预热。
+
+    仅当该会话存在近期真实的缓存读/写活动（由 `record_cache_activity` 登记）时才会调度，
+    因此纯本地模型或不支持缓存的接口零额外 LLM 开销。
+    """
+    clean_sid = str(session_id or "").strip()
+    if not clean_sid or agent is None or not is_idle_compact_enabled():
+        return None
+    if not is_living_checkpoint_enabled():
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+        if loop.is_closed():
+            return None
+    except RuntimeError:
+        return None
+
+    with _IDLE_LOCK:
+        last_cache_at = _CACHE_ACTIVITY_AT.get(clean_sid)
+        prev_handle = _IDLE_TIMERS.pop(clean_sid, None)
+        gen = _IDLE_GENERATIONS.get(clean_sid, 0) + 1
+        _IDLE_GENERATIONS[clean_sid] = gen
+
+    if prev_handle is not None:
+        try:
+            prev_handle.cancel()
+        except Exception:
+            pass
+
+    if last_cache_at is None:
+        return None
+
+    ttl_sec = get_prompt_cache_ttl_sec()
+    cur_now = time.monotonic() if now is None else float(now)
+    delay = compute_idle_compact_delay(last_cache_at, ttl_sec=ttl_sec, now=cur_now)
+    if delay is None:
+        return None
+
+    def _on_fire() -> None:
+        with _IDLE_LOCK:
+            if _IDLE_GENERATIONS.get(clean_sid) != gen:
+                return
+            _IDLE_TIMERS.pop(clean_sid, None)
+            latest_cache_at = _CACHE_ACTIVITY_AT.get(clean_sid)
+        # 若期间机器休眠或缓存已经冷掉，绝不在 cache miss 后再白跑摘要
+        if latest_cache_at is None:
+            return
+        fire_now = time.monotonic()
+        if (latest_cache_at + get_prompt_cache_ttl_sec() - fire_now) < _IDLE_COMPACT_MIN_LEFT_SEC:
+            return
+
+        with _INFLIGHT_LOCK:
+            if clean_sid in _INFLIGHT_SESSIONS:
+                return
+            _INFLIGHT_SESSIONS.add(clean_sid)
+
+        async def _idle_runner() -> None:
+            try:
+                await run_living_checkpoint_pass(
+                    agent,
+                    clean_sid,
+                    soft_ratio=_get_idle_compact_min_ratio(),
+                    min_new_messages=_DEFAULT_IDLE_COMPACT_MIN_NEW_MESSAGES,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("[IdleCompact] skipped (%s): %s", clean_sid, exc)
+            finally:
+                with _INFLIGHT_LOCK:
+                    _INFLIGHT_SESSIONS.discard(clean_sid)
+
+        loop.create_task(_idle_runner(), name=f"idle-compact-{clean_sid[:12]}")
+
+    handle = loop.call_later(delay, _on_fire)
+    with _IDLE_LOCK:
+        if _IDLE_GENERATIONS.get(clean_sid) != gen:
+            handle.cancel()
+            return None
+        _IDLE_TIMERS[clean_sid] = handle
+    return handle

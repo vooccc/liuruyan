@@ -176,7 +176,7 @@ export default function GuardianConfigPanel({
         <header className="guardian-detail-header">
           <div className="guardian-detail-title">
             <span className="guardian-detail-icon">
-              {isDefaultScope ? <ShieldCheck size={18} /> : <ShieldCheck size={18} />}
+              <ShieldCheck size={15} />
             </span>
             <h2>{isDefaultScope ? '全局默认' : activeAgentName}</h2>
             {!isDefaultScope && (
@@ -189,8 +189,8 @@ export default function GuardianConfigPanel({
           </div>
           <p className="guardian-detail-sub">
             {isDefaultScope
-              ? '在此设置的规则会作用于所有角色（除非该角色自己覆盖）。'
-              : `仅作用于 ${activeAgentName}。任意一项选「继承默认」即沿用全局值。`}
+              ? '在此设置的规则将作为所有角色的默认基线（角色单独覆盖时以角色为准）。'
+              : `仅作用于 ${activeAgentName}；任意一项选「继承」即沿用全局默认值。`}
           </p>
         </header>
 
@@ -210,22 +210,26 @@ export default function GuardianConfigPanel({
 
         {isDefaultScope && (
           <section className="guardian-files-section">
-            <h3 className="guardian-section-title">隐私 / 公开文件名</h3>
-            <p className="guardian-section-sub">
-              这两份名单只在「全局默认」配置；按角色不区分。其他角色对你的文件做读判断时按这个走。
-            </p>
-            <FileListEditor
-              kind="private_files"
-              currentDefaults={currentDefaults}
-              effectiveDefaults={effectiveDefaults}
-              setForm={setForm}
-            />
-            <FileListEditor
-              kind="public_files"
-              currentDefaults={currentDefaults}
-              effectiveDefaults={effectiveDefaults}
-              setForm={setForm}
-            />
+            <div className="guardian-files-header">
+              <h3 className="guardian-section-title">隐私 / 公开文件名</h3>
+              <span className="guardian-section-sub">
+                全局生效，决定跨角色读取文件时的判定名单
+              </span>
+            </div>
+            <div className="guardian-files-grid">
+              <FileListEditor
+                kind="private_files"
+                currentDefaults={currentDefaults}
+                effectiveDefaults={effectiveDefaults}
+                setForm={setForm}
+              />
+              <FileListEditor
+                kind="public_files"
+                currentDefaults={currentDefaults}
+                effectiveDefaults={effectiveDefaults}
+                setForm={setForm}
+              />
+            </div>
           </section>
         )}
       </main>
@@ -272,22 +276,26 @@ function RuleCard({
     : 'state-deny'
 
   const currentSeg: SegValue = inherited ? 'inherit' : (value as SegValue)
+  const inheritActionLabel = inheritedFrom === 'ALLOW' ? '允许' : inheritedFrom === 'DENY' ? '禁止' : ''
 
   return (
     <article className={`guardian-rule-card ${meta.risky ? 'is-risky' : ''} ${stateClass}`}>
-      <header className="guardian-rule-head">
+      <div className="guardian-rule-head">
         <span className="guardian-rule-icon">
-          {meta.risky ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
+          {meta.risky ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
         </span>
         <div className="guardian-rule-title-block">
-          <h4 className="guardian-rule-title">{meta.label}</h4>
+          <div className="guardian-rule-title-row">
+            <h4 className="guardian-rule-title">{meta.label}</h4>
+            {inherited && (
+              <span className="guardian-rule-inherit-pill">
+                继承{inheritActionLabel ? ` · ${inheritActionLabel}` : ''}
+              </span>
+            )}
+          </div>
           <p className="guardian-rule-hint">{meta.hint}</p>
         </div>
-        <span className={`guardian-rule-state ${stateClass}`}>
-          {effective === 'ALLOW' ? '允许' : '禁止'}
-          {inherited && <span className="guardian-rule-state-tag">继承</span>}
-        </span>
-      </header>
+      </div>
 
       <div className="guardian-segmented" role="radiogroup" aria-label={meta.label}>
         {!isDefaultScope && (
@@ -297,8 +305,9 @@ function RuleCard({
             aria-checked={currentSeg === 'inherit'}
             className={`guardian-seg ${currentSeg === 'inherit' ? 'active' : ''}`}
             onClick={() => onChange(ruleKey, 'inherit')}
+            title={inheritActionLabel ? `沿用全局默认（当前：${inheritActionLabel}）` : '沿用全局默认'}
           >
-            继承默认<span className="guardian-seg-sub">{inheritedFrom ?? '?'}</span>
+            继承
           </button>
         )}
         <button

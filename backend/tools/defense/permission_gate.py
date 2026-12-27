@@ -66,6 +66,8 @@ _ALWAYS_READ_SAFE_TOOLS = frozenset({
     "collab_wait",
     "collab_ask_user",
     "collab_finish",
+    # 角色私有伙伴印象本：仅写当前角色自己的 peers.json，不碰宿主机工作区，免弹窗审批
+    "note_peer_impression",
 })
 
 _DEFAULT_APPROVAL_TIMEOUT_SECONDS = 300.0
@@ -124,6 +126,14 @@ def is_read_safe_tool(
     if tool_name == "command_status":
         # command_status 带 kill=True 会终止后台进程，视为有副作用
         return not bool(isinstance(arguments, dict) and arguments.get("kill"))
+    if tool_name == "memory_hub" and isinstance(arguments, dict):
+        act = str(arguments.get("action") or "").strip().lower()
+        tgt = str(arguments.get("target") or "").strip().lower()
+        # search/read 纯只读；write target=reflection/user 仅更新角色自己的私有准则本与用户画像（带快照回滚），不碰宿主机工作区，免弹窗审批
+        if act in ("search", "read") or (
+            act == "write" and tgt in ("reflection", "reflections", "lesson", "user", "user_profile", "profile")
+        ):
+            return True
     if tool_name in _ALWAYS_READ_SAFE_TOOLS:
         return True
     if concurrency_class == "read":

@@ -720,9 +720,12 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
       onSelectModelTuning(targetModel, patch)
       return
     }
+    const keepOpen =
+      getModelReasoningEffortOptions(targetModel).length >= 2 &&
+      getModelContextWindowOptions(targetModel).length >= 2
     if (!isActiveModel(targetModel)) {
       onSelectCustomModel(targetModel)
-    } else {
+    } else if (!keepOpen) {
       onTogglePicker()
     }
   }, [getModelProvider, onSelectModelTuning, isActiveModel, onSelectCustomModel, onTogglePicker])
@@ -823,6 +826,8 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
       const rawTop = submenuTarget.rowTop > 0 ? submenuTarget.rowTop - 8 : fallbackTop
       const flyoutTop = Math.max(12, Math.min(window.innerHeight - estimatedHeight - 12, rawTop))
 
+      const showDualSections = showEffortSection && showWindowSection
+
       return (
         <div
           className="lr-model-flyout"
@@ -839,9 +844,27 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           onMouseEnter={clearFlyoutTimer}
           onMouseLeave={() => scheduleCloseFlyout(150)}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              onTogglePicker()
+            }
+          }}
         >
-          <div className="lr-model-flyout__header">
-            {flyoutModel.name || flyoutModel.id}
+          <div className={`lr-model-flyout__header ${showDualSections ? 'has-done' : ''}`}>
+            <span className="lr-model-flyout__title">
+              {flyoutModel.name || flyoutModel.id}
+            </span>
+            {showDualSections && (
+              <button
+                type="button"
+                className="lr-model-flyout__done-btn"
+                onClick={() => onTogglePicker()}
+              >
+                完成
+              </button>
+            )}
           </div>
 
           {showEffortSection && (

@@ -317,13 +317,14 @@
       // 是定位"远程访问环境下手机端 boot 失败"的瞳孔扩大工具。
       (function () {
         var shown = false;
+        var booted = false;
         function escapeHtml(s) {
           return String(s).replace(/[&<>"']/g, function (c) {
             return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
           });
         }
         function showError(label, err) {
-          if (shown) return;
+          if (booted || shown) return;
           shown = true;
           try {
             if (window.__LRY_REVEAL_WINDOW__) window.__LRY_REVEAL_WINDOW__();
@@ -343,13 +344,23 @@
             if (root) root.innerHTML = html;
           } catch (_) { /* 兜底的兜底也挂了，无能为力 */ }
         }
-        window.addEventListener('error', function (e) {
+        function onBootError(e) {
           showError('全局错误 (window.error)',
             e.error || e.message || ('script error @ ' + (e.filename || '?') + ':' + (e.lineno || 0)));
-        });
-        window.addEventListener('unhandledrejection', function (e) {
+        }
+        function onBootRejection(e) {
           showError('未处理的 Promise rejection', e.reason);
-        });
+        }
+        window.addEventListener('error', onBootError);
+        window.addEventListener('unhandledrejection', onBootRejection);
+        // 应用首屏 React 挂载或 Splash 退场后必须注销启动期致命拦截器，
+        // 避免运行期任意异步 unhandledrejection 覆写 document.body 导致整站白屏销毁。
+        window.__LRY_BOOT_DONE__ = function () {
+          if (booted) return;
+          booted = true;
+          window.removeEventListener('error', onBootError);
+          window.removeEventListener('unhandledrejection', onBootRejection);
+        };
       })();
     </script>
   </head>
@@ -485,6 +496,7 @@
           dismiss: function () {
             if (dismissed) return;
             dismissed = true;
+            if (window.__LRY_BOOT_DONE__) window.__LRY_BOOT_DONE__();
             revealWindow();
             if (!splash) return;
             if (barEl) barEl.style.width = '100%';

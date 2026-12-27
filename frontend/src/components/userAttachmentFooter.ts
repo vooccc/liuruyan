@@ -1,4 +1,4 @@
-import { API_BASE } from '../api/base'
+import { API_BASE, appendAuthToken } from '../api/base'
 
 /**
  * 解析用户消息正文末尾被 backend 拼上的"[附件 / 用户上传，请用 read_file 工具读取]" footer，
@@ -117,5 +117,5 @@ export function parseUserMessageAttachments(text: string | null | undefined): Pa
  * 后端会校验 path 必须落在 uploads_dir 内，越界返 403。
  */
 export function getUploadedFileUrl(path: string): string {
-  return `${API_BASE}/chat/upload/file?path=${encodeURIComponent(path)}`
+  return appendAuthToken(`${API_BASE}/chat/upload/file?path=${encodeURIComponent(path)}`)
 }

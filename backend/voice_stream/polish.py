@@ -84,15 +84,36 @@ async def polish_via_llm(text: str, cfg: VoiceStreamConfig) -> Optional[str]:
     try:
         from openai import AsyncOpenAI
 
+        model_name = cfg.polish_model or "qwen-turbo"
         client = AsyncOpenAI(base_url=base_url, api_key=key, timeout=_TIMEOUT, max_retries=0)
         resp = await client.chat.completions.create(
-            model=cfg.polish_model or "qwen-turbo",
+            model=model_name,
             messages=[
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": text},
             ],
             temperature=0.1,
         )
+        # 统一计入全局真实 Token 消耗（无正式会话归属，失败静默）
+        try:
+            usage_obj = getattr(resp, "usage", None)
+            if usage_obj is not None:
+                from ..llm_client import LLMClient
+                from ..session import get_session_manager
+                normalized = LLMClient._normalize_openai_usage(usage_obj)
+                if normalized:
+                    await get_session_manager().record_token_usage(
+                        None,
+                        input_tokens=normalized["input_tokens"],
+                        output_tokens=normalized["output_tokens"],
+                        cache_read=normalized["cache_read"],
+                        cache_create=normalized["cache_create"],
+                        agent_id="voice_polish",
+                        model=model_name,
+                        update_context_breakdown=False,
+                    )
+        except Exception:
+            pass
         out = (resp.choices[0].message.content or "").strip()
         # LLM 抽风防线：空输出 / 明显增删（长度爆炸或清零）都不要
         if not out or len(out) > max(len(text) * 3, len(text) + 40):

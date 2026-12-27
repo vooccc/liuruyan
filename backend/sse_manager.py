@@ -16,7 +16,7 @@ import asyncio
 from contextvars import ContextVar
 import json
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Deque, Dict, List, Optional
 
@@ -35,6 +35,25 @@ EVENT_SEQUENCE_RESERVATION_SIZE = 256
 SUBSCRIBER_QUEUE_SIZE = 1024     # 单个订阅者 queue 上限（防慢消费者拖垮）
 TERMINAL_CLEANUP_DELAY = 300.0   # 终态 session 5 分钟后清理（对齐 worker）
 INACTIVE_TIMEOUT = 3600.0        # 1 小时不活跃自动清理
+MAX_CHANNELS = 256               # 频道内存上限（防长运行无界增长）
+AUTO_CLEANUP_INTERVAL = 60.0     # 自动清理触发节流间隔（秒）
+
+
+def _signal_queue_close(q: asyncio.Queue) -> None:
+    """向订阅队列可靠投递 None 退出哨兵：队列已满时先丢弃 1 条最旧事件再塞哨兵，防止慢消费者永久挂死。"""
+    try:
+        q.put_nowait(None)
+        return
+    except asyncio.QueueFull:
+        pass
+    try:
+        q.get_nowait()
+    except asyncio.QueueEmpty:
+        pass
+    try:
+        q.put_nowait(None)
+    except asyncio.QueueFull:
+        pass
 
 
 # ─────────────────────────── 数据结构 ───────────────────────────
@@ -63,9 +82,24 @@ class SSEManager:
     """
 
     def __init__(self) -> None:
-        self._channels: Dict[str, _SessionChannel] = {}
+        self._channels: "OrderedDict[str, _SessionChannel]" = OrderedDict()
+        self._last_auto_cleanup: float = time.time()
 
     # ─────── 频道生命周期 ───────
+
+    def _maybe_auto_cleanup(self, now: Optional[float] = None) -> None:
+        ts = now if now is not None else time.time()
+        if (ts - self._last_auto_cleanup) >= AUTO_CLEANUP_INTERVAL:
+            self._last_auto_cleanup = ts
+            self.cleanup(now=ts)
+        # 超过上限时按 LRU 回收无活跃订阅者的最旧空闲频道
+        if len(self._channels) > MAX_CHANNELS:
+            for sid in list(self._channels.keys()):
+                if len(self._channels) <= MAX_CHANNELS:
+                    break
+                ch = self._channels.get(sid)
+                if ch is not None and not ch.subscribers:
+                    self._channels.pop(sid, None)
 
     def _ensure_channel(self, session_id: str) -> _SessionChannel:
         """获取或创建频道（内部使用）"""
@@ -73,6 +107,9 @@ class SSEManager:
         if ch is None:
             ch = _SessionChannel(session_id=session_id)
             self._channels[session_id] = ch
+            self._maybe_auto_cleanup()
+        else:
+            self._channels.move_to_end(session_id)
         return ch
 
     def mark_terminal(self, session_id: str) -> None:
@@ -86,12 +123,9 @@ class SSEManager:
             return
         ch.terminal = True
         ch.terminal_at = time.time()
-        # 向所有活跃订阅者推 None sentinel，优雅终止
+        # 向所有活跃订阅者推 None sentinel，优雅终止（满队列先腾槽防挂死）
         for q in list(ch.subscribers):
-            try:
-                q.put_nowait(None)
-            except asyncio.QueueFull:
-                pass
+            _signal_queue_close(q)
 
     # ─────── 事件发送 ───────
 
@@ -164,11 +198,9 @@ class SSEManager:
         for q in dead_queues:
             if q in ch.subscribers:
                 ch.subscribers.remove(q)
-            try:
-                q.put_nowait(None)  # 通知订阅协程退出
-            except asyncio.QueueFull:
-                pass
+            _signal_queue_close(q)
 
+        self._maybe_auto_cleanup(ch.last_activity)
         return event_id
 
     # ─────── 订阅 ───────
@@ -279,12 +311,9 @@ class SSEManager:
         for sid in to_remove:
             ch = self._channels.pop(sid, None)
             if ch:
-                # 通知仍在的订阅者退出
+                # 通知仍在的订阅者退出（满队列先腾槽防挂死）
                 for q in ch.subscribers:
-                    try:
-                        q.put_nowait(None)
-                    except asyncio.QueueFull:
-                        pass
+                    _signal_queue_close(q)
         return len(to_remove)
 
     # ─────── 观测 ───────

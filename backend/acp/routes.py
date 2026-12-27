@@ -98,7 +98,14 @@ class CustomEngineCreateRequest(BaseModel):
     docs_url: str = "https://agentclientprotocol.com/"
 
 
-def _serialize_engine_accounts(spec, roles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _serialize_engine_accounts(
+    spec,
+    roles: List[Dict[str, Any]],
+    *,
+    install_state: Optional[tuple] = None,
+    profiles: Optional[List[Any]] = None,
+    account_snaps: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     acc_counts: Dict[str, int] = {}
     for r in roles:
         rt = r.get("runtime") or {}
@@ -107,8 +114,12 @@ def _serialize_engine_accounts(spec, roles: List[Dict[str, Any]]) -> List[Dict[s
             acc_counts[aid] = acc_counts.get(aid, 0) + 1
 
     rows: List[Dict[str, Any]] = []
-    for prof in list_engine_accounts(spec.id):
-        snap = inspect_engine_quick(spec, account_id=prof.id)
+    prof_list = profiles if profiles is not None else list_engine_accounts(spec.id)
+    for prof in prof_list:
+        if account_snaps is not None and prof.id in account_snaps:
+            snap = account_snaps[prof.id]
+        else:
+            snap = inspect_engine_quick(spec, account_id=prof.id, _install_state=install_state)
         item = prof.to_public_dict()
         item["role_count"] = acc_counts.get(prof.id, 0)
         item["status"] = snap.to_dict()
@@ -121,20 +132,29 @@ def _serialize_engine_row(
     snap,
     role_count: int,
     roles: Optional[List[Dict[str, Any]]] = None,
+    *,
+    profiles: Optional[List[Any]] = None,
+    account_snaps: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     row = spec.to_public_dict()
     row["status"] = snap.to_dict()
     row["role_count"] = role_count
     if spec.supports_multi_account:
-        row["accounts"] = _serialize_engine_accounts(spec, roles if roles is not None else list_acp_roles())
+        install_state = (snap.installed, snap.resolved_command, snap.using_fallback_npx)
+        row["accounts"] = _serialize_engine_accounts(
+            spec,
+            roles if roles is not None else list_acp_roles(),
+            install_state=install_state,
+            profiles=profiles,
+            account_snaps=account_snaps,
+        )
     else:
         row["accounts"] = []
     return row
 
 
-@router.get("/overview")
-async def get_acp_overview() -> Dict[str, Any]:
-    """一次返回引擎状态（非阻塞快检 + 已有探测缓存）、多账号列表、ACP 角色列表与职责快捷模板。"""
+def _collect_acp_engines_snapshot_sync():
+    """在工作线程中一次性收集引擎规格、角色列表、多账号档案与快速安装快照，绝不阻塞事件循环。"""
     specs = list_engine_specs()
     roles = list_acp_roles()
     counts: Dict[str, int] = {}
@@ -142,14 +162,54 @@ async def get_acp_overview() -> Dict[str, Any]:
         eid = str((r.get("runtime") or {}).get("engine") or "")
         counts[eid] = counts.get(eid, 0) + 1
 
-    # 对已就绪且支持官方配额接口的引擎（Antigravity / Codex），若额度为空或超过 5 分钟，后台静默补拉（不阻塞页面、不触发全量探测）
+    snaps_by_engine: Dict[str, Any] = {}
+    profiles_by_engine: Dict[str, List[Any]] = {}
+    account_snaps_by_engine: Dict[str, Dict[str, Any]] = {}
+
+    for spec in specs:
+        default_snap = inspect_engine_quick(spec)
+        snaps_by_engine[spec.id] = default_snap
+        install_state = (default_snap.installed, default_snap.resolved_command, default_snap.using_fallback_npx)
+        if spec.supports_multi_account:
+            profs = list_engine_accounts(spec.id)
+            profiles_by_engine[spec.id] = profs
+            acc_map: Dict[str, Any] = {}
+            for prof in profs:
+                if prof.is_default:
+                    acc_map[prof.id] = default_snap
+                else:
+                    acc_map[prof.id] = inspect_engine_quick(
+                        spec,
+                        account_id=prof.id,
+                        _install_state=install_state,
+                    )
+            account_snaps_by_engine[spec.id] = acc_map
+
+    return specs, roles, counts, snaps_by_engine, profiles_by_engine, account_snaps_by_engine
+
+
+@router.get("/overview")
+async def get_acp_overview() -> Dict[str, Any]:
+    """一次返回引擎状态（非阻塞快检 + 已有探测缓存）、多账号列表、ACP 角色列表与职责快捷模板。"""
+    specs, roles, counts, snaps_by_engine, profiles_by_engine, account_snaps_by_engine = (
+        await asyncio.to_thread(_collect_acp_engines_snapshot_sync)
+    )
+
+    # 对已就绪且支持官方配额接口的引擎（Antigravity / Codex），若额度为空或超过 5 分钟，后台静默补拉（须在事件循环线程创建 task）
     for spec in specs:
         if spec.id in ("antigravity", "codex"):
-            for prof in list_engine_accounts(spec.id):
+            for prof in profiles_by_engine.get(spec.id, ()):
                 ensure_engine_quota_fresh(spec.id, prof.id)
 
     engines = [
-        _serialize_engine_row(spec, inspect_engine_quick(spec), counts.get(spec.id, 0), roles=roles)
+        _serialize_engine_row(
+            spec,
+            snaps_by_engine[spec.id],
+            counts.get(spec.id, 0),
+            roles=roles,
+            profiles=profiles_by_engine.get(spec.id),
+            account_snaps=account_snaps_by_engine.get(spec.id),
+        )
         for spec in specs
     ]
     return {
@@ -162,15 +222,19 @@ async def get_acp_overview() -> Dict[str, Any]:
 @router.get("/engines")
 async def list_acp_engines() -> Dict[str, Any]:
     """列出所有内置与自定义 ACP 引擎及当前快检状态。"""
-    specs = list_engine_specs()
-    roles = list_acp_roles()
-    counts: Dict[str, int] = {}
-    for r in roles:
-        eid = str((r.get("runtime") or {}).get("engine") or "")
-        counts[eid] = counts.get(eid, 0) + 1
+    specs, roles, counts, snaps_by_engine, profiles_by_engine, account_snaps_by_engine = (
+        await asyncio.to_thread(_collect_acp_engines_snapshot_sync)
+    )
     return {
         "engines": [
-            _serialize_engine_row(spec, inspect_engine_quick(spec), counts.get(spec.id, 0), roles=roles)
+            _serialize_engine_row(
+                spec,
+                snaps_by_engine[spec.id],
+                counts.get(spec.id, 0),
+                roles=roles,
+                profiles=profiles_by_engine.get(spec.id),
+                account_snaps=account_snaps_by_engine.get(spec.id),
+            )
             for spec in specs
         ]
     }
@@ -221,7 +285,7 @@ async def probe_all_installed_engines(force_quota: bool = False) -> Dict[str, An
         counts[eid] = counts.get(eid, 0) + 1
 
     async def _one(spec):
-        quick = inspect_engine_quick(spec)
+        quick = await asyncio.to_thread(inspect_engine_quick, spec)
         if not quick.installed:
             return _serialize_engine_row(spec, quick, counts.get(spec.id, 0), roles=roles)
         if spec.supports_multi_account:

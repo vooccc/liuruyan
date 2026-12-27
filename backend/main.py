@@ -61,8 +61,6 @@ from backend.agent import get_agent, clear_agent_cache
 from backend.config import get_config_loader
 from backend.memory_manager import get_memory_manager
 from backend.agent_config import get_agent_manager
-from backend.emotion_updater import get_emotion_updater
-from backend.mask_system import get_mask_system
 from backend.session import get_session_manager, DEFAULT_EMOTION, DEFAULT_SESSION_BASE_DIR
 from backend.orchestrator import (
     get_orchestrator, VALID_SCENE_TYPES, SCENE_TYPE_LABELS,
@@ -102,6 +100,24 @@ from backend import paths
 
 # 全局 SSE 管理器
 sse_manager = get_sse_manager()
+
+# 会话级 /chat 轮次串行锁（防止同一 session_id 并发 POST /chat 交错写坏 transcript 与对话历史）
+_CHAT_TURN_LOCKS: Dict[str, asyncio.Lock] = {}
+_CHAT_TURN_LOCKS_MAX = 256
+
+
+def _get_chat_turn_lock(session_id: str) -> asyncio.Lock:
+    lk = _CHAT_TURN_LOCKS.get(session_id)
+    if lk is None:
+        if len(_CHAT_TURN_LOCKS) >= _CHAT_TURN_LOCKS_MAX:
+            for sid, existing in list(_CHAT_TURN_LOCKS.items()):
+                if not existing.locked():
+                    _CHAT_TURN_LOCKS.pop(sid, None)
+                    if len(_CHAT_TURN_LOCKS) < _CHAT_TURN_LOCKS_MAX:
+                        break
+        lk = asyncio.Lock()
+        _CHAT_TURN_LOCKS[session_id] = lk
+    return lk
 
 
 @asynccontextmanager
@@ -412,6 +428,14 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("[v2:buses] shutdown failed (non-fatal): %s", e)
 
+        # 清理 OAuth 8085 回调监听（防止进程退出残留端口句柄）
+        try:
+            from backend.compute_accounts.router import _GLOBAL_OAUTH_SERVER
+            if _GLOBAL_OAUTH_SERVER is not None:
+                await _GLOBAL_OAUTH_SERVER.stop()
+        except Exception as e:
+            logger.warning("[ComputeAccounts] oauth loopback shutdown failed (non-fatal): %s", e)
+
         # v2 A8: 关 harness 池（必须在 buses 之后）
         # 顺序：业务层 (cron/agent_actor) → buses → harness pools
         try:
@@ -429,14 +453,34 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# 配置 CORS
+# 配置安全中间件与严格 CORS（禁止通配 allow_origins=["*"] + allow_credentials=True）
+# Starlette 中间件后加先执行：先 add SecurityAuthMiddleware，再 add CORSMiddleware，
+# 确保外层 CORS 正确返回预检响应头，内层 SecurityAuthMiddleware 拦截所有非受信任跨站与未授权请求。
+from backend.security_auth import SecurityAuthMiddleware as _SecurityAuthMiddleware, auth_router as _auth_router
+
+app.add_middleware(_SecurityAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8001",
+        "http://127.0.0.1:8001",
+        "http://localhost:8002",
+        "http://127.0.0.1:8002",
+    ],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["Content-Length", "Content-Type"],
 )
+app.include_router(_auth_router)
 
 
 # ====== 请求模型 ======
@@ -466,9 +510,7 @@ class ChatRequest(BaseModel):
     context_window: Optional[int] = None
 
 
-class SessionCreate(BaseModel):
-    title: Optional[str] = None
-    agent_id: Optional[str] = None  # 新增：绑定智能体
+# SessionCreate 已随 /sessions 路由迁至 backend/routes/sessions_routes.py
 
 
 # MemoryRequest / MemoryUpdateRequest 已随 /memory 路由迁至 routes/memory_routes.py
@@ -1032,10 +1074,7 @@ async def _build_recall_context(session, message: str, agent) -> tuple[Optional[
     return _format_recall_context(combined_candidates, recall_summary=recall_summary)
 
 
-# affinity helper 已抽到 backend/social_service.py。main.py 仅保留 chat 收尾用的
-# _apply_user_relation_update；collab 专用的 classify/apply_pair/flush 已随 collab 路由迁出。
 from backend.social_service import (
-    apply_user_relation_update as _apply_user_relation_update,
     notify_session_end_for_participants as _notify_session_end_for_participants,
 )
 
@@ -1073,258 +1112,30 @@ async def get_config(agent_id: Optional[str] = None):
 # （路径与行为不变；见上方 include_router(_export_import_router)）
 
 
-# ----- 聊天附件上传 -----
-_UPLOAD_MAX_SIZE = 50 * 1024 * 1024  # 50 MB（普通附件上限）
-_UPLOAD_VIDEO_MAX_SIZE = 100 * 1024 * 1024  # 100 MB（视频附件上限，对齐 OpenAI 100 MiB）
-_UPLOAD_FILENAME_UNSAFE_RE = re.compile(r"[^\w\u4e00-\u9fff.\-]+")  # 保留中文/字母/数字/./_/-，其余 → _
-_AUDIO_ATTACHMENT_EXTS = frozenset({
-    ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac",
-    ".opus", ".wma", ".aiff", ".mpga", ".amr", ".webm",
-})
-_VIDEO_ATTACHMENT_EXTS = frozenset({
-    ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg",
-})
-_IMAGE_ATTACHMENT_EXTS = frozenset({
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
-    ".svg", ".ico", ".tiff", ".tif", ".heic", ".heif",
-})
-
-
-def _is_audio_attachment_path(path: str) -> bool:
-    return Path(str(path or "")).suffix.lower() in _AUDIO_ATTACHMENT_EXTS
-
-
-def _is_video_attachment_path(path: str) -> bool:
-    return Path(str(path or "")).suffix.lower() in _VIDEO_ATTACHMENT_EXTS
-
-
-def _is_image_attachment_path(path: str) -> bool:
-    return Path(str(path or "")).suffix.lower() in _IMAGE_ATTACHMENT_EXTS
-
-
-def _build_chat_attachment_footer(attachments: List[str], *, has_vision: bool) -> str:
-    if not attachments:
-        return ""
-    image_paths = [p for p in attachments if _is_image_attachment_path(p)]
-    video_paths = [p for p in attachments if _is_video_attachment_path(p)]
-    non_image_paths = [p for p in attachments if not _is_image_attachment_path(p)]
-    bullet_lines = "\n".join(f"- {p}" for p in attachments)
-
-    if image_paths and not has_vision and not non_image_paths:
-        return (
-            f"\n\n[附件 / 用户上传]\n{bullet_lines}\n"
-            "（当前模型无 vision 能力，无法识别图片内容。如需生成或编辑图片，可使用已装载的技能）"
-        )
-
-    footer = f"\n\n[附件 / 用户上传，请用 read_file 工具读取]\n{bullet_lines}"
-    if (image_paths or video_paths) and not has_vision:
-        if video_paths and image_paths:
-            footer += "\n（当前模型无 vision 能力，无法识别图片和视频画面；视频元信息/音频/文档/文本附件仍可用 read_file 读取）"
-        elif video_paths:
-            footer += "\n（当前模型无 vision 能力，无法识别视频画面；视频元信息/音频/文档/文本附件仍可用 read_file 读取）"
-        else:
-            footer += "\n（当前模型无 vision 能力，无法识别图片内容；音频/文档/文本附件仍可用 read_file 读取）"
-    return footer
-
-
-def _sanitize_upload_filename(name: str) -> str:
-    """上传文件名安全化：防 path traversal / 保留扩展名 / 干掉特殊字符。"""
-    name = os.path.basename((name or "").strip())
-    if not name:
-        return "upload.bin"
-    stem, dot, ext = name.rpartition(".")
-    if not dot:
-        stem, ext = name, ""
-    stem = _UPLOAD_FILENAME_UNSAFE_RE.sub("_", stem).strip("._-") or "upload"
-    if len(stem) > 80:
-        stem = stem[:80]
-    if ext:
-        ext = _UPLOAD_FILENAME_UNSAFE_RE.sub("", ext)[:10]
-        return f"{stem}.{ext}" if ext else stem
-    return stem
-
-
-@app.post("/chat/upload")
-async def chat_upload(file: UploadFile = File(...)):
-    """前端聊天输入框 📎 上传的文件 → 落到 data/uploads/，返绝对路径。
-
-    LLM 后续通过 read_file 工具读取这些路径（PDF/Office/.ipynb/image 都支持），
-    本 endpoint 只负责落盘 + 回路径。限制：50 MB size cap，文件名 sanitize。
-    """
-    if not file or not file.filename:
-        raise HTTPException(status_code=400, detail="No file provided")
-
-    # 流式读 、边读边检 size，避免 一次性 read() 爆内存
-    is_video_upload = (
-        _is_video_attachment_path(file.filename)
-        or (file.content_type or "").lower().startswith("video/")
-    )
-    max_upload_size = _UPLOAD_VIDEO_MAX_SIZE if is_video_upload else _UPLOAD_MAX_SIZE
-    chunks: List[bytes] = []
-    total = 0
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_upload_size:
-            await file.close()
-            raise HTTPException(
-                status_code=413,
-                detail=(
-                    f"File too large: {total / 1024 / 1024:.1f} MB exceeds "
-                    f"{max_upload_size / 1024 / 1024:.0f} MB limit"
-                ),
-            )
-        chunks.append(chunk)
-    content = b"".join(chunks)
-
-    safe_name = _sanitize_upload_filename(file.filename)
-    timestamp = int(time.time() * 1000)
-    dest = paths.uploads_dir() / f"{timestamp}_{safe_name}"
-    dest.write_bytes(content)
-
-    logger.info("[CHAT-UPLOAD] saved: %s (%s bytes, original=%r)", dest, total, file.filename)
-    return {
-        "path": str(dest.resolve()),
-        "original_name": file.filename,
-        "size": total,
-        "mime": file.content_type or "application/octet-stream",
-    }
-
-
-class _AskAnswerItem(BaseModel):
-    question: str
-    answer: str
-
-
-class _AskAnswerRequest(BaseModel):
-    session_id: str
-    ask_id: str
-    tool_use_id: Optional[str] = None
-    answers: Optional[List[_AskAnswerItem]] = None
-    cancelled: bool = False
-
-
-@app.post("/chat/ask/answer")
-async def chat_ask_answer(req: _AskAnswerRequest):
-    """ask_user_question 阻塞等待的答案回流端点。
-
-    工具循环在发出提问后挂起等待；前端卡片提交时 POST 到这里，把答案/取消
-    投递回正在 await 的循环 → 答案作为该 tool_call 的 tool_result 同轮回流，
-    模型立即继续执行（不再走"答案作为新 user message"的旧路径）。
-
-    返 404 = 注册表里没有这个 pending ask（页面刷新 / 后端重启 / 已超时），
-    前端应降级走消息回流旧路径。
-    """
-    from backend.tools.builtin.ask_user_question_tool import resolve_pending_ask
-
-    ok = resolve_pending_ask(
-        req.session_id,
-        req.ask_id,
-        answers=[item.model_dump() for item in req.answers] if req.answers else None,
-        cancelled=req.cancelled,
-    )
-    if not ok:
-        raise HTTPException(status_code=404, detail="pending ask not found or already resolved")
-    return {"ok": True}
-
-
-class _PermissionRespondRequest(BaseModel):
-    session_id: str
-    approval_id: str
-    decision: str  # "allow" | "deny" | "allow_session"
-
-
-@app.post("/chat/permission/respond")
-async def chat_permission_respond(req: _PermissionRespondRequest):
-    """变更前确认（confirm）模式的用户审批回流端点。"""
-    from backend.tools.defense.permission_gate import resolve_pending_approval
-
-    ok = resolve_pending_approval(req.session_id, req.approval_id, req.decision)
-    if not ok:
-        raise HTTPException(status_code=404, detail="pending approval not found or already resolved")
-    return {"ok": True}
-
-
-@app.get("/sessions/{session_id}/output-image")
-async def session_output_image(session_id: str, path: str):
-    from fastapi.responses import FileResponse
-    from liuruyan.sandbox import from_context, from_virtual
-
-    if not re.fullmatch(r'[\w-]+', session_id):
-        raise HTTPException(400, 'invalid session')
-    if re.search(r'[\\:\x00-\x1f]', path) or any(part in ('', '.', '..') for part in path.split('/')):
-        raise HTTPException(403, 'invalid image path')
-    session = await get_session_manager().get_session(session_id)
-    if not session or not session.agent_id or session.id != session_id:
-        raise HTTPException(404, 'session not found')
-    ctx = from_context(user_id='local', agent_id=session.agent_id, session_id=session.id, base=paths.data_dir())
-    try:
-        image = from_virtual('/mnt/user-data/outputs/' + path, ctx)
-    except (ValueError, OSError, RuntimeError) as exc:
-        raise HTTPException(403, 'invalid image path') from exc
-    mime = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-            '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp'}.get(image.suffix.lower())
-    if not mime:
-        raise HTTPException(403, 'unsupported image format')
-    if not image.is_file():
-        raise HTTPException(404, 'image not found')
-    return FileResponse(image, media_type=mime, headers={
-        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
-    })
-
-
-@app.get("/chat/upload/file")
-async def chat_upload_get(path: str):
-    """以 HTTP 形式回吐之前 POST /chat/upload 落盘的文件（前端用户消息气泡显示已发图片用）。
-
-    安全契约：请求路径 resolve 后必须落在 paths.uploads_dir() 之内。
-    任何 traversal / 绝对路径越界 / 软链接逃逸都返 403。
-    本地桌面应用，不做更多权限层；同源请求即可。
-    """
-    from fastapi.responses import FileResponse
-    import mimetypes
-
-    try:
-        requested = Path(path).resolve()
-        root = paths.uploads_dir().resolve()
-    except Exception:
-        raise HTTPException(status_code=400, detail="invalid path")
-    try:
-        requested.relative_to(root)
-    except ValueError:
-        raise HTTPException(status_code=403, detail="path outside uploads dir")
-    if not requested.is_file():
-        raise HTTPException(status_code=404, detail="file not found")
-    mime, _ = mimetypes.guess_type(str(requested))
-    return FileResponse(requested, media_type=mime or "application/octet-stream")
-
-
-# ----- IDE 反向调结果回填（C-2）-----
-# 前端 SSE consumer 收到 backend 推的 'ide_tool_request' 事件 → 调 runtime.ide.<x> →
-# POST 回填结果到这里。backend ide_tool_bridge 等待槽（asyncio.Future）被 set_result，
-# 阻塞中的 tool handler 拿到结果继续执行。详见 backend/ide_tool_bridge.py。
-@app.post("/v2/ide_tool_result")
-async def ide_tool_result(payload: Dict[str, Any]):
-    call_id = payload.get("call_id")
-    if not isinstance(call_id, str) or not call_id:
-        raise HTTPException(status_code=400, detail="call_id (string) required")
-    from backend.ide_tool_bridge import get_ide_tool_bridge
-    delivered = get_ide_tool_bridge().receive_result(
-        call_id,
-        ok=bool(payload.get("ok")),
-        result=payload.get("result"),
-        error=payload.get("error"),
-    )
-    if not delivered:
-        # call_id 不存在 / future 已 done（超时 / 重复回填）。返 404 让前端可观测，
-        # 但不向用户报错——这是良性 race condition（前端断网恢复后又回填，已超时）。
-        raise HTTPException(
-            status_code=404,
-            detail=f"unknown or expired call_id: {call_id}",
-        )
-    return {"ok": True, "call_id": call_id}
+# ----- 聊天附件上传 / 审批回流 / IDE 桥接 / 目录打开 / 健康检查 → backend/routes/chat_io_routes.py -----
+from backend.routes.chat_io_routes import (
+    router as _chat_io_router,
+    _UPLOAD_MAX_SIZE,
+    _UPLOAD_VIDEO_MAX_SIZE,
+    _is_audio_attachment_path,
+    _is_video_attachment_path,
+    _is_image_attachment_path,
+    _build_chat_attachment_footer,
+    _sanitize_upload_filename,
+    chat_upload,
+    chat_upload_get,
+    chat_ask_answer,
+    chat_permission_respond,
+    session_output_image,
+    ide_tool_result,
+    open_agent_folder,
+    open_workspace_folder,
+    internal_graceful_shutdown,
+    health_check,
+    healthz,
+    readyz,
+)
+app.include_router(_chat_io_router)
 
 
 # ----- 聊天 -----
@@ -1446,8 +1257,8 @@ async def chat(request: ChatRequest, http_request: Request = None):
             )
 
     # 附件：拼 footer 到 user message 末尾。根据模型 vision 能力决定提示内容。
-    # mutate request.message 是有意为之：下游 8 处 request.message 使用点（route、
-    # session.append、agent.chat、_finalize_chat_turn、recall、corridor）都需看到拼后
+    # mutate request.message 是有意为之：下游多处 request.message 使用点（route、
+    # session.append、agent.chat、_finalize_chat_turn、recall）都需看到拼后
     # 版本 —— 不 mutate 就得在 8 处 each 里传 effective 变量，反而容易漏一处。
     _attachments = request.attachments or []
     if _attachments:
@@ -1608,12 +1419,18 @@ async def chat(request: ChatRequest, http_request: Request = None):
         )
 
     if request.stream:
+        turn_lock = _get_chat_turn_lock(effective_session_id)
+
         async def generate():
+            nonlocal session_history
             current_user_message = request.message
             is_first_turn = True
             active_persistence_fn = None
 
+            await turn_lock.acquire()
             try:
+                if session:
+                    session_history = session.conversation_history.copy()
                 # ── 初始 Goal 状态实时下发 ──
                 # 若当前会话存在目标（刚由 /goal 创建或处于 active 等状态），流式建立之初立即向前端推送 goal_state_update
                 # 确保前端 GoalBar 在自主推演的第一时间挂载并显示进度动画，避免等到整轮推演完成/目标达成才突然弹出
@@ -2032,16 +1849,6 @@ async def chat(request: ChatRequest, http_request: Request = None):
 
                 yield "data: [DONE]\n\n"
 
-                # 走廊回应检测（后台处理，不阻塞用户）
-                try:
-                    from backend.social_bus import get_message_bus
-                    bus = get_message_bus()
-                    corridor_replies = await bus.process_corridor_response(agent_id, full_response, request.message)
-                    if corridor_replies:
-                        logger.info("[CORRIDOR] %s 回应了 %s 条走廊消息: %s", agent_id, len(corridor_replies), corridor_replies)
-                except Exception as e:
-                    logger.warning("[CORRIDOR] 走廊回应检测失败: %s", e)
-
             except asyncio.CancelledError:
                 # 用户点停止 / 浏览器关页 / 网络断 → SSE generator 被 cancel
                 try:
@@ -2094,13 +1901,19 @@ async def chat(request: ChatRequest, http_request: Request = None):
                             )
                     except Exception:
                         pass
-                    yield f"data: {json.dumps({'error': str(e), 'traceback': tb})}\n\n"
+                    err_payload: Dict[str, Any] = {"error": str(e)}
+                    if os.environ.get("LIURUYAN_DEBUG_TRACEBACK") == "1":
+                        err_payload["traceback"] = tb
+                    yield f"data: {json.dumps(err_payload)}\n\n"
             finally:
-                if active_persistence_fn:
-                    try:
-                        await active_persistence_fn(extra_note="本轮异常退出（未知原因）")
-                    except Exception:
-                        pass
+                try:
+                    if active_persistence_fn:
+                        try:
+                            await active_persistence_fn(extra_note="本轮异常退出（未知原因）")
+                        except Exception:
+                            pass
+                finally:
+                    turn_lock.release()
 
         return StreamingResponse(generate(), media_type="text/event-stream")
     else:
@@ -2280,718 +2093,42 @@ async def chat(request: ChatRequest, http_request: Request = None):
 
 
 
-# ----- 多会话管理 -----
-@app.get("/sessions")
-async def list_sessions(agent_id: Optional[str] = None):
-    """获取所有会话列表（支持按 agent_id 过滤）"""
-    session_mgr = get_session_manager()
-    sessions = await session_mgr.list_sessions(agent_id=agent_id)
-    return {
-        "sessions": sessions,
-        "session_warnings": session_mgr.get_invalid_session_summary(),
-    }
-
-
-@app.post("/sessions")
-async def create_session(request: SessionCreate = None):
-    """创建新会话"""
-    session_mgr = get_session_manager()
-    resolved_agent_id = request.agent_id if request else None
-    title = request.title if request and request.title else "新对话"
-
-    try:
-        session = await session_mgr.create_session(
-            agent_id=resolved_agent_id or "default",
-            title=title
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    # 返回格式兼容旧版
-    return {"session": {
-        "id": session.id,
-        "title": session.title,
-        "agent_id": session.agent_id,
-        "status": session.status,
-        "messageCount": session.message_count,
-        "historyRevision": session.history_revision,
-        "nextMessageSeq": session.next_message_seq,
-        "nextEventSeq": session.next_event_seq,
-        "createdAt": session.created_at,
-        "updatedAt": session.updated_at,
-        "messages": [],  # 新创建的会话没有消息
-    }}
-
-
-def _build_session_response_messages(history: List[Dict], updated_at: str) -> List[Dict]:
-    """将 Session.conversation_history 组装为前端 get_session 所需的 messages payload（纯 CPU 转换，适合在线程中执行）。"""
-    messages: List[Dict] = []
-    i = 0
-    while i < len(history):
-        msg = history[i]
-        role = msg.get("role")
-        content = msg.get("content", "")
-
-        # ── v3: assistant content 是 list[ContentBlock] ─────────────────
-        if role == "assistant" and isinstance(content, list):
-            agent_id_for_msg = msg.get("agent_id")
-            segments = _anthropic_blocks_to_segments(content, agent_id=agent_id_for_msg)
-            # 看下一条是不是 v3 user(tool_result) —— 是的话把 tool_result 配对回 segments
-            if i + 1 < len(history):
-                nxt = history[i + 1]
-                if (
-                    nxt.get("role") == "user"
-                    and isinstance(nxt.get("content"), list)
-                    and any(
-                        isinstance(b, dict) and b.get("type") == "tool_result"
-                        for b in nxt["content"]
-                    )
-                ):
-                    # 把 user.content 里的 tool_result blocks 追加到 segments 末尾
-                    # （前端 ChatRow 按 segments 顺序渲染，tool_call/tool_result 按 tool_use_id 配对）
-                    tr_segments = _anthropic_blocks_to_segments(
-                        nxt["content"], agent_id=agent_id_for_msg
-                    )
-                    # 重新分配 id（保持递增）
-                    for ts in tr_segments:
-                        if ts.get("type") == "tool_result":
-                            ts["id"] = len(segments)
-                            segments.append(ts)
-                    i += 1  # 把这条 user(tool_result) 折叠掉
-            _hydrate_segments_tool_exec_meta(segments, msg.get("tool_exec_meta"))
-            message_dict = {
-                "role": "assistant",
-                "content": "",  # v3 前端不再读 content 字段；segments 才是渲染依据
-                "timestamp": msg.get("timestamp", updated_at),
-                "segments": segments,
-            }
-            client_id = msg.get("client_id")
-            if client_id:
-                message_dict["client_id"] = client_id
-            message_seq = msg.get("message_seq")
-            if isinstance(message_seq, int) and message_seq > 0:
-                message_dict["message_seq"] = message_seq
-            history_revision = msg.get("history_revision")
-            if isinstance(history_revision, int) and history_revision > 0:
-                message_dict["history_revision"] = history_revision
-            parallel_group_id = msg.get("parallel_group_id")
-            if parallel_group_id:
-                message_dict["parallel_group_id"] = parallel_group_id
-            lane_agent_id = msg.get("lane_agent_id")
-            if lane_agent_id:
-                message_dict["lane_agent_id"] = lane_agent_id
-            credits_used = msg.get("credits_used")
-            if credits_used is not None:
-                message_dict["credits_used"] = credits_used
-            model = msg.get("model")
-            if isinstance(model, str) and model.strip():
-                message_dict["model"] = model.strip()
-            duration_ms = msg.get("duration_ms")
-            if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
-                message_dict["duration_ms"] = duration_ms
-            messages.append(message_dict)
-            i += 1
-            continue
-
-        # ── v3: user content 是 list[tool_result block]，但前面没 assistant ──
-        # 这种情况是孤儿 tool_result（不该出现，但容错跳过）
-        if role == "user" and isinstance(content, list) and any(
-            isinstance(b, dict) and b.get("type") == "tool_result" for b in content
-        ):
-            i += 1
-            continue
-
-        # ── v1 兼容: content 是 segments JSON string，或纯 user/system 消息 ─
-        message_dict = {
-            "role": role,
-            "content": content if isinstance(content, str) else "",
-            "timestamp": msg.get("timestamp", updated_at),
-            "segments": _extract_message_segments(role, content if isinstance(content, str) else ""),
-        }
-        client_id = msg.get("client_id")
-        if client_id:
-            message_dict["client_id"] = client_id
-        message_seq = msg.get("message_seq")
-        if isinstance(message_seq, int) and message_seq > 0:
-            message_dict["message_seq"] = message_seq
-        history_revision = msg.get("history_revision")
-        if isinstance(history_revision, int) and history_revision > 0:
-            message_dict["history_revision"] = history_revision
-        parallel_group_id = msg.get("parallel_group_id")
-        if parallel_group_id:
-            message_dict["parallel_group_id"] = parallel_group_id
-        lane_agent_id = msg.get("lane_agent_id")
-        if lane_agent_id:
-            message_dict["lane_agent_id"] = lane_agent_id
-        messages.append(message_dict)
-        i += 1
-    return messages
-
-
-def _is_v3_tool_result_user_entry(entry: Dict[str, Any]) -> bool:
-    """判定是否为紧跟 assistant(tool_use) 的 v3 user(tool_result) 折叠行。"""
-    return (
-        entry.get("role") == "user"
-        and isinstance(entry.get("content"), list)
-        and any(
-            isinstance(b, dict) and b.get("type") == "tool_result"
-            for b in entry["content"]
-        )
-    )
-
-
-def _index_session_message_spans(history: List[Dict]) -> List[tuple[int, int]]:
-    """O(N) 扫描每条组装后前端消息对应的 raw history [start, end) 区间。
-
-    严格与 `_build_session_response_messages` 的配对逻辑一致：
-    - v3 assistant + 紧随其后的 user(tool_result) 合并为一个 span，分页绝不拆散配对
-    - 孤儿 user(tool_result) 跳过，不占消息位
-    - 其余消息各自占 1 行
-    """
-    spans: List[tuple[int, int]] = []
-    i = 0
-    n = len(history)
-    while i < n:
-        msg = history[i]
-        role = msg.get("role")
-        content = msg.get("content", "")
-        if role == "assistant" and isinstance(content, list):
-            if i + 1 < n and _is_v3_tool_result_user_entry(history[i + 1]):
-                spans.append((i, i + 2))
-                i += 2
-            else:
-                spans.append((i, i + 1))
-                i += 1
-            continue
-        if _is_v3_tool_result_user_entry(msg):
-            i += 1
-            continue
-        spans.append((i, i + 1))
-        i += 1
-    return spans
-
-
-def _build_session_response_payload(
-    history: List[Dict],
-    session_meta: Dict[str, Any],
-    *,
-    limit: Optional[int] = None,
-    before_index: Optional[int] = None,
-) -> bytes:
-    """在工作线程组装并序列化 /sessions/{id} 响应，释放主事件循环。
-
-    支持尾部游标分页（limit / before_index）：
-    - 未传 limit 且未传 before_index 时保持全量返回，100% 向后兼容；
-    - 传入 limit 时仅对目标窗口内的 raw history 切片执行 segments 转换与 JSON 序列化，
-      将 9MB 超长会话的首屏负载与序列化耗时压低 ~85%。
-    """
-    updated_at = session_meta.get("updatedAt", "")
-    if limit is None and before_index is None:
-        messages = _build_session_response_messages(history, updated_at)
-        total_messages = len(messages)
-        start_idx = 0
-    else:
-        spans = _index_session_message_spans(history)
-        total_messages = len(spans)
-        end_idx = (
-            total_messages
-            if before_index is None
-            else max(0, min(before_index, total_messages))
-        )
-        effective_limit = max(1, min(limit or 30, 500))
-        start_idx = max(0, end_idx - effective_limit)
-        if start_idx < end_idx:
-            raw_start = spans[start_idx][0]
-            raw_end = spans[end_idx - 1][1]
-            messages = _build_session_response_messages(history[raw_start:raw_end], updated_at)
-        else:
-            messages = []
-
-    payload = {
-        "session": {
-            **session_meta,
-            "messages": messages,
-            "hasMoreHistory": start_idx > 0,
-            "loadedStartIndex": start_idx,
-            "totalMessages": total_messages,
-        }
-    }
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-
-@app.get("/sessions/{session_id}")
-async def get_session(
-    session_id: str,
-    limit: Optional[int] = Query(default=None, ge=1, le=500),
-    before_index: Optional[int] = Query(default=None, ge=0),
-):
-    """获取指定会话详情（可选 limit / before_index 尾部游标分页）"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    # 返回格式兼容旧版。client_id 仅当 transcript 持久化了的才带，老消息没有此字段。
-    #
-    # 新写盘格式（v3 Anthropic content blocks）下，每轮产出最多 2 条 entry：
-    #   - 1 条 role=assistant，content 是 list[ContentBlock]（thinking/text/tool_use 交错保序）
-    #   - 1 条 role=user，content 是 list[tool_result block]（多条 tool_result 合一条）
-    # 前端契约："一轮 = 一条 assistant message 含 segments 数组"——所以：
-    # - assistant entry 的 content blocks → 拆成 segments（含 tool_call segments）
-    # - 后跟的 user(tool_result) entry → 把 tool_result blocks 配对回前面的 tool_call segments
-    # - v2/v1 老 entry 走老路径
-    session_meta = {
-        "id": session.id,
-        "title": session.title,
-        "agent_id": session.agent_id,
-        "status": session.status,
-        "messageCount": session.message_count,
-        "historyRevision": session.history_revision,
-        "nextMessageSeq": session.next_message_seq,
-        "nextEventSeq": session.next_event_seq,
-        "createdAt": session.created_at,
-        "updatedAt": session.updated_at,
-        "metadata": session.metadata or {},
-        # per-session model override，见 session.list_sessions 同字段注释
-        "model": session.model,
-        # 与 model 配对的 provider id（2026-05-12 引入）。前端 hydrate picker
-        # 时必须读这个字段而非按 model id 反查，避免同名 model 跨多 provider 走错家。
-        "provider": session.provider,
-        # 项目命名空间绑定（v5 记忆分层）：null = 未绑定
-        "project_namespace": session.project_namespace,
-    }
-    payload_bytes = await asyncio.to_thread(
-        _build_session_response_payload,
-        list(session.conversation_history),
-        session_meta,
-        limit=limit,
-        before_index=before_index,
-    )
-    return Response(content=payload_bytes, media_type="application/json")
-
-
-@app.delete("/sessions/{session_id}")
-async def delete_session(session_id: str):
-    """删除指定会话（连带清理本会话的任务与关联协作场景）"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    scene_id = None
-    extra_participants = None
-    if session:
-        meta = getattr(session, "metadata", None) or {}
-        if meta.get("collab_type") == "scene" and isinstance(meta.get("scene_id"), str):
-            scene_id = meta.get("scene_id")
-            try:
-                scene = get_orchestrator().get_scene(scene_id)
-                if scene:
-                    extra_participants = list(scene.participants)
-            except Exception:
-                pass
-        _notify_session_end_for_participants(
-            session,
-            extra_participants=extra_participants,
-            memory_manager_factory=get_memory_manager,
-        )
-    if await session_mgr.delete_session(session_id):
-        if scene_id:
-            try:
-                orch = get_orchestrator()
-                if orch.get_scene(scene_id):
-                    orch.resolve_scene(scene_id)
-            except Exception as exc:
-                logger.warning(
-                    "[SESSION] failed to resolve collab scene %s for %s: %s",
-                    scene_id,
-                    session_id,
-                    exc,
-                )
-        try:
-            from backend.tools.builtin.task_tools import get_task_manager
-            removed = get_task_manager().clear_all(session_id=session_id)
-            if removed:
-                logger.info("[SESSION] deleted %s tasks for session %s", removed, session_id)
-        except Exception as exc:
-            logger.warning("[SESSION] failed to cascade-clear tasks for %s: %s", session_id, exc)
-        return {"status": "success", "message": "会话已删除"}
-    raise HTTPException(status_code=404, detail="会话不存在")
-
-
-@app.put("/sessions/{session_id}/title")
-async def update_session_title(session_id: str, body: dict):
-    """更新会话标题"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.update_title(session_id, body.get('title', ''))
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    return {"session": {
-        "id": session.id,
-        "title": session.title,
-        "agent_id": session.agent_id,
-        "updatedAt": session.updated_at,
-    }}
-
-
-@app.post("/sessions/{session_id}/truncate")
-async def truncate_session(session_id: str, body: dict):
-    """截断会话消息：保留前 keep 条用户视角 message，之后全部删除。
-
-    Body: ``{"keep": int}``。
-
-    语义见 ``Session.truncate_messages``：跟随某 assistant turn 的 tool_result
-    / image attachment 行**不计入 keep 但跟随保留**，避免下次 LLM 调用 tool_use
-    没有 tool_result 配对而 400。
-
-    用途：前端"编辑用户消息"（截断到该消息之前 + 用户改完发送）和"回滚到此处"
-    （截断到该消息之前）共用本端点。前端只需算出"该消息在 messages 数组中的
-    index"作为 ``keep`` 即可。
-    """
-    session_mgr = get_session_manager()
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="body 必须是 JSON 对象")
-    raw = body.get("keep")
-    try:
-        keep = int(raw) if raw is not None else 0
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="keep 必须是整数")
-    if keep < 0:
-        raise HTTPException(status_code=400, detail="keep 不能为负数")
-
-    result = await session_mgr.truncate_messages(session_id, keep)
-    if result is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    return {
-        "status": "success",
-        "session_id": session_id,
-        "removed_lines": result.get("removed_lines", 0),
-        "kept_visible": result.get("kept_visible", 0),
-        "message_count": result.get("message_count", 0),
-    }
-
-
-@app.patch("/sessions/{session_id}/messages/{visible_index}")
-async def edit_session_message(session_id: str, visible_index: int, body: dict):
-    """编辑指定"用户视角"消息的文本内容（v4 2026-05-22 引入，L2 聊天编辑）。
-
-    Body 两种合法形态（与 ``Session.edit_message`` payload 对齐）：
-
-    1. user 消息（原 content 是字符串）::
-
-        {"content": "新文本"}
-
-    2. assistant 消息（原 content 是 list[ContentBlock]）::
-
-        {"block_patches": [
-            {"block_index": 0, "type": "text", "content": "新可见文字"},
-            {"block_index": 2, "type": "thinking", "content": "新思考"},
-        ]}
-
-    - ``visible_index`` 是 messages 数组 0-indexed 索引（跟 truncate 的 keep 口径一致）。
-    - tool_use / tool_result 块**不可编辑**，要改请走 truncate + 重发。
-    - assistant patch 的 ``type`` 必须与原块类型匹配（防错位），否则 400。
-
-    Returns:
-        ``{"status": "success", "edited": bool, ...}``
-    """
-    session_mgr = get_session_manager()
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="body 必须是 JSON 对象")
-    if visible_index < 0:
-        raise HTTPException(status_code=400, detail="visible_index 不能为负数")
-
-    try:
-        result = await session_mgr.edit_message(session_id, visible_index, body)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    if result is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    if not result.get("edited"):
-        # 业务上不算错（比如内容相同 / 越界），但前端应能区分
-        return {
-            "status": "noop",
-            "session_id": session_id,
-            "visible_index": visible_index,
-            "reason": result.get("reason", "未发生编辑"),
-        }
-
-    return {
-        "status": "success",
-        "session_id": session_id,
-        "visible_index": visible_index,
-        "edited": True,
-        "role": result.get("role"),
-        "fields_changed": result.get("fields_changed", 0),
-    }
-
-
-@app.delete("/sessions/{session_id}/messages/{visible_index}")
-async def delete_session_message(session_id: str, visible_index: int):
-    """删除指定"用户视角"消息（v5 2026-05-26 单条删除，对齐 Cherry "选哪条删哪条"）。
-
-    - ``visible_index`` 是 messages 数组 0-indexed 索引（与 truncate / edit 口径一致）。
-    - 删 user 普通消息：仅删该行。
-    - 删 assistant turn：删该行 + 紧随其后的 tool_result / image artifact 行
-      （永远不留孤儿 tool_use/tool_result 配对，下次 LLM 调用零 400 风险）。
-    - emotion/mask/worker 等非 message 行**保留**（会话级状态）。
-
-    Returns:
-        ``{status: success|noop, session_id, visible_index, deleted, role, removed_lines}``
-    """
-    session_mgr = get_session_manager()
-    if visible_index < 0:
-        raise HTTPException(status_code=400, detail="visible_index 不能为负数")
-
-    result = await session_mgr.delete_message(session_id, visible_index)
-    if result is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    if not result.get("deleted"):
-        return {
-            "status": "noop",
-            "session_id": session_id,
-            "visible_index": visible_index,
-            "reason": result.get("reason", "未发生删除"),
-        }
-
-    return {
-        "status": "success",
-        "session_id": session_id,
-        "visible_index": visible_index,
-        "deleted": True,
-        "role": result.get("role"),
-        "removed_lines": result.get("removed_lines", 0),
-        "message_count": result.get("message_count"),
-    }
-
-
-# ====== 会话工作区绑定 API ======
-
-@app.get("/sessions/{session_id}/workspace")
-async def get_session_workspace(session_id: str):
-    """读取会话绑定的工作区路径（None 表示使用默认工作区）。"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    return {
-        "session_id": session.id,
-        "workspace_path": session.workspace_path,
-    }
-
-
-@app.put("/sessions/{session_id}/workspace")
-async def update_session_workspace(session_id: str, body: dict):
-    """设置/重置会话绑定的工作区路径。body: {workspace_path: str | null}。"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    raw = body.get("workspace_path") if isinstance(body, dict) else None
-    if raw is not None and not isinstance(raw, str):
-        raise HTTPException(status_code=400, detail="workspace_path 必须是字符串或 null")
-    saved = session.set_workspace_path(raw)
-    return {
-        "session_id": session.id,
-        "workspace_path": saved,
-    }
-
-
-@app.put("/sessions/{session_id}/project")
-async def update_session_project(session_id: str, body: dict):
-    """绑定/解绑会话的项目命名空间。body: {namespace: str | null, agent_id?: str}。
-
-    namespace 必须已注册（REGISTRY.json 存在）；null/空串 = 解绑。
-    绑定后该会话的记忆上下文只挂载该项目的状态卡，其他项目物理隔离。
-    """
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    raw_ns = body.get("namespace") if isinstance(body, dict) else None
-    if raw_ns is None or (isinstance(raw_ns, str) and not raw_ns.strip()):
-        session.set_project_namespace(None)
-        return {"session_id": session.id, "project_namespace": None}
-
-    if not isinstance(raw_ns, str):
-        raise HTTPException(status_code=400, detail="namespace 必须是字符串或 null")
-
-    agent_id = body.get("agent_id") or session.agent_id
-    ns_manager = get_memory_manager(agent_id=agent_id).namespace_manager
-    ns_entry = ns_manager.get_namespace(raw_ns.strip())
-    if not ns_entry:
-        raise HTTPException(status_code=404, detail=f"项目命名空间不存在: {raw_ns}")
-    if ns_entry.get("status") == "archived":
-        raise HTTPException(status_code=400, detail=f"项目「{ns_entry.get('name', raw_ns)}」已归档，请先恢复后再绑定")
-
-    session.set_project_namespace(ns_entry["id"])
-    return {"session_id": session.id, "project_namespace": session.project_namespace}
-
-
-# ====== Goal 模式 API（目标驱动持续推演）======
-
-@app.get("/sessions/{session_id}/goal")
-async def get_session_goal_api(session_id: str):
-    """读取会话当前的 GoalState。"""
-    from backend.goal_models import get_session_goal
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    goal = get_session_goal(session)
-    return {
-        "session_id": session.id,
-        "goal": goal.model_dump() if (goal and hasattr(goal, "model_dump")) else (goal.dict() if goal else None)
-    }
-
-
-@app.post("/sessions/{session_id}/goal")
-async def update_session_goal_api(session_id: str, body: dict):
-    """
-    更新或控制会话 Goal。
-    body: {
-        "action": "set" | "pause" | "resume" | "clear",
-        "objective"?: str,
-        "max_turns"?: int
-    }
-    """
-    import uuid
-    import time
-    from backend.goal_models import (
-        GoalState,
-        get_session_goal,
-        set_session_goal,
-        clear_session_goal
-    )
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="body 必须是对象")
-
-    action = body.get("action", "set")
-    current_goal = get_session_goal(session)
-
-    if action == "clear":
-        clear_session_goal(session)
-        return {"session_id": session.id, "goal": None}
-
-    if action == "pause":
-        if current_goal:
-            current_goal.status = "paused"
-            set_session_goal(session, current_goal)
-        return {
-            "session_id": session.id,
-            "goal": current_goal.model_dump() if (current_goal and hasattr(current_goal, "model_dump")) else (current_goal.dict() if current_goal else None)
-        }
-
-    if action == "resume":
-        if current_goal and current_goal.status in ("paused", "blocked"):
-            current_goal.status = "active"
-            current_goal.blocked_reason = None
-            set_session_goal(session, current_goal)
-        return {
-            "session_id": session.id,
-            "goal": current_goal.model_dump() if (current_goal and hasattr(current_goal, "model_dump")) else (current_goal.dict() if current_goal else None)
-        }
-
-    if action == "set":
-        objective = body.get("objective", "").strip()
-        if not objective:
-            raise HTTPException(status_code=400, detail="objective 目标内容不能为空")
-        max_turns = int(body.get("max_turns", 15) or 15)
-        new_goal = GoalState(
-            goal_id=f"goal_{uuid.uuid4().hex[:8]}",
-            session_id=session.id,
-            objective=objective,
-            status="active",
-            max_turns=max_turns,
-            used_turns=0,
-            created_at=time.time(),
-            updated_at=time.time(),
-        )
-        set_session_goal(session, new_goal)
-        return {
-            "session_id": session.id,
-            "goal": new_goal.model_dump() if hasattr(new_goal, "model_dump") else new_goal.dict()
-        }
-
-    raise HTTPException(status_code=400, detail=f"不支持的 action: {action}")
-
-
-# ====== @ 上下文候选检索 API（@ mention 数据源）======
-
-@app.post("/context/scope/match")
-async def match_context_scope(body: dict):
-    """模糊匹配 ScopeItem 候选（前端 @ 下拉数据源）。
-
-    body: {query: str, types?: ['file', 'directory', 'rule', 'code_map', 'code_context'], limit?: int}
-    返回: {items: ScopeItem[]}
-    """
-    from . import paths as paths_mod
-    from .context_scope import DEFAULT_LIMIT, match_scope_items
-    from .scope_item import dump_scope_items
-
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="body 必须是对象")
-    query = body.get("query", "")
-    if not isinstance(query, str):
-        raise HTTPException(status_code=400, detail="query 必须是字符串")
-    types_raw = body.get("types")
-    types = None
-    if types_raw is not None:
-        if not isinstance(types_raw, list):
-            raise HTTPException(status_code=400, detail="types 必须是数组")
-        types = [str(t) for t in types_raw if isinstance(t, str)]
-    limit_raw = body.get("limit")
-    try:
-        limit = int(limit_raw) if limit_raw is not None else DEFAULT_LIMIT
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="limit 必须是整数")
-    limit = max(1, min(limit, 100))
-
-    project_root = paths_mod.legacy_project_root()
-    items = await asyncio.to_thread(
-        match_scope_items,
-        query,
-        project_root=project_root,
-        types=types,
-        limit=limit,
-    )
-    return {"items": dump_scope_items(items)}
-
-
-# ====== 跨会话感知 API ======
-
-@app.get("/sessions/{session_id}/awareness")
-async def get_session_awareness(session_id: str):
-    """获取同角色其他会话的感知信息（不含对话内容，隐私边界）"""
-    session_mgr = get_session_manager()
-    awareness = await session_mgr.get_peer_awareness(session_id)
-    return {"session_id": session_id, "peers": awareness}
-
-
-@app.post("/sessions/{session_id}/reactivate")
-async def reactivate_session(session_id: str):
-    """重新激活空闲会话"""
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    if session.status == "terminated":
-        raise HTTPException(status_code=400, detail="已终止的会话无法重新激活")
-    session.status = "active"
-    session.updated_at = datetime.now().isoformat()
-    session.last_active_at = session.updated_at
-    session.save_meta()
-    return {"session": {
-        "id": session.id,
-        "status": session.status,
-        "updatedAt": session.updated_at,
-    }}
+# ----- 消息块转换与会话分页组装 → backend/message_blocks.py（保留 main.py 兼容导出） -----
+from backend.message_blocks import (
+    _extract_message_segments,
+    _segments_to_anthropic_blocks,
+    _hydrate_segments_tool_exec_meta,
+    _anthropic_blocks_to_segments,
+    _build_session_response_messages,
+    _is_v3_tool_result_user_entry,
+    _index_session_message_spans,
+    _build_session_response_payload,
+)
+
+# ----- 多会话管理 / Goal / Workspace / @ Scope / 清空历史 → backend/routes/sessions_routes.py -----
+from backend.routes.sessions_routes import (
+    router as _sessions_router,
+    SessionCreate,
+    list_sessions,
+    create_session,
+    search_sessions,
+    get_session,
+    delete_session,
+    update_session_title,
+    truncate_session,
+    edit_session_message,
+    delete_session_message,
+    get_session_workspace,
+    update_session_workspace,
+    update_session_project,
+    get_session_goal_api,
+    update_session_goal_api,
+    match_context_scope,
+    get_session_awareness,
+    reactivate_session,
+    clear_history,
+)
+app.include_router(_sessions_router)
 
 
 # ----- 记忆系统 API：/memory/* → 已拆分到 backend/routes/memory_routes.py -----
@@ -3031,16 +2168,6 @@ app.include_router(_export_import_router)
 # ----- Cron jobs API：/cron/jobs* ----
 from backend.routes import cron_router as _cron_router
 app.include_router(_cron_router)
-
-
-# ----- 跨角色消息 API：/social/messages* ----
-from backend.routes import social_messages_router as _social_messages_router
-app.include_router(_social_messages_router)
-
-
-# ----- 社交网络图 API：/social/graph/* ----
-from backend.routes import social_graph_router as _social_graph_router
-app.include_router(_social_graph_router)
 
 
 # ----- 用户档案 API：/user/profile ----
@@ -3159,12 +2286,6 @@ from backend.routes import git_router as _git_router
 app.include_router(_git_router)
 
 
-# ----- 游戏化打磨 API：/game/*（attention / jealousy / achievements / notifications）----
-# 从 main.py 拆出（路由瘦身），路径与行为不变。handler 仅依赖 game_mechanics 单例。
-from backend.routes import game_router as _game_router
-app.include_router(_game_router)
-
-
 # ----- 监控/诊断 API：/tools/stats* · /stats/prompt_cache · /debug/flags · /system/health ----
 # 从 main.py 拆出（路由瘦身），路径与行为不变。handler 均函数内惰性 import，零模块级依赖。
 from backend.routes import monitoring_router as _monitoring_router
@@ -3242,529 +2363,15 @@ except Exception as _gateway_router_exc:  # noqa: BLE001
 # 详见文件末尾 "Remote Access M8a 注册块" 段。
 
 
-# ----- 对话历史 -----
-@app.delete("/history")
-async def clear_history(session_id: Optional[str] = None):
-    """清空当前会话历史"""
-    sid = session_id or "default"
-    session_mgr = get_session_manager()
-    session = await session_mgr.get_session(sid)
-    if session:
-        _notify_session_end_for_participants(
-            session,
-            memory_manager_factory=get_memory_manager,
-        )
-        await session.close()
-        session.conversation_history = []
-        session.message_count = 0
-        session.updated_at = datetime.now().isoformat()
-        session.last_active_at = session.updated_at
-        session.invalidate_context_checkpoint()
-        session.save_meta()
-        if session.transcript_path.exists():
-            session.transcript_path.write_text("", encoding='utf-8')
-
-    return {"status": "success", "message": "对话历史已清空"}
-
-
-# 全局事件 SSE — 跨 session 订阅 EventBus 上"用户跨 session 关心"的事件
-# 白名单：cron_fired/cron_jobs_changed（toast/CronJobsPanel）；tasks_changed
-# （InlineTasksPanel 免轮询刷新）。新增类型必须同步加，否则不订阅就到不了浏览器。
-_GLOBAL_SSE_ALLOWED_TYPES = ("cron_fired", "cron_completed", "cron_failed", "cron_jobs_changed", "tasks_changed")
-
-
-@app.get("/events/global")
-async def global_events_stream(request: Request):
-    """跨 session 全局事件 SSE 长连接。
-
-    与 /sessions/{sid}/events 平行：那个走 sse_manager（per-session ring
-    buffer），这个走 v2 EventBus（process-wide fan-out）。
-
-    白名单 _GLOBAL_SSE_ALLOWED_TYPES：仅 cron_fired 等真正"用户跨 session
-    关心"的事件，避免把所有 LLM/工具事件灌给前端 toast。
-
-    断线即清理订阅，不做 backlog 重放（错过就错过；transcript 已有持久副本）。
-    多 tab 同开会同时收到事件，前端按 event_id 自行 dedup。
-    """
-    from liuruyan.buses import AgentEvent, get_event_bus
-
-    bus = get_event_bus()
-    if bus is None:
-        raise HTTPException(status_code=503, detail="EventBus not initialized")
-
-    queue: asyncio.Queue = asyncio.Queue(maxsize=200)
-
-    async def _on_event(event: AgentEvent) -> None:
-        # bus.publish 出错 swallow（队列满 → 慢消费者丢事件，不阻塞 publisher）
-        try:
-            queue.put_nowait({
-                "event_id": event.event_id,
-                "type": event.type,
-                "trace_id": event.trace_id,
-                "session_id": event.session_id,
-                "agent_id": event.agent_id,
-                "payload": event.payload,
-                "ts": event.ts,
-            })
-        except asyncio.QueueFull:
-            pass
-
-    unsubs = []
-    for ev_type in _GLOBAL_SSE_ALLOWED_TYPES:
-        unsubs.append(bus.subscribe(ev_type, _on_event))
-
-    async def generate():
-        # 立刻吐一个 hello 事件让前端 EventSource onopen 触发，方便调试
-        yield encode_sse_event({"event_id": 0, "type": "hello", "ts": time.time()})
-        try:
-            while True:
-                # 心跳：每 30s 没事件就吐一个 comment line 让代理 / 反向代理不掉连
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=30.0)
-                    yield encode_sse_event(event)
-                except asyncio.TimeoutError:
-                    yield ": heartbeat\n\n"
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            logger.error("[SSE-global] error: %s", exc)
-        finally:
-            for un in unsubs:
-                try:
-                    un()
-                except Exception:
-                    pass
-
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
-# ----- Cron jobs API：/cron/jobs* → 已拆分到 backend/routes/cron_routes.py -----
-# （路径与行为不变；见上方 include_router(_cron_router)）
-
-
-@app.get("/sessions/{session_id}/events")
-async def session_events_stream(session_id: str, request: Request):
-    """Phase 1B-4：per-session SSE 长连接 endpoint。
-
-    前端独立 EventSource('/sessions/{sid}/events') 订阅本 session 的
-    sse_manager channel，拿到 worker_* / task_routed / subagent_* / 心跳
-    等所有事件，实时驱动派发卡 UI（不再依赖 /chat 流 + polling 重建）。
-
-    断线续传：header `Last-Event-ID` 或 query `last_event_id` 任一指定即从该
-    event_id 之后回放 ring buffer。前端首次连接显式传 `?last_event_id=0` 拿
-    全量 backlog，重建 dispatch state。
-    """
-    last_event_id = parse_last_event_id(
-        request.headers.get("last-event-id"),
-        request.query_params.get("last_event_id"),
-    )
-
-    sse_manager_local = get_sse_manager()
-
-    async def generate():
-        try:
-            async for event in sse_manager_local.subscribe(
-                session_id,
-                last_event_id=last_event_id,
-                include_replay_control=True,
-            ):
-                yield encode_sse_event(event)
-        except asyncio.CancelledError:
-            # 客户端断线：fastapi 会取消该 task；正常退出
-            raise
-        except Exception as exc:  # noqa: BLE001
-            logger.error("[SSE-events] sid=%s error: %s", session_id, exc)
-
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
-# ====== 跨角色消息通道 API (Phase 3.1) ======
-
-from backend.social_bus import (
-    get_message_bus, CrossAgentMessage, PrivacyFilter,
-    MSG_INFORM, MSG_REQUEST, MSG_REACT, MSG_GOSSIP,
-    MSG_TASK, MSG_REPORT,
-    PRIORITY_LOW, PRIORITY_NORMAL, PRIORITY_HIGH, PRIORITY_URGENT,
+# ----- 实时事件 SSE & 统一多路复用 WebSocket（/events/global · /sessions/{sid}/events · /ws/events）→ backend/routes/events_routes.py -----
+from backend.routes.events_routes import (
+    router as _events_router,
+    _GLOBAL_SSE_ALLOWED_TYPES,
+    global_events_stream,
+    session_events_stream,
+    ws_events_endpoint,
 )
-
-
-# CrossMessageSend 模型 + /social/messages* 路由
-# → 已拆分到 backend/routes/social_messages_routes.py
-# （路径与行为不变；见上方 include_router(_social_messages_router)）
-
-
-# ConsultRequest 模型 → 已拆分到 backend/routes/social_collab_routes.py
-
-def _extract_message_segments(role: str, content: str) -> List[Dict]:
-    if role != "assistant":
-        return _normalize_session_segments(None, content)
-
-    if not content:
-        return []
-
-    try:
-        parsed = json.loads(content)
-        depth = 0
-        while (
-            depth < 3
-            and isinstance(parsed, dict)
-            and isinstance(parsed.get("content"), str)
-            and parsed["content"].strip().startswith("{")
-        ):
-            try:
-                inner = json.loads(parsed["content"])
-            except Exception:
-                break
-            if isinstance(inner, dict):
-                parsed = inner
-                depth += 1
-            else:
-                break
-
-        if isinstance(parsed, dict):
-            agent_id = None
-            raw_segments = parsed.get("segments")
-            if isinstance(raw_segments, list):
-                for segment in raw_segments:
-                    if isinstance(segment, dict) and segment.get("agent_id"):
-                        agent_id = segment.get("agent_id")
-                        break
-                return _normalize_session_segments(raw_segments, parsed.get("content", "") or "", agent_id)
-
-            if isinstance(parsed.get("content"), str):
-                return _normalize_session_segments(None, parsed["content"])
-    except Exception:
-        pass
-
-    return _normalize_session_segments(None, content)
-
-def _segments_to_anthropic_blocks(segments: List[Dict]) -> Dict[str, Any]:
-    """从 segments 数组转成 Anthropic Messages API 格式的 content blocks（保留交错顺序）。
-
-    这是 v3 规范写盘格式的核心 helper：
-    逐个把 segments 映射成 Anthropic content block，保留 text/tool_use/thinking
-    的交错顺序。
-
-    Anthropic Messages API content blocks（按 spec）：
-        - {"type": "thinking", "thinking": "..."}
-        - {"type": "text", "text": "..."}
-        - {"type": "tool_use", "id": "...", "name": "...", "input": {...}}
-        - {"type": "tool_result", "tool_use_id": "...", "content": "..."}  ← 走 user 消息
-
-    本函数只输出 assistant 消息那部分（thinking + text + tool_use blocks），
-    tool_result 单独拆出来交给调用方拼成 user 消息。
-
-    Returns:
-        {
-            "assistant_blocks": list of thinking/text/tool_use blocks（按 segments 原顺序）,
-            "tool_results": list of {tool_use_id, content}（按 segments 原顺序），
-                            调用方拼成 user 消息：role=user, content=[tool_result, ...]
-            "image_user_messages": list of {content_blocks, tool_use_ids, tool_names}
-                            （多模态延迟图像投递机制：本轮工具产 image 拼成的独立 user message，
-                            session 写盘时单独成一条 transcript user entry，紧跟
-                            tool_results user message 之后）
-        }
-
-    设计取舍：
-    - tool_use.input 在 Anthropic 协议里是 dict（不是字符串）—— 跟 OpenAI 协议刚好相反，
-      OpenAI 那边 arguments 是 JSON 字符串。我们盘上存 dict（更可读、解析成本低），
-      调 OpenAI / 讯飞时 to_openai_messages adapter 会 json.dumps 拍成字符串。
-    - thinking block 的 signature 字段我们暂不存（讯飞 anthropic 兼容协议不返；真 Anthropic
-      原生返但我们目前也没把它从 LLM stream 提到 segments 里）。如果未来要支持 prompt
-      caching 完整签名验证，runtime_segments 那侧需要先补 signature 透传链。
-    """
-    assistant_blocks: List[Dict[str, Any]] = []
-    tool_results: List[Dict[str, Any]] = []
-    image_user_messages: List[Dict[str, Any]] = []
-    tool_exec_meta: Dict[str, Dict[str, Any]] = {}
-
-    for seg in segments or []:
-        if not isinstance(seg, dict):
-            continue
-        stype = seg.get("type")
-        if stype == "thinking":
-            thinking_text = seg.get("content", "") or ""
-            if thinking_text:
-                assistant_blocks.append({
-                    "type": "thinking",
-                    "thinking": thinking_text,
-                })
-        elif stype == "text":
-            text = seg.get("content", "") or ""
-            if text:
-                assistant_blocks.append({
-                    "type": "text",
-                    "text": text,
-                })
-        elif stype == "tool_call":
-            # runtime_segments 双写 input/arguments，优先 input
-            args = seg.get("input")
-            if args is None:
-                args = seg.get("arguments")
-            # Anthropic input 字段必须是 dict，字符串要解
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args) if args.strip() else {}
-                except (json.JSONDecodeError, ValueError):
-                    args = {}
-            elif not isinstance(args, dict):
-                args = {}
-            tc_id = seg.get("tool_use_id") or seg.get("id") or ""
-            tool_block: Dict[str, Any] = {
-                "type": "tool_use",
-                "id": tc_id,
-                "name": seg.get("tool_name") or seg.get("name") or "",
-                "input": args,
-            }
-            thought_sig = seg.get("thought_signature") or seg.get("thoughtSignature")
-            if thought_sig:
-                tool_block["thought_signature"] = thought_sig
-            assistant_blocks.append(tool_block)
-            if tc_id:
-                meta_bucket = tool_exec_meta.setdefault(str(tc_id), {})
-                for mk in ("concurrency_class", "stage_index", "stage_mode", "stage_size"):
-                    mv = seg.get(mk)
-                    if mv is not None:
-                        meta_bucket[mk] = mv
-        elif stype == "tool_result":
-            # 多模态延迟图像分块投递机制
-            # （image 已被 llm_client 拆走当 deferred user message）。
-            # 兼容老 transcript：seg["content_blocks"] 历史上可能存 list[block]
-            # （Stage 1b 写盘格式），照旧透传以免破坏老对话回放。
-            tc_id = seg.get("tool_use_id") or ""
-            cb = seg.get("content_blocks")
-            if isinstance(cb, list) and cb:
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": tc_id,
-                    "content": cb,
-                })
-            else:
-                result = seg.get("result")
-                if result is None:
-                    result = seg.get("content", "") or ""
-                if not isinstance(result, str):
-                    result = json.dumps(result, ensure_ascii=False)
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": tc_id,
-                    "content": result,
-                })
-            if tc_id:
-                meta_bucket = tool_exec_meta.setdefault(str(tc_id), {})
-                for mk in ("concurrency_class", "stage_index", "stage_mode", "stage_size", "duration_ms", "is_error"):
-                    mv = seg.get(mk)
-                    if mv is not None:
-                        meta_bucket[mk] = mv
-        elif stype == "tool_image_attachment":
-            # 多模态延迟图像分块投递机制
-            # 让模型在合法位置（user message.content 里）看到真图，避免反代
-            # 在转 OpenAI 协议时把 tool_result.content 内的 image 剥光。
-            cb = seg.get("content_blocks")
-            if isinstance(cb, list) and cb:
-                image_user_messages.append({
-                    "content_blocks": cb,
-                    "tool_use_ids": list(seg.get("tool_use_ids") or []),
-                    "tool_names": list(seg.get("tool_names") or []),
-                })
-        # system_notice / 其它柳如烟自有类型：不映射到 LLM 协议层
-        # 仍走前端 SSE / segments 链路，跟旧逻辑一致
-
-    cleaned_meta = {tid: m for tid, m in tool_exec_meta.items() if m}
-    return {
-        "assistant_blocks": assistant_blocks,
-        "tool_results": tool_results,
-        "image_user_messages": image_user_messages,
-        "tool_exec_meta": cleaned_meta,
-    }
-
-
-def _hydrate_segments_tool_exec_meta(
-    segments: List[Dict[str, Any]],
-    tool_exec_meta: Any,
-) -> None:
-    """把持久化在消息外层的 tool_exec_meta 回填到 segments；旧历史无此字段时由后端注册表权威兜底。"""
-    if not segments:
-        return
-    meta_map = tool_exec_meta if isinstance(tool_exec_meta, dict) else {}
-
-    from backend.tools.builtin.clean_registry import (
-        is_tool_result_error,
-        plan_tool_stages,
-        registry as _global_tool_registry,
-    )
-
-    # 1. 先回填已持久化的精确元数据（含历史当时真实耗时、失败态、调度阶段）
-    for seg in segments:
-        if not isinstance(seg, dict):
-            continue
-        stype = seg.get("type")
-        tid = seg.get("tool_use_id")
-        if stype == "tool_call" and tid:
-            entry = meta_map.get(str(tid))
-            if isinstance(entry, dict):
-                for mk in ("concurrency_class", "stage_index", "stage_mode", "stage_size", "duration_ms", "is_error"):
-                    if entry.get(mk) is not None:
-                        seg[mk] = entry[mk]
-        elif stype == "tool_result":
-            entry = meta_map.get(str(tid)) if tid else None
-            if isinstance(entry, dict):
-                for mk in ("duration_ms", "is_error", "concurrency_class", "stage_index", "stage_mode", "stage_size"):
-                    if entry.get(mk) is not None:
-                        seg[mk] = entry[mk]
-            if seg.get("is_error") is None and is_tool_result_error(seg.get("content")):
-                seg["is_error"] = True
-
-    # 2. 对缺少调度元数据的连续 tool_call 段（老历史消息），用后端真实注册表权威补齐
-    idx = 0
-    n = len(segments)
-    while idx < n:
-        if isinstance(segments[idx], dict) and segments[idx].get("type") == "tool_call":
-            run_end = idx
-            while run_end < n and isinstance(segments[run_end], dict) and segments[run_end].get("type") == "tool_call":
-                run_end += 1
-            run = segments[idx:run_end]
-            needs_plan = any(
-                seg.get("stage_mode") is None or seg.get("concurrency_class") is None
-                for seg in run
-            )
-            if needs_plan:
-                stages = plan_tool_stages(
-                    [{"name": seg.get("tool_name") or seg.get("name") or ""} for seg in run],
-                    _global_tool_registry.get_concurrency_class,
-                )
-                cursor = 0
-                for stage in stages:
-                    stage_size = len(stage["calls"])
-                    for _ in stage["calls"]:
-                        seg = run[cursor]
-                        seg.setdefault("concurrency_class", stage["concurrency_class"])
-                        seg.setdefault("stage_index", stage["stage_index"])
-                        seg.setdefault("stage_mode", stage["stage_mode"])
-                        seg.setdefault("stage_size", stage_size)
-                        cursor += 1
-            idx = run_end
-        else:
-            idx += 1
-
-
-def _anthropic_blocks_to_segments(
-    content: Any,
-    agent_id: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    """从 Anthropic content blocks 数组反向重建 segments（前端展示用）。
-
-    与 _segments_to_anthropic_blocks 是逆向操作。读盘后 /sessions/{id} 端点用
-    本函数把 content blocks 拍成前端期待的 segments 数组（顺序天然保留）。
-
-    Args:
-        content: 可能是 str（极简 assistant 只有文本）或 list[ContentBlock]
-        agent_id: 协作场景下标识 segment 来源 agent
-
-    Returns:
-        前端期待的 segments 数组（thinking/text/tool_call/tool_result 各类型）
-    """
-    if isinstance(content, str):
-        # str content（无交错时也合法，比如纯文本回复）
-        if not content:
-            return []
-        # v4 (2026-05-22) L2 edit：纯字符串 content 没有"block 索引"概念，
-        # 不设 block_index；前端编辑这类 assistant 消息要走 user 消息的纯文本编辑路径
-        # （实际上后端 transcript.edit_message 的 assistant 分支只接受 list content，
-        #  纯字符串 assistant content 走不到 block_patches，需要不同编辑策略）。
-        return [{"id": 0, "type": "text", "content": content, "agent_id": agent_id}]
-
-    if not isinstance(content, list):
-        return []
-
-    out: List[Dict[str, Any]] = []
-    for src_idx, block in enumerate(content):
-        if not isinstance(block, dict):
-            continue
-        btype = block.get("type")
-        # v4 (2026-05-22) L2 edit：记录原始 block 在 content[] 中的下标，
-        # 供前端 editSessionMessage 构造 block_patches[].block_index 用。
-        # 即使内容为空被跳过的块（empty thinking/text）也占一个 src_idx，
-        # 所以 src_idx ≠ len(out)，必须用 enumerate 提供的下标。
-        if btype == "thinking":
-            text = block.get("thinking", "") or ""
-            if text:
-                out.append({
-                    "id": len(out),
-                    "type": "thinking",
-                    "content": text,
-                    "agent_id": agent_id,
-                    "block_index": src_idx,
-                })
-        elif btype == "text":
-            text = block.get("text", "") or ""
-            if text:
-                out.append({
-                    "id": len(out),
-                    "type": "text",
-                    "content": text,
-                    "agent_id": agent_id,
-                    "block_index": src_idx,
-                })
-        elif btype == "tool_use":
-            tc_input = block.get("input", {}) or {}
-            name = block.get("name", "") or ""
-            tc_id = block.get("id", "") or ""
-            # 只保留单一 arguments 字段（避免与 input 重复序列化双倍体积）；前端读取优先 input ?? arguments。
-            out.append({
-                "id": len(out),
-                "type": "tool_call",
-                "tool_name": name,
-                "name": name,
-                "tool_use_id": tc_id,
-                "arguments": tc_input,
-                "agent_id": agent_id,
-                "block_index": src_idx,
-            })
-        elif btype == "tool_result":
-            # tool_result block 通常出现在 user 消息里；assistant content 里出现属异常，
-            # 仍尽力还原成前端 segments 让用户看到。
-            # 注意：当本函数被 get_session 第二次调用合并 user(tool_result) 时，
-            # 这里的 block_index 指向的是 user message 的 content[]，**不是**
-            # assistant message 的——前端不应用此 block_index 编辑 assistant。
-            # 编辑器只允许 text/thinking 段被选中，所以无关。
-            tcid = block.get("tool_use_id", "") or ""
-            tr_content = block.get("content", "") or ""
-            if isinstance(tr_content, list):
-                # Anthropic 协议允许 tool_result.content 是 list of text/image blocks
-                tr_content = "\n".join(
-                    b.get("text", "") for b in tr_content
-                    if isinstance(b, dict) and b.get("type") == "text"
-                )
-            # 只保留单一 content 字段（避免与 result 重复序列化双倍工具输出）；前端读取优先 result ?? content。
-            out.append({
-                "id": len(out),
-                "type": "tool_result",
-                "tool_use_id": tcid,
-                "content": tr_content,
-                "agent_id": agent_id,
-                "block_index": src_idx,
-            })
-        # 其他 block 类型（image / document）暂不映射 segments，前端目前也不消费
-
-    return out
-
+app.include_router(_events_router)
 
 
 async def _finalize_chat_turn(
@@ -3840,48 +2447,12 @@ async def _finalize_chat_turn(
         turn_events=assistant_segments,
     )
 
-    emotion_updater = get_emotion_updater()
-    current_emotion = session.emotion_state or session.load_emotion()
-    emotion_result = emotion_updater.update_emotion(
-        agent_id,
-        user_message,
-        assistant_text,
-        current_emotion=current_emotion,
-    )
-    if emotion_result:
-        await session_mgr.update_emotion(session.id, emotion_result)
-        session.emotion_state = emotion_result
-
-    mask_sys = get_mask_system()
-    mask_result = mask_sys.detect_and_update(
-        agent_id,
-        user_message,
-        assistant_text,
-        emotion_data=emotion_result or current_emotion,
-    )
-    if mask_result:
-        await session_mgr.update_emotion(session.id, mask_result)
-        session.emotion_state = mask_result
-
-    _apply_user_relation_update(agent_id, user_message, assistant_text)
-
 
 # 协作流式引擎 _stream_collab_agent_turn + consult/collab 持久化 helper
 # → 已拆分到 backend/routes/social_collab_routes.py
 # /social/consult → 已拆分到 backend/routes/social_collab_routes.py（见 include_router）
-# /social/corridor → 已并入 backend/routes/social_messages_routes.py
-# /social/bus/stats → 已并入 backend/routes/social_messages_routes.py
 # /user/profile → 已拆分到 backend/routes/user_profile_routes.py
 # （路径与行为不变；见上方 include_router）
-
-
-# ====== 社交网络 API (Phase 3.2) ======
-
-# social_graph 常量 import 与 ensure_social_graph 别名已随 collab 路由迁出（main 无剩余使用者）。
-
-
-# ----- 社交网络图 API：/social/graph/* → 已拆分到 backend/routes/social_graph_routes.py -----
-# （路径与行为不变；见上方 include_router(_social_graph_router)）
 
 
 # ====== 场景编排 API (Phase 3.3) ======
@@ -3898,188 +2469,8 @@ async def _finalize_chat_turn(
 # /social/collab-chat/{scene_id} (DELETE) → 已拆分到 backend/routes/social_collab_routes.py
 
 
-@app.post("/agents/{agent_id}/open-folder")
-async def open_agent_folder(agent_id: str):
-    """在文件管理器中打开智能体工作目录"""
-    import subprocess
-    manager = get_agent_manager()
-    agent_dir = manager.agents_dir / agent_id
-    if not agent_dir.exists():
-        return {"success": False, "error": f"目录不存在: {agent_dir}"}
-    try:
-        subprocess.Popen(["explorer", str(agent_dir)])
-        return {"success": True, "path": str(agent_dir)}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-@app.post("/workspace/open-folder")
-async def open_workspace_folder(body: dict):
-    """在文件管理器中打开指定工作目录"""
-    import subprocess
-    target_path = body.get("path") if isinstance(body, dict) else None
-    if not target_path:
-        try:
-            from .lry_workspace import resolve_workspace_root
-            root = resolve_workspace_root()
-            target_path = str(root) if root else None
-        except Exception:
-            target_path = None
-    if not target_path or not os.path.exists(target_path):
-        return {"success": False, "error": f"目录不存在: {target_path}"}
-    try:
-        if sys.platform == "win32":
-            subprocess.Popen(["explorer", str(target_path)])
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(target_path)])
-        else:
-            subprocess.Popen(["xdg-open", str(target_path)])
-        return {"success": True, "path": str(target_path)}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-@app.get("/health")
-async def health_check():
-    """健康检查（v1 兼容路径，保留不动）"""
-    manager = get_agent_manager()
-    return {
-        "status": "healthy",
-        "timestamp": datetime.now().isoformat(),
-        "agents_count": len(manager.list_agents())
-    }
-
-
-# ── v2 健康检查端点（Kubernetes 风格 liveness / readiness）────────────────
-# 设计：docs/architecture_v2/02_runtime_core.md § 10
-# /healthz 是 liveness：FastAPI 起来即 200，不查任何下游
-# /readyz 是 readiness：依赖（数据目录 / 池 / LLM）就绪才 200，否则 503
-
-@app.get("/healthz")
-async def healthz():
-    """v2 liveness probe — FastAPI 起来即 200。
-
-    附带 v2 channels 装配状态（运维可观测）：
-    - ``v2_channels``: enabled / disabled / not_configured
-    - ``v2_channels_web``: 是否启用 ephemeral web channel
-    - ``registered_kinds``: registry 已注册的 subagent kinds（F-1' placeholder）
-
-    failure-mode：任何 v2 状态查询失败 → 字段填 "unknown"，liveness 仍 200
-    （/healthz 设计就是"FastAPI 起来即 200"，不应该因 v2 挂掉拒绝 traffic）。
-    """
-    response: dict[str, object] = {"status": "ok"}
-
-    # v2 channels 状态（best-effort）
-    try:
-        from backend.v2_bootstrap import get_v2_channels_handle, is_enabled, is_web_channel_enabled
-        handle = get_v2_channels_handle()
-        if not is_enabled():
-            response["v2_channels"] = "not_configured"
-        elif handle is None:
-            response["v2_channels"] = "setup_failed"
-        else:
-            response["v2_channels"] = "running"
-            response["v2_channels_web"] = handle.web_channel is not None
-            try:
-                response["v2_channels_count"] = len(handle.manager.list_status())
-            except Exception:
-                pass
-    except Exception:
-        response["v2_channels"] = "unknown"
-
-    # v2 subagent registry 状态（best-effort）
-    try:
-        from liuruyan.subagents import get_default_registry
-        kinds = get_default_registry().list_kinds()
-        response["v2_subagent_kinds"] = kinds
-    except Exception:
-        response["v2_subagent_kinds"] = "unknown"
-
-    # v2 F-4 ExecutorPool snapshot（best-effort）
-    try:
-        from liuruyan.subagents import get_default_executor_pool
-        pool = get_default_executor_pool()
-        if pool is None:
-            response["v2_executor_pool"] = "not_configured"
-        else:
-            response["v2_executor_pool"] = pool.snapshot().to_dict()
-    except Exception:
-        response["v2_executor_pool"] = "unknown"
-
-    return response
-
-
-@app.get("/readyz")
-async def readyz():
-    """v2 readiness probe — 依赖就绪才 200，否则 503。
-
-    检查项：
-    - 数据目录可写
-    - 至少一个 LLM 配置（models.json 至少一条）
-
-    池（liuruyan.runtime.pools）走懒启动，不在 readyz 强制初始化；
-    Phase A 阶段不要求所有池都已构造（gateway warmup 由 lifespan 决定）。
-    """
-    from fastapi.responses import JSONResponse
-
-    checks: dict[str, bool] = {}
-
-    # 1. 数据目录可写
-    try:
-        from backend.paths import get_paths
-        paths = get_paths()
-        # 尝试在 base_dir 下原子写一个探针文件
-        from liuruyan.persistence.atomic import atomic_write_text
-        probe = paths.base_dir / ".readyz_probe"
-        atomic_write_text(probe, "ok")
-        probe.unlink(missing_ok=True)
-        checks["data_dir_writable"] = True
-    except Exception:
-        checks["data_dir_writable"] = False
-
-    # 2. 至少一个 LLM 配置可用
-    try:
-        manager = get_agent_manager()
-        # agents 至少 1 个 + models.json 至少 1 条
-        checks["at_least_one_agent"] = len(manager.list_agents()) > 0
-    except Exception:
-        checks["at_least_one_agent"] = False
-
-    if all(checks.values()):
-        return {"status": "ready", "checks": checks}
-    return JSONResponse(
-        {"status": "not_ready", "checks": checks},
-        status_code=503,
-    )
-
-
-# ======================================================================
-# Phase 3.4 游戏化打磨 API → 已拆分到 backend/routes/game_routes.py
-# （路径 /game/* 与行为不变；见上方 include_router(_game_router)）
-# ======================================================================
-
-
-# ====== 工具统计 / Prompt Cache / debug / system health API ======
-#   → 已拆分到 backend/routes/monitoring_routes.py
-# ====== 任务管理 API /tasks/* ======
-#   → 已拆分到 backend/routes/task_routes.py
-# （路径与行为不变；见上方 include_router(_monitoring_router / _task_router)）
-
-
-# ======================================================================
-# ====== 统一多路复用事件 WebSocket（/ws/events）=======================
-# ======================================================================
-# 唯一前端实时事件通道：global（领域事件）· session:<sid>（会话副流）· collab:<run_id>（自主协作）
-from fastapi import WebSocket as _WebSocket
-
-
-@app.websocket("/ws/events")
-async def ws_events_endpoint(ws: _WebSocket):
-    """前端统一多路复用 WebSocket 入口（替代多条长连接 EventSource 与历史重复 /ws）。"""
-    from backend.ws_events import serve_events_websocket
-
-    await ws.accept()
-    await serve_events_websocket(ws, global_allowed_types=_GLOBAL_SSE_ALLOWED_TYPES)
+# ----- open-folder / internal/shutdown / health / healthz / readyz → 已并入 backend/routes/chat_io_routes.py -----
+# ----- /ws/events → 已并入 backend/routes/events_routes.py -----
 
 
 # 启动入口

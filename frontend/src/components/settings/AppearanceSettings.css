@@ -1,0 +1,88 @@
+/* ============================================================
+   设置 → 外观与显示（v2 极简卡片布局，叠加在 .tts-v2 体系之上）
+   ============================================================ */
+
+.appearance-v2 {
+  padding: 20px 24px 32px;
+  max-width: 780px;
+  width: 100%;
+  align-self: flex-start;
+  box-sizing: border-box;
+}
+
+.appearance-v2-seg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.appearance-v2-seg-sub {
+  font-size: 11px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 实时阅读预览卡：直接绑定 --font-body / --fs-lg / --fs-code */
+.appearance-v2-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+}
+
+.appearance-v2-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.appearance-v2-preview-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.appearance-v2-preview-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.appearance-v2-preview-body {
+  font-family: var(--font-body);
+  font-size: var(--fs-lg);
+  line-height: var(--lh-body, 1.75);
+  color: var(--text-color);
+  margin: 0;
+}
+
+.appearance-v2-preview-code {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: var(--code-bg, var(--bg-secondary));
+  border: 1px solid var(--code-border, var(--border-light));
+  font-family: var(--font-mono);
+  font-size: var(--fs-code, 14px);
+  line-height: 1.65;
+  color: var(--text-secondary);
+  overflow-x: auto;
+}
+
+.appearance-v2-kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}

@@ -23,6 +23,7 @@ import json
 import logging
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -406,12 +407,13 @@ class EmbeddingIndex:
 # 单例缓存：避免每次 save/recall 都重建 EmbeddingIndex 实例
 # ============================================================================
 
+_MAX_CACHED_INDEXES = 64
 _cache_lock = threading.Lock()
-_index_cache: dict = {}
+_index_cache: "OrderedDict[str, EmbeddingIndex]" = OrderedDict()
 
 
 def get_index(bucket_key: str, bucket_dir: Path) -> Optional[EmbeddingIndex]:
-    """拿 (scope, agent_id) 对应 bucket 的 EmbeddingIndex 实例。
+    """拿 (scope, agent_id) 对应 bucket 的 EmbeddingIndex 实例（带 LRU 驱逐，防长运行向量矩阵撑爆内存）。
 
     bucket_key 通常是 "private:<agent_id>" 或 "shared"，作为缓存键。
     embedding_config 未就绪时返 None。
@@ -424,8 +426,10 @@ def get_index(bucket_key: str, bucket_dir: Path) -> Optional[EmbeddingIndex]:
 
     cache_key = f"{bucket_key}|{cfg.model}|{cfg.dim}"
     with _cache_lock:
-        if cache_key in _index_cache:
-            return _index_cache[cache_key]
+        existing = _index_cache.get(cache_key)
+        if existing is not None:
+            _index_cache.move_to_end(cache_key)
+            return existing
         idx = EmbeddingIndex(
             bucket_dir=bucket_dir,
             dim=cfg.dim,
@@ -433,6 +437,8 @@ def get_index(bucket_key: str, bucket_dir: Path) -> Optional[EmbeddingIndex]:
             model=cfg.model,
         )
         _index_cache[cache_key] = idx
+        while len(_index_cache) > _MAX_CACHED_INDEXES:
+            _index_cache.popitem(last=False)
         return idx
 
 

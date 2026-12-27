@@ -316,6 +316,23 @@ class AutonomousRoomRuntime:
         }
         self._fanout_raw(payload)
 
+    @staticmethod
+    def _signal_subscriber_close(q: asyncio.Queue) -> None:
+        """队列满时先弹出 1 条最旧事件再推 None 哨兵，防止慢消费者永久挂死。"""
+        try:
+            q.put_nowait(None)
+            return
+        except asyncio.QueueFull:
+            pass
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            q.put_nowait(None)
+        except asyncio.QueueFull:
+            pass
+
     def _fanout_raw(self, payload: Dict[str, Any]) -> None:
         dead: List[asyncio.Queue] = []
         for q in list(self._subscribers):
@@ -326,20 +343,14 @@ class AutonomousRoomRuntime:
         for q in dead:
             if q in self._subscribers:
                 self._subscribers.remove(q)
-            try:
-                q.put_nowait(None)
-            except asyncio.QueueFull:
-                pass
+            self._signal_subscriber_close(q)
 
     def _mark_stream_terminal(self) -> None:
         if self._terminal_closed:
             return
         self._terminal_closed = True
         for q in list(self._subscribers):
-            try:
-                q.put_nowait(None)
-            except asyncio.QueueFull:
-                pass
+            self._signal_subscriber_close(q)
 
     async def subscribe_events(
         self,

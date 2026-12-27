@@ -79,23 +79,23 @@ export async function setGuardianConfig(
 export const GUARDIAN_SWITCH_LABELS: Record<GuardianSwitchKey, { label: string; hint: string; risky?: boolean }> = {
   other_private: {
     label: '读其他角色隐私文件',
-    hint: 'SOUL.md / REFLECTIONS.md / meta.json 等。默认 DENY',
+    hint: '读取其他角色的 SOUL.md / REFLECTIONS.md / meta.json 等隐私文件（默认禁止）',
   },
   write_other_agent: {
     label: '写其他角色目录',
-    hint: '修改隔壁角色的文件。默认 DENY',
+    hint: '创建或修改其他角色工作目录内的文件（默认禁止）',
   },
   delete: {
-    label: '执行删除',
-    hint: '默认 ALLOW（M2 上线 CONFIRM 后默认改为待用户确认）',
+    label: '执行删除操作',
+    hint: '允许通过工具删除工作区文件或目录（默认允许）',
   },
   execute_command: {
-    label: '执行命令',
-    hint: 'execute_command / execute_powershell。默认 ALLOW（M2 上线 CONFIRM 后默认改为待用户确认）',
+    label: '执行终端命令',
+    hint: '允许调用 execute_command / execute_powershell 运行本地命令（默认允许）',
   },
   write_backend: {
-    label: '写后端代码',
-    hint: '允许角色改 backend/* 业务代码。Guardian 自身的 6 个文件 + 配置 json 在红区，无视此开关都拒写——所以勾上是"敢用"的。每次写会自动备份到 data_dir/backups/，落 backend_writes.jsonl 审计，并在右下角弹 toast。',
+    label: '修改后端代码',
+    hint: '允许修改 backend/* 业务代码；Guardian 内核红区始终受硬保护，每次写入自动备份并记录审计日志',
     risky: true,
   },
 }

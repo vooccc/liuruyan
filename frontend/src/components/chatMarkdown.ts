@@ -1,5 +1,6 @@
 import { marked, type TokensList } from 'marked'
-import { API_BASE } from '../api/base'
+import { API_BASE, appendAuthToken } from '../api/base'
+import { sanitizeMarkdownHtml } from '../lib/sanitizeHtml'
 // 语法高亮（2026-07-26）：只引 core + 按需注册语言，全量 highlight.js 是
 // 190 种语言 300KB+ gzip，按需这套合计 ~40KB。不用 marked-highlight 接线包：
 // 它对 marked 主版本有 peer 范围风险，而 renderer 覆盖自己写只要十行。
@@ -66,6 +67,19 @@ const COPY_BTN_HTML =
   '<svg class="ic-check" viewBox="0 0 24 24" width="14" height="14" fill="none" ' +
   'stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
   '<polyline points="20 6 9 17 4 12"></polyline></svg></button>'
+
+// 随机占位符：DOMPurify 严格禁止 <button>/<svg> 以防 XSS，净化后再将本模块生成的受信任占位符还原为复制按钮
+const COPY_BTN_TOKEN = `__LRY_COPY_BTN_${
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().replace(/-/g, '')
+    : Math.random().toString(36).slice(2) + Date.now().toString(36)
+}__`
+
+function sanitizeAndRestoreCopyBtn(rawHtml: string): string {
+  const safe = sanitizeMarkdownHtml(rawHtml)
+  if (!safe.includes(COPY_BTN_TOKEN)) return safe
+  return safe.split(COPY_BTN_TOKEN).join(COPY_BTN_HTML)
+}
 
 const HL_CACHE = new Map<string, string>()
 
@@ -238,7 +252,7 @@ marked.use({
         `<div class="code-block">` +
         `<div class="${headCls}">` +
         `<span class="code-lang">${lang ? escapeHtml(lang) : ''}</span>` +
-        COPY_BTN_HTML +
+        COPY_BTN_TOKEN +
         `</div>` +
         `<pre><code class="hljs">${html}\n</code></pre>` +
         `</div>\n`
@@ -413,6 +427,9 @@ const MD_CACHE = new Map<string, string>()
 const MAX_MD_CACHE_SIZE = 500
 const BLOCK_HTML_CACHE = new Map<string, string>()
 const MAX_BLOCK_CACHE_SIZE = 1000
+// 记录最近一次流式增长前缀：当同一条回复连续增长时原地覆盖旧中间态，
+// 防止单次长流式回答把 500 容量的 MD_CACHE 冲刷干净挤出所有历史消息缓存。
+let _lastStreamingPrefixKey = ''
 
 function setLru(cache: Map<string, string>, key: string, value: string, maxSize: number) {
   if (cache.size >= maxSize) {
@@ -435,7 +452,7 @@ function renderUserInjectedDetailsPrefix(text: string): { prefixHtml: string; bo
     const match = rest.match(INJECTED_USER_DETAILS_PREFIX_RE)
     if (!match) break
     const block = match[1]
-    prefixParts.push(ensureLinksOpenInNewTab(marked.parse(block) as string))
+    prefixParts.push(ensureLinksOpenInNewTab(sanitizeAndRestoreCopyBtn(marked.parse(block) as string)))
     rest = rest.slice(match[0].length)
   }
 
@@ -477,7 +494,8 @@ export function renderChatMarkdown(text: string, sessionId?: string | null): str
   return html.replace(/<img src="(?:sandbox:)?\/mnt\/user-data\/outputs\/([^"?#]+)"/g, (tag, path: string) => {
     try {
       const relative = decodeURIComponent(path.replace(/&amp;/g, '&'))
-      return `<img src="${escapeHtml(endpoint + encodeURIComponent(relative))}"`
+      const url = appendAuthToken(endpoint + encodeURIComponent(relative))
+      return `<img src="${escapeHtml(url)}"`
     } catch (error) {
       if (error instanceof URIError) return tag
       throw error
@@ -520,7 +538,7 @@ function renderCachedMarkdown(text: string): string {
         let blockHtml = BLOCK_HTML_CACHE.get(key)
         if (blockHtml === undefined) {
           const singleList = Object.assign([token], { links: {} }) as TokensList
-          blockHtml = ensureLinksOpenInNewTab(marked.parser(singleList))
+          blockHtml = ensureLinksOpenInNewTab(sanitizeAndRestoreCopyBtn(marked.parser(singleList)))
           setLru(BLOCK_HTML_CACHE, key, blockHtml, MAX_BLOCK_CACHE_SIZE)
         } else {
           BLOCK_HTML_CACHE.delete(key)
@@ -531,16 +549,25 @@ function renderCachedMarkdown(text: string): string {
       const tailToken = tokens[lastIdx]
       if (tailToken.type !== 'space') {
         const tailList = Object.assign([tailToken], { links: tokens.links || {} }) as TokensList
-        parts.push(ensureLinksOpenInNewTab(marked.parser(tailList)))
+        parts.push(ensureLinksOpenInNewTab(sanitizeAndRestoreCopyBtn(marked.parser(tailList))))
       }
       html = parts.join('')
     } else {
-      html = ensureLinksOpenInNewTab(marked.parse(cleaned) as string)
+      html = ensureLinksOpenInNewTab(sanitizeAndRestoreCopyBtn(marked.parse(cleaned) as string))
     }
   } else {
-    html = ensureLinksOpenInNewTab(marked.parse(cleaned) as string)
+    html = ensureLinksOpenInNewTab(sanitizeAndRestoreCopyBtn(marked.parse(cleaned) as string))
   }
 
+  if (
+    _lastStreamingPrefixKey
+    && text.length > _lastStreamingPrefixKey.length
+    && text.length - _lastStreamingPrefixKey.length <= 512
+    && text.startsWith(_lastStreamingPrefixKey)
+  ) {
+    MD_CACHE.delete(_lastStreamingPrefixKey)
+  }
+  _lastStreamingPrefixKey = text
   setLru(MD_CACHE, text, html, MAX_MD_CACHE_SIZE)
 
   return html

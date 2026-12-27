@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Dict
 
 from fastapi import APIRouter, Body, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
 from backend import paths
 
@@ -98,6 +99,27 @@ async def export_memory_endpoint():
     except Exception as e:
         out_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"export failed: {e}")
+
+
+@router.get("/export/download/{filename}")
+async def download_export_archive(filename: str):
+    """安全下载 ~/.liuruyan/exports/ 中已生成的 ZIP 导出包（配合 Tauri save dialog，无需通配 fs:scope）。"""
+    safe_name = Path(filename).name.strip()
+    if not safe_name or safe_name != filename or not safe_name.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="非法导出文件名")
+    exports_dir = (paths.data_dir() / "exports").resolve()
+    target = (exports_dir / safe_name).resolve()
+    try:
+        target.relative_to(exports_dir)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="禁止越权路径访问")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="导出文件不存在")
+    return FileResponse(
+        path=str(target),
+        media_type="application/zip",
+        filename=safe_name,
+    )
 
 
 @router.post("/export/open-dir")

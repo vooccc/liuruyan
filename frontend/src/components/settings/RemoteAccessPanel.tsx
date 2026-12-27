@@ -1,43 +1,52 @@
 /**
- * 设置 → 远程访问 面板（M8a）。
+ * 设置 → 远程访问 面板（v2 极简卡片布局）。
  *
- * 让用户开启/关闭远程访问（监听 0.0.0.0），并显示前端 dist 挂载状态、Tailscale
- * 使用指南、安全建议。
- *
- * UI 设计原则（M8a 阶段）：
- *   - 先求"能用"，不追求 polish——M8b 会按真实痛点迭代
- *   - 颜色全部走项目全局主题变量（--bg-color / --text-color / ...），
- *     不另起名、不写 hardcoded fallback——主题 JS 切换时自动跟随。
- *   - 整面板 width:100% + minWidth:0 + box-sizing:border-box（settings 容器纪律）
- *
- * 设计文档：docs/REMOTE_SPEC.md
- * 隔离契约：远程安全隔离规范
+ * 1 行顶栏（监听态胶囊 + 拨动总开关）+ 服务状态与令牌卡 + 快速接入步骤卡 + 折叠安全机制说明，
+ * 与辅助功能 / 长期记忆 / 权限管理保持一致的视觉密度与质感。
  */
+import './RemoteAccessPanel.css'
 import { useCallback, useEffect, useState } from 'react'
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Shield,
   Smartphone,
 } from 'lucide-react'
 
 import {
+  getRemoteAdminConfig,
   getRemoteStatus,
+  rotateRemoteAuthToken,
   updateRemoteConfig,
   type RemoteStatus,
 } from '../../api/remote'
-
-type ConfirmMode = 'enable' | 'disable' | null
+import { useConfirmDialog } from '../ConfirmDialog'
 
 export default function RemoteAccessPanel() {
   const [status, setStatus] = useState<RemoteStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [confirming, setConfirming] = useState<ConfirmMode>(null)
   const [restartHint, setRestartHint] = useState(false)
+
+  const [remoteToken, setRemoteToken] = useState<string>('')
+  const [showToken, setShowToken] = useState(false)
+  const [tokenCopied, setTokenCopied] = useState(false)
+  const [rotatingToken, setRotatingToken] = useState(false)
+  const [securityOpen, setSecurityOpen] = useState(false)
+
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -45,6 +54,17 @@ export default function RemoteAccessPanel() {
     try {
       const s = await getRemoteStatus()
       setStatus(s)
+      if (s.enabled) {
+        try {
+          const adminCfg = await getRemoteAdminConfig()
+          setRemoteToken(adminCfg.remote_auth_token || '')
+        } catch {
+          // 远端访问时 /remote/admin/config 返回 403，静默隐藏令牌
+          setRemoteToken('')
+        }
+      } else {
+        setRemoteToken('')
+      }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -56,383 +76,327 @@ export default function RemoteAccessPanel() {
     void load()
   }, [load])
 
-  const handleConfirmEnable = useCallback(async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      const result = await updateRemoteConfig({ enabled: true, host: '0.0.0.0' })
-      setRestartHint(result.needs_restart)
-      await load()
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-      setConfirming(null)
-    }
-  }, [load])
+  const handleToggleEnabled = useCallback(async () => {
+    if (!status || busy) return
+    const nextEnabled = !status.enabled
+    const ok = await confirm(
+      nextEnabled ? '启用远程访问？' : '关闭远程访问？',
+      nextEnabled
+        ? '启用后柳如烟将监听 0.0.0.0:8001，同一局域网或 Tailscale 私网内的设备均可访问。\n\n建议配合 Tailscale 私网使用，并在「模型共享」里为外部令牌配置 100.0.0.0/8 IP 白名单。保存后需重启柳如烟主进程生效。'
+        : '关闭后柳如烟将恢复仅监听 127.0.0.1，外部设备将无法访问。保存后需重启柳如烟主进程生效。',
+      nextEnabled ? 'warning' : 'danger',
+      nextEnabled ? '确认启用' : '确认关闭',
+    )
+    if (!ok) return
 
-  const handleConfirmDisable = useCallback(async () => {
     setBusy(true)
     setError(null)
     try {
-      const result = await updateRemoteConfig({ enabled: false, host: '127.0.0.1' })
+      const result = await updateRemoteConfig({
+        enabled: nextEnabled,
+        host: nextEnabled ? '0.0.0.0' : '127.0.0.1',
+      })
       setRestartHint(result.needs_restart)
       await load()
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
-      setConfirming(null)
     }
-  }, [load])
+  }, [status, busy, confirm, load])
+
+  const handleCopyToken = useCallback(async () => {
+    if (!remoteToken) return
+    try {
+      await navigator.clipboard.writeText(remoteToken)
+      setTokenCopied(true)
+      window.setTimeout(() => setTokenCopied(false), 1800)
+    } catch {
+      setError('复制失败，请点击眼睛图标显示后手动复制')
+    }
+  }, [remoteToken])
+
+  const handleRotateToken = useCallback(async () => {
+    const ok = await confirm(
+      '重置远程访问令牌？',
+      '生成新令牌后，所有已登录的手机或远端浏览器会话会立即失效，需要使用新令牌重新认证。',
+      'danger',
+      '重置令牌',
+    )
+    if (!ok) return
+    setRotatingToken(true)
+    setError(null)
+    try {
+      const res = await rotateRemoteAuthToken()
+      setRemoteToken(res.remote_auth_token || '')
+      setShowToken(true)
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRotatingToken(false)
+    }
+  }, [confirm])
 
   if (loading) {
     return (
-      <div style={panelWrap}>
-        <Loader2 size={18} style={{ animation: 'spin 1s linear infinite' }} /> 加载中…
+      <div className="tts-v2-state">
+        <Loader2 size={16} className="spin" />
+        <span>加载远程访问状态…</span>
       </div>
     )
   }
 
+  const enabled = Boolean(status?.enabled)
+  const host = status?.host ?? '127.0.0.1'
+
   return (
-    <div style={panelWrap}>
-      <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 0 }}>
-        <Smartphone size={22} /> 远程访问
-      </h2>
-      <p style={subTitle}>
-        让外部设备（手机 / 出差笔记本）通过 Tailscale 等私网访问完整柳如烟 UI。
-      </p>
-
-      {/* ============ 状态 Hero ============ */}
-      <section style={heroBox}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-          <div style={{ minWidth: 0 }}>
-            <div style={mutedLabel}>当前状态</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 16, fontWeight: 600 }}>
-              {status?.enabled ? (
-                <>
-                  <CheckCircle2 size={18} color="var(--accent-green)" />
-                  已启用 · 监听 <code style={codeInline}>{status.host}</code>
-                </>
-              ) : (
-                <>
-                  <AlertCircle size={18} color="var(--text-muted)" />
-                  未启用 · 监听 <code style={codeInline}>{status?.host ?? '127.0.0.1'}</code>
-                </>
-              )}
-            </div>
+    <div className="tts-v2 remote-v2">
+      {/* ── 紧凑单行顶栏：标题 + 监听状态胶囊 + 拨动总开关 ── */}
+      <header className="tts-v2-head">
+        <div className="tts-v2-head-left">
+          <span className="tts-v2-head-icon">
+            <Smartphone size={17} />
+          </span>
+          <div>
+            <h2>远程访问</h2>
+            <p>通过 Tailscale 等私网从手机或外部设备访问完整柳如烟工作台（支持 PWA 添加到主屏）。</p>
           </div>
-          <button
-            type="button"
-            onClick={() => setConfirming(status?.enabled ? 'disable' : 'enable')}
-            disabled={busy}
-            style={status?.enabled ? btnDangerSecondary : btnPrimary}
-          >
-            {status?.enabled ? '关闭远程访问' : '启用远程访问'}
-          </button>
         </div>
-
-        <div style={{ marginTop: 14, fontSize: 13, color: 'var(--text-muted)' }}>
-          前端 dist 挂载：{' '}
-          {status?.dist_mounted ? (
-            <span style={{ color: 'var(--accent-green)' }}>
-              ✓ 已挂载{status.dist_path ? `（${status.dist_path}）` : ''}
-            </span>
-          ) : (
-            <span style={{ color: 'var(--accent-red)' }}>
-              ✗ 未挂载（
-              {status?.mount_skip_reason === 'dist_not_found'
-                ? '未找到 frontend/dist，请先 npm run build'
-                : status?.mount_skip_reason ?? '未知原因'}
-              ）
-            </span>
-          )}
+        <div className="tts-v2-head-right">
+          <span className={`remote-v2-host-pill ${enabled ? 'is-on' : ''}`}>
+            <span className="remote-v2-dot" />
+            {enabled ? `监听 ${host}` : `仅本机 ${host}`}
+          </span>
+          <label className="tts-v2-switch" title={enabled ? '点击关闭远程访问' : '点击启用远程访问'}>
+            <input
+              type="checkbox"
+              checked={enabled}
+              disabled={busy}
+              onChange={() => void handleToggleEnabled()}
+            />
+            <span className="tts-v2-switch-track" />
+            <span className="tts-v2-switch-text">{enabled ? '已启用' : '未启用'}</span>
+          </label>
         </div>
-      </section>
+      </header>
 
       {error && (
-        <div style={errorBox}>
-          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} /> {error}
+        <div className="tts-v2-err-pill" onClick={() => setError(null)} title="点击关闭">
+          <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{error}</span>
         </div>
       )}
 
       {restartHint && (
-        <div style={hintBox}>
-          <RotateCcw size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-          <div>
-            <div style={{ fontWeight: 600 }}>需重启柳如烟生效</div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
-              配置已保存。请关闭柳如烟主进程再启动，新的监听 host 才会生效。
-            </div>
-          </div>
+        <div className="tts-v2-warn-pill">
+          <RotateCcw size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>
+            <strong>配置已保存，需重启生效：</strong>请关闭柳如烟主进程后重新启动，新的监听地址才会生效。
+          </span>
         </div>
       )}
 
-      {/* ============ 使用指南 ============ */}
-      <section style={{ marginTop: 24 }}>
-        <h3 style={sectionTitle}>📖 使用指南</h3>
-        <ol style={{ lineHeight: 1.8, paddingLeft: 22, margin: '8px 0' }}>
-          <li>
-            装 Tailscale：
-            <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer" style={linkStyle}>
-              {' '}tailscale.com/download
-            </a>
-            ——电脑 + 手机都装，登同一账号
+      {/* ── 卡片 1：运行状态与远程访问令牌 ── */}
+      <section className="tts-v2-card">
+        <div className="tts-v2-row-between">
+          <span className="tts-v2-card-title">服务状态</span>
+          <button
+            type="button"
+            className="tts-v2-btn"
+            style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+            onClick={() => void load()}
+            disabled={loading || busy}
+            title="刷新状态"
+          >
+            <RefreshCw size={12} />
+            刷新
+          </button>
+        </div>
+
+        <div className="remote-v2-meta-grid">
+          <div className="remote-v2-meta-tile">
+            <span className="remote-v2-meta-label">监听地址</span>
+            <div className="remote-v2-meta-value">
+              <code>{host}:8001</code>
+              <span className={enabled ? 'tts-v2-badge-ok' : 'tts-v2-badge-warn'}>
+                {enabled ? '局域网 / 私网可达' : '仅本机回环'}
+              </span>
+            </div>
+            <span className="remote-v2-meta-sub">
+              {enabled ? '外部设备可通过私网地址访问工作台' : '开启上方开关并重启后对外开放'}
+            </span>
+          </div>
+
+          <div className="remote-v2-meta-tile">
+            <span className="remote-v2-meta-label">前端界面挂载（frontend/dist）</span>
+            <div className="remote-v2-meta-value">
+              {status?.dist_mounted ? (
+                <span className="tts-v2-status-ok">
+                  <CheckCircle2 size={14} /> 已挂载就绪
+                </span>
+              ) : (
+                <span className="tts-v2-sync-pill is-err">
+                  <AlertCircle size={14} /> 未挂载
+                </span>
+              )}
+            </div>
+            <span
+              className="remote-v2-meta-sub"
+              title={status?.dist_path || status?.mount_skip_reason || undefined}
+            >
+              {status?.dist_mounted
+                ? status.dist_path || '已提供静态界面服务'
+                : status?.mount_skip_reason === 'dist_not_found'
+                ? '未找到 frontend/dist，请先执行 npm run build'
+                : status?.mount_skip_reason || '请检查前端构建产物'}
+            </span>
+          </div>
+        </div>
+
+        {enabled && remoteToken && (
+          <>
+            <div className="tts-v2-card-divider" />
+            <div className="tts-v2-form">
+              <div className="tts-v2-row-between">
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <KeyRound size={14} style={{ color: 'var(--primary-color)' }} />
+                  <span className="tts-v2-sub-title">远程访问令牌</span>
+                  <span className="tts-v2-badge-ok">仅本机可见</span>
+                </div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="tts-v2-btn tts-v2-try-btn is-primary"
+                    style={{ height: 30, minWidth: 0, padding: '0 11px', fontSize: 12 }}
+                    onClick={() => void handleCopyToken()}
+                  >
+                    {tokenCopied ? <Check size={13} /> : <Copy size={13} />}
+                    {tokenCopied ? '已复制' : '复制令牌'}
+                  </button>
+                  <button
+                    type="button"
+                    className="tts-v2-btn remote-v2-btn-danger"
+                    style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => void handleRotateToken()}
+                    disabled={rotatingToken}
+                  >
+                    <RefreshCw size={12} className={rotatingToken ? 'spin' : undefined} />
+                    {rotatingToken ? '重置中' : '重置'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="remote-v2-token-box">
+                <input
+                  type={showToken ? 'text' : 'password'}
+                  className="tts-v2-input remote-v2-token-input"
+                  value={remoteToken}
+                  readOnly
+                  onFocus={(e) => e.currentTarget.select()}
+                  aria-label="远程访问令牌"
+                />
+                <button
+                  type="button"
+                  className="tts-v2-icon-btn"
+                  onClick={() => setShowToken((v) => !v)}
+                  title={showToken ? '隐藏令牌' : '显示令牌'}
+                >
+                  {showToken ? <Eye size={14} /> : <EyeOff size={14} />}
+                </button>
+              </div>
+
+              <span className="tts-v2-field-hint">
+                手机或外部浏览器首次打开页面时需输入此令牌；重置后所有旧远程会话立即失效。
+              </span>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* ── 卡片 2：快速接入步骤 ── */}
+      <section className="tts-v2-card">
+        <span className="tts-v2-card-title">快速接入</span>
+        <ol className="remote-v2-steps">
+          <li className="remote-v2-step">
+            <span className="remote-v2-step-num">1</span>
+            <span>
+              <strong>组建私网：</strong>在电脑与手机上安装{' '}
+              <a
+                href="https://tailscale.com/download"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="remote-v2-link"
+              >
+                Tailscale <ExternalLink size={11} />
+              </a>{' '}
+              并登录同一账号。
+            </span>
           </li>
-          <li>
-            <strong>(强烈推荐)</strong> 去 Gateway → 令牌管理，把要给手机用的 token 设
-            <code style={codeInline}>allow_ips: ["100.0.0.0/8"]</code>
-            （Tailscale 段）
+          <li className="remote-v2-step">
+            <span className="remote-v2-step-num">2</span>
+            <span>
+              <strong>开启并重启：</strong>打开右上角「远程访问」开关并重启柳如烟主进程；建议在「模型共享 → 令牌管理」限制{' '}
+              <code className="remote-v2-code">allow_ips: ["100.0.0.0/8"]</code>。
+            </span>
           </li>
-          <li>点击上方"启用远程访问"按钮 → 弹确认对话框 → 同意</li>
-          <li>
-            <strong>重启柳如烟</strong>（关闭主进程后再启动；M8a 不支持热切换）
+          <li className="remote-v2-step">
+            <span className="remote-v2-step-num">3</span>
+            <span>
+              <strong>打开工作台：</strong>手机浏览器访问{' '}
+              <code className="remote-v2-code">http://&lt;电脑名&gt;.&lt;tailnet&gt;.ts.net:8001</code>，输入上方访问令牌完成登录。
+            </span>
           </li>
-          <li>
-            手机浏览器访问 <code style={codeInline}>http://&lt;你电脑名&gt;.&lt;tailnet&gt;.ts.net:8001</code>
-            （电脑名在 Tailscale 客户端能看到）
+          <li className="remote-v2-step">
+            <span className="remote-v2-step-num">4</span>
+            <span>
+              <strong>添加到主屏：</strong>在 Safari / Chrome 菜单点击「添加到主屏幕」，即可作为独立 PWA 应用使用。
+            </span>
           </li>
-          <li>Safari / Chrome → 分享 / 菜单 → 添加到主屏幕 → 桌面出现柳如烟 PWA 图标</li>
         </ol>
       </section>
 
-      {/* ============ 安全模型 ============ */}
-      <section style={{ marginTop: 24 }}>
-        <h3 style={sectionTitle}>
-          <Shield size={16} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
-          安全模型（三道锁）
-        </h3>
-        <ul style={{ lineHeight: 1.8, paddingLeft: 22, fontSize: 14, margin: '8px 0' }}>
-          <li>
-            <strong>Tailscale 网络层</strong>：WireGuard 端到端加密 + 账号验证（外人进不来私网）
-          </li>
-          <li>
-            <strong>Gateway token + IP 白名单</strong>：每个 token 限定调用方 IP 段，泄漏到公网也调不动
-          </li>
-          <li>
-            <strong>admin 端点 loopback-only</strong>：远程访问开关只能从本机改，远程客户端访问
-            <code style={codeInline}>/remote/admin/*</code> 一律 403
-          </li>
-        </ul>
-        <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 12 }}>
-          完整设计：<code style={codeInline}>docs/REMOTE_SPEC.md</code>
-        </p>
+      {/* ── 折叠卡：安全防护机制 ── */}
+      <section className="tts-v2-card tts-v2-card--accordion">
+        <button
+          type="button"
+          className="tts-v2-acc-head"
+          onClick={() => setSecurityOpen((v) => !v)}
+          aria-expanded={securityOpen}
+        >
+          <span className="tts-v2-acc-title">
+            <Shield size={14} />
+            <span>安全机制说明（三道防护）</span>
+          </span>
+          {securityOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        </button>
+
+        {securityOpen && (
+          <div className="tts-v2-acc-body">
+            <div className="remote-v2-security-list">
+              <div className="remote-v2-security-item">
+                <span className="remote-v2-security-title">1. Tailscale 网络层加密</span>
+                <span className="remote-v2-security-desc">
+                  基于 WireGuard 端到端加密与账号认证，非同网设备无法触达你的私网端口。
+                </span>
+              </div>
+              <div className="remote-v2-security-item">
+                <span className="remote-v2-security-title">2. 访问令牌 + IP 白名单</span>
+                <span className="remote-v2-security-desc">
+                  远端设备需凭令牌认证；配合 Gateway IP 白名单限定调用来源，即使泄露到公网也无法滥用。
+                </span>
+              </div>
+              <div className="remote-v2-security-item">
+                <span className="remote-v2-security-title">3. 管理接口仅限本机回环</span>
+                <span className="remote-v2-security-desc">
+                  远程开关与令牌重置接口（<code className="remote-v2-code">/remote/admin/*</code>）强制仅允许本机回环调用，远端请求一律 403 拦截。
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* ============ 确认对话框 ============ */}
-      {confirming === 'enable' && (
-        <ConfirmDialog
-          title="启用远程访问？"
-          description={
-            <>
-              <p>
-                启用后柳如烟会监听 <code style={codeInline}>0.0.0.0:8001</code>，
-                同一局域网 / Tailscale 网内的设备都能访问。
-              </p>
-              <p style={{ color: 'var(--accent-red)' }}>
-                ⚠️ <strong>强烈建议先去 Gateway 设 IP 白名单</strong>（
-                <code style={codeInline}>100.0.0.0/8</code>），避免 token 泄漏到公网时被滥用。
-              </p>
-              <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                设置保存后需手动重启柳如烟才生效。
-              </p>
-            </>
-          }
-          onConfirm={handleConfirmEnable}
-          onCancel={() => setConfirming(null)}
-          busy={busy}
-          confirmLabel="启用"
-        />
-      )}
-      {confirming === 'disable' && (
-        <ConfirmDialog
-          title="关闭远程访问？"
-          description={
-            <p>
-              关闭后柳如烟会回到只监听 <code style={codeInline}>127.0.0.1</code>，
-              外部设备将无法访问。重启后生效。
-            </p>
-          }
-          onConfirm={handleConfirmDisable}
-          onCancel={() => setConfirming(null)}
-          busy={busy}
-          confirmLabel="关闭"
-        />
-      )}
+      {confirmDialog}
     </div>
   )
-}
-
-// ──────────────────────── ConfirmDialog ────────────────────────
-
-interface ConfirmDialogProps {
-  title: string
-  description: React.ReactNode
-  onConfirm: () => void
-  onCancel: () => void
-  busy: boolean
-  confirmLabel: string
-}
-
-function ConfirmDialog({
-  title,
-  description,
-  onConfirm,
-  onCancel,
-  busy,
-  confirmLabel,
-}: ConfirmDialogProps) {
-  return (
-    <div
-      onClick={onCancel}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.55)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 9999,
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          background: 'var(--bg-secondary)',
-          color: 'var(--text-color)',
-          borderRadius: 8,
-          padding: '24px 28px',
-          maxWidth: 480,
-          width: '90%',
-          border: '1px solid var(--border-color)',
-          boxShadow: '0 12px 40px var(--shadow-md)',
-        }}
-      >
-        <h3 style={{ marginTop: 0, marginBottom: 12 }}>{title}</h3>
-        <div style={{ fontSize: 14, lineHeight: 1.6 }}>{description}</div>
-        <div
-          style={{
-            display: 'flex',
-            gap: 10,
-            justifyContent: 'flex-end',
-            marginTop: 24,
-          }}
-        >
-          <button type="button" onClick={onCancel} disabled={busy} style={btnSecondary}>
-            取消
-          </button>
-          <button type="button" onClick={onConfirm} disabled={busy} style={btnPrimary}>
-            {busy ? '处理中…' : confirmLabel}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-// ──────────────────────── 样式片段（inline，M8a polish 留给 M8b） ────────────────────────
-
-const panelWrap: React.CSSProperties = {
-  width: '100%',
-  minWidth: 0,
-  boxSizing: 'border-box',
-  padding: '24px 28px',
-  overflowX: 'auto',
-}
-
-const subTitle: React.CSSProperties = {
-  color: 'var(--text-muted)',
-  margin: '4px 0 20px 0',
-  fontSize: 14,
-}
-
-const heroBox: React.CSSProperties = {
-  background: 'var(--bg-card)',
-  border: '1px solid var(--border-color)',
-  borderRadius: 8,
-  padding: '16px 20px',
-}
-
-const mutedLabel: React.CSSProperties = {
-  fontSize: 12,
-  color: 'var(--text-muted)',
-  textTransform: 'uppercase',
-  letterSpacing: 0.5,
-}
-
-const codeInline: React.CSSProperties = {
-  background: 'var(--bg-tertiary)',
-  color: 'var(--text-color)',
-  padding: '2px 6px',
-  borderRadius: 4,
-  fontSize: '0.9em',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-}
-
-const sectionTitle: React.CSSProperties = {
-  fontSize: 15,
-  fontWeight: 600,
-  margin: '12px 0 8px 0',
-  color: 'var(--text-color)',
-}
-
-const linkStyle: React.CSSProperties = {
-  color: 'var(--accent-blue)',
-  textDecoration: 'none',
-}
-
-// 错误 / 提示 banner 两个用半透明背景 + 主题 accent 文字：
-// 类似 rgba(248,81,73,0.1) 的背景在白底黑底都表现 OK，文字用主题 accent
-// 则能跟随主题颁发。
-const errorBox: React.CSSProperties = {
-  background: 'rgba(248,81,73,0.1)',
-  border: '1px solid rgba(248,81,73,0.3)',
-  borderRadius: 6,
-  padding: '10px 14px',
-  marginTop: 14,
-  color: 'var(--accent-red)',
-  fontSize: 14,
-  display: 'flex',
-  gap: 8,
-  alignItems: 'flex-start',
-}
-
-const hintBox: React.CSSProperties = {
-  background: 'rgba(255,200,80,0.1)',
-  border: '1px solid rgba(255,200,80,0.4)',
-  borderRadius: 6,
-  padding: '12px 16px',
-  marginTop: 14,
-  display: 'flex',
-  gap: 10,
-  alignItems: 'flex-start',
-  color: 'var(--text-color)',
-}
-
-const btnPrimary: React.CSSProperties = {
-  padding: '8px 18px',
-  borderRadius: 6,
-  border: '1px solid var(--accent-green)',
-  background: 'var(--accent-green)',
-  color: '#fff',
-  fontWeight: 500,
-  cursor: 'pointer',
-}
-
-const btnSecondary: React.CSSProperties = {
-  padding: '8px 18px',
-  borderRadius: 6,
-  border: '1px solid var(--border-color)',
-  background: 'transparent',
-  color: 'var(--text-color)',
-  cursor: 'pointer',
-}
-
-const btnDangerSecondary: React.CSSProperties = {
-  padding: '8px 18px',
-  borderRadius: 6,
-  border: '1px solid var(--accent-red)',
-  background: 'transparent',
-  color: 'var(--accent-red)',
-  cursor: 'pointer',
 }

@@ -103,16 +103,31 @@ class ProviderConfig(BaseModel):
     """该 provider 下用户已启用的模型列表。"""
 
     def public_dict(self) -> Dict:
-        """序列化为前端可见 dict。
+        """序列化为前端可见 dict（默认脱敏 api_key，避免任意列表接口泄漏明文密钥）。
 
-        设计抉择（2026-05-04）：直接返完整 api_key 给前端。柳如烟是本地桌面应用
-        （Tauri + localhost FastAPI），后端只服务自己的前端；前端持有明文带来的
-        UX 收益（type=password 自动按真实长度渲染掩码、眼睛切换零延迟）远大于
-        虚构的"安全风险"。secrets.json 分离继续保留，是为了 git 不进、备份安全。
+        真实明文密钥仅在用户显式点击查看/复制时，通过回环受限的
+        `GET /providers/{id}/secret` 按需获取。
         """
         d = self.model_dump()
+        d["api_key"] = mask_api_key(self.api_key)
         d["has_api_key"] = bool(self.api_key)
+        d["api_key_masked"] = bool(self.api_key)
         return d
 
 
-__all__ = ["ProviderConfig", "ModelEntry"]
+def mask_api_key(api_key: str) -> str:
+    """将 API Key 脱敏为前端展示用掩码串（如 sk-o••••9f2a），绝不返回完整明文。"""
+    key = (api_key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "••••••••"
+    return f"{key[:4]}••••{key[-4:]}"
+
+
+def is_masked_api_key(value: Optional[str]) -> bool:
+    """判断传入字符串是否为后端生成的掩码占位符（PUT 时遇到应保留原密钥不变）。"""
+    return bool(value and "••••" in value)
+
+
+__all__ = ["ProviderConfig", "ModelEntry", "mask_api_key", "is_masked_api_key"]

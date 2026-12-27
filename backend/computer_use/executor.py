@@ -44,6 +44,37 @@ MUTATING_ACTIONS = frozenset({
 _AFTER_MAX_WIDTH = 1280
 # before/after 缓存有效窗口（ms）：超过这个时间就算过期，新的 mutating 也不附 diff（防 stale）
 _BEFORE_CACHE_TTL_SEC = 60.0
+# 重复动作坐标量化粒度（px）：防止 LLM 每次微调 1~2px 绕过同动作冻结升级提醒
+_COORD_BUCKET_PX = 4
+# 任意 mutating 动作连续无变化达到该次数时，提示可能被遮挡或卡在加载中
+_FROZEN_ESCALATION_THRESHOLD = 3
+
+
+def _action_signature(action: str, payload: Optional[Dict[str, Any]]) -> tuple:
+    """生成用于检测重复无效果动作的归一化签名。"""
+    p = payload or {}
+    coord = p.get("coordinate")
+    coord_sig: Optional[tuple] = None
+    if isinstance(coord, (list, tuple)) and len(coord) == 2:
+        try:
+            coord_sig = (
+                int(coord[0]) // _COORD_BUCKET_PX,
+                int(coord[1]) // _COORD_BUCKET_PX,
+            )
+        except (TypeError, ValueError):
+            coord_sig = None
+
+    if action == "scroll":
+        return (
+            action,
+            coord_sig,
+            str(p.get("scroll_direction") or "").strip().lower(),
+            p.get("scroll_amount"),
+        )
+    if action in ("type", "key", "hold_key"):
+        return (action, str(p.get("text") or "").strip()[:120])
+    return (action, coord_sig)
+
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +119,10 @@ class ComputerUseExecutor:
         self._last_screenshot_w: int = 0
         self._last_screenshot_h: int = 0
         self._last_screenshot_ts: float = 0.0
+        # 冻结判定状态（per-session 实例字段，避免原地空点空转）
+        self._last_mutating_sig: Optional[tuple] = None
+        self._consecutive_frozen_count: int = 0
+        self._consecutive_same_frozen_count: int = 0
 
     # ---- 锁管理 ----
     async def _ensure_lock(self) -> None:
@@ -182,7 +217,7 @@ class ComputerUseExecutor:
             and isinstance(result, dict)
         ):
             try:
-                await self._attach_after_screenshot(result)
+                await self._attach_after_screenshot(action, payload, result)
             except Exception as exc:  # noqa: BLE001 — 视觉闭环失败不能让 action 失败
                 logger.warning("[computer_use] after-screenshot failed: %s", exc)
                 result.setdefault("_after", {"error": str(exc)})
@@ -198,12 +233,85 @@ class ComputerUseExecutor:
 
         return result
 
-    async def _attach_after_screenshot(self, result: Dict[str, Any]) -> None:
+    def _annotate_diff_verdict(
+        self,
+        action: str,
+        payload: Optional[Dict[str, Any]],
+        diff: Dict[str, Any],
+    ) -> None:
+        """结合历史动作签名，对 diff 补充冻结判定与防空转提示。"""
+        ratio = diff.get("changed_ratio")
+        if ratio is None:
+            return
+
+        if ratio >= _visual.MIN_INTERESTING_RATIO:
+            self._last_mutating_sig = None
+            self._consecutive_frozen_count = 0
+            self._consecutive_same_frozen_count = 0
+            diff["frozen"] = False
+            diff["consecutive_frozen"] = 0
+            diff["consecutive_same_frozen"] = 0
+            diff["verdict"] = "changed"
+            return
+
+        sig = _action_signature(action, payload)
+        self._consecutive_frozen_count += 1
+        if sig == self._last_mutating_sig:
+            self._consecutive_same_frozen_count += 1
+        else:
+            self._consecutive_same_frozen_count = 1
+            self._last_mutating_sig = sig
+
+        same_n = self._consecutive_same_frozen_count
+        total_n = self._consecutive_frozen_count
+        diff["frozen"] = True
+        diff["consecutive_frozen"] = total_n
+        diff["consecutive_same_frozen"] = same_n
+
+        if same_n >= 2:
+            diff["verdict"] = "frozen_repeat"
+            diff["summary"] = (
+                f"屏幕几乎无变化（{ratio:.2%}）。"
+                f"你已连续 {same_n} 次执行相同的 `{action}` 操作且画面仍未改变——"
+                f"继续重复通常无效，请更换目标位置或先重新截图确认焦点与遮挡。"
+            )
+        elif total_n >= _FROZEN_ESCALATION_THRESHOLD:
+            diff["verdict"] = "frozen_stalled"
+            diff["summary"] = (
+                f"屏幕几乎无变化（{ratio:.2%}）。"
+                f"已连续 {total_n} 次操作未见视觉反馈，可能正处于加载中、被模态弹窗/权限窗口遮挡或目标无响应；"
+                f"建议先等待/截图观察，必要时告知用户。"
+            )
+        elif action == "scroll":
+            diff["verdict"] = "frozen_scroll"
+            diff["summary"] = (
+                f"屏幕几乎无变化（{ratio:.2%}）。"
+                f"滚动后可见像素基本一致，可能已到达边界、滚动容器不对或列表内容相同。"
+            )
+        elif action in ("type", "key", "hold_key"):
+            diff["verdict"] = "frozen_input"
+            diff["summary"] = (
+                f"屏幕几乎无变化（{ratio:.2%}）。"
+                f"输入或按键后未出现明显变化，请检查输入框是否已获焦点，或该界面需要点击提交按钮而非按 Enter。"
+            )
+        else:
+            diff["verdict"] = "frozen"
+            diff["summary"] = (
+                f"屏幕几乎无变化（{ratio:.2%}）。"
+                f"操作可能未生效、目标区域无视觉反馈或被其他图层遮挡；建议不要原样重复，先核对目标坐标与界面状态。"
+            )
+
+    async def _attach_after_screenshot(
+        self,
+        action: str,
+        payload: Optional[Dict[str, Any]],
+        result: Dict[str, Any],
+    ) -> None:
         """mutating action 后自动截 after-screenshot；如果有 fresh before 缓存，再算 diff。
 
         副作用：在 result 里写入 '_after' 子 dict，含：
           - image_b64 / media_type / width / height（after 全图）
-          - diff: { changed_ratio, changed_bbox, summary }（before 缺/过期则没有这个 key）
+          - diff: { changed_ratio, changed_bbox, summary, frozen, verdict, ... }（before 缺/过期则没有这些字段）
 
         失败路径不抛——视觉闭环只是"锦上添花"，主 action 已经成功。
         """
@@ -227,7 +335,7 @@ class ComputerUseExecutor:
             "byte_size": after.get("byte_size"),
         }
 
-        # 有 fresh before → 算 diff
+        # 有 fresh before → 算 diff + 冻结判定
         before_b64 = self._last_screenshot_b64
         age = time.time() - self._last_screenshot_ts
         if before_b64 and age <= _BEFORE_CACHE_TTL_SEC:
@@ -238,6 +346,7 @@ class ComputerUseExecutor:
                     full_width=int(after.get("width") or 0),
                     full_height=int(after.get("height") or 0),
                 )
+                self._annotate_diff_verdict(action, payload, diff)
                 result["_after"]["diff"] = diff
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[computer_use] diff failed: %s", exc)

@@ -95,11 +95,40 @@ const emptyLiveState = (): MemberLiveState => ({
 
 const MAX_LIVE_TEXT = 24000
 const MAX_LIVE_THINKING = 12000
+const MAX_AUTONOMOUS_SCOPES = 24
+const MAX_RUN_LAST_SEQ = 128
 
 // Module-level non-serializable resource registries (immune to React unmount/remount)
 const socketUnsubs = new Map<string, () => void>()
 const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const runLastSeq = new Map<string, number>()
+
+function recordRunLastSeq(runId: string, seq: number): void {
+  if (runLastSeq.has(runId)) runLastSeq.delete(runId)
+  runLastSeq.set(runId, seq)
+  while (runLastSeq.size > MAX_RUN_LAST_SEQ) {
+    const oldest = runLastSeq.keys().next().value
+    if (oldest === undefined) break
+    runLastSeq.delete(oldest)
+  }
+}
+
+function pruneIdleScopes(
+  scopes: Record<string, AutonomousScopeBucket>,
+  keepKey: string,
+): void {
+  const keys = Object.keys(scopes)
+  if (keys.length <= MAX_AUTONOMOUS_SCOPES) return
+  for (const key of keys) {
+    if (Object.keys(scopes).length <= MAX_AUTONOMOUS_SCOPES) break
+    if (key === keepKey) continue
+    const bucket = scopes[key]
+    if (!bucket) continue
+    if (bucket.expanded || bucket.run?.phase === 'running' || bucket.loading) continue
+    if (bucket.activeRunId && socketUnsubs.has(bucket.activeRunId)) continue
+    delete scopes[key]
+  }
+}
 
 // Batched text/thinking delta queue to prevent 100Hz React state thrashing
 interface PendingTextChunk {
@@ -181,19 +210,28 @@ export const useCollabAutonomousStore = create<CollabAutonomousState & CollabAut
 
     ensureScope: (scopeKey) =>
       set((state) => {
-        if (!state.scopes[scopeKey]) state.scopes[scopeKey] = emptyScopeBucket()
+        if (!state.scopes[scopeKey]) {
+          state.scopes[scopeKey] = emptyScopeBucket()
+          pruneIdleScopes(state.scopes, scopeKey)
+        }
       }),
 
     setExpanded: (scopeKey, expanded) =>
       set((state) => {
-        if (!state.scopes[scopeKey]) state.scopes[scopeKey] = emptyScopeBucket()
+        if (!state.scopes[scopeKey]) {
+          state.scopes[scopeKey] = emptyScopeBucket()
+          pruneIdleScopes(state.scopes, scopeKey)
+        }
         state.scopes[scopeKey].expanded = expanded
       }),
 
     _applyRunView: (scopeKey, view) => {
-      runLastSeq.set(view.run_id, view.last_seq)
+      recordRunLastSeq(view.run_id, view.last_seq)
       set((state) => {
-        if (!state.scopes[scopeKey]) state.scopes[scopeKey] = emptyScopeBucket()
+        if (!state.scopes[scopeKey]) {
+          state.scopes[scopeKey] = emptyScopeBucket()
+          pruneIdleScopes(state.scopes, scopeKey)
+        }
         const bucket = state.scopes[scopeKey]
         const switchedRun = bucket.activeRunId && bucket.activeRunId !== view.run_id
         if (switchedRun) {
@@ -582,7 +620,7 @@ export function attachAutonomousRunSocket(scopeKey: string, runId: string): void
             : null
       if (seq !== null) {
         const prev = runLastSeq.get(runId) ?? 0
-        if (seq > prev) runLastSeq.set(runId, seq)
+        if (seq > prev) recordRunLastSeq(runId, seq)
       }
       scheduleDebouncedRefresh(scopeKey, runId)
     },

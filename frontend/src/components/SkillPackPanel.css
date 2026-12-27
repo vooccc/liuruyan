@@ -1,0 +1,329 @@
+/* ============================================================
+ * SkillPackPanel — 插件包 marketplace（兼容 Anthropic Plugin 协议）
+ * 使用方：frontend/src/components/SkillPackPanel.tsx
+ * 设计参考：MCPSettings + SkillPanel 现有样式语言
+ * ============================================================ */
+
+.skill-pack-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.skill-pack-hint {
+  margin: 4px 4px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.skill-pack-hint code {
+  padding: 1px 5px;
+  background: var(--bg-tertiary);
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+/* —— 顶部 banner（错误/成功） —— */
+.skill-pack-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 0 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.skill-pack-banner--error {
+  background: rgba(248, 81, 73, 0.08);
+  border: 1px solid rgba(248, 81, 73, 0.25);
+  color: var(--accent-red);
+}
+.skill-pack-banner--ok {
+  background: rgba(63, 185, 80, 0.08);
+  border: 1px solid rgba(63, 185, 80, 0.25);
+  color: var(--accent-green);
+}
+.skill-pack-banner-close {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+  display: inline-flex;
+  align-items: center;
+}
+.skill-pack-banner-close:hover { opacity: 1; }
+
+/* —— 安装表单 —— */
+.skill-pack-install-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  margin-bottom: 8px;
+}
+.skill-pack-form-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skill-pack-form-row > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.skill-pack-form-row input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+}
+.skill-pack-form-row input[type="text"]:focus {
+  outline: none;
+  border-color: var(--primary-color);
+}
+
+.skill-pack-form-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.skill-pack-form-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.skill-pack-form-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* —— 通用按钮 —— */
+.skill-pack-btn-primary,
+.skill-pack-btn-secondary,
+.skill-pack-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.12s;
+  white-space: nowrap;
+}
+.skill-pack-btn-primary {
+  background: var(--primary-color);
+  color: #fff;
+}
+.skill-pack-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.skill-pack-btn-secondary {
+  background: var(--bg-tertiary);
+  border-color: var(--border-light);
+  color: var(--text-primary);
+}
+.skill-pack-btn-secondary:hover:not(:disabled) {
+  background: var(--bg-secondary);
+  border-color: var(--primary-color);
+}
+.skill-pack-btn-danger {
+  background: rgba(248, 81, 73, 0.08);
+  border-color: rgba(248, 81, 73, 0.3);
+  color: var(--accent-red);
+  padding: 6px 8px;
+}
+.skill-pack-btn-danger:hover:not(:disabled) {
+  background: rgba(248, 81, 73, 0.18);
+}
+.skill-pack-btn-primary:disabled,
+.skill-pack-btn-secondary:disabled,
+.skill-pack-btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* —— 精选推荐网格 —— */
+.skill-pack-featured {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+  padding: 4px 0 12px;
+}
+.skill-pack-featured-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: rgba(88, 166, 255, 0.05);
+  border: 1px solid rgba(88, 166, 255, 0.18);
+  border-radius: 10px;
+  transition: all 0.12s;
+}
+.skill-pack-featured-card:hover {
+  background: rgba(88, 166, 255, 0.08);
+  border-color: rgba(88, 166, 255, 0.32);
+}
+.skill-pack-featured-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.skill-pack-featured-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.skill-pack-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.skill-pack-link:hover { color: var(--primary-color); }
+.skill-pack-featured-tagline {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  margin: 2px 0 0;
+}
+.skill-pack-featured-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 0;
+}
+.skill-pack-featured-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.skill-pack-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.skill-pack-tag--ok {
+  background: rgba(63, 185, 80, 0.12);
+  color: var(--accent-green);
+}
+.skill-pack-tag--warn {
+  background: rgba(255, 165, 0, 0.12);
+  color: #d18616;
+}
+
+.skill-pack-installed-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--accent-green);
+  background: rgba(63, 185, 80, 0.1);
+  border-radius: 6px;
+}
+
+/* —— 已安装列表 —— */
+.skill-pack-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.skill-pack-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  transition: border-color 0.12s;
+}
+.skill-pack-list-item:hover { border-color: var(--primary-color); }
+
+.skill-pack-list-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.skill-pack-list-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.skill-pack-version {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.skill-pack-list-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.skill-pack-list-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.skill-pack-list-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.skill-pack-list-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* loader.spin 复用现有 .spin 关键帧（项目已定义） */

@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { API_BASE } from '../../../api/base'
+import { API_BASE, appendAuthToken } from '../../../api/base'
 import { getControlSessionId } from '../../../api/mcp'
 
 export type MCPEvent =
@@ -41,7 +41,9 @@ export function useMcpEvents({ onEvent, enabled = true }: UseMcpEventsOptions) {
         const sid = await getControlSessionId()
         if (cancelled) return
         es = new EventSource(
-          `${API_BASE}/sessions/${encodeURIComponent(sid)}/events?last_event_id=0`,
+          appendAuthToken(
+            `${API_BASE}/sessions/${encodeURIComponent(sid)}/events?last_event_id=0`,
+          ),
         )
         es.onmessage = (msg) => {
           try {

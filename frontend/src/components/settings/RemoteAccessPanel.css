@@ -1,0 +1,215 @@
+/* ============================================================
+   设置 → 远程访问（v2 极简卡片布局，叠加在 .tts-v2 体系之上）
+   ============================================================ */
+
+.remote-v2 {
+  padding: 20px 24px 32px;
+  max-width: 780px;
+  width: 100%;
+  align-self: flex-start;
+  box-sizing: border-box;
+}
+
+.remote-v2-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-light);
+}
+
+.remote-v2-host-pill.is-on {
+  background: color-mix(in srgb, var(--accent-green) 11%, var(--bg-secondary));
+  color: var(--accent-green);
+  border-color: color-mix(in srgb, var(--accent-green) 28%, transparent);
+}
+
+.remote-v2-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.remote-v2-host-pill.is-on .remote-v2-dot {
+  background: var(--accent-green);
+}
+
+/* 2 列运行状态卡 */
+.remote-v2-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 580px) {
+  .remote-v2-meta-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.remote-v2-meta-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+  min-width: 0;
+}
+
+.remote-v2-meta-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.remote-v2-meta-value {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-color);
+  min-width: 0;
+}
+
+.remote-v2-meta-value code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-color);
+}
+
+.remote-v2-meta-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 令牌区 */
+.remote-v2-token-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.remote-v2-token-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+}
+
+.remote-v2-btn-danger {
+  color: var(--accent-red);
+  border-color: color-mix(in srgb, var(--accent-red) 35%, var(--border-color));
+}
+
+.remote-v2-btn-danger:hover:not(:disabled) {
+  border-color: var(--accent-red);
+  background: color-mix(in srgb, var(--accent-red) 8%, var(--bg-card));
+}
+
+/* 接入步骤 */
+.remote-v2-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remote-v2-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.remote-v2-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 12%, var(--bg-primary));
+  border: 1px solid color-mix(in srgb, var(--primary-color) 24%, transparent);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.remote-v2-step strong {
+  color: var(--text-color);
+  font-weight: 600;
+}
+
+.remote-v2-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+  color: var(--text-color);
+}
+
+.remote-v2-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--primary-color);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.remote-v2-link:hover {
+  text-decoration: underline;
+}
+
+/* 安全机制三道锁列表 */
+.remote-v2-security-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-v2-security-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+}
+
+.remote-v2-security-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-color);
+}
+
+.remote-v2-security-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}

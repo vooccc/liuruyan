@@ -11,4 +11,5 @@ interface LrySplashController {
 interface Window {
   __LRY_SPLASH__?: LrySplashController
   __LRY_REVEAL_WINDOW__?: () => void
+  __LRY_BOOT_DONE__?: () => void
 }

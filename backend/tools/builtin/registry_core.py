@@ -92,6 +92,7 @@ _DEFAULT_CONCURRENCY_CLASSES: Dict[str, str] = {
     "multi_edit": CONCURRENCY_WRITE,
     "notebook_edit": CONCURRENCY_WRITE,
     "create_memory": CONCURRENCY_WRITE,
+    "note_peer_impression": CONCURRENCY_WRITE,
     "memory_audit": CONCURRENCY_WRITE,  # 可能写盘删记忆/合并；带 dry-run 时实质是 read 但保守归类 write
     "todo_write": CONCURRENCY_WRITE,  # 写 session 执行计划（同批串行防乱序覆写；权限门内免审批）
     # 独占：长阻塞 / 与外部强交互
@@ -413,10 +414,23 @@ class CleanToolRegistry:
             _COLLAB_DOMAIN = "collab_autonomous"
             _is_collab_tool_visible = lambda _name: False  # noqa: E731
 
+        try:
+            from backend.tools.builtin.peer_impression_tool import (
+                PEER_IMPRESSION_SCOPED_DOMAIN as _PEER_DOMAIN,
+                is_peer_impression_tool_visible as _is_peer_tool_visible,
+            )
+        except Exception:
+            _PEER_DOMAIN = "peer_impression"
+            _is_peer_tool_visible = lambda _name: False  # noqa: E731
+
         definitions = []
         for tool in self.tools.values():
-            if tool.get("scoped_domain") == _COLLAB_DOMAIN:
+            domain = tool.get("scoped_domain")
+            if domain == _COLLAB_DOMAIN:
                 if not _is_collab_tool_visible(tool["name"]):
+                    continue
+            elif domain == _PEER_DOMAIN:
+                if not _is_peer_tool_visible(tool["name"]):
                     continue
             elif allowed_set is not None and tool["name"] not in allowed_set:
                 continue
@@ -486,11 +500,25 @@ class CleanToolRegistry:
             _COLLAB_DOMAIN = "collab_autonomous"
             _is_collab_tool_visible = lambda _name: False  # noqa: E731
 
+        try:
+            from backend.tools.builtin.peer_impression_tool import (
+                PEER_IMPRESSION_SCOPED_DOMAIN as _PEER_DOMAIN,
+                is_peer_impression_tool_visible as _is_peer_tool_visible,
+            )
+        except Exception:
+            _PEER_DOMAIN = "peer_impression"
+            _is_peer_tool_visible = lambda _name: False  # noqa: E731
+
         candidates: List[Dict[str, Any]] = []
         active_scoped_collab: List[Dict[str, Any]] = []
         for tool in self.tools.values():
-            if tool.get("scoped_domain") == _COLLAB_DOMAIN:
+            domain = tool.get("scoped_domain")
+            if domain == _COLLAB_DOMAIN:
                 if _is_collab_tool_visible(tool["name"]):
+                    active_scoped_collab.append(tool)
+                continue
+            if domain == _PEER_DOMAIN:
+                if _is_peer_tool_visible(tool["name"]):
                     active_scoped_collab.append(tool)
                 continue
             if allowed_set is not None and tool["name"] not in allowed_set:
@@ -583,7 +611,7 @@ class CleanToolRegistry:
         allowed_set = {str(n) for n in allowed_tools} if allowed_tools is not None else None
         candidate_names = [
             name for name, meta in self.tools.items()
-            if meta.get("scoped_domain") != "collab_autonomous"
+            if not meta.get("scoped_domain")
             and (allowed_set is None or name in allowed_set)
         ]
         initial_defs = self.get_tool_definitions_for_session(

@@ -44,6 +44,99 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp.replace(path)
 
 
+_PLACEHOLDER_LINE_RE = re.compile(r"^\s*\*?[（(]暂无[^）)]*[）)]\*?\s*$")
+
+
+def _normalize_bullet_key(text: str) -> str:
+    cleaned = re.sub(r"^\s*[-*•]\s*", "", text or "")
+    cleaned = re.sub(r"[\s，,。\.：:；;、！？!\?「」『』（）()\[\]`'\"_-]+", "", cleaned).lower()
+    return cleaned
+
+
+def extract_profile_sections(doc: str) -> List[str]:
+    """提取 USER.md 中的所有二级章节标题名（不含 `## ` 前缀）。"""
+    sections: List[str] = []
+    for ln in (doc or "").splitlines():
+        if ln.startswith("## "):
+            title = ln[3:].strip()
+            if title:
+                sections.append(title)
+    return sections
+
+
+def _append_bullet_to_section(doc: str, raw_entry: str, section: str = "") -> tuple[str, bool]:
+    """零 LLM 确定性追加单条认知到指定或默认章节，自动去重并替换占位符。"""
+    entry_lines = [ln.strip() for ln in (raw_entry or "").splitlines() if ln.strip()]
+    if not entry_lines:
+        return doc, False
+    # 单行化追加条目，保持 USER.md 列表紧凑
+    body = " ".join(re.sub(r"^\s*[-*•]\s*", "", ln) for ln in entry_lines).strip()
+    bullet_key = _normalize_bullet_key(body)
+    if not bullet_key:
+        return doc, False
+
+    # 去重：若已有等价条目则跳过
+    for existing_ln in doc.splitlines():
+        ex_key = _normalize_bullet_key(existing_ln)
+        if ex_key and (ex_key == bullet_key or bullet_key in ex_key):
+            return doc, False
+
+    formatted_line = f"- {body}"
+    lines = doc.splitlines()
+
+    # 定位目标章节：优先精确/包含匹配 section，其次默认「我观察到的」
+    desired = (section or "").strip().lower()
+    heading_indices = [(idx, ln[3:].strip()) for idx, ln in enumerate(lines) if ln.startswith("## ")]
+
+    target_heading_idx: Optional[int] = None
+    if desired:
+        for idx, title in heading_indices:
+            if desired == title.lower() or desired in title.lower() or title.lower() in desired:
+                target_heading_idx = idx
+                break
+    if target_heading_idx is None:
+        for idx, title in heading_indices:
+            if "我观察到的" in title or "观察" in title:
+                target_heading_idx = idx
+                break
+
+    if target_heading_idx is None:
+        # 文档里没有匹配章节 → 在文末分隔线（---）之前或末尾新建章节
+        sec_title = (section or "").strip() or "我观察到的"
+        footer_idx: Optional[int] = None
+        for idx in range(len(lines) - 1, -1, -1):
+            if lines[idx].strip() == "---" and idx > 4:
+                footer_idx = idx
+                break
+        block = ["", f"## {sec_title}", "", formatted_line]
+        if footer_idx is not None:
+            lines = lines[:footer_idx] + block + [""] + lines[footer_idx:]
+        else:
+            lines = lines + block
+        return "\n".join(lines).rstrip() + "\n", True
+
+    # 找到该章节的结束边界（下一个 `## ` 或文末 `---`）
+    sec_end = len(lines)
+    for idx in range(target_heading_idx + 1, len(lines)):
+        s = lines[idx].strip()
+        if lines[idx].startswith("## ") or (s == "---" and idx > target_heading_idx + 1):
+            sec_end = idx
+            break
+
+    # 若章节内有 `*（暂无观察）*` / `*（暂无）*` 占位符，直接原地替换
+    for idx in range(target_heading_idx + 1, sec_end):
+        if _PLACEHOLDER_LINE_RE.match(lines[idx]):
+            lines[idx] = formatted_line
+            return "\n".join(lines).rstrip() + "\n", True
+
+    # 否则插在该章节最后一行非空内容之后
+    insert_at = sec_end
+    while insert_at > target_heading_idx + 1 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    lines.insert(insert_at, formatted_line)
+    return "\n".join(lines).rstrip() + "\n", True
+
+
 class UserProfileEvolver:
     """USER.md 增量提纯、历史快照与回滚引擎。"""
 
@@ -239,9 +332,12 @@ class UserProfileEvolver:
 否则只输出更新后的完整 USER.md Markdown 正文，不要解释。"""
 
             try:
-                response = self.llm_client.chat_completion([
-                    {"role": "user", "content": prompt}
-                ])
+                from .llm_client import use_usage_context
+                _aid = getattr(self.memory_manager, "agent_id", None) if self.memory_manager is not None else None
+                with use_usage_context(agent_id=_aid):
+                    response = self.llm_client.chat_completion([
+                        {"role": "user", "content": prompt}
+                    ])
                 merged = str(response.get("content", "") or "").strip()
             except Exception as e:
                 logger.warning("[UserProfileEvolver] LLM merge failed: %s", e)
@@ -285,3 +381,84 @@ class UserProfileEvolver:
             self._write_profile(final_text)
             logger.info("[UserProfileEvolver] updated USER.md (history=%s, chars=%d)", history_id, len(final_text))
             return {"updated": True, "history_id": history_id, "skipped_reason": ""}
+
+    def apply_direct_update(
+        self,
+        content: str,
+        *,
+        mode: str = "append",
+        section: str = "",
+        reason: str = "",
+        session_id: str = "",
+        kind: str = "agent",
+    ) -> Dict[str, Any]:
+        """强模型自驱直写 USER.md（零额外 LLM 调用，保留全套防缩水/脱敏/历史回滚护栏）。
+
+        - mode='append'：将精炼单条认知追加到对应章节（默认 `## 我观察到的`），自动去重并替换占位符；
+        - mode='replace'：在先读 USER.md 的前提下，原地合并/更新并提交完整正文（带防缩水护栏）。
+        """
+        from .memory_secret_guard import scrub_text
+
+        clean_content = scrub_text((content or "").strip())
+        clean_reason = scrub_text((reason or "").strip())
+        eff_mode = "replace" if (mode or "").strip().lower() == "replace" else "append"
+
+        if len(clean_content) < 4:
+            return {"updated": False, "history_id": None, "skipped_reason": "empty_content"}
+
+        with _get_lock(self._lock_key()):
+            existing = self._read_profile()
+            base_doc = existing if existing.strip() else self._default_template()
+
+            if eff_mode == "append":
+                merged, changed = _append_bullet_to_section(base_doc, clean_content, section=section)
+                if not changed:
+                    return {"updated": False, "history_id": None, "skipped_reason": "duplicate"}
+                insight_summary = clean_content[:140]
+            else:
+                merged = clean_content
+                if merged.startswith("```"):
+                    merged = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", merged).strip()
+                if merged.strip() == base_doc.strip():
+                    return {"updated": False, "history_id": None, "skipped_reason": "identical"}
+                # 防缩水护栏：禁止意外清空或腰斩现有用户画像
+                if len(base_doc.strip()) > 80 and len(merged) < len(base_doc.strip()) * 0.55:
+                    logger.warning(
+                        "[UserProfileEvolver] direct replace rejected suspicious shrink (%d -> %d)",
+                        len(base_doc),
+                        len(merged),
+                    )
+                    return {"updated": False, "history_id": None, "skipped_reason": "sanity_guard_shrank"}
+                insight_summary = clean_reason or "主模型合并更新用户画像"
+
+            if len(merged) > USER_PROFILE_MAX_CHARS:
+                logger.warning(
+                    "[UserProfileEvolver] direct update rejected oversized profile (%d > %d)",
+                    len(merged),
+                    USER_PROFILE_MAX_CHARS,
+                )
+                return {"updated": False, "history_id": None, "skipped_reason": "exceeds_max_chars"}
+
+            final_text = scrub_text(merged).rstrip() + "\n"
+            history_id = self._append_history(
+                insight=insight_summary,
+                reason=clean_reason or f"memory_hub({eff_mode})",
+                session_id=session_id,
+                prev_content=existing,
+                new_chars=len(final_text),
+                kind=kind,
+            )
+            self._write_profile(final_text)
+            logger.info(
+                "[UserProfileEvolver] direct-updated USER.md (mode=%s, history=%s, chars=%d)",
+                eff_mode,
+                history_id,
+                len(final_text),
+            )
+            return {
+                "updated": True,
+                "mode": eff_mode,
+                "history_id": history_id,
+                "chars": len(final_text),
+                "skipped_reason": "",
+            }

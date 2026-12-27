@@ -60,6 +60,9 @@ export interface AcpEngineStatus {
   }>
   quota_updated_at?: number
   quota_refreshing?: boolean
+  verification_required?: boolean
+  verification_message?: string | null
+  verification_url?: string | null
   capabilities: {
     load_session?: boolean
     resume_session?: boolean

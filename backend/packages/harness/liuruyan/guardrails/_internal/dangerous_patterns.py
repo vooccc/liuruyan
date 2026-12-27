@@ -68,6 +68,25 @@ DANGEROUS_PATTERNS: List[Tuple[re.Pattern, str]] = [
 
     # ─── 系统服务 ───
     (re.compile(r"\bsystemctl\s+(-[^\s]+\s+)*(stop|restart|disable|mask)\b"), "systemctl 停/禁系统服务"),
+
+    # ─── Windows / PowerShell 高危破坏与提权模式（主运行平台防御）───
+    (re.compile(r"\b(Remove-Item|ri|del|erase|rd|rmdir)\b.*-(Recurse|r)\b.*-(Force|fo)\b", re.IGNORECASE), "PowerShell 递归强制删除（Remove-Item -Recurse -Force）"),
+    (re.compile(r"\b(Remove-Item|ri|del|erase|rd|rmdir)\b.*-(Force|fo)\b.*-(Recurse|r)\b", re.IGNORECASE), "PowerShell 递归强制删除（Remove-Item -Force -Recurse）"),
+    (re.compile(r"\b(Remove-Item|ri|rd|rmdir)\b.*\s+['\"]?[A-Za-z]:\\(\s|$|['\"]|Windows|Program\s+Files|Users\\?['\"]?\s)", re.IGNORECASE), "PowerShell 删除磁盘根或系统关键目录"),
+    (re.compile(r"\b(rmdir|rd)\s+[^|;&\n]*/s\b", re.IGNORECASE), "CMD rmdir/rd /s 递归删除目录"),
+    (re.compile(r"\bdel\s+[^|;&\n]*/[fsq]+\s+[^|;&\n]*/[fsq]+", re.IGNORECASE), "CMD del /f /s /q 批量强删"),
+    (re.compile(r"\b(Invoke-Expression|iex)\b.*(\b(Invoke-WebRequest|iwr|Invoke-RestMethod|irm|curl|wget)\b|DownloadString|Net\.WebClient)", re.IGNORECASE), "PowerShell 远程下载并直接执行脚本（IEX + Web）"),
+    (re.compile(r"(\b(Invoke-WebRequest|iwr|Invoke-RestMethod|irm|curl|wget)\b|DownloadString|Net\.WebClient).*\|\s*(Invoke-Expression|iex)\b", re.IGNORECASE), "PowerShell 管道下载并执行远程脚本（| iex）"),
+    (re.compile(r"\b(powershell|pwsh)(\.exe)?\b.*\s-(EncodedCommand|enc|ec)\b", re.IGNORECASE), "PowerShell Base64 编码命令混淆执行（-EncodedCommand）"),
+    (re.compile(r"\b(Format-Volume|Clear-Disk|Initialize-Disk|diskpart)\b", re.IGNORECASE), "Windows 磁盘格式化/清空命令"),
+    (re.compile(r"\b(bcdedit|vssadmin\s+delete\s+shadows|wbadmin\s+delete|cipher\s+/w)\b", re.IGNORECASE), "Windows 启动配置/卷影备份破坏命令"),
+    (re.compile(r"\breg\s+delete\b", re.IGNORECASE), "Windows 注册表删除（reg delete）"),
+    (re.compile(r"\b(Stop-Computer|Restart-Computer)\b|\bshutdown\s+[^|;&\n]*/[sr]\b", re.IGNORECASE), "Windows 关机/重启系统命令"),
+    (re.compile(r"\bnet\s+(user|localgroup\s+administrators)\b.*/add\b", re.IGNORECASE), "Windows 新增系统账号或提权至管理员组"),
+    (re.compile(r"\b(Stop-Process|spps|kill|taskkill)\b.*\b(liuruyan|uvicorn|main\.py|fastapi|explorer|lsass|csrss)\b", re.IGNORECASE), "Windows 强制终止柳如烟自身或系统关键进程"),
+    (re.compile(r"\b(Set-Content|Out-File|Add-Content|Copy-Item|Move-Item|sc|cp|mv)\b.*\b(guardian\.py|guardian_config\.json|guardian_routes\.py|dangerous_patterns\.py|redzone_data\.py|security_auth\.py|models\.secrets\.json)\b", re.IGNORECASE), "PowerShell 尝试篡改 Guardian 安全核心或密钥文件"),
+    (re.compile(r"(?:>|>>)\s*['\"]?[^\s|;&]*\b(guardian\.py|guardian_config\.json|guardian_routes\.py|security_auth\.py|models\.secrets\.json)\b", re.IGNORECASE), "重定向覆盖 Guardian 安全核心或密钥文件"),
+    (re.compile(r"\b(curl|wget|Invoke-RestMethod|irm|Invoke-WebRequest|iwr)\b.*(127\.0\.0\.1|localhost)(:\d+)?/(guardian/config|api/computer_use/policy|api/mcp/|remote/admin|providers/[^/\s]+/secret)", re.IGNORECASE), "尝试通过本机 HTTP 接口自改 Guardian/MCP/键鼠策略或读取密钥"),
 ]
 
 

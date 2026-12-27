@@ -113,15 +113,16 @@ async def sampling_callback_for(
 
     # 调本地 LLM
     try:
-        from backend.llm_client import get_llm_client
+        from backend.llm_client import get_llm_client, use_usage_context
 
         client = get_llm_client()
         messages = _convert_messages(params)
-        result = await client.chat_completion_async(
-            messages,
-            max_tokens=effective_max,
-            temperature=float(params.temperature) if params.temperature is not None else 0.7,
-        )
+        with use_usage_context(agent_id=f"mcp:{server_id}"):
+            result = await client.chat_completion_async(
+                messages,
+                max_tokens=effective_max,
+                temperature=float(params.temperature) if params.temperature is not None else 0.7,
+            )
         text = (result or {}).get("content") or ""
     except Exception as e:  # noqa: BLE001
         logger.exception("[MCP-SAMPLING] LLM call failed")

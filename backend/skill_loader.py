@@ -938,27 +938,6 @@ def get_skill_loader(skills_dir: str = None) -> SkillLoader:
     return _skill_loader
 
 
-def get_skill_content_for_agent(name: str, agent_id: str = None) -> str:
-    """Return shared skill content plus role-local mastery overlay when available."""
-    loader = get_skill_loader()
-    content = loader.get_skill_content(name, agent_id=agent_id)
-    if not agent_id or content.startswith("未找到技能") or content.startswith("找到多个匹配的技能"):
-        return content
-
-    try:
-        from .skill_growth import get_skill_growth_manager
-
-        skill = loader.get_skill(name)
-        skill_name = skill.name if skill else name
-        overlay = get_skill_growth_manager(agent_id).get_prompt_overlay(skill_name)
-        if overlay:
-            return f"{content}\n\n{overlay}"
-    except Exception as e:
-        logger.warning("[SKILL] failed to build mastery overlay for %s/%s: %s", agent_id, name, e)
-
-    return content
-
-
 def _resolve_skill_for_overlay(loader: SkillLoader, name: str) -> Optional[Skill]:
     skill = loader.get_skill(name)
     if skill is not None:
@@ -979,21 +958,8 @@ def _resolve_skill_for_overlay(loader: SkillLoader, name: str) -> Optional[Skill
 
 
 def get_skill_content_for_agent(name: str, agent_id: str = None) -> str:
-    """Return shared skill content plus role-local mastery overlay when available."""
+    """Return canonical shared skill content (技能 XP 等级与模板叠加已下线，实战避坑统一归口行为准则)."""
     loader = get_skill_loader()
     skill = _resolve_skill_for_overlay(loader, name)
     canonical_name = skill.name if skill is not None else name
-    content = loader.get_skill_content(canonical_name, agent_id=agent_id)
-    if not agent_id or skill is None or not content.startswith("## "):
-        return content
-
-    try:
-        from .skill_growth import get_skill_growth_manager
-
-        overlay = get_skill_growth_manager(agent_id).get_prompt_overlay(skill.name)
-        if overlay:
-            return f"{content}\n\n{overlay}"
-    except Exception as e:
-        logger.warning("[SKILL] failed to build mastery overlay for %s/%s: %s", agent_id, skill.name, e)
-
-    return content
+    return loader.get_skill_content(canonical_name, agent_id=agent_id)

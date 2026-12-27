@@ -1,5 +1,16 @@
 export type Theme = 'dark' | 'light'
 
+export const THEME_STORAGE_KEY = 'theme'
+export const THEME_CHANGED_EVENT = 'lry:theme-changed'
+export const TAURI_THEME_CHANGED_EVENT = 'liuruyan://theme-changed'
+
+/**
+ * 标记整套主题 CSS 变量已由 applyTheme() 写入。
+ * index.html 首屏防闪烁脚本只会预置 data-theme 与 --bg-color，绝不写此标记，
+ * 因此不会再把“半套首屏底色”误判为“主题已完整应用”。
+ */
+const THEME_APPLIED_MARKER_VAR = '--theme-applied'
+
 export const THEMES: Record<Theme, Record<string, string>> = {
   dark: {
     '--primary-color': '#c4a77d',
@@ -77,9 +88,33 @@ export const THEMES: Record<Theme, Record<string, string>> = {
   },
 }
 
+export function normalizeTheme(raw: unknown): Theme {
+  return raw === 'dark' ? 'dark' : 'light'
+}
+
 export function getStoredTheme(): Theme {
-  const stored = localStorage.getItem('theme')
-  return stored === 'dark' ? 'dark' : 'light'
+  try {
+    return normalizeTheme(localStorage.getItem(THEME_STORAGE_KEY))
+  } catch {
+    return 'light'
+  }
+}
+
+export function getCurrentTheme(): Theme {
+  if (typeof document !== 'undefined') {
+    const attr = document.documentElement.getAttribute('data-theme')
+    if (attr === 'dark' || attr === 'light') return attr
+  }
+  return getStoredTheme()
+}
+
+export function isThemeApplied(theme: Theme): boolean {
+  if (typeof document === 'undefined') return false
+  const root = document.documentElement
+  return (
+    root.getAttribute('data-theme') === theme &&
+    root.style.getPropertyValue(THEME_APPLIED_MARKER_VAR).trim() === theme
+  )
 }
 
 /**
@@ -99,18 +134,123 @@ const ALL_THEME_VARS = Array.from(
   new Set(Object.values(THEMES).flatMap((vars) => Object.keys(vars)))
 )
 
-export function applyTheme(theme: Theme) {
-  const vars = THEMES[theme]
-  const root = document.documentElement
+export function applyTheme(
+  theme: Theme,
+  options?: { broadcast?: boolean; persist?: boolean },
+): Theme {
+  if (typeof document !== 'undefined') {
+    const vars = THEMES[theme]
+    const root = document.documentElement
 
-  // 先清掉"上一个主题设过、当前主题没有"的键，让它们退回 :root 的默认值
-  ALL_THEME_VARS.forEach((key) => {
-    if (!(key in vars)) root.style.removeProperty(key)
-  })
+    // 先清掉"上一个主题设过、当前主题没有"的键，让它们退回 :root 的默认值
+    ALL_THEME_VARS.forEach((key) => {
+      if (!(key in vars)) root.style.removeProperty(key)
+    })
 
-  Object.entries(vars).forEach(([key, value]) => {
-    root.style.setProperty(key, value)
-  })
-  root.setAttribute('data-theme', theme)
-  localStorage.setItem('theme', theme)
+    Object.entries(vars).forEach(([key, value]) => {
+      root.style.setProperty(key, value)
+    })
+    root.setAttribute('data-theme', theme)
+    root.style.setProperty(THEME_APPLIED_MARKER_VAR, theme)
+
+    // 同步 index.html 首屏脚本写过的底色与 PWA theme-color，避免切主题后残留旧底色
+    const bg = vars['--bg-color']
+    if (bg) {
+      root.style.backgroundColor = bg
+      const meta = document.querySelector('meta[name="theme-color"]')
+      if (meta) meta.setAttribute('content', bg)
+    }
+  }
+
+  if (options?.persist !== false) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    // 始终通知当前窗口内的 React 订阅方（含来自其他标签页 / Tauri 窗口的同步）
+    window.dispatchEvent(new CustomEvent<Theme>(THEME_CHANGED_EVENT, { detail: theme }))
+
+    if (options?.broadcast !== false) {
+      const inTauri = '__TAURI_INTERNALS__' in window || '__TAURI__' in window
+      if (inTauri) {
+        void import('@tauri-apps/api/event')
+          .then(({ emit }) => emit(TAURI_THEME_CHANGED_EVENT, theme))
+          .catch(() => {})
+      }
+    }
+  }
+
+  return theme
+}
+
+export function toggleTheme(): Theme {
+  return applyTheme(getCurrentTheme() === 'dark' ? 'light' : 'dark')
+}
+
+export function subscribeTheme(listener: (theme: Theme) => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const onThemeChanged = (ev: Event) => {
+    const detail = (ev as CustomEvent<unknown>).detail
+    if (detail === 'dark' || detail === 'light') {
+      listener(detail)
+    }
+  }
+  window.addEventListener(THEME_CHANGED_EVENT, onThemeChanged)
+  return () => window.removeEventListener(THEME_CHANGED_EVENT, onThemeChanged)
+}
+
+/**
+ * 启动期初始化主题：
+ * - 无条件写入当前主题的完整 CSS 变量（即使 index.html 首屏脚本已预置 data-theme）
+ * - 监听跨标签页 storage 事件与 Tauri 多窗口主题同步事件
+ */
+export function initTheme(): () => void {
+  applyTheme(getStoredTheme(), { broadcast: false, persist: false })
+
+  if (typeof window === 'undefined') return () => {}
+
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === THEME_STORAGE_KEY) {
+      const next = getStoredTheme()
+      if (!isThemeApplied(next)) {
+        applyTheme(next, { broadcast: false, persist: false })
+      }
+    }
+  }
+
+  window.addEventListener('storage', onStorage)
+
+  let disposed = false
+  let unlistenTheme: (() => void) | undefined
+  const inTauri = '__TAURI_INTERNALS__' in window || '__TAURI__' in window
+  if (inTauri) {
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<Theme>(TAURI_THEME_CHANGED_EVENT, (ev) => {
+          const next = normalizeTheme(ev.payload)
+          // 忽略本窗口发出的广播回环；其他窗口则写入完整变量并同步本地 React 状态
+          if (!isThemeApplied(next)) {
+            applyTheme(next, { broadcast: false, persist: false })
+          }
+        }),
+      )
+      .then((fn) => {
+        if (disposed) {
+          fn()
+        } else {
+          unlistenTheme = fn
+        }
+      })
+      .catch(() => {})
+  }
+
+  return () => {
+    disposed = true
+    window.removeEventListener('storage', onStorage)
+    unlistenTheme?.()
+  }
 }

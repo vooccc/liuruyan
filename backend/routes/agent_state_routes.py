@@ -1,17 +1,11 @@
-"""智能体状态 API（情感 / 面具 / 配置文件 / 模板同步）。
+"""智能体配置文件与模板同步 API。
 
 从 main.py 拆出（路由瘦身），路径与行为保持完全一致。
 依赖均可直接 import，不反向依赖 main.py：
-- get_agent_manager / EMOTION_STATES（backend.agent_config）
-- get_session_manager（backend.session）
-- get_mask_system（backend.mask_system）
+- get_agent_manager（backend.agent_config）
 - clear_agent_cache（backend.agent）
 
 端点：
-- GET /agents/{agent_id}/emotion          情感状态（优先 Session）
-- PUT /agents/{agent_id}/emotion          手动更新情感
-- GET /agents/{agent_id}/mask-state       面具觉醒状态
-- POST /agents/{agent_id}/mask/return     强制面具回落
 - GET /agents/{agent_id}/files/{filename} 读配置文件（实例/模板）
 - PUT /agents/{agent_id}/files/{filename} 写配置文件
 - GET /agents/{agent_id}/template-sync    实例↔模板版本同步检查
@@ -19,114 +13,14 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 
 from backend.agent import clear_agent_cache
-from backend.agent_config import EMOTION_STATES, get_agent_manager
+from backend.agent_config import get_agent_manager
 from backend.dev_features import is_gene_editor_enabled
-from backend.mask_system import get_mask_system
-from backend.session import get_session_manager
 
 router = APIRouter(tags=["agent-state"])
-
-
-# ====== 情感 API ======
-
-@router.get("/agents/{agent_id}/emotion")
-async def get_agent_emotion(agent_id: str, session_id: Optional[str] = None):
-    """获取智能体情感状态（优先从 Session 读取）"""
-    if session_id:
-        session_mgr = get_session_manager()
-        session = await session_mgr.get_session(session_id)
-        if session:
-            return {"emotion": session.emotion_state or session.load_emotion(), "states": EMOTION_STATES}
-
-    # fallback：从 agent 目录读取（兼容无 session 的场景）
-    manager = get_agent_manager()
-    config = manager.get_agent_config(agent_id)
-    if not config:
-        raise HTTPException(status_code=404, detail="智能体不存在")
-    return {"emotion": config.load_emotion(), "states": EMOTION_STATES}
-
-
-@router.put("/agents/{agent_id}/emotion")
-async def update_agent_emotion(agent_id: str, body: dict, session_id: Optional[str] = None):
-    """手动更新智能体情感状态（优先写入 Session）"""
-    if session_id:
-        session_mgr = get_session_manager()
-        session = await session_mgr.get_session(session_id)
-        if session:
-            emotion = session.emotion_state or session.load_emotion()
-            if "current" in body:
-                if body["current"] not in EMOTION_STATES:
-                    raise HTTPException(status_code=400, detail=f"无效的情感状态，可选: {list(EMOTION_STATES.keys())}")
-                emotion["current"] = body["current"]
-            if "intensity" in body:
-                emotion["intensity"] = max(0.0, min(1.0, float(body["intensity"])))
-            await session_mgr.update_emotion(session_id, emotion)
-            return {"emotion": emotion}
-
-    # fallback：写入 agent 目录
-    manager = get_agent_manager()
-    config = manager.get_agent_config(agent_id)
-    if not config:
-        raise HTTPException(status_code=404, detail="智能体不存在")
-
-    emotion = config.load_emotion()
-    if "current" in body:
-        if body["current"] not in EMOTION_STATES:
-            raise HTTPException(status_code=400, detail=f"无效的情感状态，可选: {list(EMOTION_STATES.keys())}")
-        emotion["current"] = body["current"]
-    if "intensity" in body:
-        emotion["intensity"] = max(0.0, min(1.0, float(body["intensity"])))
-
-    config.save_emotion(emotion)
-    return {"emotion": emotion}
-
-
-# ====== 面具状态 API ======
-
-@router.get("/agents/{agent_id}/mask-state")
-async def get_agent_mask_state(agent_id: str, session_id: Optional[str] = None):
-    """获取智能体面具觉醒状态（优先从 Session 读取）"""
-    emotion_data = None
-    if session_id:
-        session_mgr = get_session_manager()
-        session = await session_mgr.get_session(session_id)
-        if session:
-            emotion_data = session.emotion_state or session.load_emotion()
-
-    mask_sys = get_mask_system()
-    status = mask_sys.get_status(agent_id, emotion_data=emotion_data)
-    if not status.get("supported"):
-        return {"supported": False, "message": "该智能体不支持面具系统"}
-    return status
-
-
-@router.post("/agents/{agent_id}/mask/return")
-async def force_mask_return(agent_id: str, session_id: Optional[str] = None):
-    """强制让面具状态回落到平静态"""
-    emotion_data = None
-    target_session = None
-    if session_id:
-        session_mgr = get_session_manager()
-        target_session = await session_mgr.get_session(session_id)
-        if target_session:
-            emotion_data = target_session.emotion_state or target_session.load_emotion()
-
-    mask_sys = get_mask_system()
-    result = mask_sys.force_return(agent_id, emotion_data=emotion_data)
-    if not result:
-        return {"supported": False, "message": "该智能体不支持面具系统"}
-
-    # 持久化到 Session
-    if target_session:
-        await session_mgr.update_emotion(session_id, result)
-        target_session.emotion_state = result
-
-    return {"status": "returned", "mask_state": result}
 
 
 # ====== 智能体配置文件 API ======
@@ -135,7 +29,7 @@ async def force_mask_return(agent_id: str, session_id: Optional[str] = None):
 async def get_agent_file(agent_id: str, filename: str):
     """获取智能体配置文件内容（支持实例和模板目录）"""
     # 允许访问的文件列表
-    allowed_files = ("IDENTITY.md", "SOUL.md", "PERSONALITY.md", "MEMORY.md", "GENOME.md", "REFLECTIONS.md", "SKILL_EXPERIENCE.md")
+    allowed_files = ("IDENTITY.md", "SOUL.md", "PERSONALITY.md", "MEMORY.md", "GENOME.md", "REFLECTIONS.md")
     if filename not in allowed_files:
         raise HTTPException(status_code=400, detail="不允许访问此文件")
 

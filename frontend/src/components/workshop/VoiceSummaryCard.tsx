@@ -1,11 +1,11 @@
 /**
- * VoiceSummaryCard — 嵌入「档案」页签的专属声线摘要卡 + 原地展开抽屉（Decision 1A）。
+ * VoiceSummaryCard — 嵌入「档案」页签的专属声线摘要卡 + 极简紧凑抽屉。
  *
- * - 收起态：一行展示当前音色（继承全局 / 自定义音色）+ 一键试听 + 展开详细配置
- * - 展开态：内嵌完整 CharacterWorkshopVoiceTab，并明示“音色修改实时生效”
+ * - 收起态：一行展示当前生效引擎与音色 + 一键试听/停止 + 配置音色
+ * - 展开态：极简三段式（引擎切换 + 全局语音设置直达 / 当前引擎核心项 / 单行试听与恢复全局）
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Loader2, PlayCircle, Volume2 } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, PlayCircle, Square, Volume2 } from 'lucide-react'
 
 import {
   blobToAudioURL,
@@ -21,6 +21,7 @@ interface VoiceSummaryCardProps {
   mode: 'create' | 'edit'
   agentId?: string
   agentName?: string
+  onOpenGlobalSettings?: () => void
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -37,26 +38,64 @@ function summarizeVoice(override: TTSAgentOverride | null, globalCfg: TTSConfigR
     Object.values(override).some(v => v !== undefined && v !== null && String(v).trim() !== ''),
   )
   const effectiveProvider = override?.provider_type || globalCfg?.config.provider_type || ''
-  const providerLabel = PROVIDER_LABELS[effectiveProvider] || effectiveProvider || '默认引擎'
+  const providerLabel = PROVIDER_LABELS[effectiveProvider] || effectiveProvider || '未配置引擎'
 
-  if (!hasOverride) {
-    const globalVoice = globalCfg?.config.voice
-    if (globalVoice) {
-      return `继承全局默认（${providerLabel} · ${globalVoice}）`
-    }
-    return `继承全局默认（${providerLabel}）`
+  const resolveBaiduLabel = (per?: number) => {
+    if (per === undefined || per === null) return ''
+    const hit = globalCfg?.baidu_voices?.find(v => v.per === per)
+    return hit ? hit.name : `音色 ${per}`
   }
 
-  const detail = override?.voice || (override?.gptsovits_refer_wav_path ? '自定义参考音频' : '')
+  const resolveAliyunLabel = (voice?: string) => {
+    if (!voice) return ''
+    const hit = globalCfg?.aliyun_voices?.find(v => v.voice === voice)
+    return hit ? hit.name : voice
+  }
+
+  if (!hasOverride) {
+    let globalVoice = ''
+    if (effectiveProvider === 'baidu_compat') {
+      globalVoice = resolveBaiduLabel(globalCfg?.config.baidu_voice)
+    } else if (effectiveProvider === 'aliyun_compat') {
+      globalVoice = resolveAliyunLabel(globalCfg?.config.aliyun_voice)
+    } else if (effectiveProvider === 'tencent_compat' && globalCfg?.config.tencent_voice_type) {
+      globalVoice = `音色 ${globalCfg.config.tencent_voice_type}`
+    } else if (effectiveProvider === 'openai_compat') {
+      globalVoice = globalCfg?.config.voice || ''
+    }
+    return globalVoice ? `跟随全局（${providerLabel} · ${globalVoice}）` : `跟随全局（${providerLabel}）`
+  }
+
+  let detail = ''
+  if (effectiveProvider === 'baidu_compat') {
+    detail = resolveBaiduLabel(override?.baidu_voice ?? globalCfg?.config.baidu_voice)
+  } else if (effectiveProvider === 'aliyun_compat') {
+    detail = resolveAliyunLabel(override?.aliyun_voice || globalCfg?.config.aliyun_voice)
+  } else if (effectiveProvider === 'tencent_compat') {
+    const vt = override?.tencent_voice_type ?? globalCfg?.config.tencent_voice_type
+    detail = vt ? `音色 ${vt}` : ''
+  } else if (effectiveProvider === 'gptsovits_compat') {
+    const ref = override?.gptsovits_refer_wav_path || ''
+    detail = ref ? ref.split(/[\\/]/).pop() || '自定义参考音频' : ''
+  } else {
+    detail = override?.voice || globalCfg?.config.voice || ''
+  }
+
   return detail ? `专属覆盖（${providerLabel} · ${detail}）` : `专属覆盖（${providerLabel}）`
 }
 
-export default function VoiceSummaryCard({ mode, agentId, agentName }: VoiceSummaryCardProps) {
+export default function VoiceSummaryCard({
+  mode,
+  agentId,
+  agentName,
+  onOpenGlobalSettings,
+}: VoiceSummaryCardProps) {
   const [expanded, setExpanded] = useState(false)
   const [override, setOverride] = useState<TTSAgentOverride | null>(null)
   const [globalCfg, setGlobalCfg] = useState<TTSConfigResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [playing, setPlaying] = useState(false)
   const [testErr, setTestErr] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const lastUrlRef = useRef<string | null>(null)
@@ -82,6 +121,10 @@ export default function VoiceSummaryCard({ mode, agentId, agentName }: VoiceSumm
 
   useEffect(() => {
     return () => {
+      if (audioRef.current) {
+        audioRef.current.pause()
+        audioRef.current = null
+      }
       if (lastUrlRef.current) {
         URL.revokeObjectURL(lastUrlRef.current)
         lastUrlRef.current = null
@@ -89,17 +132,28 @@ export default function VoiceSummaryCard({ mode, agentId, agentName }: VoiceSumm
     }
   }, [])
 
+  function stopPreview() {
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current.currentTime = 0
+    }
+    setPlaying(false)
+  }
+
   function handleToggleExpand() {
     const next = !expanded
     setExpanded(next)
     if (!next) {
-      // 收起时刷新摘要，反映刚才在 VoiceTab 里的即时修改
       void refreshSummary()
     }
   }
 
   async function handleQuickPreview() {
     if (!agentId || testing) return
+    if (playing) {
+      stopPreview()
+      return
+    }
     setTesting(true)
     setTestErr(null)
     try {
@@ -110,11 +164,15 @@ export default function VoiceSummaryCard({ mode, agentId, agentName }: VoiceSumm
       lastUrlRef.current = url
       if (!audioRef.current) {
         audioRef.current = new Audio()
+        audioRef.current.onended = () => setPlaying(false)
+        audioRef.current.onerror = () => setPlaying(false)
       }
       audioRef.current.src = url
+      setPlaying(true)
       await audioRef.current.play()
     } catch (e: any) {
-      setTestErr(e?.detail || e?.message || '试听失败，请先确认全局或角色 TTS 已配置')
+      setPlaying(false)
+      setTestErr(e?.detail || e?.message || '试听失败，请先在「设置 → 辅助功能 → 语音输出」确认引擎已配置')
     } finally {
       setTesting(false)
     }
@@ -147,20 +205,26 @@ export default function VoiceSummaryCard({ mode, agentId, agentName }: VoiceSumm
         <div className="ws-voice-card-actions">
           <button
             type="button"
-            className="ws-subtle-btn"
+            className={`ws-subtle-btn ${playing ? 'active' : ''}`}
             onClick={() => void handleQuickPreview()}
             disabled={testing}
-            title="使用当前角色生效音色试听一句"
+            title={playing ? '停止试听' : '使用当前角色生效音色试听一句'}
           >
-            {testing ? <Loader2 size={13} className="spin" /> : <PlayCircle size={13} />}
-            <span>试听</span>
+            {testing ? (
+              <Loader2 size={13} className="spin" />
+            ) : playing ? (
+              <Square size={11} fill="currentColor" />
+            ) : (
+              <PlayCircle size={13} />
+            )}
+            <span>{playing ? '停止' : '试听'}</span>
           </button>
           <button
             type="button"
             className={`ws-subtle-btn ${expanded ? 'active' : ''}`}
             onClick={handleToggleExpand}
           >
-            <span>{expanded ? '收起配置' : '配置音色'}</span>
+            <span>{expanded ? '收起' : '配置音色'}</span>
             {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
         </div>
@@ -174,10 +238,12 @@ export default function VoiceSummaryCard({ mode, agentId, agentName }: VoiceSumm
 
       {expanded && (
         <div className="ws-voice-drawer">
-          <div className="ws-voice-drawer-note">
-            <span>音色配置实时生效，无需点击右上角「保存」</span>
-          </div>
-          <CharacterWorkshopVoiceTab agentId={agentId} agentName={agentName} />
+          <CharacterWorkshopVoiceTab
+            agentId={agentId}
+            agentName={agentName}
+            onOverrideChange={(next) => setOverride(Object.keys(next).length > 0 ? next : null)}
+            onOpenGlobalSettings={onOpenGlobalSettings}
+          />
         </div>
       )}
     </div>

@@ -23,7 +23,7 @@
  * - 单个 msg/stack 在前端就截到合理长度，避免单条爆 100KB
  */
 
-import { API_BASE } from '../api/base'
+import { API_BASE, appendAuthToken, getApiToken, resolveApiUrl } from '../api/base'
 
 // ─── 类型 ──────────────────────────────────────────────────────────────────
 
@@ -92,6 +92,10 @@ function safeStringify(v: unknown): string {
   }
 }
 
+function redactUrlToken(rawUrl: string): string {
+  return rawUrl.replace(/([?&]token=)[^&#]*/gi, '$1<REDACTED>')
+}
+
 function nowPage(): string | undefined {
   try {
     return location.pathname + (location.hash || '')
@@ -123,10 +127,14 @@ async function flushNow(): Promise<void> {
   flushing = true
   const batch = buffer.splice(0, BATCH_SIZE)
   try {
-    // 用 _origFetch 避免被自家 wrap 二次拦截
-    const res = await _origFetch.call(window, ENDPOINT, {
+    const fetchFn = _origFetch ?? window.fetch.bind(window)
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    const tok = getApiToken()
+    if (tok) headers['X-Lry-Token'] = tok
+    // 用 _origFetch 避免被自家 wrap 二次拦截；同时保留 auth 拦截器或显式 X-Lry-Token
+    const res = await fetchFn(resolveApiUrl(ENDPOINT), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ events: batch }),
       // 重要：自家上报请求不能再计入 fetch 拦截器（marker 头）
       // 实际靠 wrap 内部的 url match 判定，header 只是冗余标识
@@ -155,23 +163,30 @@ function flushOnUnload(): void {
     const blob = new Blob([JSON.stringify({ events: buffer.splice(0) })], {
       type: 'application/json',
     })
-    navigator.sendBeacon(ENDPOINT, blob)
+    navigator.sendBeacon(appendAuthToken(ENDPOINT), blob)
   } catch {
     /* ignore */
   }
 }
 
-// ─── 原生方法引用（在 wrap 之前抓） ────────────────────────────────────────
+// ─── 下层方法引用（必须在 wrap*() 执行时延迟抓取，严禁模块顶层抓 window.fetch） ──
+// 原因：ESM import 会提升到 main.tsx 顶层语句之前执行；若在模块顶层抓 window.fetch，
+// 会抢在 installApiFetchInterceptor() 之前拿到裸 fetch，导致 wrapFetch() 覆盖掉
+// 统一鉴权拦截器，开发态所有 API 请求丢 X-Lry-Token 全线 401。
 
-const _origFetch = window.fetch.bind(window)
-const _origConsoleError = console.error.bind(console)
-const _origConsoleWarn = console.warn.bind(console)
-const _origXhrOpen = XMLHttpRequest.prototype.open
-const _origXhrSend = XMLHttpRequest.prototype.send
+let _origFetch: typeof window.fetch | null = null
+let _origConsoleError: typeof console.error | null = null
+let _origConsoleWarn: typeof console.warn | null = null
+let _origXhrOpen: typeof XMLHttpRequest.prototype.open | null = null
+let _origXhrSend: typeof XMLHttpRequest.prototype.send | null = null
 
 // ─── console wrap ──────────────────────────────────────────────────────────
 
 function wrapConsole(): void {
+  const origError = console.error.bind(console)
+  const origWarn = console.warn.bind(console)
+  _origConsoleError = origError
+  _origConsoleWarn = origWarn
   console.error = function (...args: unknown[]) {
     try {
       record({
@@ -184,7 +199,7 @@ function wrapConsole(): void {
     } catch {
       /* never throw from telemetry */
     }
-    _origConsoleError(...args)
+    origError(...args)
   }
   console.warn = function (...args: unknown[]) {
     try {
@@ -198,14 +213,20 @@ function wrapConsole(): void {
     } catch {
       /* never throw from telemetry */
     }
-    _origConsoleWarn(...args)
+    origWarn(...args)
   }
 }
 
 // ─── fetch wrap ────────────────────────────────────────────────────────────
 
 function wrapFetch(): void {
-  window.fetch = async function (
+  if (typeof window.fetch !== 'function') return
+  const currentFetch = window.fetch as typeof window.fetch & { __lryTelemetryWrapped?: boolean }
+  if (currentFetch.__lryTelemetryWrapped) return
+  const downstreamFetch = currentFetch.bind(window)
+  _origFetch = downstreamFetch
+
+  const wrappedFetch = async function (
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> {
@@ -217,16 +238,16 @@ function wrapFetch(): void {
           : input.url
     // 反馈环与噪音防护：跳过自身上报端点及 Tauri 内部 ipc.localhost 窗口调用
     if (
-      url.endsWith('/debug/frontend_events') ||
+      url.includes('/debug/frontend_events') ||
       url.startsWith('http://ipc.localhost/') ||
       url.startsWith('ipc://')
     ) {
-      return _origFetch(input, init)
+      return downstreamFetch(input, init)
     }
     const method = (init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')) || 'GET'
     const start = performance.now()
     try {
-      const res = await _origFetch(input, init)
+      const res = await downstreamFetch(input, init)
       const dur = Math.round(performance.now() - start)
       // 只记录异常（>=400）或慢请求（>=3000ms），彻底杜绝正常 200 OK 轮询灌爆 50MB 日志
       if (res.status >= 400 || dur >= 3000) {
@@ -237,7 +258,7 @@ function wrapFetch(): void {
             level: lvl,
             ts: Date.now(),
             method: method.toUpperCase(),
-            url: truncate(url, 1500),
+            url: truncate(redactUrlToken(url), 1500),
             status: res.status,
             duration_ms: dur,
             page: nowPage(),
@@ -255,7 +276,7 @@ function wrapFetch(): void {
           level: 'ERROR',
           ts: Date.now(),
           method: method.toUpperCase(),
-          url: truncate(url, 1500),
+          url: truncate(redactUrlToken(url), 1500),
           status: 0,
           duration_ms: dur,
           msg: truncate(safeStringify(err), MAX_MSG_CHARS),
@@ -266,7 +287,9 @@ function wrapFetch(): void {
       }
       throw err
     }
-  }
+  } as typeof window.fetch & { __lryTelemetryWrapped?: boolean }
+  wrappedFetch.__lryTelemetryWrapped = true
+  window.fetch = wrappedFetch
 }
 
 // ─── XHR wrap ──────────────────────────────────────────────────────────────
@@ -278,6 +301,10 @@ interface _XhrMeta {
 }
 
 function wrapXHR(): void {
+  const origOpen = XMLHttpRequest.prototype.open
+  const origSend = XMLHttpRequest.prototype.send
+  _origXhrOpen = origOpen
+  _origXhrSend = origSend
   // 把 method/url 缓在实例上
   XMLHttpRequest.prototype.open = function (
     this: XMLHttpRequest & { __lryMeta?: _XhrMeta },
@@ -295,7 +322,7 @@ function wrapXHR(): void {
       /* ignore */
     }
     // @ts-expect-error variadic forwarding
-    return _origXhrOpen.call(this, method, url, ...rest)
+    return origOpen.call(this, method, url, ...rest)
   } as typeof XMLHttpRequest.prototype.open
 
   XMLHttpRequest.prototype.send = function (
@@ -307,7 +334,7 @@ function wrapXHR(): void {
       meta.start = performance.now()
       // 反馈环：自家上报走 fetch 不走 XHR，但留个保险
       if (
-        !meta.url.endsWith('/debug/frontend_events') &&
+        !meta.url.includes('/debug/frontend_events') &&
         !meta.url.startsWith('http://ipc.localhost/') &&
         !meta.url.startsWith('ipc://')
       ) {
@@ -323,7 +350,7 @@ function wrapXHR(): void {
                 level: lvl,
                 ts: Date.now(),
                 method: meta.method,
-                url: truncate(meta.url, 1500),
+                url: truncate(redactUrlToken(meta.url), 1500),
                 status,
                 duration_ms: dur,
                 source: 'xhr',
@@ -337,7 +364,7 @@ function wrapXHR(): void {
         this.addEventListener('loadend', onDone, { once: true })
       }
     }
-    return _origXhrSend.call(this, body as XMLHttpRequestBodyInit | null)
+    return origSend.call(this, body as XMLHttpRequestBodyInit | null)
   } as typeof XMLHttpRequest.prototype.send
 }
 
@@ -406,7 +433,7 @@ export function initDevTelemetry(): void {
   }
 }
 
-/** 测试用：清空缓冲 + 重置标记。生产代码不要调。 */
+/** 测试用：清空缓冲 + 还原包装引用 + 重置标记。生产代码不要调。 */
 export function _resetTelemetryForTest(): void {
   buffer = []
   if (flushTimer) {
@@ -416,4 +443,24 @@ export function _resetTelemetryForTest(): void {
   flushing = false
   consecutiveFailures = 0
   initialized = false
+  if (_origFetch) {
+    window.fetch = _origFetch
+    _origFetch = null
+  }
+  if (_origConsoleError) {
+    console.error = _origConsoleError
+    _origConsoleError = null
+  }
+  if (_origConsoleWarn) {
+    console.warn = _origConsoleWarn
+    _origConsoleWarn = null
+  }
+  if (_origXhrOpen) {
+    XMLHttpRequest.prototype.open = _origXhrOpen
+    _origXhrOpen = null
+  }
+  if (_origXhrSend) {
+    XMLHttpRequest.prototype.send = _origXhrSend
+    _origXhrSend = null
+  }
 }

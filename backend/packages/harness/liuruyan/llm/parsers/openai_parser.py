@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Any, AsyncIterator
 
-from ..context import ParseContext
+from ..context import ParseContext, record_stream_usage_snapshot
 from ..events import (
     ContentDelta,
     ParseError,
@@ -33,6 +33,94 @@ from ..events import (
     Usage,
 )
 from ..plugins import apply_plugins
+
+
+def _usage_get(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _usage_has_positive_tokens(obj: Any) -> bool:
+    if obj is None:
+        return False
+    for key in (
+        "prompt_tokens",
+        "completion_tokens",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "cached_tokens",
+    ):
+        val = _usage_get(obj, key, None)
+        try:
+            if val is not None and int(val) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _merge_usage_preserve_tokens(prev: Any, incoming: Any) -> Any:
+    """保留最新有效 Token 用量，避免后续仅含积分/全 0 的 usage 尾帧覆盖有效 Token。"""
+    if prev is None:
+        return incoming
+    if incoming is None:
+        return prev
+
+    prev_has_tokens = _usage_has_positive_tokens(prev)
+    inc_has_tokens = _usage_has_positive_tokens(incoming)
+
+    def _to_dict(u: Any) -> dict[str, Any]:
+        if isinstance(u, dict):
+            return dict(u)
+        if hasattr(u, "model_dump"):
+            try:
+                d = u.model_dump()
+                if isinstance(d, dict):
+                    return d
+            except Exception:
+                pass
+        out: dict[str, Any] = {}
+        for k in (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "prompt_tokens_details",
+            "input_tokens",
+            "output_tokens",
+            "input_tokens_details",
+            "cached_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+            "credit",
+            "credits",
+        ):
+            v = getattr(u, k, None)
+            if v is not None:
+                out[k] = v
+        return out
+
+    if inc_has_tokens:
+        # 新帧含有效 Token：采用新帧；若旧帧有 credits 而新帧没有，顺带保留 credits
+        for ck in ("credit", "credits"):
+            if _usage_get(incoming, ck, None) is None and _usage_get(prev, ck, None) is not None:
+                merged = _to_dict(incoming)
+                merged[ck] = _usage_get(prev, ck)
+                return merged
+        return incoming
+
+    if prev_has_tokens:
+        # 新帧不含有效 Token（例如仅含 credit/credits 的尾帧）：保留旧帧 Token，仅合入 credit 信息
+        merged = _to_dict(prev)
+        for ck in ("credit", "credits"):
+            cv = _usage_get(incoming, ck, None)
+            if cv is not None:
+                merged[ck] = cv
+        return merged
+
+    return incoming
 
 
 async def _raw_openai_events(
@@ -48,10 +136,12 @@ async def _raw_openai_events(
 
     async for chunk in sdk_stream:
         try:
-            # 末 chunk：仅 usage、choices 空
+            # 末 chunk：仅 usage、choices 空；保留有效 Token 不被仅积分/空帧覆盖
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage is not None:
-                final_usage = chunk_usage
+                final_usage = _merge_usage_preserve_tokens(final_usage, chunk_usage)
+                if _usage_has_positive_tokens(final_usage):
+                    record_stream_usage_snapshot(ctx.provider, final_usage)
 
             choices = getattr(chunk, "choices", None)
             if not choices:
