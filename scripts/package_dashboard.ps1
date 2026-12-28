@@ -74,10 +74,8 @@ function Get-StatusLines {
 
     $sidecar = Get-Item $SidecarExe -ErrorAction SilentlyContinue
     $sidecarReady = $null -ne $sidecar -and $sidecar.Length -gt 1000000
-    $sidecarBytes = if ($sidecarReady -and (Test-Path $SidecarDir)) {
-        (Get-ChildItem $SidecarDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-    } else { 0 }
-    $sidecarSize = if ($sidecarBytes -gt 0) { Format-FileSize $sidecarBytes } else { "-" }
+    # 避免每 5 秒递归遍历 backend-dist 占用目录句柄，防止与 build_backend.ps1 原子替换目录产生 Windows 文件锁冲突
+    $sidecarSize = if ($sidecarReady) { Format-FileSize $sidecar.Length } else { "-" }
 
     $bundleDir = Join-Path $TargetDir "release\bundle"
     $installer = Get-ChildItem -Path $bundleDir -Recurse -File -Include *.exe -ErrorAction SilentlyContinue |

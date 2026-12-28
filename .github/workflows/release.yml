@@ -1,14 +1,13 @@
 name: Release App
 
+# 仅保留手动触发：日常由本地「一键发版.bat」在独立发行仓构建并直接上传 Release，
+# 避免本地发布打 tag 时重复触发云端构建与 overwrite_files=false 冲突。
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.0.18)'
-        required: false
+        description: 'Release Tag (e.g. v2.0.38)'
+        required: true
         default: ''
 
 permissions:

@@ -68,17 +68,30 @@ if (-not (Test-Path $BuiltExe)) {
 
 # 同步整个 onedir 目录到 Tauri resources 目标路径
 Write-Host "[build-backend] 同步目录到 Tauri backend-dist..."
+function Move-DirectoryWithRetry([string]$Source, [string]$Destination, [int]$MaxAttempts = 12, [int]$DelayMs = 500) {
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            [IO.Directory]::Move($Source, $Destination)
+            return
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($attempt -eq $MaxAttempts) { throw }
+            Write-Host "[build-backend] 目录替换暂时被占用，等待 ${DelayMs}ms 后重试 ($attempt/$MaxAttempts)..."
+            Start-Sleep -Milliseconds $DelayMs
+        }
+    }
+}
+
 $staging = "$DistBundleDir.new-$([Guid]::NewGuid().ToString('N'))"
 try {
     Copy-Item -LiteralPath $BuiltDir -Destination $staging -Recurse -Force
     if (-not (Test-Path -LiteralPath (Join-Path $staging 'liuruyan-backend.exe') -PathType Leaf)) {
         throw '后端复制不完整，已取消替换。'
     }
-    if (Test-Path -LiteralPath $DistBundleDir) { [IO.Directory]::Move($DistBundleDir, $PreviousBundle) }
+    if (Test-Path -LiteralPath $DistBundleDir) { Move-DirectoryWithRetry $DistBundleDir $PreviousBundle }
     try {
-        [IO.Directory]::Move($staging, $DistBundleDir)
+        Move-DirectoryWithRetry $staging $DistBundleDir
     } catch {
-        if (Test-Path -LiteralPath $PreviousBundle) { [IO.Directory]::Move($PreviousBundle, $DistBundleDir) }
+        if (Test-Path -LiteralPath $PreviousBundle) { Move-DirectoryWithRetry $PreviousBundle $DistBundleDir }
         throw
     }
     if (Test-Path -LiteralPath $PreviousBundle) { Remove-Item -LiteralPath $PreviousBundle -Recurse -Force }
