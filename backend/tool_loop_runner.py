@@ -268,7 +268,13 @@ async def run_tool_loop(
     )
 
     round_num = -1
-    next_mc_trigger_tokens: Optional[int] = None
+    last_mc_raw_post_tokens: Optional[int] = None
+    last_mc_threshold_tokens: int = 0
+    token_calibration_scale: float = 1.0
+    calibration_samples: int = 0
+    cached_tools_ref: Any = None
+    cached_tools_len: int = -1
+    tools_tokens: int = 0
     while True:
         round_num += 1
         if guard.max_rounds is not None and round_num >= guard.max_rounds:
@@ -285,26 +291,51 @@ async def run_tool_loop(
 
         try:
             from backend.memory_manager import (
+                MID_TURN_CALIBRATION_MAX,
+                MID_TURN_CALIBRATION_MIN,
                 MID_TURN_FLOOR_RUNWAY_RATIO,
+                estimate_history_tokens,
+                estimate_tokens,
                 maybe_microcompact_mid_turn,
                 resolve_active_context_length,
             )
+
+            cur_tools_len = len(tools) if isinstance(tools, list) else 0
+            if tools is not cached_tools_ref or cur_tools_len != cached_tools_len:
+                try:
+                    from backend.context_breakdown import estimate_tool_defs_tokens
+
+                    tools_tokens, _ = estimate_tool_defs_tokens(tools)
+                except Exception:
+                    tools_tokens = 0
+                cached_tools_ref = tools
+                cached_tools_len = cur_tools_len
+
+            trigger_override: Optional[int] = None
+            if last_mc_raw_post_tokens is not None and last_mc_threshold_tokens > 0:
+                calibrated_post = max(0, int(round(last_mc_raw_post_tokens * token_calibration_scale)))
+                runway = max(8_000, int(last_mc_threshold_tokens * MID_TURN_FLOOR_RUNWAY_RATIO))
+                trigger_override = max(last_mc_threshold_tokens, calibrated_post + runway)
 
             mc = maybe_microcompact_mid_turn(
                 messages,
                 system_text=system_text,
                 context_length=resolve_active_context_length(model_name),
-                trigger_override_tokens=next_mc_trigger_tokens,
+                trigger_override_tokens=trigger_override,
+                tools_tokens=tools_tokens,
+                token_calibration_scale=token_calibration_scale,
             )
             if mc is not None:
                 logger.info(
-                    "[%s] mid-turn microcompact applied (round=%s level=%s pre=%s post=%s saved=%s target=%s kept_rounds=%s cleared=%s)",
+                    "[%s] mid-turn microcompact applied (round=%s level=%s pre=%s post=%s saved=%s target=%s kept_rounds=%s cleared=%s scale=%.2f tools=%s)",
                     log_tag, round_num, mc.level, mc.pre_tokens, mc.post_tokens, mc.tokens_saved,
-                    mc.target_tokens, mc.kept_rounds, mc.cleared_count,
+                    mc.target_tokens, mc.kept_rounds, mc.cleared_count, token_calibration_scale, tools_tokens,
                 )
                 messages[:] = mc.messages
-                runway = max(8_000, int(mc.threshold_tokens * MID_TURN_FLOOR_RUNWAY_RATIO))
-                next_mc_trigger_tokens = max(mc.threshold_tokens, mc.post_tokens + runway)
+                last_mc_raw_post_tokens = mc.raw_post_tokens or mc.post_tokens
+                last_mc_threshold_tokens = mc.threshold_tokens
+
+            pre_call_raw_non_tool_tokens = estimate_tokens(system_text) + estimate_history_tokens(messages)
 
             if session_id:
                 from backend.context_breakdown import refresh_round_context_breakdown
@@ -328,6 +359,27 @@ async def run_tool_loop(
 
             if round_done is None:
                 return
+
+            # 用上一轮上游返回的真实 prompt usage 局部校准 estimate_tokens（零单例状态，不改全局统计口径）
+            tu = round_done.get("token_usage")
+            if isinstance(tu, dict) and pre_call_raw_non_tool_tokens >= 2_000:
+                try:
+                    actual_prompt = (
+                        max(0, int(tu.get("input_tokens") or 0))
+                        + max(0, int(tu.get("cache_read") or 0))
+                        + max(0, int(tu.get("cache_create") or 0))
+                    )
+                    actual_non_tool = actual_prompt - tools_tokens
+                    if actual_non_tool >= 1_000:
+                        raw_ratio = actual_non_tool / pre_call_raw_non_tool_tokens
+                        clamped = max(MID_TURN_CALIBRATION_MIN, min(MID_TURN_CALIBRATION_MAX, raw_ratio))
+                        if calibration_samples == 0:
+                            token_calibration_scale = clamped
+                        else:
+                            token_calibration_scale = 0.6 * clamped + 0.4 * token_calibration_scale
+                        calibration_samples += 1
+                except Exception:
+                    pass
 
             if chain_hook is not None:
                 should_stop = False

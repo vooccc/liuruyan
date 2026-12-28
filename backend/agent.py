@@ -33,6 +33,7 @@ from .memory_manager import (
     get_memory_manager,
     estimate_tokens,
     estimate_history_tokens,
+    align_cutoff_to_round_boundary,
     slim_history_tool_results,
     slim_history_epoch_pinned,
     resolve_conversation_thresholds,
@@ -1279,7 +1280,9 @@ class Agent:
         if active_checkpoint_summary:
             candidate_tokens += estimate_tokens(active_checkpoint_summary)
         if candidate_tokens >= warning_threshold and len(history_tail) > HISTORY_SLIM_PROTECT_RECENT:
-            new_cutoff = max(pinned_cutoff, len(history_tail) - HISTORY_SLIM_PROTECT_RECENT)
+            raw_new_cutoff = len(history_tail) - HISTORY_SLIM_PROTECT_RECENT
+            aligned_cutoff = align_cutoff_to_round_boundary(history_tail, raw_new_cutoff)
+            new_cutoff = max(pinned_cutoff, aligned_cutoff)
             if new_cutoff > pinned_cutoff:
                 slimmed_tail = slim_history_epoch_pinned(history_tail, pinned_cutoff=new_cutoff)
                 _set_session_slim_cutoff(session_id, covered_message_count, new_cutoff)
@@ -1472,8 +1475,9 @@ class Agent:
                     active_checkpoint_summary = str(
                         committed.get("summary") or ""
                     ).strip() or active_checkpoint_summary
-                    history = slim_history_tool_results(
-                        raw_history[committed_count:]
+                    history = slim_history_epoch_pinned(
+                        raw_history[committed_count:],
+                        pinned_cutoff=0,
                     )
                     if len(history) > 1 and estimate_history_tokens(history) > int(keep_budget * 1.5):
                         history = slim_history_tool_results(
