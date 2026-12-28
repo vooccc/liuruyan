@@ -1,6 +1,6 @@
 {
   "productName": "liuruyan",
-  "version": "2.0.36",
+  "version": "2.0.37",
   "identifier": "com.liuruyan.agent",
   "build": {
     "beforeDevCommand": "npm run dev:tauri",
