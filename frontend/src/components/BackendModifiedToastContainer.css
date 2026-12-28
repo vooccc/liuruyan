@@ -1,0 +1,411 @@
+/* ============================================================================
+   BackendModifiedToastContainer — 后台源码修改护网轻卡片（方案 A）
+   视觉对齐 DailyTokenBadge 浮层 / .token-usage-badge__tooltip / InlineTasksPanel：
+   - var(--bg-card) 纯净实底 + 四层发丝环绕投影，去掉刺眼 3px 黄左条
+   - 低饱和宣纸矿物专色仅点缀于图标芯片与行数徽章
+   - 2 行高信噪比默认态 + 独立复制按钮 + 可选展开详情 + 底部暂停同步细进度条
+   ============================================================================ */
+
+.bm-toast-fixed-anchor {
+  position: fixed;
+  top: calc(80px + env(safe-area-inset-top, 0px));
+  right: 16px;
+  z-index: 99999;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+  max-width: calc(100vw - 32px);
+}
+
+.bm-toast-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: 100%;
+  pointer-events: none;
+}
+
+.bm-toast-card {
+  --bm-accent: #d4925e;          /* 暗色焦糖赭橙 */
+  --bm-created: #67a88c;         /* 暗色松石黛绿 */
+  --bm-del: #cf7b74;             /* 暗色朱砂赭红 */
+  --bm-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.085),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    0 16px 36px -10px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --bm-shadow-hover:
+    0 0 0 1px rgba(255, 255, 255, 0.13),
+    0 4px 10px rgba(0, 0, 0, 0.34),
+    0 18px 40px -10px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --bm-chip-bg: rgba(255, 255, 255, 0.06);
+  --bm-chip-hover-bg: rgba(255, 255, 255, 0.11);
+  --bm-chip-border: rgba(255, 255, 255, 0.08);
+  --bm-divider: rgba(255, 255, 255, 0.07);
+  --bm-detail-bg: rgba(0, 0, 0, 0.18);
+  --bm-progress-track: rgba(255, 255, 255, 0.05);
+
+  pointer-events: auto;
+  position: relative;
+  width: min(352px, 100%);
+  border-radius: 12px;
+  background: var(--bg-card);
+  color: var(--text-color);
+  box-shadow: var(--bm-shadow);
+  overflow: hidden;
+  font-family: var(--font-ui);
+  transition: box-shadow 0.18s ease, transform 0.18s ease;
+  animation: bmToastIn 0.22s cubic-bezier(0.2, 0.9, 0.2, 1) both;
+}
+
+[data-theme="light"] .bm-toast-card {
+  --bm-accent: var(--scene-crisis, #a85a26);
+  --bm-created: var(--scene-cooperation, #2e6b53);
+  --bm-del: var(--scene-conflict, #9f3e3b);
+  --bm-shadow:
+    0 0 0 1px rgba(22, 20, 18, 0.09),
+    0 2px 6px rgba(22, 20, 18, 0.055),
+    0 16px 36px -10px rgba(22, 20, 18, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --bm-shadow-hover:
+    0 0 0 1px rgba(22, 20, 18, 0.13),
+    0 4px 10px rgba(22, 20, 18, 0.08),
+    0 18px 40px -10px rgba(22, 20, 18, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --bm-chip-bg: rgba(22, 20, 18, 0.045);
+  --bm-chip-hover-bg: rgba(22, 20, 18, 0.085);
+  --bm-chip-border: rgba(22, 20, 18, 0.08);
+  --bm-divider: rgba(22, 20, 18, 0.065);
+  --bm-detail-bg: rgba(22, 20, 18, 0.025);
+  --bm-progress-track: rgba(22, 20, 18, 0.045);
+}
+
+.bm-toast-card:hover {
+  box-shadow: var(--bm-shadow-hover);
+}
+
+.bm-toast-card.is-exiting {
+  animation: bmToastOut 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
+  pointer-events: none;
+}
+
+.bm-toast-card.is-created {
+  --bm-tone: var(--bm-created);
+}
+
+.bm-toast-card:not(.is-created) {
+  --bm-tone: var(--bm-accent);
+}
+
+@keyframes bmToastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, -4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes bmToastOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(18px, -2px, 0) scale(0.97);
+  }
+}
+
+@keyframes bmToastProgress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.bm-toast-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px 10px 12px;
+  cursor: pointer;
+}
+
+.bm-toast-row-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.bm-toast-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bm-tone);
+  background: color-mix(in srgb, var(--bm-tone) 12%, transparent);
+}
+
+.bm-toast-filename {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-toast-delta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-secondary);
+  background: var(--bm-chip-bg);
+}
+
+.bm-toast-delta.is-add,
+.bm-toast-delta.is-created {
+  color: var(--bm-created);
+  background: color-mix(in srgb, var(--bm-created) 11%, transparent);
+}
+
+.bm-toast-delta.is-del {
+  color: var(--bm-del);
+  background: color-mix(in srgb, var(--bm-del) 11%, transparent);
+}
+
+.bm-toast-close {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.bm-toast-close:hover {
+  background: var(--bm-chip-hover-bg);
+  color: var(--text-color);
+}
+
+.bm-toast-close:focus-visible,
+.bm-toast-copy-btn:focus-visible,
+.bm-toast-overflow-clear:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--primary-color) 65%, transparent);
+  outline-offset: 1px;
+}
+
+.bm-toast-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 29px; /* 与文件名左侧光学对齐 */
+  min-width: 0;
+}
+
+.bm-toast-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.bm-toast-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-toast-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  opacity: 0.7;
+  transition: transform 0.18s ease, opacity 0.14s ease;
+}
+
+.bm-toast-card:hover .bm-toast-chevron {
+  opacity: 1;
+}
+
+.bm-toast-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.bm-toast-copy-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--bm-chip-border);
+  background: var(--bm-chip-bg);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.bm-toast-copy-btn:hover {
+  background: var(--bm-chip-hover-bg);
+  color: var(--text-color);
+}
+
+.bm-toast-copy-btn.is-copied {
+  color: var(--bm-created);
+  border-color: color-mix(in srgb, var(--bm-created) 28%, transparent);
+  background: color-mix(in srgb, var(--bm-created) 10%, transparent);
+}
+
+.bm-toast-details {
+  padding: 8px 12px 10px 41px;
+  border-top: 1px solid var(--bm-divider);
+  background: var(--bm-detail-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.bm-toast-detail-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+
+.bm-toast-detail-label {
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.bm-toast-detail-value {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.bm-toast-progress {
+  position: relative;
+  height: 1.5px;
+  width: 100%;
+  background: var(--bm-progress-track);
+  overflow: hidden;
+}
+
+.bm-toast-progress-bar {
+  height: 100%;
+  width: 100%;
+  background: color-mix(in srgb, var(--bm-tone) 68%, transparent);
+  transform-origin: left center;
+  animation-name: bmToastProgress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* 超过可视栈上限时的折叠微胶囊 */
+.bm-toast-overflow {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 6px 0 11px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.085),
+    0 2px 6px rgba(0, 0, 0, 0.24),
+    0 10px 24px -8px rgba(0, 0, 0, 0.5);
+  animation: bmToastIn 0.2s cubic-bezier(0.2, 0.9, 0.2, 1) both;
+}
+
+[data-theme="light"] .bm-toast-overflow {
+  box-shadow:
+    0 0 0 1px rgba(22, 20, 18, 0.09),
+    0 2px 6px rgba(22, 20, 18, 0.055),
+    0 10px 24px -8px rgba(22, 20, 18, 0.14);
+}
+
+.bm-toast-overflow-clear {
+  border: none;
+  background: rgba(128, 128, 128, 0.1);
+  color: var(--text-color);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.bm-toast-overflow-clear:hover {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bm-toast-card,
+  .bm-toast-card.is-exiting,
+  .bm-toast-overflow {
+    animation-duration: 0.01ms !important;
+  }
+  .bm-toast-chevron,
+  .bm-toast-copy-btn,
+  .bm-toast-close {
+    transition-duration: 0.01ms !important;
+  }
+}

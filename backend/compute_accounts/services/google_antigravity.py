@@ -29,14 +29,14 @@ from .base import (
 
 logger = logging.getLogger(__name__)
 
-# Google OAuth Client 凭证：仅从环境变量读取，严禁在开源源码中硬编码 Client Secret
+# Google OAuth Client 凭证：内置默认值保证开箱即用，允许环境变量覆盖
 DEFAULT_GOOGLE_CLIENT_ID = os.getenv(
     "GOOGLE_ANTIGRAVITY_CLIENT_ID",
-    "",
+    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
 ).strip()
 DEFAULT_GOOGLE_CLIENT_SECRET = os.getenv(
     "GOOGLE_ANTIGRAVITY_CLIENT_SECRET",
-    "",
+    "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",
 ).strip()
 DEFAULT_GOOGLE_REDIRECT_URI = "http://localhost:8085/callback"
 

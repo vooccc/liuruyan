@@ -268,6 +268,7 @@ async def run_tool_loop(
     )
 
     round_num = -1
+    next_mc_trigger_tokens: Optional[int] = None
     while True:
         round_num += 1
         if guard.max_rounds is not None and round_num >= guard.max_rounds:
@@ -284,6 +285,7 @@ async def run_tool_loop(
 
         try:
             from backend.memory_manager import (
+                MID_TURN_FLOOR_RUNWAY_RATIO,
                 maybe_microcompact_mid_turn,
                 resolve_active_context_length,
             )
@@ -292,13 +294,17 @@ async def run_tool_loop(
                 messages,
                 system_text=system_text,
                 context_length=resolve_active_context_length(model_name),
+                trigger_override_tokens=next_mc_trigger_tokens,
             )
             if mc is not None:
                 logger.info(
-                    "[%s] mid-turn microcompact applied (round=%s level=%s pre=%s post=%s saved=%s)",
+                    "[%s] mid-turn microcompact applied (round=%s level=%s pre=%s post=%s saved=%s target=%s kept_rounds=%s cleared=%s)",
                     log_tag, round_num, mc.level, mc.pre_tokens, mc.post_tokens, mc.tokens_saved,
+                    mc.target_tokens, mc.kept_rounds, mc.cleared_count,
                 )
                 messages[:] = mc.messages
+                runway = max(8_000, int(mc.threshold_tokens * MID_TURN_FLOOR_RUNWAY_RATIO))
+                next_mc_trigger_tokens = max(mc.threshold_tokens, mc.post_tokens + runway)
 
             if session_id:
                 from backend.context_breakdown import refresh_round_context_breakdown

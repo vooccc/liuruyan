@@ -374,4 +374,127 @@ describe('ObservabilitySettings', () => {
     expect(container.textContent).toContain('rare_export_tool')
     expect(container.querySelectorAll('.obs-ins-cold-note').length).toBe(1)
   })
+
+  it('handles zero today usage calmly and renders precision Y-axis ticks and daily average line', async () => {
+    vi.spyOn(tokenApi, 'fetchTokenUsageStats').mockResolvedValue({
+      range: '14d',
+      generated_at: 1_798_388_814,
+      today: {
+        date: '2026-12-28',
+        call_count: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read: 0,
+        cache_create: 0,
+        total_tokens: 0,
+        hit_ratio: 0,
+        estimated_savings_tokens: 0,
+        active_sessions: 0,
+        by_model: [],
+        by_agent: [],
+      },
+      yesterday: {
+        date: '2026-12-27',
+        call_count: 240,
+        input_tokens: 5_000_000,
+        output_tokens: 400_000,
+        cache_read: 32_000_000,
+        cache_create: 0,
+        total_tokens: 37_400_000,
+        hit_ratio: 0.86,
+        estimated_savings_tokens: 28_800_000,
+      },
+      range_totals: {
+        call_count: 1404,
+        input_tokens: 33_300_000,
+        output_tokens: 1_290_000,
+        cache_read: 98_300_000,
+        cache_create: 0,
+        total_tokens: 132_890_000,
+        hit_ratio: 0.747,
+        estimated_savings_tokens: 88_500_000,
+        active_days: 13,
+        active_sessions: 42,
+        avg_daily_tokens: 10_200_000,
+      },
+      daily: [
+        {
+          date: '2026-12-26',
+          call_count: 80,
+          input_tokens: 1_000_000,
+          output_tokens: 100_000,
+          cache_read: 4_170_000,
+          cache_create: 0,
+          total_tokens: 5_270_000,
+          hit_ratio: 0.8,
+          estimated_savings_tokens: 3_753_000,
+        },
+        {
+          date: '2026-12-27',
+          call_count: 240,
+          input_tokens: 5_000_000,
+          output_tokens: 400_000,
+          cache_read: 32_000_000,
+          cache_create: 0,
+          total_tokens: 37_400_000,
+          hit_ratio: 0.86,
+          estimated_savings_tokens: 28_800_000,
+        },
+        {
+          date: '2026-12-28',
+          call_count: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_read: 0,
+          cache_create: 0,
+          total_tokens: 0,
+          hit_ratio: 0,
+          estimated_savings_tokens: 0,
+        },
+      ],
+      hourly_today: [],
+      by_model: [],
+      by_agent: [],
+    })
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+
+    await act(async () => {
+      root!.render(<ObservabilitySettings />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 今日为 0 且昨日有消耗时，不再显示误导性绿色「较昨日 -100%」
+    expect(container.textContent).toContain('今日暂无')
+    expect(container.textContent).not.toContain('-100%')
+    // Y 轴刻度自动取整到 40M / 20M / 0（去掉冗余 .0），且展示日均参考线
+    expect(container.querySelector('.obs-chart-yaxis')?.textContent).toContain('40M')
+    expect(container.querySelector('.obs-chart-yaxis')?.textContent).toContain('20M')
+    expect(container.querySelector('.obs-chart-avg-tag')?.textContent).toContain('日均 10.2M')
+    // 统一使用「缓存命中」而非割裂的「缓存读」，且展示聚焦日命中率百分比
+    const readoutText = container.querySelector('.obs-chart-readout')?.textContent ?? ''
+    expect(readoutText).toContain('缓存命中')
+    expect(readoutText).toContain('命中 86.0%')
+    // 堆叠顺序（方案 A）：自底向上为 未缓存输入 → 输出 → 缓存命中
+    const activeStackSegs = Array.from(
+      container.querySelectorAll('.obs-chart-col.is-active .obs-chart-bar-stack .seg'),
+    )
+    expect(activeStackSegs.map((el) => el.className)).toEqual([
+      'seg cache-read',
+      'seg output',
+      'seg input',
+    ])
+    // KPI 第二格底缘构成条同步为左→右：未缓存输入 → 输出 → 缓存命中
+    const compSegs = Array.from(container.querySelectorAll('.obs-comp-bar .seg'))
+    expect(compSegs.map((el) => el.className)).toEqual([
+      'seg input',
+      'seg output',
+      'seg cache-read',
+    ])
+  })
 })

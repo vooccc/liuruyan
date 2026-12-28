@@ -970,6 +970,21 @@ def slim_history_epoch_pinned(
     return out
 
 
+# 轮中微压缩（MidTurn Microcompact，按完整并发批分组保底 + Epoch-Pinned + 滞回）：
+# - 工具循环支持高并发工具调用，按“完整并发工具批”而非单条消息计保留轮数（最多保 5 组）；
+# - 叠加 token 目标水位（滞回跑道）：平时不动前缀；触线后一次性清到 target_tokens（留出只追加跑道），避免每轮滑 1 步击穿 KV-Cache。
+MID_TURN_KEEP_RECENT_ROUNDS = 5
+MID_TURN_L1_MIN_ROUNDS = 2
+MID_TURN_L2_MIN_ROUNDS = 1
+MID_TURN_HYSTERESIS_RATIO = 0.65
+MID_TURN_OVERFLOW_TARGET_RATIO = 0.60
+MID_TURN_FLOOR_RUNWAY_RATIO = 0.25
+MID_TURN_MIN_SAVINGS_RATIO = 0.10
+MID_TURN_WINDOW_DANGER_RATIO = 0.85
+MID_TURN_WINDOW_CRITICAL_RATIO = 0.90
+MID_TURN_L2_GRACE_OVERFLOW_CAP = 60_000
+
+
 @dataclass(frozen=True)
 class MidTurnMicrocompactResult:
     """工具循环单步前的轻量微压缩结果（仅作用于发给模型的在途消息副本）。"""
@@ -980,6 +995,9 @@ class MidTurnMicrocompactResult:
     tokens_saved: int
     threshold_tokens: int
     level: int
+    target_tokens: int = 0
+    kept_rounds: int = 0
+    cleared_count: int = 0
 
 
 def resolve_active_context_length(fallback_model: Optional[str] = None) -> Optional[int]:
@@ -1031,14 +1049,337 @@ def _count_protect_tail_for_rounds(
     return len(body)
 
 
+def _is_already_cleared_tool_text(text: str) -> bool:
+    return bool(text) and text.startswith(HISTORY_TOOL_RESULT_CLEARED_MARKER)
+
+
+def _is_tool_result_error_text(text: str) -> bool:
+    if not text:
+        return False
+    stripped = text.lstrip()
+    if stripped.startswith(("Error:", "ERROR:", "Traceback (most recent call last)")):
+        return True
+    if stripped.startswith("{") and len(stripped) <= 200_000:
+        try:
+            obj = json.loads(stripped)
+        except Exception:
+            return False
+        if isinstance(obj, dict):
+            if obj.get("is_error") is True:
+                return True
+            exit_code = obj.get("exit_code")
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+                return True
+            if obj.get("ok") is False or obj.get("success") is False:
+                return True
+    return False
+
+
+def _is_tool_attachment_user_msg(msg: Dict[str, Any]) -> bool:
+    """识别紧跟 tool_result 的独立图片/媒体附件 user 消息（避免切断并发批）。"""
+    if msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    if not isinstance(content, list) or not content:
+        return False
+    has_media = False
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "tool_result":
+            return True
+        if btype in ("image", "image_url", "image_ref", "video", "video_ref", "input_video_reference", "audio", "audio_ref", "input_audio"):
+            has_media = True
+    return has_media
+
+
+def _collect_tool_call_meta(body: List[Dict[str, Any]]) -> Dict[str, Tuple[str, Dict[str, Any]]]:
+    """收集 tool_call_id -> (tool_name, args_dict) 映射，用于生成确定性占位指纹。"""
+    meta: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for msg in body:
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    cid = block.get("id")
+                    name = str(block.get("name") or "")
+                    inp = block.get("input")
+                    if cid:
+                        meta[str(cid)] = (name, inp if isinstance(inp, dict) else {})
+        tool_calls = msg.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                if not isinstance(call, dict):
+                    continue
+                cid = call.get("id")
+                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments")
+                args: Dict[str, Any] = {}
+                if isinstance(raw_args, dict):
+                    args = raw_args
+                elif isinstance(raw_args, str) and raw_args.lstrip().startswith("{") and len(raw_args) <= 64_000:
+                    try:
+                        parsed = json.loads(raw_args)
+                        if isinstance(parsed, dict):
+                            args = parsed
+                    except Exception:
+                        pass
+                if cid:
+                    meta[str(cid)] = (name, args)
+    return meta
+
+
+def _truncate_fingerprint_value(val: str, limit: int = 80) -> str:
+    clean = " ".join(str(val).split())
+    if len(clean) <= limit:
+        return clean
+    return "..." + clean[-(limit - 3):]
+
+
+def _build_mid_turn_cleared_marker(
+    orig_text: str,
+    *,
+    tool_name: str = "",
+    tool_args: Optional[Dict[str, Any]] = None,
+    is_error: bool = False,
+) -> str:
+    """生成确定性、紧凑且保留轻量元信息的清空占位符（零时间戳/随机值，保缓存）。"""
+    orig_tokens = estimate_tokens(orig_text)
+    args = tool_args or {}
+    parts: List[str] = []
+    if tool_name:
+        parts.append(tool_name)
+    path_val = args.get("path") or args.get("file_path") or args.get("TargetFile")
+    if isinstance(path_val, str) and path_val:
+        parts.append(f"path={_truncate_fingerprint_value(path_val, 80)}")
+    cmd_val = args.get("command") or args.get("CommandLine")
+    if isinstance(cmd_val, str) and cmd_val:
+        parts.append(f"cmd={_truncate_fingerprint_value(cmd_val, 60)}")
+    query_val = args.get("query") or args.get("pattern") or args.get("Query")
+    if isinstance(query_val, str) and query_val:
+        parts.append(f"query={_truncate_fingerprint_value(query_val, 50)}")
+
+    # 补充 read_file 的行号范围元信息（纯从原始结果读取，确定性稳定）
+    if tool_name == "read_file" and orig_text.lstrip().startswith("{") and len(orig_text) <= 200_000:
+        try:
+            obj = json.loads(orig_text)
+            if isinstance(obj, dict):
+                showing = obj.get("showing_lines")
+                total_lines = obj.get("total_lines")
+                if showing and total_lines:
+                    parts.append(f"lines={showing}/{total_lines}")
+                elif total_lines:
+                    parts.append(f"total_lines={total_lines}")
+        except Exception:
+            pass
+
+    if is_error:
+        parts.append("error=true")
+    parts.append(f"orig~{orig_tokens}tok")
+    suffix = f" ({', '.join(parts)})" if parts else ""
+    if tool_name == "read_file" and not is_error:
+        return f"{HISTORY_TOOL_RESULT_CLEARED_MARKER}{suffix} [若文件未改动，请按需读取关键行]"
+    return f"{HISTORY_TOOL_RESULT_CLEARED_MARKER}{suffix}"
+
+
+def _segment_body_into_rounds(body: List[Dict[str, Any]]) -> List[Tuple[int, int, bool]]:
+    """把 body 切分为完整逻辑段 (start, end, has_tools)，绝不拦腰切断并发 tool_calls 批。"""
+    segments: List[Tuple[int, int, bool]] = []
+    n = len(body)
+    idx = 0
+    while idx < n:
+        msg = body[idx]
+        if msg.get("role") == "assistant" and _has_tool_invocations(msg):
+            start = idx
+            idx += 1
+            while idx < n:
+                nxt = body[idx]
+                nxt_role = nxt.get("role")
+                if nxt_role == "assistant" and _has_tool_invocations(nxt):
+                    break
+                if nxt_role == "tool" or _is_tool_attachment_user_msg(nxt):
+                    idx += 1
+                    continue
+                break
+            segments.append((start, idx, True))
+        elif msg.get("role") == "tool":
+            start = idx
+            idx += 1
+            while idx < n and body[idx].get("role") == "tool":
+                idx += 1
+            segments.append((start, idx, True))
+        else:
+            start = idx
+            idx += 1
+            while idx < n:
+                nxt = body[idx]
+                if nxt.get("role") == "assistant" and _has_tool_invocations(nxt):
+                    break
+                if nxt.get("role") == "tool":
+                    break
+                idx += 1
+            segments.append((start, idx, False))
+    return segments
+
+
+def _select_mid_turn_cutoff(
+    body: List[Dict[str, Any]],
+    segments: List[Tuple[int, int, bool]],
+    *,
+    min_keep_rounds: int,
+    max_keep_rounds: int,
+    target_body_tokens: int,
+) -> Tuple[int, int]:
+    """自后向前挑选完整工具批：在目标 token 预算内尽量保满 max_keep_rounds（默认 5 组）。
+
+    返回 ``(cutoff_idx, kept_rounds)``；``idx < cutoff_idx`` 属于一次性清空的冻结前缀。
+    """
+    tool_segments = [seg for seg in segments if seg[2]]
+    if not tool_segments:
+        return 0, 0
+
+    kept_rounds = 0
+    tail_tokens = 0
+    cutoff_idx = len(body)
+    for start, end, _ in reversed(tool_segments):
+        if kept_rounds >= max_keep_rounds:
+            break
+        seg_tokens = sum(estimate_message_tokens(body[i]) for i in range(start, end))
+        # 也计入该段之后到上一个已选段之间的非工具文本消息
+        inter_tokens = (
+            sum(estimate_message_tokens(body[i]) for i in range(end, cutoff_idx))
+            if cutoff_idx < len(body)
+            else sum(estimate_message_tokens(body[i]) for i in range(end, len(body)))
+        )
+        if kept_rounds >= min_keep_rounds and (tail_tokens + seg_tokens + inter_tokens) > target_body_tokens:
+            break
+        tail_tokens += seg_tokens + inter_tokens
+        cutoff_idx = start
+        kept_rounds += 1
+    return cutoff_idx, kept_rounds
+
+
+def _apply_mid_turn_epoch_clear(
+    body: List[Dict[str, Any]],
+    *,
+    cutoff_idx: int,
+    tool_meta: Dict[str, Tuple[str, Dict[str, Any]]],
+    clear_errors: bool,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """对 ``idx < cutoff_idx`` 做一次性两态清空（无中间 Tier 2 滑动改写），返回 (新 body, 清空条数)。"""
+    if cutoff_idx <= 0:
+        return body, 0
+
+    out: List[Dict[str, Any]] = []
+    cleared_count = 0
+    for idx, entry in enumerate(body):
+        if idx >= cutoff_idx:
+            out.append(entry)
+            continue
+
+        role = entry.get("role")
+        if role == "system":
+            out.append(entry)
+            continue
+        if role == "assistant":
+            out.append(_slim_assistant_tool_use_entry(entry))
+            continue
+        if role == "tool":
+            tr = entry.get("content", "")
+            if isinstance(tr, str) and tr and not _is_already_cleared_tool_text(tr):
+                orig_tokens = estimate_tokens(tr)
+                is_err = bool(entry.get("is_error")) or _is_tool_result_error_text(tr)
+                if orig_tokens > HISTORY_MICROCOMPACT_MIN_SAVINGS and (clear_errors or not is_err):
+                    cid = str(entry.get("tool_call_id") or "")
+                    tname, targs = tool_meta.get(cid, (str(entry.get("name") or ""), {}))
+                    marker = _build_mid_turn_cleared_marker(
+                        tr, tool_name=tname, tool_args=targs, is_error=is_err
+                    )
+                    if estimate_tokens(marker) < orig_tokens:
+                        out.append({**entry, "content": marker})
+                        cleared_count += 1
+                        continue
+            out.append(entry)
+            continue
+
+        # Anthropic user content=[{"type": "tool_result", ...}]
+        content = entry.get("content")
+        if not isinstance(content, list):
+            out.append(entry)
+            continue
+        new_blocks: Optional[List[Any]] = None
+        for b_idx, block in enumerate(content):
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            cid = str(block.get("tool_use_id") or block.get("call_id") or "")
+            tname, targs = tool_meta.get(cid, ("", {}))
+            block_err = bool(block.get("is_error"))
+            tr = block.get("content", "")
+            if isinstance(tr, str) and tr and not _is_already_cleared_tool_text(tr):
+                orig_tokens = estimate_tokens(tr)
+                is_err = block_err or _is_tool_result_error_text(tr)
+                if orig_tokens > HISTORY_MICROCOMPACT_MIN_SAVINGS and (clear_errors or not is_err):
+                    marker = _build_mid_turn_cleared_marker(
+                        tr, tool_name=tname, tool_args=targs, is_error=is_err
+                    )
+                    if estimate_tokens(marker) < orig_tokens:
+                        if new_blocks is None:
+                            new_blocks = list(content)
+                        new_blocks[b_idx] = {**block, "content": marker}
+                        cleared_count += 1
+            elif isinstance(tr, list):
+                inner_new: Optional[List[Any]] = None
+                for i_idx, inner in enumerate(tr):
+                    if not (isinstance(inner, dict) and inner.get("type") == "text" and isinstance(inner.get("text"), str)):
+                        continue
+                    txt = inner["text"]
+                    if not txt or _is_already_cleared_tool_text(txt):
+                        continue
+                    orig_tokens = estimate_tokens(txt)
+                    is_err = block_err or _is_tool_result_error_text(txt)
+                    if orig_tokens > HISTORY_MICROCOMPACT_MIN_SAVINGS and (clear_errors or not is_err):
+                        marker = _build_mid_turn_cleared_marker(
+                            txt, tool_name=tname, tool_args=targs, is_error=is_err
+                        )
+                        if estimate_tokens(marker) < orig_tokens:
+                            if inner_new is None:
+                                inner_new = list(tr)
+                            inner_new[i_idx] = {**inner, "text": marker}
+                            cleared_count += 1
+                if inner_new is not None:
+                    if new_blocks is None:
+                        new_blocks = list(content)
+                    new_blocks[b_idx] = {**block, "content": inner_new}
+        out.append({**entry, "content": new_blocks} if new_blocks is not None else entry)
+    return out, cleared_count
+
+
 def maybe_microcompact_mid_turn(
     messages: List[Dict[str, Any]],
     *,
     system_text: str = "",
     context_length: Optional[int] = None,
     min_token_savings: int = 512,
+    trigger_override_tokens: Optional[int] = None,
 ) -> Optional[MidTurnMicrocompactResult]:
-    """对齐 交互式规范MidTurn 策略：平时不动前缀保缓存，达压线阈值时再对在途副本做 0-LLM 微压缩。"""
+    """轮中 0-LLM 微压缩：Epoch-Pinned 两态清空 + 滞回跑道 + 并发分组保底。
+
+    设计原则：
+    1. 平时不动前缀（低于阈值直接返回 None），保持 100% KV-Cache 命中；
+    2. 触线后按完整并发工具批保留最近 1~5 组（受 target_tokens 预算限制），
+       将更早批次一次性清空至目标水位（默认阈值的 65%），留出只追加跑道，
+       绝不走逐轮滑动 Tier 2（T1→T2→T3）反复击穿前缀；
+    3. 防“不可压底座”抖动：调用方可在每轮循环内传入 ``trigger_override_tokens``
+       （上一轮 ``post_tokens + runway``），在尚未逼近物理窗口 85% 危险线前避免
+       每轮只省几百~几千 token 却连续击穿十几万 token 前缀缓存；
+    4. Level 1 默认保留 error 结果，避免抹掉排查现场；
+       仅在逼近物理窗口危险线或压后越过安全上限时升级 Level 2（最少保 1 轮，允许清错）；
+    5. 已清空占位符带轻量元信息（工具名/路径/行号/原 token），且幂等跳过不再改写。
+    """
     if not messages:
         return None
 
@@ -1052,6 +1393,11 @@ def maybe_microcompact_mid_turn(
 
     warning_threshold, overflow_threshold = resolve_conversation_thresholds(context_length)
     microcompact_threshold = max(warning_threshold, int(overflow_threshold * 0.90))
+    effective_trigger = (
+        max(microcompact_threshold, int(trigger_override_tokens))
+        if isinstance(trigger_override_tokens, int) and trigger_override_tokens > 0
+        else microcompact_threshold
+    )
 
     body_tokens = estimate_history_tokens(body)
     sys_tokens = estimate_tokens(system_text) + estimate_history_tokens(leading_sys)
@@ -1060,46 +1406,81 @@ def maybe_microcompact_mid_turn(
     window_pressure = (
         isinstance(context_length, int)
         and context_length > 0
-        and total_tokens >= int(context_length * 0.85)
+        and total_tokens >= int(context_length * MID_TURN_WINDOW_DANGER_RATIO)
     )
-    if body_tokens < microcompact_threshold and not window_pressure:
+    if body_tokens < effective_trigger and not window_pressure:
         return None
 
-    # Level 1：保护最近 2 轮完整工具批（或至少 4 条），更早轮次进入阶梯瘦身/清空
-    protect_l1 = _count_protect_tail_for_rounds(body, keep_rounds=2, min_messages=HISTORY_SLIM_PROTECT_RECENT)
-    slimmed_body = slim_history_tool_results(
+    segments = _segment_body_into_rounds(body)
+    tool_meta = _collect_tool_call_meta(body)
+    target_body_tokens = min(
+        int(microcompact_threshold * MID_TURN_HYSTERESIS_RATIO),
+        int(overflow_threshold * MID_TURN_OVERFLOW_TARGET_RATIO),
+    )
+
+    # Level 1：在目标水位内尽量保满 5 组完整并发批（至少保 2 轮），不抹错误输出
+    cutoff_l1, kept_rounds = _select_mid_turn_cutoff(
         body,
-        max_result_tokens=HISTORY_TOOL_RESULT_MAX_TOKENS,
-        protect_recent=protect_l1,
-        intermediate_recent=protect_l1 + 6,
+        segments,
+        min_keep_rounds=MID_TURN_L1_MIN_ROUNDS,
+        max_keep_rounds=MID_TURN_KEEP_RECENT_ROUNDS,
+        target_body_tokens=target_body_tokens,
+    )
+    slimmed_body, cleared_count = _apply_mid_turn_epoch_clear(
+        body,
+        cutoff_idx=cutoff_l1,
+        tool_meta=tool_meta,
+        clear_errors=False,
     )
     post_body_tokens = estimate_history_tokens(slimmed_body)
     level = 1
 
-    # Level 2：若一级微压缩后仍越过 overflow 红线（或物理窗口逼满），仅留最新 1 轮原文并收紧中间窗口
+    # Level 2：仅当逼近物理窗口 90% 或超过带安全缓冲的上限时，才降级为保 1 轮并允许清错，
+    # 避免 272k/1.05M 大窗在物理余量充足时仅因“不可压底座 > overflow”就沦为每轮只保 1 轮。
     still_over_window = (
         isinstance(context_length, int)
         and context_length > 0
-        and (sys_tokens + post_body_tokens) >= int(context_length * 0.90)
+        and (sys_tokens + post_body_tokens) >= int(context_length * MID_TURN_WINDOW_CRITICAL_RATIO)
     )
-    if post_body_tokens >= overflow_threshold or still_over_window:
-        protect_l2 = _count_protect_tail_for_rounds(body, keep_rounds=1, min_messages=2)
-        aggressive_body = slim_history_tool_results(
+    if isinstance(context_length, int) and context_length > 0:
+        l2_body_limit = max(
+            overflow_threshold,
+            min(int(context_length * 0.65), overflow_threshold + MID_TURN_L2_GRACE_OVERFLOW_CAP),
+        )
+    else:
+        l2_body_limit = overflow_threshold
+
+    if post_body_tokens >= l2_body_limit or still_over_window:
+        cutoff_l2, kept_l2 = _select_mid_turn_cutoff(
             body,
-            max_result_tokens=800,
-            protect_recent=protect_l2,
-            intermediate_recent=protect_l2 + 2,
-            max_tier2_message_tokens=4_000,
-            max_tier2_tool_use_tokens=3_000,
+            segments,
+            min_keep_rounds=MID_TURN_L2_MIN_ROUNDS,
+            max_keep_rounds=MID_TURN_L2_MIN_ROUNDS,
+            target_body_tokens=target_body_tokens,
+        )
+        aggressive_body, aggressive_cleared = _apply_mid_turn_epoch_clear(
+            body,
+            cutoff_idx=cutoff_l2,
+            tool_meta=tool_meta,
+            clear_errors=True,
         )
         aggressive_tokens = estimate_history_tokens(aggressive_body)
         if aggressive_tokens < post_body_tokens:
             slimmed_body = aggressive_body
             post_body_tokens = aggressive_tokens
+            kept_rounds = kept_l2
+            cleared_count = aggressive_cleared
             level = 2
 
     tokens_saved = body_tokens - post_body_tokens
-    effective_min_savings = 1 if level == 2 else min_token_savings
+    if window_pressure or still_over_window:
+        effective_min_savings = 1 if level == 2 else min_token_savings
+    else:
+        # 物理窗口尚有充足余量时，只有省下的 token 足以抵消一次前缀重建成本才执行清理
+        effective_min_savings = max(
+            min_token_savings,
+            int(microcompact_threshold * MID_TURN_MIN_SAVINGS_RATIO),
+        )
     if tokens_saved < effective_min_savings:
         return None
 
@@ -1110,6 +1491,9 @@ def maybe_microcompact_mid_turn(
         tokens_saved=tokens_saved,
         threshold_tokens=microcompact_threshold,
         level=level,
+        target_tokens=target_body_tokens,
+        kept_rounds=kept_rounds,
+        cleared_count=cleared_count,
     )
 
 

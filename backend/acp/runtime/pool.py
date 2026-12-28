@@ -61,6 +61,45 @@ class AcpEngineUnavailableError(RuntimeError):
     """引擎未安装或无法启动。"""
 
 
+_SESSION_NOT_FOUND_PHRASES = (
+    "session not found",
+    "unknown session",
+    "no such session",
+    "session does not exist",
+    "session expired",
+    "session not loaded",
+    "invalid session id",
+    "session is closed",
+    "session closed",
+)
+
+
+def is_session_not_found_error(
+    exc: BaseException,
+    acp_session_id: Optional[str] = None,
+) -> bool:
+    """判断异常是否表明上游 ACP 会话已失效/不存在（避免误判普通资源或工具报错）。"""
+    from acp.exceptions import RequestError
+
+    msg = str(exc or "").strip().lower()
+    data = getattr(exc, "data", None)
+    data_str = str(data or "").strip().lower() if data is not None else ""
+    combined = f"{msg} {data_str}".strip()
+
+    if any(phrase in combined for phrase in _SESSION_NOT_FOUND_PHRASES):
+        return True
+
+    sid_low = (acp_session_id or "").strip().lower()
+    if sid_low and sid_low in combined and "not found" in combined:
+        return True
+
+    if isinstance(exc, RequestError) and exc.code == -32002:
+        if "session" in combined or (sid_low and sid_low in combined):
+            return True
+
+    return False
+
+
 @dataclass
 class ManagedAcpSession:
     """绑定到一个 `(lry_session_id, agent_id)` 的原生 ACP 会话句柄。"""
@@ -78,6 +117,7 @@ class ManagedAcpSession:
     applied_mode: Optional[str] = None
     is_fresh: bool = False
     needs_handoff: bool = False
+    reused_from_cache: bool = False
     active_channel: Optional[TurnChannel] = None
     steer_tasks: List[asyncio.Task] = field(default_factory=list)
 
@@ -370,6 +410,7 @@ class AcpHostPool:
         saved_acp_session_id: Optional[str] = None,
         include_default_customizations: bool = False,
         use_sandbox: bool = False,
+        force_new: bool = False,
     ) -> ManagedAcpSession:
         """获取或恢复 `(lry_session_id, agent_id)` 对应的原生 ACP 会话。"""
         spec = get_engine_spec(engine_id)
@@ -381,10 +422,11 @@ class AcpHostPool:
         binding_key = (lry_session_id, agent_id)
         host_key = (spec.id, norm_acc, bool(include_default_customizations), bool(use_sandbox))
 
-        # 1. 热命中：同 host（含同账号）、同 cwd 且进程健康
+        # 1. 热命中：同 host（含同账号）、同 cwd 且进程健康（force_new 时跳过）
         existing = self._sessions.get(binding_key)
         if (
-            existing is not None
+            not force_new
+            and existing is not None
             and existing.host.alive
             and existing.host.host_key == host_key
             and os.path.abspath(existing.cwd) == norm_cwd
@@ -393,11 +435,12 @@ class AcpHostPool:
             existing.host.last_used_at = existing.last_used_at
             existing.is_fresh = False
             existing.needs_handoff = False
+            existing.reused_from_cache = True
             return existing
 
-        # 若 cwd / 账号 / 配置变了，先关闭旧热会话
+        # 若 cwd / 账号 / 配置变了，或显式 force_new，先移出旧热会话
         if existing is not None:
-            await self.release_session(lry_session_id, agent_id)
+            await self.release_session(lry_session_id, agent_id, notify_remote=not force_new)
 
         host = await self._get_or_spawn_host(
             spec,
@@ -413,8 +456,8 @@ class AcpHostPool:
         is_fresh = False
         needs_handoff = False
 
-        # 2. 冷恢复：严格按引擎策略决定是否 resume/load
-        if saved_acp_session_id and spec.resume_strategy == "resume_then_load":
+        # 2. 冷恢复：严格按引擎策略决定是否 resume/load（force_new 时直接跳过重建）
+        if not force_new and saved_acp_session_id and spec.resume_strategy == "resume_then_load":
             if host.capabilities.get("resume_session") and hasattr(host.conn, "resume_session"):
                 try:
                     sess_resp = await asyncio.wait_for(
@@ -498,6 +541,7 @@ class AcpHostPool:
             applied_mode=catalog.current_mode,
             is_fresh=is_fresh,
             needs_handoff=needs_handoff,
+            reused_from_cache=False,
         )
         self._sessions[binding_key] = managed
         return managed
@@ -702,7 +746,14 @@ class AcpHostPool:
                 logger.debug("[ACP-POOL] cancel failed sid=%s agent=%s: %s", sid, aid, exc)
         return cancelled
 
-    async def release_session(self, lry_session_id: str, agent_id: Optional[str] = None) -> None:
+    async def release_session(
+        self,
+        lry_session_id: str,
+        agent_id: Optional[str] = None,
+        *,
+        expected_session: Optional[ManagedAcpSession] = None,
+        notify_remote: bool = True,
+    ) -> None:
         """关闭并移出指定柳如烟会话的 ACP 会话绑定。"""
         for key in list(self._sessions.keys()):
             sid, aid = key
@@ -710,14 +761,22 @@ class AcpHostPool:
                 continue
             if agent_id and aid != agent_id:
                 continue
+            cur = self._sessions.get(key)
+            if expected_session is not None and cur is not expected_session:
+                continue
             managed = self._sessions.pop(key, None)
-            if managed and managed.host.alive and managed.host.capabilities.get("close_session"):
-                if hasattr(managed.host.conn, "close_session"):
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(
-                            managed.host.conn.close_session(session_id=managed.acp_session_id),
-                            timeout=3.0,
-                        )
+            if (
+                notify_remote
+                and managed
+                and managed.host.alive
+                and managed.host.capabilities.get("close_session")
+                and hasattr(managed.host.conn, "close_session")
+            ):
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(
+                        managed.host.conn.close_session(session_id=managed.acp_session_id),
+                        timeout=3.0,
+                    )
 
     async def release_agent(self, agent_id: str) -> None:
         """删除角色时清理其关联的所有活跃 ACP 会话。"""

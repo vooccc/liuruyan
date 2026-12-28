@@ -4,7 +4,6 @@ import { Message as MessageType, Session, getAgents, respondToolPermission, type
 import { useAppStore } from '../stores/useAppStore'
 import InlineTasksPanel from './InlineTasksPanel'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
-import BackendModifiedToastContainer from './BackendModifiedToastContainer'
 import { useChatModelManager } from './useChatModelManager'
 import { resetTtsStreaming } from './ttsStreamingSpeaker'
 import { useCopyFeedback } from './useCopyFeedback'
@@ -1183,7 +1182,6 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         }
       }}
     >
-      <BackendModifiedToastContainer />
       {!backendOnline && (
         <div className="offline-banner">
           <span className="offline-dot"></span>

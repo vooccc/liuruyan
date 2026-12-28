@@ -206,50 +206,46 @@ export default function ObservabilitySettings({
 
   return (
     <div className="obs-wb">
-      <header className="obs-wb-header">
-        <div className="obs-wb-header-lead">
-          <span className="obs-wb-header-icon">
-            <Activity size={20} strokeWidth={1.85} />
-          </span>
-          <div className="obs-wb-header-text">
+      <div className="obs-wb-chrome">
+        <header className="obs-wb-header">
+          <div className="obs-wb-header-lead">
             <h1>运行观测</h1>
-            <p>每日 Token 消耗 · 工具调用数据 · 运行健康洞察 · Prompt Cache 命中率</p>
+            <span className="obs-wb-live-status" title="模型调用完成后会自动同步今日实时用量">
+              <span className="obs-wb-live-dot" aria-hidden="true" />
+              实时记录中
+            </span>
           </div>
-        </div>
-        <div className="obs-wb-live-chip" title="模型调用完成后会自动同步今日实时用量">
-          <span className="obs-wb-live-dot" aria-hidden="true" />
-          实时记录中
-        </div>
-      </header>
+        </header>
 
-      <nav className="obs-wb-tabs" role="tablist" aria-label="运行观测分区">
-        <TabBtn
-          label="Token 用量"
-          icon={<Flame size={14} strokeWidth={2} />}
-          active={tab === 'tokens'}
-          onClick={() => setTab('tokens')}
-        />
-        <TabBtn
-          label="工具调用"
-          icon={<BarChart3 size={14} strokeWidth={2} />}
-          active={tab === 'tools'}
-          onClick={() => setTab('tools')}
-        />
-        <TabBtn
-          label="运行洞察"
-          icon={<Lightbulb size={14} strokeWidth={2} />}
-          active={tab === 'insights'}
-          badge={insightBadge.count}
-          badgeCritical={insightBadge.critical > 0}
-          onClick={() => setTab('insights')}
-        />
-        <TabBtn
-          label="缓存命中"
-          icon={<Gauge size={14} strokeWidth={2} />}
-          active={tab === 'cache'}
-          onClick={() => setTab('cache')}
-        />
-      </nav>
+        <nav className="obs-wb-tabs" role="tablist" aria-label="运行观测分区">
+          <TabBtn
+            label="Token 用量"
+            icon={<Flame size={14} strokeWidth={1.85} />}
+            active={tab === 'tokens'}
+            onClick={() => setTab('tokens')}
+          />
+          <TabBtn
+            label="工具调用"
+            icon={<BarChart3 size={14} strokeWidth={1.85} />}
+            active={tab === 'tools'}
+            onClick={() => setTab('tools')}
+          />
+          <TabBtn
+            label="运行洞察"
+            icon={<Lightbulb size={14} strokeWidth={1.85} />}
+            active={tab === 'insights'}
+            badge={insightBadge.count}
+            badgeCritical={insightBadge.critical > 0}
+            onClick={() => setTab('insights')}
+          />
+          <TabBtn
+            label="缓存命中"
+            icon={<Gauge size={14} strokeWidth={1.85} />}
+            active={tab === 'cache'}
+            onClick={() => setTab('cache')}
+          />
+        </nav>
+      </div>
 
       <div className="obs-wb-body">
         {tab === 'tokens' && <TokenUsageTab agentNameMap={agentNameMap} />}
@@ -350,25 +346,40 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
   const chartBars = useMemo(() => {
     if (!data) return []
     if (isTodayMode) {
-      return data.hourly_today.map((h: HourlyTokenUsagePoint) => ({
-        key: h.label,
-        shortLabel: h.hour % 3 === 0 ? `${String(h.hour).padStart(2, '0')}时` : '',
-        fullLabel: `今日 ${h.label} - ${String(h.hour).padStart(2, '0')}:59`,
-        call_count: h.call_count,
-        input_tokens: h.input_tokens,
-        output_tokens: h.output_tokens,
-        cache_read: h.cache_read,
-        cache_create: h.cache_create,
-        total_tokens: h.total_tokens,
-      }))
+      return data.hourly_today.map((h: HourlyTokenUsagePoint) => {
+        const cacheDenom = h.cache_read + h.input_tokens + h.cache_create
+        return {
+          key: h.label,
+          shortLabel: `${String(h.hour).padStart(2, '0')}时`,
+          showBaseTick: h.hour % 4 === 0 || h.hour === 23,
+          isMinorTick: h.hour % 4 !== 0,
+          fullLabel: `今日 ${h.label}–${String(h.hour).padStart(2, '0')}:59`,
+          call_count: h.call_count,
+          input_tokens: h.input_tokens,
+          output_tokens: h.output_tokens,
+          cache_read: h.cache_read,
+          cache_create: h.cache_create,
+          total_tokens: h.total_tokens,
+          hit_ratio: cacheDenom > 0 ? h.cache_read / cacheDenom : null,
+        }
+      })
     }
-    return data.daily.map((d: DailyTokenUsagePoint, idx: number, arr: DailyTokenUsagePoint[]) => {
+    const len = data.daily.length
+    const stride = len <= 15 ? 1 : len <= 31 ? 5 : Math.ceil(len / 7)
+    return data.daily.map((d: DailyTokenUsagePoint, idx: number) => {
       const md = d.date.slice(5) // MM-DD
-      const step = arr.length > 20 ? 4 : arr.length > 12 ? 2 : 1
-      const showLabel = idx === arr.length - 1 || idx % step === 0
+      const isLast = idx === len - 1
+      const distFromEnd = len - 1 - idx
+      const showBaseTick =
+        stride === 1
+          ? true
+          : isLast || (idx % stride === 0 && distFromEnd >= Math.ceil(stride * 0.6))
+      const cacheDenom = d.cache_read + d.input_tokens + d.cache_create
       return {
         key: d.date,
-        shortLabel: showLabel ? md : '',
+        shortLabel: md,
+        showBaseTick,
+        isMinorTick: stride === 1 ? idx % 2 === 1 && !isLast : !showBaseTick,
         fullLabel: d.date === data.today.date ? `${d.date}（今天）` : d.date,
         call_count: d.call_count,
         input_tokens: d.input_tokens,
@@ -376,31 +387,55 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
         cache_read: d.cache_read,
         cache_create: d.cache_create,
         total_tokens: d.total_tokens,
+        hit_ratio: cacheDenom > 0 ? d.hit_ratio : null,
       }
     })
   }, [data, isTodayMode])
 
-  const maxBarTotal = useMemo(
-    () => Math.max(1, ...chartBars.map((b) => b.total_tokens)),
-    [chartBars],
-  )
-
-  const activeBar = useMemo(() => {
-    if (chartBars.length === 0) return null
-    if (selectedIndex !== null && chartBars[selectedIndex]) return chartBars[selectedIndex]
-    // 默认聚焦最后一个有数据的柱子（或最新柱）
-    for (let i = chartBars.length - 1; i >= 0; i--) {
-      if (chartBars[i].total_tokens > 0) return chartBars[i]
+  const peakInfo = useMemo(() => {
+    let maxVal = 0
+    let peakIdx = -1
+    for (let i = 0; i < chartBars.length; i++) {
+      if (chartBars[i].total_tokens > maxVal) {
+        maxVal = chartBars[i].total_tokens
+        peakIdx = i
+      }
     }
-    return chartBars[chartBars.length - 1]
+    return { maxVal, peakIdx }
+  }, [chartBars])
+
+  const axisScale = useMemo(() => computeNiceAxisScale(peakInfo.maxVal), [peakInfo.maxVal])
+
+  const activeIndex = useMemo(() => {
+    if (chartBars.length === 0) return -1
+    if (selectedIndex !== null && chartBars[selectedIndex]) return selectedIndex
+    for (let i = chartBars.length - 1; i >= 0; i--) {
+      if (chartBars[i].total_tokens > 0) return i
+    }
+    return chartBars.length - 1
   }, [chartBars, selectedIndex])
+
+  const activeBar = activeIndex >= 0 ? chartBars[activeIndex] ?? null : null
+
+  const avgLinePct = useMemo(() => {
+    if (isTodayMode || !data || axisScale.ceiling <= 0) return null
+    const avg = data.range_totals.avg_daily_tokens
+    if (avg <= 0 || avg >= axisScale.ceiling * 0.96) return null
+    const pct = (avg / axisScale.ceiling) * 100
+    return pct >= 6 ? pct : null
+  }, [isTodayMode, data, axisScale.ceiling])
 
   const todayVsYesterday = useMemo(() => {
     if (!data) return null
     const t = data.today.total_tokens
     const y = data.yesterday.total_tokens
+    if (t === 0 && y > 0) {
+      return { text: '今日暂无', tone: 'neutral' as const }
+    }
     if (y === 0) {
-      return t > 0 ? { text: '昨日无消耗', tone: 'neutral' as const } : { text: '与昨日持平', tone: 'neutral' as const }
+      return t > 0
+        ? { text: '昨日无消耗', tone: 'neutral' as const }
+        : { text: '暂无消耗', tone: 'neutral' as const }
     }
     const diffPct = ((t - y) / y) * 100
     const rounded = Math.round(Math.abs(diffPct))
@@ -409,6 +444,15 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
       ? { text: `较昨日 +${rounded}%`, tone: 'up' as const }
       : { text: `较昨日 -${rounded}%`, tone: 'down' as const }
   }, [data])
+
+  const hasAnyCacheCreate = useMemo(
+    () =>
+      Boolean(
+        data &&
+          (data.range_totals.cache_create > 0 || chartBars.some((b) => b.cache_create > 0)),
+      ),
+    [data, chartBars],
+  )
 
   const rangeLabel = RANGE_OPTIONS.find((r) => r.value === range)?.label ?? range
 
@@ -439,7 +483,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
             }}
             disabled={loading}
           >
-            <RefreshCw size={13} className={loading ? 'obs-wb-spin' : undefined} />
+            <RefreshCw size={12.5} strokeWidth={1.9} className={loading ? 'obs-wb-spin' : undefined} />
             刷新
           </button>
         </div>
@@ -449,7 +493,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
 
       {!data && !loading && !error && (
         <EmptyState
-          icon={<Flame size={28} />}
+          icon={<Flame size={26} strokeWidth={1.6} />}
           text="暂无 Token 用量数据"
           hint="发起任意对话或议事厅协作后，每日消耗会自动累计并实时呈现。"
         />
@@ -457,159 +501,300 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
 
       {data && (
         <>
-          {/* 四枚核心 KPI 卡片 */}
-          <div className="obs-wb-kpi-grid">
-            <div className="obs-wb-kpi-card is-accent">
-              <div className="obs-wb-kpi-head">
-                <span className="obs-wb-kpi-label">
-                  <Flame size={13} /> 今日实时消耗
+          {/* 一体化细线 KPI 总览条（零碎框、基线严齐、主次分明） */}
+          <section className="obs-kpi-strip" aria-label="Token 核心指标总览">
+            <div className={`obs-kpi-cell ${data.today.total_tokens > 0 ? 'is-featured' : ''}`}>
+              <div className="obs-kpi-head">
+                <span className="obs-kpi-label">
+                  <Flame size={13} strokeWidth={1.85} /> 今日实时消耗
+                </span>
+              </div>
+              <div className="obs-kpi-figure-row">
+                <span
+                  className={`obs-kpi-val ${data.today.total_tokens === 0 ? 'is-muted' : ''}`}
+                  title={`${formatTokenExact(data.today.total_tokens)} tokens`}
+                >
+                  <MetricNumber value={formatTokenCount(data.today.total_tokens)} />
                 </span>
                 {todayVsYesterday && (
                   <span className={`obs-wb-delta tone-${todayVsYesterday.tone}`}>
-                    {todayVsYesterday.tone === 'up' && <TrendingUp size={11} />}
-                    {todayVsYesterday.tone === 'down' && <TrendingDown size={11} />}
+                    {todayVsYesterday.tone === 'up' && <TrendingUp size={10.5} />}
+                    {todayVsYesterday.tone === 'down' && <TrendingDown size={10.5} />}
                     {todayVsYesterday.text}
                   </span>
                 )}
               </div>
-              <div className="obs-wb-kpi-val" title={`${formatTokenExact(data.today.total_tokens)} tokens`}>
-                {formatTokenCount(data.today.total_tokens)}
-              </div>
-              <div className="obs-wb-kpi-sub">
-                {data.today.call_count.toLocaleString()} 次调用 · {data.today.active_sessions} 个会话 · 昨日 {formatTokenCount(data.yesterday.total_tokens)}
+              <div className="obs-kpi-sub">
+                {data.today.call_count.toLocaleString()} 次 · {data.today.active_sessions} 会话 · 昨日{' '}
+                {formatTokenCount(data.yesterday.total_tokens)}
               </div>
             </div>
 
-            <div className="obs-wb-kpi-card">
-              <div className="obs-wb-kpi-head">
-                <span className="obs-wb-kpi-label">
-                  <Coins size={13} /> {rangeLabel}总计
+            <div className="obs-kpi-cell">
+              <div className="obs-kpi-head">
+                <span className="obs-kpi-label">
+                  <Coins size={13} strokeWidth={1.85} /> {rangeLabel}总计
                 </span>
               </div>
-              <div className="obs-wb-kpi-val" title={`${formatTokenExact(data.range_totals.total_tokens)} tokens`}>
-                {formatTokenCount(data.range_totals.total_tokens)}
+              <div className="obs-kpi-figure-row">
+                <span
+                  className="obs-kpi-val"
+                  title={`${formatTokenExact(data.range_totals.total_tokens)} tokens（未缓存输入 ${formatTokenCount(data.range_totals.input_tokens)} · 缓存命中 ${formatTokenCount(data.range_totals.cache_read)} · 输出 ${formatTokenCount(data.range_totals.output_tokens)}）`}
+                >
+                  <MetricNumber value={formatTokenCount(data.range_totals.total_tokens)} />
+                </span>
               </div>
-              <div className="obs-wb-kpi-sub">
-                输入 {formatTokenCount(data.range_totals.input_tokens)} · 输出 {formatTokenCount(data.range_totals.output_tokens)}
+              <CompositionBar
+                input={data.range_totals.input_tokens}
+                output={data.range_totals.output_tokens}
+                cacheRead={data.range_totals.cache_read}
+                cacheCreate={data.range_totals.cache_create}
+              />
+              <div className="obs-kpi-sub">
+                新输入 {formatTokenCount(data.range_totals.input_tokens)} · 输出{' '}
+                {formatTokenCount(data.range_totals.output_tokens)}
               </div>
             </div>
 
-            <div className="obs-wb-kpi-card">
-              <div className="obs-wb-kpi-head">
-                <span className="obs-wb-kpi-label">
-                  <Activity size={13} /> 日均消耗
+            <div className="obs-kpi-cell">
+              <div className="obs-kpi-head">
+                <span className="obs-kpi-label">
+                  <Activity size={13} strokeWidth={1.85} /> 日均消耗
                 </span>
               </div>
-              <div className="obs-wb-kpi-val">
-                {formatTokenCount(data.range_totals.avg_daily_tokens)}
+              <div className="obs-kpi-figure-row">
+                <span className="obs-kpi-val">
+                  <MetricNumber value={formatTokenCount(data.range_totals.avg_daily_tokens)} />
+                </span>
               </div>
-              <div className="obs-wb-kpi-sub">
+              <div className="obs-kpi-sub">
                 活跃 {data.range_totals.active_days} 天 · {data.range_totals.call_count.toLocaleString()} 次调用
               </div>
             </div>
 
-            <div className="obs-wb-kpi-card">
-              <div className="obs-wb-kpi-head">
-                <span className="obs-wb-kpi-label">
-                  <Sparkles size={13} /> 缓存命中与节省
+            <div className="obs-kpi-cell">
+              <div className="obs-kpi-head">
+                <span className="obs-kpi-label">
+                  <Sparkles size={13} strokeWidth={1.85} /> 缓存命中与节省
                 </span>
               </div>
-              <div className="obs-wb-kpi-val is-good">
-                {(data.range_totals.hit_ratio * 100).toFixed(1)}%
+              <div className="obs-kpi-figure-row">
+                <span
+                  className={`obs-kpi-val ${
+                    data.range_totals.hit_ratio >= 0.65
+                      ? 'is-good'
+                      : data.range_totals.hit_ratio >= 0.4
+                        ? 'is-warn'
+                        : ''
+                  }`}
+                >
+                  <MetricNumber value={`${(data.range_totals.hit_ratio * 100).toFixed(1)}%`} />
+                </span>
               </div>
-              <div className="obs-wb-kpi-sub">
-                读命中 {formatTokenCount(data.range_totals.cache_read)} · 估省 ~{formatTokenCount(data.range_totals.estimated_savings_tokens)}
+              <div className="obs-kpi-sub">
+                命中 {formatTokenCount(data.range_totals.cache_read)} · 估省 ~
+                {formatTokenCount(data.range_totals.estimated_savings_tokens)}
               </div>
             </div>
-          </div>
+          </section>
 
-          {/* 趋势柱状图卡片 */}
-          <section className="obs-wb-card">
-            <div className="obs-wb-card-head">
-              <div>
-                <h2 className="obs-wb-card-title">
-                  {isTodayMode ? '今日分时消耗趋势（每小时）' : `每日 Token 消耗趋势（${rangeLabel}）`}
-                </h2>
-                {activeBar && (
-                  <p className="obs-wb-chart-readout">
-                    <strong>{activeBar.fullLabel}</strong>
-                    <span>总计 {formatTokenExact(activeBar.total_tokens)}</span>
-                    <span>· 未缓存输入 {formatTokenCount(activeBar.input_tokens)}</span>
-                    <span>· 输出 {formatTokenCount(activeBar.output_tokens)}</span>
-                    <span>· 缓存读 {formatTokenCount(activeBar.cache_read)}</span>
-                    {activeBar.cache_create > 0 && (
-                      <span>· 缓存写 {formatTokenCount(activeBar.cache_create)}</span>
-                    )}
-                    <span>· {activeBar.call_count} 次</span>
-                  </p>
-                )}
+          {/* 精密趋势柱状图面板 */}
+          <section className="obs-ins-panel obs-chart-panel">
+            <div className="obs-chart-head">
+              <div className="obs-chart-title-row">
+                <div className="obs-chart-title-group">
+                  <h2 className="obs-wb-card-title">
+                    {isTodayMode ? '今日分时消耗趋势' : '每日 Token 消耗趋势'}
+                  </h2>
+                  <span className="obs-chart-range-tag">{isTodayMode ? '每小时' : rangeLabel}</span>
+                </div>
+
+                <div className="obs-wb-legend" aria-label="图例">
+                  <span><i className="leg-dot input" />未缓存输入</span>
+                  <span><i className="leg-dot output" />输出</span>
+                  <span><i className="leg-dot cache-read" />缓存命中</span>
+                  {hasAnyCacheCreate && (
+                    <span><i className="leg-dot cache-create" />缓存写入</span>
+                  )}
+                </div>
               </div>
 
-              <div className="obs-wb-legend" aria-label="图例">
-                <span><i className="leg-dot input" />未缓存输入</span>
-                <span><i className="leg-dot output" />输出</span>
-                <span><i className="leg-dot cache-read" />缓存命中</span>
-                <span><i className="leg-dot cache-create" />缓存写入</span>
-              </div>
+              {activeBar && (
+                <div className="obs-chart-readout" aria-live="polite">
+                  <span className="obs-readout-date">{activeBar.fullLabel}</span>
+                  <span
+                    className="obs-readout-total"
+                    title={`${formatTokenExact(activeBar.total_tokens)} tokens`}
+                  >
+                    {formatTokenCount(activeBar.total_tokens)}
+                  </span>
+                  {activeBar.hit_ratio !== null && (
+                    <span
+                      className={`obs-readout-hit ${
+                        activeBar.hit_ratio >= 0.65
+                          ? 'is-good'
+                          : activeBar.hit_ratio >= 0.4
+                            ? 'is-warn'
+                            : ''
+                      }`}
+                    >
+                      命中 {(activeBar.hit_ratio * 100).toFixed(1)}%
+                    </span>
+                  )}
+                  <span className="obs-readout-sep" aria-hidden="true" />
+                  <span className="obs-readout-item">
+                    <i className="leg-dot input" />
+                    未缓存输入 <strong>{formatTokenCount(activeBar.input_tokens)}</strong>
+                  </span>
+                  <span className="obs-readout-item">
+                    <i className="leg-dot output" />
+                    输出 <strong>{formatTokenCount(activeBar.output_tokens)}</strong>
+                  </span>
+                  <span className="obs-readout-item">
+                    <i className="leg-dot cache-read" />
+                    缓存命中 <strong>{formatTokenCount(activeBar.cache_read)}</strong>
+                  </span>
+                  {activeBar.cache_create > 0 && (
+                    <span className="obs-readout-item">
+                      <i className="leg-dot cache-create" />
+                      缓存写入 <strong>{formatTokenCount(activeBar.cache_create)}</strong>
+                    </span>
+                  )}
+                  <span className="obs-readout-calls">{activeBar.call_count.toLocaleString()} 次调用</span>
+                </div>
+              )}
             </div>
 
             {chartBars.length === 0 || data.range_totals.total_tokens === 0 ? (
-              <div className="obs-wb-empty-inline">当前时间范围内还没有消耗记录</div>
+              <div className="obs-chart-empty">
+                <div className="obs-wb-empty-inline">当前时间范围内还没有消耗记录</div>
+              </div>
             ) : (
-              <div className="obs-wb-chart" role="list" aria-label="Token 用量柱状图">
-                {chartBars.map((bar, idx) => {
-                  const totalH = bar.total_tokens > 0 ? Math.max((bar.total_tokens / maxBarTotal) * 100, 3) : 0
-                  const denom = Math.max(bar.total_tokens, 1)
-                  const hInput = (bar.input_tokens / denom) * 100
-                  const hOutput = (bar.output_tokens / denom) * 100
-                  const hCacheRead = (bar.cache_read / denom) * 100
-                  const hCacheCreate = (bar.cache_create / denom) * 100
-                  const isActive = activeBar?.key === bar.key
-                  return (
-                    <button
-                      key={bar.key}
-                      type="button"
-                      className={`obs-wb-bar-col ${isActive ? 'is-active' : ''}`}
-                      onMouseEnter={() => setSelectedIndex(idx)}
-                      onFocus={() => setSelectedIndex(idx)}
-                      onClick={() => setSelectedIndex(idx)}
-                      aria-label={`${bar.fullLabel}: 总计 ${formatTokenExact(bar.total_tokens)} tokens`}
-                    >
-                      <span className="obs-wb-bar-top-val">
-                        {bar.total_tokens > 0 && (isActive || chartBars.length <= 14)
-                          ? formatTokenCount(bar.total_tokens)
-                          : ''}
-                      </span>
-                      <span className="obs-wb-bar-track">
-                        {totalH > 0 && (
-                          <span className="obs-wb-bar-stack" style={{ height: `${totalH}%` }}>
-                            {hCacheCreate > 0 && (
-                              <span className="seg cache-create" style={{ height: `${hCacheCreate}%` }} />
-                            )}
-                            {hCacheRead > 0 && (
-                              <span className="seg cache-read" style={{ height: `${hCacheRead}%` }} />
-                            )}
-                            {hOutput > 0 && (
-                              <span className="seg output" style={{ height: `${hOutput}%` }} />
-                            )}
-                            {hInput > 0 && (
-                              <span className="seg input" style={{ height: `${hInput}%` }} />
-                            )}
+              <div className="obs-chart-body">
+                <div className="obs-chart-stage">
+                  {/* 左侧 Y 轴刻度 */}
+                  <div className="obs-chart-yaxis" aria-hidden="true">
+                    <span className="obs-chart-ytick" style={{ top: '0%' }}>
+                      {formatAxisTick(axisScale.ceiling)}
+                    </span>
+                    <span className="obs-chart-ytick" style={{ top: '50%' }}>
+                      {formatAxisTick(axisScale.mid)}
+                    </span>
+                    <span className="obs-chart-ytick" style={{ top: '100%' }}>
+                      0
+                    </span>
+                  </div>
+
+                  {/* 主绘图区：网格线 + 日均参考线 + 柱体 + X 轴 */}
+                  <div className="obs-chart-plot">
+                    <div className="obs-chart-grid-layer" aria-hidden="true">
+                      <span className="obs-chart-gridline" style={{ top: '0%' }} />
+                      <span className="obs-chart-gridline" style={{ top: '50%' }} />
+                      <span className="obs-chart-gridline is-base" style={{ top: '100%' }} />
+                      {avgLinePct !== null && (
+                        <div className="obs-chart-avg-line" style={{ bottom: `${avgLinePct}%` }}>
+                          <span className="obs-chart-avg-tag">
+                            日均 {formatTokenCount(data.range_totals.avg_daily_tokens)}
                           </span>
-                        )}
-                      </span>
-                      <span className="obs-wb-bar-label">{bar.shortLabel}</span>
-                    </button>
-                  )
-                })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      className={`obs-chart-bars ${chartBars.length > 18 ? 'is-dense' : ''}`}
+                      role="list"
+                      aria-label="Token 用量柱状图"
+                    >
+                      {chartBars.map((bar, idx) => {
+                        const totalPct =
+                          bar.total_tokens > 0
+                            ? Math.min(100, Math.max((bar.total_tokens / axisScale.ceiling) * 100, 1.8))
+                            : 0
+                        const isActive = idx === activeIndex
+                        const isPeak = idx === peakInfo.peakIdx && peakInfo.maxVal > 0
+                        const showPerchedVal = bar.total_tokens > 0 && (isActive || isPeak)
+                        const isDense = chartBars.length > 15
+                        const hideNearActive =
+                          isDense && !isActive && activeIndex >= 0 && Math.abs(idx - activeIndex) === 1
+                        const showLabel = isActive || (bar.showBaseTick && !hideNearActive)
+
+                        return (
+                          <button
+                            key={bar.key}
+                            type="button"
+                            className={`obs-chart-col ${isActive ? 'is-active' : ''} ${isPeak ? 'is-peak' : ''}`}
+                            onMouseEnter={() => setSelectedIndex(idx)}
+                            onFocus={() => setSelectedIndex(idx)}
+                            onClick={() => setSelectedIndex(idx)}
+                            aria-label={`${bar.fullLabel}: 总计 ${formatTokenExact(bar.total_tokens)} tokens`}
+                          >
+                            <span className="obs-chart-col-plot">
+                              {showPerchedVal && (
+                                <span
+                                  className={`obs-chart-bar-val ${isActive ? 'is-active' : ''}`}
+                                  style={{ bottom: `calc(${totalPct}% + 5px)` }}
+                                >
+                                  {formatTokenCount(bar.total_tokens)}
+                                </span>
+                              )}
+
+                              {totalPct > 0 ? (
+                                <span
+                                  className={`obs-chart-bar-stack ${totalPct < 5 ? 'is-tiny' : ''}`}
+                                  style={{ height: `${totalPct}%` }}
+                                >
+                                  {bar.cache_create > 0 && (
+                                    <span
+                                      className="seg cache-create"
+                                      style={{ flexGrow: bar.cache_create }}
+                                    />
+                                  )}
+                                  {bar.cache_read > 0 && (
+                                    <span
+                                      className="seg cache-read"
+                                      style={{ flexGrow: bar.cache_read }}
+                                    />
+                                  )}
+                                  {bar.output_tokens > 0 && (
+                                    <span
+                                      className="seg output"
+                                      style={{ flexGrow: bar.output_tokens }}
+                                    />
+                                  )}
+                                  {bar.input_tokens > 0 && (
+                                    <span
+                                      className="seg input"
+                                      style={{ flexGrow: bar.input_tokens }}
+                                    />
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="obs-chart-bar-zero" aria-hidden="true" />
+                              )}
+                            </span>
+
+                            <span
+                              className={`obs-chart-col-label ${bar.isMinorTick && !isActive ? 'is-minor' : ''} ${!showLabel ? 'is-hidden' : ''}`}
+                            >
+                              {showLabel ? bar.shortLabel : ''}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </section>
 
-          {/* 明细维度切换表 */}
-          <section className="obs-wb-card">
-            <div className="obs-wb-card-head">
-              <h2 className="obs-wb-card-title">消耗分布明细（{rangeLabel}）</h2>
+          {/* 消耗分布明细：单一细线面板，表格齐边嵌入零套娃 */}
+          <section className="obs-ins-panel">
+            <div className="obs-ins-panel-head">
+              <div className="obs-ins-panel-title-wrap">
+                <h2 className="obs-wb-card-title">消耗分布明细</h2>
+                <span className="obs-ins-panel-meta">{rangeLabel}</span>
+              </div>
               <div className="obs-wb-seg is-sm" role="tablist">
                 <button
                   type="button"
@@ -700,7 +885,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
           </section>
 
           <div className="obs-wb-footnote">
-            总计口径与会话账单一致：<code>未缓存输入 + 模型输出 + 缓存读命中 + 缓存写入</code>，按本地自然日 00:00 切分统计。
+            总计口径与会话账单一致：<code>未缓存输入 + 模型输出 + 缓存命中 + 缓存写入</code>，按本地自然日 00:00 切分统计。
           </div>
         </>
       )}
@@ -741,7 +926,7 @@ function BreakdownTable({
             <th className="obs-wb-th right">调用</th>
             <th className="obs-wb-th right">未缓存输入</th>
             <th className="obs-wb-th right">输出</th>
-            <th className="obs-wb-th right">缓存读</th>
+            <th className="obs-wb-th right">缓存命中</th>
             <th className="obs-wb-th right">命中率</th>
             <th className="obs-wb-th right">总计</th>
           </tr>
@@ -999,54 +1184,66 @@ function ToolStatsTab() {
       {confirmDialog}
       {alertDialog}
 
-      {/* 首屏 KPI 概览 */}
-      <div className="obs-wb-kpi-grid">
-        <div className="obs-wb-kpi-card">
-          <div className="obs-wb-kpi-head">
-            <span className="obs-wb-kpi-label"><Activity size={13} /> 窗口内总调用</span>
+      {/* 首屏一体化 KPI 总览条 */}
+      <section className="obs-kpi-strip" aria-label="工具调用核心指标">
+        <div className="obs-kpi-cell">
+          <div className="obs-kpi-head">
+            <span className="obs-kpi-label"><Activity size={13} strokeWidth={1.85} /> 窗口内总调用</span>
           </div>
-          <div className="obs-wb-kpi-val">{summary.totalCalls.toLocaleString()}</div>
-          <div className="obs-wb-kpi-sub">
+          <div className="obs-kpi-figure-row">
+            <span className="obs-kpi-val">{summary.totalCalls.toLocaleString()}</span>
+          </div>
+          <div className="obs-kpi-sub">
             {windowMode === 'all' ? '全部历史记录' : `最近 ${windowMode} 次调用采样`}
           </div>
         </div>
 
-        <div className="obs-wb-kpi-card">
-          <div className="obs-wb-kpi-head">
-            <span className="obs-wb-kpi-label"><TrendingUp size={13} /> 整体成功率</span>
+        <div className="obs-kpi-cell">
+          <div className="obs-kpi-head">
+            <span className="obs-kpi-label"><TrendingUp size={13} strokeWidth={1.85} /> 整体成功率</span>
           </div>
-          <div
-            className={`obs-wb-kpi-val ${
-              summary.overallSuccess >= 95 ? 'is-good' : summary.overallSuccess >= 85 ? 'is-warn' : 'is-bad'
-            }`}
-          >
-            {summary.totalCalls > 0 ? `${summary.overallSuccess.toFixed(1)}%` : '—'}
+          <div className="obs-kpi-figure-row">
+            <span
+              className={`obs-kpi-val ${
+                summary.overallSuccess >= 95 ? 'is-good' : summary.overallSuccess >= 85 ? 'is-warn' : 'is-bad'
+              }`}
+            >
+              {summary.totalCalls > 0 ? (
+                <MetricNumber value={`${summary.overallSuccess.toFixed(1)}%`} />
+              ) : (
+                '—'
+              )}
+            </span>
           </div>
-          <div className="obs-wb-kpi-sub">按工具调用次数加权汇总</div>
+          <div className="obs-kpi-sub">按工具调用次数加权汇总</div>
         </div>
 
-        <div className="obs-wb-kpi-card">
-          <div className="obs-wb-kpi-head">
-            <span className="obs-wb-kpi-label"><AlertCircle size={13} /> 错误次数</span>
+        <div className="obs-kpi-cell">
+          <div className="obs-kpi-head">
+            <span className="obs-kpi-label"><AlertCircle size={13} strokeWidth={1.85} /> 错误次数</span>
           </div>
-          <div className={`obs-wb-kpi-val ${summary.totalErrors > 0 ? 'is-bad' : 'is-good'}`}>
-            {summary.totalErrors.toLocaleString()}
+          <div className="obs-kpi-figure-row">
+            <span className={`obs-kpi-val ${summary.totalErrors > 0 ? 'is-bad' : 'is-good'}`}>
+              {summary.totalErrors.toLocaleString()}
+            </span>
           </div>
-          <div className="obs-wb-kpi-sub">点击下方工具行可展开错误类型明细</div>
+          <div className="obs-kpi-sub">点击下方工具行展开错误明细</div>
         </div>
 
-        <div className="obs-wb-kpi-card">
-          <div className="obs-wb-kpi-head">
-            <span className="obs-wb-kpi-label"><Wrench size={13} /> 已观测工具</span>
+        <div className="obs-kpi-cell">
+          <div className="obs-kpi-head">
+            <span className="obs-kpi-label"><Wrench size={13} strokeWidth={1.85} /> 已观测工具</span>
           </div>
-          <div className="obs-wb-kpi-val">{summary.toolCount}</div>
-          <div className="obs-wb-kpi-sub">
+          <div className="obs-kpi-figure-row">
+            <span className="obs-kpi-val">{summary.toolCount}</span>
+          </div>
+          <div className="obs-kpi-sub">
             {summary.orphanNames.length > 0
               ? `含 ${summary.orphanNames.length} 个未注册历史项`
               : '全部为当前已注册工具'}
           </div>
         </div>
-      </div>
+      </section>
 
       {/* 搜索 + 窗口 + 筛选 + 操作 */}
       <div className="obs-wb-toolbar is-wrap">
@@ -1509,7 +1706,9 @@ function InsightsTab({
                 <span>{heroStatusLabel}</span>
               </div>
               <div className="obs-ins-hero-score">
-                <span className="obs-ins-hero-num">{(successRate * 100).toFixed(1)}%</span>
+                <span className="obs-ins-hero-num">
+                  <MetricNumber value={`${(successRate * 100).toFixed(1)}%`} />
+                </span>
                 <span className="obs-ins-hero-caption">整体成功率</span>
               </div>
               <p className="obs-ins-hero-desc">{heroSummaryText}</p>
@@ -2045,59 +2244,95 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
 
       {summary && summary.call_count > 0 && (
         <>
-          <div className={`obs-wb-hero tone-${hitRatioTone}`}>
-            <div className="obs-wb-hero-left">
-              <div className="obs-wb-hero-label">Prompt Cache 整体命中率</div>
-              <div className="obs-wb-hero-value">
-                {(summary.hit_ratio * 100).toFixed(1)}
-                <span className="obs-wb-hero-unit">%</span>
+          <section className={`obs-ins-hero tone-${hitRatioTone}`} aria-label="Prompt Cache 命中概览">
+            <div className="obs-ins-hero-main">
+              <div className="obs-ins-hero-status">
+                <span className={`obs-ins-dot ${hitRatioTone === 'neutral' ? 'info' : hitRatioTone}`} aria-hidden="true" />
+                <span>
+                  {hitRatioTone === 'good'
+                    ? '缓存命中健康'
+                    : hitRatioTone === 'warn'
+                      ? '命中率偏低'
+                      : '需排查前缀变动'}
+                </span>
               </div>
-              <div className="obs-wb-hero-sub">
-                {hitRatioTone === 'good' && '状态健康：提示词前缀稳定，重复上下文正在稳定命中缓存。'}
-                {hitRatioTone === 'warn' && '命中率偏低：近期可能修改过角色提示词、切换工具档位，或单轮间隔超过了服务端缓存有效期。'}
-                {hitRatioTone === 'bad' && '命中率较低：部分模型/中转接口可能未开启缓存统计，或对话前缀频繁变动；可在下方切片排查具体模型。'}
+              <div className="obs-ins-hero-score">
+                <span className="obs-ins-hero-num">
+                  <MetricNumber value={`${(summary.hit_ratio * 100).toFixed(1)}%`} />
+                </span>
+                <span className="obs-ins-hero-caption">Prompt Cache 整体命中率</span>
               </div>
+              <p className="obs-ins-hero-desc">
+                {hitRatioTone === 'good' && '提示词前缀稳定，重复上下文正在稳定命中服务端缓存。'}
+                {hitRatioTone === 'warn' && '近期可能修改过角色提示词、切换工具档位，或单轮间隔超过了服务端缓存有效期。'}
+                {hitRatioTone === 'bad' && '部分模型或中转接口可能未开启缓存统计，或对话前缀频繁变动；可在下方切片排查具体模型。'}
+              </p>
             </div>
-            <div className="obs-wb-hero-right">
-              <div className="obs-wb-hero-mini">
-                <span>采样调用</span>
-                <strong>{summary.call_count.toLocaleString()}</strong>
-              </div>
-              <div className="obs-wb-hero-mini">
-                <span>估算节省</span>
-                <strong>~{formatTokenCount(summary.estimated_savings_tokens)}</strong>
-              </div>
-            </div>
-          </div>
 
-          <div className="obs-wb-kpi-grid is-three">
-            <div className="obs-wb-kpi-card">
-              <div className="obs-wb-kpi-head">
-                <span className="obs-wb-kpi-label"><Database size={13} /> 缓存读命中</span>
+            <div className="obs-ins-hero-metrics is-two">
+              <div className="obs-ins-metric">
+                <span className="obs-ins-metric-label">采样调用</span>
+                <strong className="obs-ins-metric-val">
+                  {summary.call_count.toLocaleString()}
+                </strong>
+                <span className="obs-ins-metric-sub">最近 {sampleSize} 次窗口</span>
               </div>
-              <div className="obs-wb-kpi-val">{formatTokenCount(summary.total_cache_read)}</div>
-              <div className="obs-wb-kpi-sub">{formatTokenExact(summary.total_cache_read)} tokens</div>
-            </div>
-            <div className="obs-wb-kpi-card">
-              <div className="obs-wb-kpi-head">
-                <span className="obs-wb-kpi-label"><Zap size={13} /> 缓存写入</span>
+
+              <div className="obs-ins-metric">
+                <span className="obs-ins-metric-label">估算节省</span>
+                <strong className="obs-ins-metric-val is-good">
+                  <MetricNumber value={`~${formatTokenCount(summary.estimated_savings_tokens)}`} />
+                </strong>
+                <span className="obs-ins-metric-sub">按缓存读 90% 折减估算</span>
               </div>
-              <div className="obs-wb-kpi-val">{formatTokenCount(summary.total_cache_create)}</div>
-              <div className="obs-wb-kpi-sub">首次建立缓存块消耗</div>
             </div>
-            <div className="obs-wb-kpi-card">
-              <div className="obs-wb-kpi-head">
-                <span className="obs-wb-kpi-label"><Coins size={13} /> 未缓存输入</span>
+          </section>
+
+          <section className="obs-kpi-strip is-three" aria-label="缓存构成统计">
+            <div className="obs-kpi-cell">
+              <div className="obs-kpi-head">
+                <span className="obs-kpi-label"><Database size={13} strokeWidth={1.85} /> 缓存命中</span>
               </div>
-              <div className="obs-wb-kpi-val">{formatTokenCount(summary.total_input)}</div>
-              <div className="obs-wb-kpi-sub">全额计费的新增输入 tokens</div>
+              <div className="obs-kpi-figure-row">
+                <span className="obs-kpi-val is-good">
+                  <MetricNumber value={formatTokenCount(summary.total_cache_read)} />
+                </span>
+              </div>
+              <div className="obs-kpi-sub">{formatTokenExact(summary.total_cache_read)} tokens</div>
             </div>
-          </div>
+
+            <div className="obs-kpi-cell">
+              <div className="obs-kpi-head">
+                <span className="obs-kpi-label"><Zap size={13} strokeWidth={1.85} /> 缓存写入</span>
+              </div>
+              <div className="obs-kpi-figure-row">
+                <span className="obs-kpi-val">
+                  <MetricNumber value={formatTokenCount(summary.total_cache_create)} />
+                </span>
+              </div>
+              <div className="obs-kpi-sub">首次建立缓存块消耗</div>
+            </div>
+
+            <div className="obs-kpi-cell">
+              <div className="obs-kpi-head">
+                <span className="obs-kpi-label"><Coins size={13} strokeWidth={1.85} /> 未缓存输入</span>
+              </div>
+              <div className="obs-kpi-figure-row">
+                <span className="obs-kpi-val">
+                  <MetricNumber value={formatTokenCount(summary.total_input)} />
+                </span>
+              </div>
+              <div className="obs-kpi-sub">全额计费的新增输入 tokens</div>
+            </div>
+          </section>
 
           {Object.keys(summary.by_agent_model).length > 0 && (
-            <section className="obs-wb-card">
-              <div className="obs-wb-card-head">
-                <h2 className="obs-wb-card-title">按 Agent × Model 切片（按命中量排序）</h2>
+            <section className="obs-ins-panel">
+              <div className="obs-ins-panel-head">
+                <div className="obs-ins-panel-title-wrap">
+                  <h2 className="obs-wb-card-title">按 Agent × Model 切片</h2>
+                  <span className="obs-ins-panel-meta">按缓存命中量排序</span>
+                </div>
               </div>
               <div className="obs-wb-table-wrap">
                 <table className="obs-wb-table">
@@ -2107,7 +2342,7 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
                       <th className="obs-wb-th">模型</th>
                       <th className="obs-wb-th right">次数</th>
                       <th className="obs-wb-th right">命中率</th>
-                      <th className="obs-wb-th right">缓存读命中</th>
+                      <th className="obs-wb-th right">缓存命中</th>
                       <th className="obs-wb-th right">估算节省</th>
                     </tr>
                   </thead>
@@ -2218,6 +2453,64 @@ function EmptyState({ icon, text, hint }: { icon: React.ReactNode; text: string;
       {hint && <div className="obs-wb-empty-hint">{hint}</div>}
     </div>
   )
+}
+
+function MetricNumber({ value }: { value: string }) {
+  const match = value.match(/^([~+-]?)([0-9.,]+)(.*)$/)
+  if (!match) return <>{value}</>
+  const [, prefix, digits, unit] = match
+  return (
+    <>
+      {prefix && <span className="obs-kpi-prefix">{prefix}</span>}
+      <span>{digits}</span>
+      {unit && <span className="obs-kpi-unit">{unit}</span>}
+    </>
+  )
+}
+
+function CompositionBar({
+  input,
+  output,
+  cacheRead,
+  cacheCreate,
+}: {
+  input: number
+  output: number
+  cacheRead: number
+  cacheCreate: number
+}) {
+  const total = input + output + cacheRead + cacheCreate
+  if (total <= 0) return null
+  return (
+    <div
+      className="obs-comp-bar"
+      aria-hidden="true"
+      title={`未缓存输入 ${((input / total) * 100).toFixed(1)}% · 输出 ${((output / total) * 100).toFixed(1)}% · 缓存命中 ${((cacheRead / total) * 100).toFixed(1)}%${cacheCreate > 0 ? ` · 缓存写入 ${((cacheCreate / total) * 100).toFixed(1)}%` : ''}`}
+    >
+      {input > 0 && <span className="seg input" style={{ flexGrow: input }} />}
+      {output > 0 && <span className="seg output" style={{ flexGrow: output }} />}
+      {cacheRead > 0 && <span className="seg cache-read" style={{ flexGrow: cacheRead }} />}
+      {cacheCreate > 0 && <span className="seg cache-create" style={{ flexGrow: cacheCreate }} />}
+    </div>
+  )
+}
+
+function computeNiceAxisScale(maxVal: number): { ceiling: number; mid: number } {
+  if (!Number.isFinite(maxVal) || maxVal <= 0) {
+    return { ceiling: 100, mid: 50 }
+  }
+  const target = maxVal * 1.06
+  const magnitude = 10 ** Math.floor(Math.log10(target))
+  const normalized = target / magnitude
+  const niceSteps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]
+  const step = niceSteps.find((s) => s >= normalized) ?? 10
+  const ceiling = step * magnitude
+  return { ceiling, mid: ceiling / 2 }
+}
+
+function formatAxisTick(n: number): string {
+  const raw = formatTokenCount(n)
+  return raw.replace(/\.0+(?=[KMBT]?$)/, '')
 }
 
 function formatMs(ms: number): string {

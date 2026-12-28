@@ -6,6 +6,7 @@ import PrimaryRail, { type PrimaryView } from './components/PrimaryRail'
 import type { CouncilHandoffPayload } from './components/CouncilHandoffModal'
 import { getConfig, Session, Agent, syncAgentsFromBackend, ensureDefaultAgent, listSessions, getSession, createSession, updateSessionWorkspace, INITIAL_SESSION_PAGE_SIZE, getActiveScenes, type SceneInfo } from './api/chat'
 import { useAppStore } from './stores/useAppStore'
+import { selectRunningSessionIdsKey } from './stores/selectors'
 import { API_BASE, waitForBackend } from './api/base'
 import { startPolling } from './lib/pollingLoop'
 import { ToastProvider, useToast } from './components/ToastSystem'
@@ -78,6 +79,8 @@ function isManagedChildWindowLabel(label: string): boolean {
 function LazyFeatureFallback({ label = '界面载入中...' }: { label?: string }) {
   return <AppLoading title="" subtitle={label} showProgress={false} logoSize={54} />
 }
+
+const EMPTY_RUNNING_SESSION_IDS = new Set<string>()
 
 function AppInner() {
   const { addToast } = useToast()
@@ -431,8 +434,14 @@ function AppInner() {
     }
   }, [])
 
-  // 追踪正在运行的会话ID（用于侧边栏转圈指示）
-  const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(new Set())
+  // 追踪正在运行的会话 ID（用于侧边栏转圈指示 & 议事厅运行计数）：
+  // 改为直接从全局 useAppStore 派生单一真源，避免 HMR / ToastProvider 重挂时
+  // 本地 useState 被清空导致运行中会话转圈状态全部消失。
+  const runningSessionIdsKey = useAppStore(selectRunningSessionIdsKey)
+  const runningSessionIds = useMemo(
+    () => (runningSessionIdsKey ? new Set(runningSessionIdsKey.split('\0')) : EMPTY_RUNNING_SESSION_IDS),
+    [runningSessionIdsKey],
+  )
 
   // 议事厅 badge 数据：所有 collab 会话 ID（启动完成后再开启 15s 轮询，首帧由 loadConfig 复用同一份 sessions 填充）
   const [collabSessionIds, setCollabSessionIds] = useState<Set<string>>(new Set())
@@ -474,13 +483,7 @@ function AppInner() {
   }, [runningSessionIds, collabSessionIds])
   const handleLoadingChange = useCallback((sessionId: string | null, isLoading: boolean) => {
     if (!sessionId) return
-    setRunningSessionIds(prev => {
-      if (isLoading ? prev.has(sessionId) : !prev.has(sessionId)) return prev
-      const next = new Set(prev)
-      if (isLoading) next.add(sessionId)
-      else next.delete(sessionId)
-      return next
-    })
+    useAppStore.getState().setSessionLoading(sessionId, isLoading)
   }, [])
 
   const notifyInvalidSessions = (count?: number) => {
@@ -879,12 +882,7 @@ function AppInner() {
         next.delete(deletedSessionId)
         return next
       })
-      setRunningSessionIds((prev) => {
-        if (!prev.has(deletedSessionId)) return prev
-        const next = new Set(prev)
-        next.delete(deletedSessionId)
-        return next
-      })
+      useAppStore.getState().setSessionLoading(deletedSessionId, false)
       if (localStorage.getItem(LAST_COLLAB_KEY) === deletedSessionId) {
         localStorage.removeItem(LAST_COLLAB_KEY)
       }

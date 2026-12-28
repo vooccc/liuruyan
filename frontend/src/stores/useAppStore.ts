@@ -713,6 +713,7 @@ export const useAppStore = create<AppStore>()(
       set((state) => {
         const s = state.sessions[key];
         if (!s) {
+          if (!loading) return;
           // 还没 ensureSession 就被设 loading（提交流程的早期路径）→ 顺手建一个
           // 骨架，避免 callsite 必须先 ensureSession 才能写。下游字段保持空。
           state.sessions[key] = {
@@ -723,6 +724,7 @@ export const useAppStore = create<AppStore>()(
           };
           return;
         }
+        if (Boolean(s.loading) === loading) return;
         s.loading = loading;
       }),
 

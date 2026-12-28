@@ -35,7 +35,13 @@ from .engines import (
     get_engine_spec,
     record_account_verification_required,
 )
-from .pool import AcpAuthRequiredError, AcpEngineUnavailableError, ManagedAcpSession, get_acp_host_pool
+from .pool import (
+    AcpAuthRequiredError,
+    AcpEngineUnavailableError,
+    ManagedAcpSession,
+    get_acp_host_pool,
+    is_session_not_found_error,
+)
 from .translator import (
     AcpTurnEventTranslator,
     extract_acp_turn_usage_entries,
@@ -228,6 +234,27 @@ def _resolve_cwd_and_permission(role_permission_mode: Optional[str]) -> Tuple[st
     return cwd, perm
 
 
+async def _evict_stale_managed_session(
+    pool: Any,
+    lry_sid: str,
+    agent_id: str,
+    managed: ManagedAcpSession,
+) -> None:
+    """安全驱逐已在上游失效的热缓存会话（不影响并发创建的新会话，也不再调远端 close）。"""
+    release = getattr(pool, "release_session", None)
+    if release is None:
+        return
+    try:
+        await release(
+            lry_sid,
+            agent_id,
+            expected_session=managed,
+            notify_remote=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[ACP-RUNNER] evict stale session failed sid=%s agent=%s: %s", lry_sid, agent_id, exc)
+
+
 async def _load_saved_binding(session_id: Optional[str], agent_id: str) -> Dict[str, Any]:
     if not session_id:
         return {}
@@ -389,369 +416,434 @@ class AcpRoleAgent:
         effective_thought = requested_thought_level or self.default_thought_level
 
         async with sem:
-            try:
-                managed = await pool.acquire_session(
-                    engine_id=self.engine_id,
-                    lry_session_id=lry_sid,
-                    agent_id=self.agent_id,
-                    cwd=cwd,
-                    account_id=self.account_id,
-                    saved_acp_session_id=saved_acp_sid,
-                    include_default_customizations=self.include_default_customizations,
-                    use_sandbox=(perm_mode == "readonly" and spec.supports_sandbox_flag),
-                )
-            except AcpAuthRequiredError as auth_err:
-                acc_prof = get_account_profile(spec.id, self.account_id)
-                acc_tag = (
-                    f"（账号：{acc_prof.label}）"
-                    if (acc_prof and not acc_prof.is_default)
-                    else ""
-                )
-                notice = (
-                    f"{spec.name}{acc_tag} 尚未完成官方登录。请前往「设置 → ACP」点击对应账号的「官方登录」，登录完成后重试。\n"
-                    f"原始提示：{auth_err.raw_message}"
-                )
-                yield {
-                    "type": "system_notice",
-                    "kind": "acp_auth_required",
-                    "content": notice,
-                    "payload": {
-                        "engine_id": spec.id,
-                        "engine_name": spec.name,
-                        "account_id": self.account_id,
-                        "login_hint": spec.login_hint,
-                    },
-                }
-                raise RuntimeError(notice) from auth_err
+            retried_cold_restore = False
+            retried_fresh_session = False
+            emitted_recovery_notice = False
+            acquire_saved_sid = saved_acp_sid
+            force_new_session = False
 
-            async with managed.lock:
-                await pool.apply_session_preferences(
-                    managed,
-                    model=effective_model,
-                    thought_level=effective_thought,
-                    lry_permission_mode=perm_mode,
-                )
-                self.last_resolved_model = managed.applied_model or effective_model or self.default_model
-
-                prompt_text = self._compose_turn_prompt(
-                    user_message=user_message,
-                    managed=managed,
-                    conversation_history=conversation_history,
-                    collab_mode=collab_mode,
-                    already_briefed=bool(saved_binding.get("briefed")) and not managed.is_fresh,
-                )
-                prompt_blocks = _build_prompt_blocks(
-                    prompt_text,
-                    attachments=attachments,
-                    supports_image=bool(managed.host.capabilities.get("image")),
-                )
-
-                channel = TurnChannel(
-                    acp_session_id=managed.acp_session_id,
-                    lry_session_id=session_id,
-                    agent_id=self.agent_id,
-                    permission_mode=perm_mode,
-                    cwd=cwd,
-                    on_config_options=lambda upd: _refresh_catalog_inplace(managed, upd),
-                )
-                managed.host.client.register_turn(channel)
-                managed.active_channel = channel
-                translator = AcpTurnEventTranslator()
-
-                async def _run_prompt_rpc() -> Any:
-                    try:
-                        resp = await managed.host.conn.prompt(
-                            prompt=prompt_blocks,
-                            session_id=managed.acp_session_id,
-                        )
-                        await channel.queue.put(("done", resp))
-                        return resp
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:  # noqa: BLE001
-                        await channel.queue.put(("error", exc))
-                        return None
-
-                from backend.llm_stream_utils import UsageSettler
-
-                usage_settler = UsageSettler()
-
-                async def _record_acp_turn_usage(
-                    prompt_resp: Any,
-                    *,
-                    interrupted: bool = False,
-                ) -> None:
-                    fallback_model = (
-                        translator.last_usage_model
-                        or self.last_resolved_model
-                        or (managed.catalog.current_model if managed.catalog else None)
-                        or effective_model
-                        or self.default_model
-                        or f"acp:{self.engine_id}"
-                    )
-                    entries = extract_acp_turn_usage_entries(
-                        prompt_resp,
+            while True:
+                try:
+                    managed = await pool.acquire_session(
                         engine_id=self.engine_id,
-                        fallback_model=fallback_model,
-                        fallback_turn_usage=translator.last_turn_usage,
+                        lry_session_id=lry_sid,
+                        agent_id=self.agent_id,
+                        cwd=cwd,
+                        account_id=self.account_id,
+                        saved_acp_session_id=acquire_saved_sid,
+                        include_default_customizations=self.include_default_customizations,
+                        use_sandbox=(perm_mode == "readonly" and spec.supports_sandbox_flag),
+                        force_new=force_new_session,
                     )
-                    if not entries:
-                        logger.info(
-                            "[ACP-RUNNER] prompt completed without token usage payload engine=%s agent=%s model=%s",
-                            self.engine_id,
-                            self.agent_id,
-                            fallback_model,
-                        )
-                        return
-
-                    accounting_sid: Optional[str] = None
-                    try:
-                        from backend.llm_client import _accounting_session_id_var
-                        accounting_sid = _accounting_session_id_var.get()
-                    except Exception:
-                        accounting_sid = None
-                    effective_sid = (accounting_sid or session_id or "").strip() or None
-
-                    from backend.session import get_session_manager
-                    mgr = get_session_manager()
-
-                    for entry in entries:
-                        in_tok = entry["input_tokens"]
-                        out_tok = entry["output_tokens"]
-                        cr_tok = entry["cache_read"]
-                        cc_tok = entry["cache_create"]
-                        entry_model = entry["model"]
-                        try:
-                            from backend.collab_runtime.tools import record_collab_turn_usage
-                            record_collab_turn_usage(
-                                uncached_input_tokens=in_tok,
-                                cache_read_tokens=cr_tok,
-                                cache_create_tokens=cc_tok,
-                                output_tokens=out_tok,
-                                model=entry_model,
-                            )
-                        except Exception:
-                            pass
-                        try:
-                            await mgr.record_token_usage(
-                                effective_sid,
-                                input_tokens=in_tok,
-                                output_tokens=out_tok,
-                                cache_read=cr_tok,
-                                cache_create=cc_tok,
-                                agent_id=self.agent_id,
-                                model=entry_model,
-                                update_context_breakdown=False,
-                                interrupted=interrupted,
-                            )
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning(
-                                "[ACP-RUNNER] record_token_usage failed sid=%s agent=%s model=%s: %s",
-                                effective_sid,
-                                self.agent_id,
-                                entry_model,
-                                exc,
-                            )
-
-                prompt_task = asyncio.create_task(_run_prompt_rpc())
-                prompt_response: Any = None
-                turn_started = time.monotonic()
-                emitted_text_chunks: List[str] = []
-                emitted_text_len = 0
-                had_tool_activity = False
-
-                def _build_verification_notice(validation_url: Optional[str]) -> Dict[str, Any]:
+                except AcpAuthRequiredError as auth_err:
                     acc_prof = get_account_profile(spec.id, self.account_id)
                     acc_tag = (
                         f"（账号：{acc_prof.label}）"
                         if (acc_prof and not acc_prof.is_default)
                         else ""
                     )
-                    content = (
-                        f"Google 要求验证该 {spec.name} 账号{acc_tag}的身份。"
-                        + (
-                            "点击下方按钮前往 Google 完成验证后，即可恢复对话与额度显示。"
-                            if validation_url
-                            else "请前往「设置 → ACP」点击该账号右侧刷新获取验证链接，或登录该 Google 账号完成安全验证。"
-                        )
+                    notice = (
+                        f"{spec.name}{acc_tag} 尚未完成官方登录。请前往「设置 → ACP」点击对应账号的「官方登录」，登录完成后重试。\n"
+                        f"原始提示：{auth_err.raw_message}"
                     )
-                    return {
+                    yield {
                         "type": "system_notice",
-                        "kind": "acp_verification_required",
-                        "content": content,
+                        "kind": "acp_auth_required",
+                        "content": notice,
                         "payload": {
                             "engine_id": spec.id,
                             "engine_name": spec.name,
                             "account_id": self.account_id,
-                            "account_label": acc_prof.label if acc_prof else None,
-                            "validation_url": validation_url,
+                            "login_hint": spec.login_hint,
                         },
                     }
+                    raise RuntimeError(notice) from auth_err
 
-                async def _settle_aborted_turn_usage(*, send_cancel: bool) -> None:
-                    """统一处理用户取消 / 硬超时 / 错误中断时的取消通知、尾帧排空与单次补记。"""
-                    if usage_settler.started:
-                        await usage_settler.settle_on_abort()
-                        return
-                    if send_cancel:
-                        with contextlib.suppress(Exception):
-                            await asyncio.shield(pool.cancel_turn(lry_sid, self.agent_id))
-                    aborted_resp: Any = None
-                    if prompt_task.done():
-                        with contextlib.suppress(BaseException):
-                            aborted_resp = prompt_task.result()
-                    elif send_cancel:
-                        with contextlib.suppress(BaseException):
-                            async with asyncio.timeout(1.5):
-                                aborted_resp = await asyncio.shield(prompt_task)
-                    # 把取消/错误窗口内已入队的尾帧 usage_update（如 Antigravity turnUsage）一并读入 translator
-                    while not channel.queue.empty():
+                retry_action: Optional[str] = None
+                stale_sid = managed.acp_session_id
+
+                async with managed.lock:
+                    await pool.apply_session_preferences(
+                        managed,
+                        model=effective_model,
+                        thought_level=effective_thought,
+                        lry_permission_mode=perm_mode,
+                    )
+                    self.last_resolved_model = managed.applied_model or effective_model or self.default_model
+
+                    if (
+                        (retried_cold_restore or retried_fresh_session)
+                        and managed.needs_handoff
+                        and not emitted_recovery_notice
+                    ):
+                        emitted_recovery_notice = True
+                        yield {
+                            "type": "system_notice",
+                            "kind": "acp_session_recovered",
+                            "content": "原 ACP 会话已失效，已自动重建会话并移交近期上下文继续回复。",
+                            "payload": {
+                                "engine_id": spec.id,
+                                "previous_session_id": acquire_saved_sid,
+                                "new_session_id": managed.acp_session_id,
+                            },
+                        }
+
+                    prompt_text = self._compose_turn_prompt(
+                        user_message=user_message,
+                        managed=managed,
+                        conversation_history=conversation_history,
+                        collab_mode=collab_mode,
+                        already_briefed=bool(saved_binding.get("briefed")) and not managed.is_fresh,
+                    )
+                    prompt_blocks = _build_prompt_blocks(
+                        prompt_text,
+                        attachments=attachments,
+                        supports_image=bool(managed.host.capabilities.get("image")),
+                    )
+
+                    channel = TurnChannel(
+                        acp_session_id=managed.acp_session_id,
+                        lry_session_id=session_id,
+                        agent_id=self.agent_id,
+                        permission_mode=perm_mode,
+                        cwd=cwd,
+                        on_config_options=lambda upd: _refresh_catalog_inplace(managed, upd),
+                    )
+                    managed.host.client.register_turn(channel)
+                    managed.active_channel = channel
+                    translator = AcpTurnEventTranslator()
+
+                    async def _run_prompt_rpc() -> Any:
                         try:
-                            q_kind, q_item = channel.queue.get_nowait()
-                        except asyncio.QueueEmpty:
-                            break
-                        if q_kind == "update":
-                            with contextlib.suppress(Exception):
-                                translator.translate(q_item)
-                        elif q_kind == "done" and aborted_resp is None:
-                            aborted_resp = q_item
-                    if aborted_resp is not None or translator.last_turn_usage is not None:
-                        await usage_settler.settle_on_abort(
-                            lambda: _record_acp_turn_usage(aborted_resp, interrupted=True)
+                            resp = await managed.host.conn.prompt(
+                                prompt=prompt_blocks,
+                                session_id=managed.acp_session_id,
+                            )
+                            await channel.queue.put(("done", resp))
+                            return resp
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            await channel.queue.put(("error", exc))
+                            return None
+
+                    from backend.llm_stream_utils import UsageSettler
+
+                    usage_settler = UsageSettler()
+
+                    async def _record_acp_turn_usage(
+                        prompt_resp: Any,
+                        *,
+                        interrupted: bool = False,
+                    ) -> None:
+                        fallback_model = (
+                            translator.last_usage_model
+                            or self.last_resolved_model
+                            or (managed.catalog.current_model if managed.catalog else None)
+                            or effective_model
+                            or self.default_model
+                            or f"acp:{self.engine_id}"
                         )
+                        entries = extract_acp_turn_usage_entries(
+                            prompt_resp,
+                            engine_id=self.engine_id,
+                            fallback_model=fallback_model,
+                            fallback_turn_usage=translator.last_turn_usage,
+                        )
+                        if not entries:
+                            logger.info(
+                                "[ACP-RUNNER] prompt completed without token usage payload engine=%s agent=%s model=%s",
+                                self.engine_id,
+                                self.agent_id,
+                                fallback_model,
+                            )
+                            return
 
-                try:
-                    while True:
-                        # 审批等待期间免超时，其余按硬上限保护
-                        effective_elapsed = (time.monotonic() - turn_started) - channel.approval_wait_seconds
-                        remaining = max(1.0, _TURN_HARD_TIMEOUT_SEC - effective_elapsed)
-                        wait_sec = min(5.0, remaining) if channel.in_approval else remaining
+                        accounting_sid: Optional[str] = None
                         try:
-                            async with asyncio.timeout(wait_sec):
-                                kind, item = await channel.queue.get()
-                        except TimeoutError:
-                            if channel.in_approval:
-                                continue
-                            await _settle_aborted_turn_usage(send_cancel=True)
-                            raise TimeoutError(f"ACP 角色 `{spec.name}` 响应超时（>{int(_TURN_HARD_TIMEOUT_SEC)}s）")
+                            from backend.llm_client import _accounting_session_id_var
+                            accounting_sid = _accounting_session_id_var.get()
+                        except Exception:
+                            accounting_sid = None
+                        effective_sid = (accounting_sid or session_id or "").strip() or None
 
-                        if kind == "done":
-                            prompt_response = item
-                            break
-                        if kind == "error":
-                            await _settle_aborted_turn_usage(send_cancel=False)
-                            if self.engine_id == "antigravity" and _is_agy_verification_exception(item):
-                                v_url = (
-                                    _extract_validation_url_from_exc(item)
-                                    or await asyncio.to_thread(extract_latest_agy_validation_url, self.account_id)
+                        from backend.session import get_session_manager
+                        mgr = get_session_manager()
+
+                        for entry in entries:
+                            in_tok = entry["input_tokens"]
+                            out_tok = entry["output_tokens"]
+                            cr_tok = entry["cache_read"]
+                            cc_tok = entry["cache_create"]
+                            entry_model = entry["model"]
+                            try:
+                                from backend.collab_runtime.tools import record_collab_turn_usage
+                                record_collab_turn_usage(
+                                    uncached_input_tokens=in_tok,
+                                    cache_read_tokens=cr_tok,
+                                    cache_create_tokens=cc_tok,
+                                    output_tokens=out_tok,
+                                    model=entry_model,
                                 )
-                                record_account_verification_required(
-                                    self.engine_id,
-                                    self.account_id,
-                                    validation_url=v_url,
+                            except Exception:
+                                pass
+                            try:
+                                await mgr.record_token_usage(
+                                    effective_sid,
+                                    input_tokens=in_tok,
+                                    output_tokens=out_tok,
+                                    cache_read=cr_tok,
+                                    cache_create=cc_tok,
+                                    agent_id=self.agent_id,
+                                    model=entry_model,
+                                    update_context_breakdown=False,
+                                    interrupted=interrupted,
                                 )
-                                yield _build_verification_notice(v_url)
-                            raise item
-                        if kind == "steer_notice":
-                            yield {
-                                "type": "system_notice",
-                                "kind": "acp_steer",
-                                "content": f"已插话引导：{item}",
-                                "payload": {
-                                    "message": str(item),
-                                    "engine_id": spec.id,
-                                },
-                            }
-                            continue
-                        if kind == "steer_error":
-                            yield {
-                                "type": "system_notice",
-                                "kind": "acp_steer_error",
-                                "content": f"插话未能送达：{item}",
-                                "payload": {
-                                    "error": str(item),
-                                    "engine_id": spec.id,
-                                },
-                            }
-                            continue
-                        if kind == "update":
-                            for ev in translator.translate(item):
-                                if ev.get("type") == "content" and emitted_text_len < 512:
-                                    chunk_txt = str(ev.get("text") or "")
-                                    emitted_text_chunks.append(chunk_txt)
-                                    emitted_text_len += len(chunk_txt)
-                                elif ev.get("type") in ("tool_call", "tool_result"):
-                                    had_tool_activity = True
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    "[ACP-RUNNER] record_token_usage failed sid=%s agent=%s model=%s: %s",
+                                    effective_sid,
+                                    self.agent_id,
+                                    entry_model,
+                                    exc,
+                                )
+
+                    prompt_task = asyncio.create_task(_run_prompt_rpc())
+                    prompt_response: Any = None
+                    turn_started = time.monotonic()
+                    emitted_text_chunks: List[str] = []
+                    emitted_text_len = 0
+                    had_tool_activity = False
+                    emitted_visible_output = False
+
+                    def _build_verification_notice(validation_url: Optional[str]) -> Dict[str, Any]:
+                        acc_prof = get_account_profile(spec.id, self.account_id)
+                        acc_tag = (
+                            f"（账号：{acc_prof.label}）"
+                            if (acc_prof and not acc_prof.is_default)
+                            else ""
+                        )
+                        content = (
+                            f"Google 要求验证该 {spec.name} 账号{acc_tag}的身份。"
+                            + (
+                                "点击下方按钮前往 Google 完成验证后，即可恢复对话与额度显示。"
+                                if validation_url
+                                else "请前往「设置 → ACP」点击该账号右侧刷新获取验证链接，或登录该 Google 账号完成安全验证。"
+                            )
+                        )
+                        return {
+                            "type": "system_notice",
+                            "kind": "acp_verification_required",
+                            "content": content,
+                            "payload": {
+                                "engine_id": spec.id,
+                                "engine_name": spec.name,
+                                "account_id": self.account_id,
+                                "account_label": acc_prof.label if acc_prof else None,
+                                "validation_url": validation_url,
+                            },
+                        }
+
+                    async def _settle_aborted_turn_usage(*, send_cancel: bool) -> None:
+                        """统一处理用户取消 / 硬超时 / 错误中断时的取消通知、尾帧排空与单次补记。"""
+                        if usage_settler.started:
+                            await usage_settler.settle_on_abort()
+                            return
+                        if send_cancel:
+                            with contextlib.suppress(Exception):
+                                await asyncio.shield(pool.cancel_turn(lry_sid, self.agent_id))
+                        aborted_resp: Any = None
+                        if prompt_task.done():
+                            with contextlib.suppress(BaseException):
+                                aborted_resp = prompt_task.result()
+                        elif send_cancel:
+                            with contextlib.suppress(BaseException):
+                                async with asyncio.timeout(1.5):
+                                    aborted_resp = await asyncio.shield(prompt_task)
+                        # 把取消/错误窗口内已入队的尾帧 usage_update（如 Antigravity turnUsage）一并读入 translator
+                        while not channel.queue.empty():
+                            try:
+                                q_kind, q_item = channel.queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                            if q_kind == "update":
+                                with contextlib.suppress(Exception):
+                                    translator.translate(q_item)
+                            elif q_kind == "done" and aborted_resp is None:
+                                aborted_resp = q_item
+                        if aborted_resp is not None or translator.last_turn_usage is not None:
+                            await usage_settler.settle_on_abort(
+                                lambda: _record_acp_turn_usage(aborted_resp, interrupted=True)
+                            )
+
+                    try:
+                        while True:
+                            # 审批等待期间免超时，其余按硬上限保护
+                            effective_elapsed = (time.monotonic() - turn_started) - channel.approval_wait_seconds
+                            remaining = max(1.0, _TURN_HARD_TIMEOUT_SEC - effective_elapsed)
+                            wait_sec = min(5.0, remaining) if channel.in_approval else remaining
+                            try:
+                                async with asyncio.timeout(wait_sec):
+                                    kind, item = await channel.queue.get()
+                            except TimeoutError:
+                                if channel.in_approval:
+                                    continue
+                                await _settle_aborted_turn_usage(send_cancel=True)
+                                raise TimeoutError(f"ACP 角色 `{spec.name}` 响应超时（>{int(_TURN_HARD_TIMEOUT_SEC)}s）")
+
+                            if kind == "done":
+                                prompt_response = item
+                                break
+                            if kind == "error":
+                                await _settle_aborted_turn_usage(send_cancel=False)
+                                if is_session_not_found_error(item, managed.acp_session_id):
+                                    logger.warning(
+                                        "[ACP-RUNNER] stale ACP session detected engine=%s lry_sid=%s agent=%s acp_sid=%s reused=%s emitted=%s: %s",
+                                        self.engine_id,
+                                        lry_sid,
+                                        self.agent_id,
+                                        managed.acp_session_id,
+                                        managed.reused_from_cache,
+                                        emitted_visible_output,
+                                        item,
+                                    )
+                                    if not emitted_visible_output:
+                                        if managed.reused_from_cache and not retried_cold_restore:
+                                            retry_action = "cold_restore"
+                                            break
+                                        if not retried_fresh_session:
+                                            retry_action = "force_new"
+                                            break
+                                    await _evict_stale_managed_session(pool, lry_sid, self.agent_id, managed)
+                                if self.engine_id == "antigravity" and _is_agy_verification_exception(item):
+                                    v_url = (
+                                        _extract_validation_url_from_exc(item)
+                                        or await asyncio.to_thread(extract_latest_agy_validation_url, self.account_id)
+                                    )
+                                    record_account_verification_required(
+                                        self.engine_id,
+                                        self.account_id,
+                                        validation_url=v_url,
+                                    )
+                                    yield _build_verification_notice(v_url)
+                                raise item
+                            if kind == "steer_notice":
+                                yield {
+                                    "type": "system_notice",
+                                    "kind": "acp_steer",
+                                    "content": f"已插话引导：{item}",
+                                    "payload": {
+                                        "message": str(item),
+                                        "engine_id": spec.id,
+                                    },
+                                }
+                                continue
+                            if kind == "steer_error":
+                                yield {
+                                    "type": "system_notice",
+                                    "kind": "acp_steer_error",
+                                    "content": f"插话未能送达：{item}",
+                                    "payload": {
+                                        "error": str(item),
+                                        "engine_id": spec.id,
+                                    },
+                                }
+                                continue
+                            if kind == "update":
+                                for ev in translator.translate(item):
+                                    ev_type = ev.get("type")
+                                    if ev_type in ("content", "thinking", "tool_call", "tool_result"):
+                                        emitted_visible_output = True
+                                    if ev_type == "content" and emitted_text_len < 512:
+                                        chunk_txt = str(ev.get("text") or "")
+                                        emitted_text_chunks.append(chunk_txt)
+                                        emitted_text_len += len(chunk_txt)
+                                    elif ev_type in ("tool_call", "tool_result"):
+                                        had_tool_activity = True
+                                    yield ev
+
+                        if retry_action is None:
+                            for ev in translator.finalize_pending_tools():
                                 yield ev
 
-                    for ev in translator.finalize_pending_tools():
-                        yield ev
+                            # 统一结算本轮 ACP 真实 Token 消耗（受 shield 保护单次结算，防取消漏记/双算）
+                            if prompt_response is not None or translator.last_turn_usage is not None:
+                                stop_reason_val = str(
+                                    getattr(prompt_response, "stop_reason", None)
+                                    or (prompt_response.get("stopReason") if isinstance(prompt_response, dict) else "")
+                                    or ""
+                                ).lower()
+                                await usage_settler.settle(
+                                    lambda: _record_acp_turn_usage(
+                                        prompt_response,
+                                        interrupted=(stop_reason_val == "cancelled"),
+                                    )
+                                )
 
-                    # 统一结算本轮 ACP 真实 Token 消耗（受 shield 保护单次结算，防取消漏记/双算）
-                    if prompt_response is not None or translator.last_turn_usage is not None:
-                        stop_reason_val = str(
-                            getattr(prompt_response, "stop_reason", None)
-                            or (prompt_response.get("stopReason") if isinstance(prompt_response, dict) else "")
-                            or ""
-                        ).lower()
-                        await usage_settler.settle(
-                            lambda: _record_acp_turn_usage(
-                                prompt_response,
-                                interrupted=(stop_reason_val == "cancelled"),
+                            if self.engine_id == "antigravity":
+                                full_head = "".join(emitted_text_chunks).strip()
+                                if not had_tool_activity and _is_agy_verification_error_text(full_head):
+                                    v_url = await asyncio.to_thread(extract_latest_agy_validation_url, self.account_id)
+                                    record_account_verification_required(
+                                        self.engine_id,
+                                        self.account_id,
+                                        validation_url=v_url,
+                                    )
+                                    yield _build_verification_notice(v_url)
+                                elif full_head or had_tool_activity:
+                                    clear_account_verification_required(self.engine_id, self.account_id)
+
+                            managed.last_used_at = time.monotonic()
+                            managed.host.last_used_at = managed.last_used_at
+                            managed.is_fresh = False
+                            managed.needs_handoff = False
+                            managed.reused_from_cache = True
+
+                            await _save_binding(
+                                session_id,
+                                self.agent_id,
+                                {
+                                    "engine": self.engine_id,
+                                    "account_id": self.account_id,
+                                    "acp_session_id": managed.acp_session_id,
+                                    "cwd": managed.cwd,
+                                    "model": managed.applied_model,
+                                    "thought_level": managed.applied_thought_level,
+                                    "briefed": True,
+                                    "updated_at": time.time(),
+                                },
                             )
-                        )
-
-                    if self.engine_id == "antigravity":
-                        full_head = "".join(emitted_text_chunks).strip()
-                        if not had_tool_activity and _is_agy_verification_error_text(full_head):
-                            v_url = await asyncio.to_thread(extract_latest_agy_validation_url, self.account_id)
-                            record_account_verification_required(
-                                self.engine_id,
-                                self.account_id,
-                                validation_url=v_url,
-                            )
-                            yield _build_verification_notice(v_url)
-                        elif full_head or had_tool_activity:
-                            clear_account_verification_required(self.engine_id, self.account_id)
-
-                    managed.last_used_at = time.monotonic()
-                    managed.host.last_used_at = managed.last_used_at
-                    managed.is_fresh = False
-                    managed.needs_handoff = False
-
-                    await _save_binding(
-                        session_id,
-                        self.agent_id,
-                        {
-                            "engine": self.engine_id,
-                            "account_id": self.account_id,
-                            "acp_session_id": managed.acp_session_id,
-                            "cwd": managed.cwd,
-                            "model": managed.applied_model,
-                            "thought_level": managed.applied_thought_level,
-                            "briefed": True,
-                            "updated_at": time.time(),
-                        },
-                    )
-                except GeneratorExit:
-                    raise
-                except asyncio.CancelledError:
-                    await _settle_aborted_turn_usage(send_cancel=True)
-                    raise
-                finally:
-                    if managed.active_channel is channel:
-                        managed.active_channel = None
-                    managed.host.client.unregister_turn(channel)
-                    if not prompt_task.done():
-                        prompt_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await prompt_task
-                    for st in list(managed.steer_tasks):
-                        if not st.done():
-                            st.cancel()
+                    except GeneratorExit:
+                        raise
+                    except asyncio.CancelledError:
+                        await _settle_aborted_turn_usage(send_cancel=True)
+                        raise
+                    finally:
+                        if managed.active_channel is channel:
+                            managed.active_channel = None
+                        managed.host.client.unregister_turn(channel)
+                        if not prompt_task.done():
+                            prompt_task.cancel()
                             with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await st
-                    managed.steer_tasks.clear()
+                                await prompt_task
+                        for st in list(managed.steer_tasks):
+                            if not st.done():
+                                st.cancel()
+                                with contextlib.suppress(asyncio.CancelledError, Exception):
+                                    await st
+                        managed.steer_tasks.clear()
+
+                if retry_action is not None:
+                    await _evict_stale_managed_session(pool, lry_sid, self.agent_id, managed)
+                    acquire_saved_sid = saved_acp_sid or stale_sid
+                    if retry_action == "cold_restore":
+                        retried_cold_restore = True
+                        force_new_session = False
+                    else:
+                        retried_fresh_session = True
+                        force_new_session = True
+                    continue
+                return
 
 
 def _refresh_catalog_inplace(managed: ManagedAcpSession, update: Any) -> None:

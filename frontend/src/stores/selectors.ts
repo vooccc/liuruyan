@@ -47,6 +47,19 @@ export const selectSessionLastEventId =
 export const selectAllSessionKeys = (state: AppStore): string[] =>
   Object.keys(state.sessions);
 
+/**
+ * 返回所有 loading=true 会话 ID 的排序连接串（单一真源）。
+ * 用原始字符串作为 Zustand selector 返回值，保证流式输出期间只有“运行集合本身变化”
+ * 才会触发顶层 AppInner 重渲染，并在 HMR / 父级重挂后自动保留侧栏转圈状态。
+ */
+export const selectRunningSessionIdsKey = (state: AppStore): string => {
+  const ids: string[] = [];
+  for (const [id, session] of Object.entries(state.sessions)) {
+    if (session?.loading) ids.push(id);
+  }
+  return ids.length > 0 ? ids.sort().join('\0') : '';
+};
+
 // ─────── room selectors ─────────
 
 export const selectRoom =

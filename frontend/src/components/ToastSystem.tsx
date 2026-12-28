@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, createContext, useContext, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+import BackendModifiedToastContainer from './BackendModifiedToastContainer'
 
 // ========================================================================
 // Toast 通知系统 — 全局弹幕式提示
@@ -211,28 +212,31 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ addToast, removeToast }}>
       {children}
-      {/* Toast 栈 */}
+      {/* 统一右上通知队列（含全局事件 toast 与后端源码写改护网卡片，避免重叠） */}
       <div className="toast-container">
         {toasts.map(toast => (
           <ToastCard key={toast.id} toast={toast} onDismiss={removeToast} />
         ))}
+        <BackendModifiedToastContainer embedded />
       </div>
       {/* 全局样式 */}
       <style>{`
         .toast-container {
           position: fixed;
-          top: 56px;
+          top: calc(80px + env(safe-area-inset-top, 0px));
           right: 16px;
           z-index: 99999;
           display: flex;
           flex-direction: column;
-          gap: 10px;
+          align-items: flex-end;
+          gap: 8px;
           pointer-events: none;
-          max-width: 420px;
+          max-width: calc(100vw - 32px);
           width: 420px;
         }
         .toast-card {
           pointer-events: auto;
+          width: 100%;
           display: flex;
           align-items: flex-start;
           gap: 10px;
@@ -290,6 +294,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         /* ====== Cron 专属 toast v2（高级版） ====== */
         .toast-card-cron-v2 {
           pointer-events: auto;
+          width: 100%;
           position: relative;
           padding: 16px 18px 14px 18px;
           border-radius: 14px;
