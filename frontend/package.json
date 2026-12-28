@@ -11,6 +11,7 @@
     "test:watch": "vitest",
     "preview": "vite preview",
     "tauri": "tauri",
+    "tauri:dev": "tauri dev --features dev-bin -- --bin liuruyan-agent-dev",
     "build:backend": "powershell -ExecutionPolicy Bypass -File ../backend/build_backend.ps1",
     "package": "npm run build:backend && npx tauri build --ignore-version-mismatches",
     "package:lite": "npx tauri build --ignore-version-mismatches",

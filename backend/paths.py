@@ -47,7 +47,7 @@ def _resolve_data_dir() -> Path:
 def _strip_trailing_whitespace(path_str: str) -> str:
     """逐段清理路径分隔符之间的尾部空格。
 
-    例: 'D:\\\\AI_Project\\\\柳如烟 \\\\backend' -> 'D:\\\\AI_Project\\\\柳如烟\\\\backend'
+    例: 'D:\\\\Projects\\\\liuruyan \\\\backend' -> 'D:\\\\Projects\\\\liuruyan\\\\backend'
     """
     sep = os.sep
     parts = path_str.split(sep)

@@ -2,7 +2,7 @@
 
 > **有灵魂、有记忆、能干活的私人 AI 团队，跑在你自己的电脑上。**
 
-柳如烟是一个本地优先的多角色 AI 桌面应用。你可以创造多位性格鲜明的数字生命，与她们日常对话、共同协作。她们拥有长期记忆，会记住你们的每一次相处；在你授权后，也能真正动手替你操作电脑、拆解并完成任务。所有数据保存在本地，数据主权 100% 属于你。
+柳如烟是一款本地优先的多角色 AI 桌面应用。你可以和熟悉的角色聊下去，也可以把几位角色请进议事厅，围绕同一个问题讨论。角色能记住重要的约定和项目进展；在你授权后，还能读文件、改代码、操作电脑。
 
 [下载 Windows 安装包](https://github.com/vooccc/liuruyan/releases/latest) · [查看各版更新](https://github.com/vooccc/liuruyan/releases) · [看界面截图](#界面一览)
 
@@ -38,8 +38,8 @@
 
 ## 柳如烟适合谁
 
-- 想要一位有灵魂有温度又会干活又能成长的 AI 搭子，希望她记得每一次相处的用户
-- 喜要尝试多个 AI 角色围坐讨论、观点碰撞、帮你一起出主意或者干活的人
+- 希望 AI 记得自己的偏好、延续上次对话的人
+- 想听几位不同性格的角色一起出主意、互相补充的人
 - 开发者与效率玩家：让 AI 接上工具，真正替你查资料、写代码、操作电脑
 - 在意隐私，希望对话、记忆、角色全部保存在自己电脑里的人
 
@@ -63,22 +63,21 @@
 
 - 让多个角色同席讨论一个问题：观点碰撞、互相补充，你随时可以插话
 - 支持协作聊天与专家咨询（Consult）两种协作形态
-- 复杂任务交给递归 Subagent 子代理在后台完成，结果自动回注对话
+- 遇到复杂任务，可以请多位专家分别查证，再在同一轮对话里汇总结果
 
 ### 🛠 真正能干活
 
 - **四维能力工坊**：为每个角色按需插拔 Skills 技能包、MCP 服务、内置 Python 工具与外部 ACP 智能体，避免全量注入
 - **计算机使用**：授权后角色可以直接操作你的桌面应用，完成真实操作
 - **任务进度**：复杂任务自动拆解为任务清单，在对话流里实时查看进度
-- **IDE 联动**：官方 VSCode  / Cursor / Cursor 插件，支持文件跳转、内联 Diff、诊断互通
+- **IDE 联动**：通过 VS Code 扩展跳转到文件、审阅代码差异、查看诊断信息
 - **多端触达**：微信 / 飞书 / 钉钉 / Matrix 机器人，出门在外也能远程派活、接收结果
 - **语音**：内置 TTS 语音合成与语音输入
 
 ### 🏠 本地优先，数据主权归你
 
-- 基于 Tauri v2，安装包小、启动快、内存占用低
-- 对话、记忆、角色配置保存在本地清晰命名的 Markdown / JSON 目录中
-- 零遥测、零云端中转；模型 API Key 只在本机使用，请求由你的电脑直接发往模型服务商
+- 对话、记忆和角色配置保存在本机，方便查看和备份
+- 你可以选择本地模型或在线服务。使用在线服务时，请留意发送给服务商的内容，详见[常见问题](#常见问题)
 
 <!-- 加截图：在 GitHub 网页上编辑本文件时，直接把图片拖进正文即可自动上传并插入链接；图片顺序 = 它们在文中的先后位置。也可把 png 放进 docs/assets/ 后写 ![说明](docs/assets/xxx.png) -->
 
@@ -109,23 +108,34 @@
 
 ### 方式二：从源码运行
 
-环境要求：Node.js ≥ 18、Python ≥ 3.11、Rust 1.77+（用于编译 Tauri 桌面端）
+请先准备 Git、Python 3.11+、Node.js 18+（推荐 20，含 npm）、Rust 稳定版和 Tauri 桌面构建环境。
+
+**Windows 一键启动（推荐）：**
+
+```powershell
+git clone https://github.com/vooccc/liuruyan.git
+cd liuruyan
+.\启动.bat
+```
+
+首次运行会自动检查并安装缺少的依赖，再同时启动后端和 Tauri 开发窗口（使用独立端口 `8002`、独立数据目录 `~/.liuruyan-dev` 与独立进程名 `liuruyan-agent-dev.exe`，与正式安装版互不冲突）。脚本启动前会释放旧的开发进程和开发端口，运行前请先保存工作。
+
+**手动分终端启动（macOS / Linux / Windows 通用）：**
 
 ```bash
 git clone https://github.com/vooccc/liuruyan.git
 cd liuruyan
 
-# 启动后端
-cd backend
-python -m venv venv
-venv\Scripts\activate          # Windows；macOS / Linux 使用 source venv/bin/activate
-pip install -r requirements.txt
-python _entry.py
+# 终端 1：在项目根目录启动后端（默认监听 127.0.0.1:8001）
+python -m venv backend/venv
+source backend/venv/bin/activate   # Windows 使用 backend\venv\Scripts\activate
+pip install -r backend/requirements.txt
+python -m backend.main
 
-# 另开一个终端，启动前端
+# 终端 2：启动 Tauri 桌面端开发窗口
 cd frontend
 npm install
-npm run dev:tauri
+npm run tauri:dev
 ```
 
 ## 常见问题
@@ -134,7 +144,7 @@ npm run dev:tauri
 柳如烟本身免费开源。模型调用使用你自己的 API Key，费用取决于你选择的模型服务商。
 
 **我的数据会上传吗？**
-不会。所有对话与记忆保存在本地，程序零遥测；模型请求从你的电脑直接发往你配置的服务商。
+本地保存不等于完全离线。调用在线模型时，本轮消息、相关历史和记忆，以及交给模型处理的附件或工具结果，可能会发给你配置的服务商。联网搜索、外部工具和消息渠道也会与对应服务通信。处理敏感资料前，请先核对所选模型和启用的工具。
 
 **不会编程能用吗？**
 可以。下载安装包、填一个 API Key 就能开始使用；「从源码运行」仅面向开发者。

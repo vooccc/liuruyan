@@ -127,6 +127,14 @@
         overflow: visible;
       }
 
+      /* 避免在 SVG <stop> 上使用行内 style="..."：Tauri 生产包会向 style-src 自动追加
+         'nonce-...'，按 CSP 规范浏览器将忽略 'unsafe-inline'，行内 stop-color 会失效并回退为纯黑 */
+      .bs-gold-stop-a { stop-color: var(--bs-gold-a, #d5b583); }
+      .bs-gold-stop-b { stop-color: var(--bs-gold-b, #a07c49); }
+      .bs-gold-stop-c { stop-color: var(--bs-gold-c, #6f5129); }
+      .bs-lens-mid { stop-opacity: var(--bs-lens-mid-op, 0.82); }
+      .bs-lens-edge { stop-opacity: var(--bs-lens-edge-op, 0.52); }
+
       /* 方案 A · 精密光棱：r=23 周长 144.51，严格对齐零断裂 */
       .bs-ring-l-g {
         transform-origin: 50px 50px;
@@ -372,9 +380,9 @@
         <svg class="bs-svg" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="柳如烟品牌智核">
           <defs>
             <linearGradient id="bsGold" x1="12%" y1="4%" x2="88%" y2="96%">
-              <stop offset="0%" style="stop-color:var(--bs-gold-a)" />
-              <stop offset="50%" style="stop-color:var(--bs-gold-b)" />
-              <stop offset="100%" style="stop-color:var(--bs-gold-c)" />
+              <stop offset="0%" class="bs-gold-stop-a" />
+              <stop offset="50%" class="bs-gold-stop-b" />
+              <stop offset="100%" class="bs-gold-stop-c" />
             </linearGradient>
             <linearGradient id="bsSpec" x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
@@ -382,8 +390,8 @@
             </linearGradient>
             <radialGradient id="bsLensGrad" cx="50%" cy="44%" r="60%">
               <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
-              <stop offset="40%" stop-color="#c6e4ff" style="stop-opacity:var(--bs-lens-mid-op)" />
-              <stop offset="82%" stop-color="#5aa8e6" style="stop-opacity:var(--bs-lens-edge-op)" />
+              <stop offset="40%" stop-color="#c6e4ff" class="bs-lens-mid" />
+              <stop offset="82%" stop-color="#5aa8e6" class="bs-lens-edge" />
               <stop offset="100%" stop-color="#2a6ea8" stop-opacity="0.18" />
             </radialGradient>
             <clipPath id="bsLeftClip">

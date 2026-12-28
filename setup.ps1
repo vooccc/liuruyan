@@ -243,8 +243,12 @@ if (-not $hasTodo) {
 }
 
 Write-Host ""
-Write-Host "  启动方式：" -ForegroundColor White
-Write-Host "    cd frontend && npm run tauri dev" -ForegroundColor Gray
+Write-Host "  启动方式（推荐，一键同时启动后端与 Tauri 开发窗口）：" -ForegroundColor White
+Write-Host "    .\启动.bat" -ForegroundColor Gray
+Write-Host ""
+Write-Host "  或手动分两个终端启动：" -ForegroundColor White
+Write-Host "    终端 1（项目根目录）: backend\venv\Scripts\python.exe -m backend.main" -ForegroundColor Gray
+Write-Host "    终端 2（frontend 目录）: npm run tauri:dev" -ForegroundColor Gray
 Write-Host ""
 
 Read-Host "按回车退出"

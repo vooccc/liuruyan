@@ -4,6 +4,16 @@ version = "2.0.37"
 description = "柳如烟智能体"
 authors = ["you"]
 edition = "2021"
+default-run = "liuruyan-agent"
+
+[[bin]]
+name = "liuruyan-agent"
+path = "src/main.rs"
+
+[[bin]]
+name = "liuruyan-agent-dev"
+path = "src/dev_main.rs"
+required-features = ["dev-bin"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -35,6 +45,7 @@ windows-sys = { version = "0.60", features = [
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 devtools = ["tauri/devtools"]
+dev-bin = []
 
 [profile.release]
 opt-level = 2

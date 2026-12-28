@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -62,5 +64,27 @@ describe('AppLoading & VesicaLoadingLogo (Option A Vesica Prism)', () => {
     expect(bar?.classList.contains('is-determinate')).toBe(true)
     const fill = container.querySelector('.loading-progress-fill') as HTMLElement | null
     expect(fill?.style.width).toBe('64%')
+  })
+
+  it('inline #boot-splash SVG uses CSP-safe classes instead of inline style attributes on <stop>', () => {
+    const html = readFileSync(resolve(__dirname, '../../index.html'), 'utf-8')
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const splash = doc.getElementById('boot-splash')
+    expect(splash).not.toBeNull()
+
+    const styledNodes = splash!.querySelectorAll('[style]')
+    expect(styledNodes).toHaveLength(0)
+
+    const styleText = doc.getElementById('boot-splash-style')?.textContent ?? ''
+    for (const cls of [
+      'bs-gold-stop-a',
+      'bs-gold-stop-b',
+      'bs-gold-stop-c',
+      'bs-lens-mid',
+      'bs-lens-edge',
+    ]) {
+      expect(splash!.querySelector(`.${cls}`)).not.toBeNull()
+      expect(styleText).toContain(`.${cls}`)
+    }
   })
 })
