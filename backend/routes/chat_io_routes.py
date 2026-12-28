@@ -12,6 +12,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -396,14 +397,12 @@ async def readyz():
     checks: dict[str, bool] = {}
 
     try:
-        from backend.paths import get_paths
-        p = get_paths()
-        from liuruyan.persistence.atomic import atomic_write_text
-        probe = p.base_dir / ".readyz_probe"
-        atomic_write_text(probe, "ok")
-        probe.unlink(missing_ok=True)
+        with tempfile.NamedTemporaryFile(dir=paths.data_dir(), prefix=".readyz_probe-") as probe:
+            probe.write(b"ok")
+            probe.flush()
         checks["data_dir_writable"] = True
-    except Exception:
+    except OSError:
+        logger.debug("Readiness data directory check failed", exc_info=True)
         checks["data_dir_writable"] = False
 
     try:
