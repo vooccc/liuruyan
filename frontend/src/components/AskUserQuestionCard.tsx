@@ -6,7 +6,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronUp,
+  Clock,
   Loader2,
+  Minus,
   PenLine,
 } from 'lucide-react'
 import { renderChatMarkdown } from './chatMarkdown'
@@ -26,16 +28,17 @@ export interface AskUserQuestionItem {
 }
 
 export interface AskUserQuestionPayload {
-  status: 'awaiting_user_choice' | 'answered_user_choice'
+  status: 'awaiting_user_choice' | 'answered_user_choice' | 'ask_user_cancelled' | 'ask_user_timeout'
   ask_id: string
   questions: AskUserQuestionItem[]
   note?: string
+  reason?: string | null
   // 后端阻塞等待终态回写（tool_result_update / 刷新后持久化段）：非空表示
   // 用户已作答，卡片直接渲染"已回答"态（不再可提交）。
   resolvedAnswers?: AskUserAnswer[] | null
 }
 
-export type AskExecutionState = 'draft' | 'submitting' | 'submitted' | 'failed'
+export type AskExecutionState = 'draft' | 'submitting' | 'submitted' | 'failed' | 'cancelled' | 'timeout'
 
 export interface AskUserAnswer {
   question: string
@@ -47,6 +50,7 @@ interface AskUserQuestionCardProps {
   toolUseId?: string
   executionState?: AskExecutionState
   executionError?: string | null
+  cancelReason?: string | null
   onSubmit?: (askId: string, toolUseId: string | undefined, answers: AskUserAnswer[]) => void
 }
 
@@ -135,12 +139,17 @@ export default function AskUserQuestionCard({
   toolUseId,
   executionState = 'draft',
   executionError,
+  cancelReason,
   onSubmit,
 }: AskUserQuestionCardProps) {
   const { ask_id, questions } = payload
   const isMultiQuestion = questions.length > 1
-  const isSubmitted = executionState === 'submitted'
-  const isLocked = executionState === 'submitting' || isSubmitted
+  const isSubmitted = executionState === 'submitted' || payload.status === 'answered_user_choice'
+  const isCancelled = !isSubmitted && (executionState === 'cancelled' || payload.status === 'ask_user_cancelled')
+  const isTimeout = !isSubmitted && !isCancelled && (executionState === 'timeout' || payload.status === 'ask_user_timeout')
+  const isClosed = isSubmitted || isCancelled || isTimeout
+  const isLocked = executionState === 'submitting' || isClosed
+  const effectiveCancelReason = cancelReason ?? payload.reason ?? null
 
   const restored = useMemo(
     () => restoreFromResolvedAnswers(questions, payload.resolvedAnswers),
@@ -304,6 +313,96 @@ export default function AskUserQuestionCard({
     if (firstSelectedWithPreview) return firstSelectedWithPreview
     return activeQuestion.options.find(o => Boolean(o.preview))
   }, [activeQuestion, hasAnyPreview, focusedLabel, activeSel])
+
+  // ── 已跳过 / 已中断 / 已超时终态：安静紧凑的归档卡，不再误导为可点击提问 ──
+  if (isCancelled || isTimeout) {
+    const closedLabel = isTimeout
+      ? '已超时'
+      : effectiveCancelReason === 'superseded'
+      ? '已改用下方回复'
+      : effectiveCancelReason === 'interrupted'
+      ? '已中断'
+      : '已跳过'
+    return (
+      <div className={`ask-user-card is-submitted is-closed ${isTimeout ? 'is-timeout' : 'is-cancelled'}`}>
+        <div className="ask-user-summary-bar">
+          <div className="ask-user-summary-meta">
+            <span className="ask-user-done-dot is-muted" aria-hidden="true">
+              {isTimeout ? <Clock size={11} strokeWidth={2.4} /> : <Minus size={11} strokeWidth={2.6} />}
+            </span>
+            <span className="ask-user-summary-title">
+              {isMultiQuestion ? closedLabel : questions[0]?.header || closedLabel}
+            </span>
+            {!isMultiQuestion && (
+              <>
+                <span className="ask-user-eyebrow-sep" aria-hidden="true">·</span>
+                <span className="ask-user-summary-state">{closedLabel}</span>
+              </>
+            )}
+          </div>
+          {questions.length > 0 && (
+            <button
+              type="button"
+              className="ask-user-toggle-details-btn"
+              onClick={() => setShowSubmittedDetails(prev => !prev)}
+              aria-expanded={showSubmittedDetails}
+            >
+              <span>{showSubmittedDetails ? '收起选项' : '查看选项'}</span>
+              {showSubmittedDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+          )}
+        </div>
+
+        <div className="ask-user-summary-rows">
+          {questions.map((q, idx) => (
+            <div key={idx} className="ask-user-summary-row">
+              <div className="ask-user-summary-q">
+                {isMultiQuestion && q.header && (
+                  <span className="ask-user-summary-chip">{q.header}</span>
+                )}
+                <span>{q.question}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {showSubmittedDetails && (
+          <div className="ask-user-submitted-details">
+            {questions.map((q, qIdx) => (
+              <div key={qIdx} className="ask-user-detail-block">
+                {isMultiQuestion && (
+                  <div className="ask-user-detail-heading">
+                    <span className="ask-user-eyebrow">{q.header}</span>
+                    <span className="ask-user-detail-qtext">{q.question}</span>
+                  </div>
+                )}
+                <div className="ask-user-options is-readonly">
+                  {q.options.map((opt, optIdx) => (
+                    <div key={opt.label} className="ask-user-option is-locked">
+                      <div className="ask-user-option-static">
+                        <span
+                          className={`ask-user-indicator ${q.multiSelect ? 'is-check' : 'is-radio'}`}
+                          aria-hidden="true"
+                        >
+                          {q.multiSelect ? null : optIdx + 1}
+                        </span>
+                        <span className="ask-user-option-body">
+                          <span className="ask-user-option-label">{opt.label}</span>
+                          {opt.description && (
+                            <span className="ask-user-option-desc">{opt.description}</span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   if (!activeQuestion) return null
 

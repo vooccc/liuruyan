@@ -91,6 +91,7 @@ export async function submitAskAnswer(payload: {
   tool_use_id?: string | null
   answers: AskAnswerItem[]
   cancelled?: boolean
+  cancel_reason?: string | null
 }): Promise<void> {
   const res = await noStoreFetch(`${API_BASE}/chat/ask/answer`, {
     method: 'POST',

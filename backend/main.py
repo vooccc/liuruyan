@@ -1466,6 +1466,17 @@ async def chat(request: ChatRequest, http_request: Request = None):
                             return
                         persistence_done = True
                         try:
+                            if extra_note:
+                                try:
+                                    from backend.tools.builtin.ask_user_question_tool import (
+                                        mark_pending_ask_segments_cancelled,
+                                    )
+                                    mark_pending_ask_segments_cancelled(
+                                        collected_segments,
+                                        reason="interrupted",
+                                    )
+                                except Exception:
+                                    pass
                             save_obj = _build_session_payload_from_segments(
                                 collected_segments,
                                 full_response,
@@ -1581,8 +1592,13 @@ async def chat(request: ChatRequest, http_request: Request = None):
                                     pass
                             if _ask_interactive_token is not None:
                                 try:
-                                    from backend.tools.builtin.ask_user_question_tool import _INTERACTIVE_TURN as _ASK_INTERACTIVE
+                                    from backend.tools.builtin.ask_user_question_tool import (
+                                        _INTERACTIVE_TURN as _ASK_INTERACTIVE,
+                                        cancel_pending_asks_for_session as _cancel_asks,
+                                    )
                                     _ASK_INTERACTIVE.reset(_ask_interactive_token)
+                                    if effective_session_id:
+                                        _cancel_asks(effective_session_id, reason="turn_ended")
                                 except Exception:
                                     pass
                             if _wd_token is not None:
@@ -1682,10 +1698,27 @@ async def chat(request: ChatRequest, http_request: Request = None):
                         except (asyncio.CancelledError, Exception):
                             pass
                         if not agent_task.done():
-                            try:
-                                await asyncio.wait_for(agent_task, timeout=1.0)
-                            except (asyncio.TimeoutError, Exception):
+                            if not agent_finished:
+                                # SSE 断连 / 用户点停止：立即释放挂起中的 ask 并取消 agent_task，
+                                # 不再空等 1s 超时拖住 turn_lock 造成下轮消息落盘竞态。
+                                try:
+                                    from backend.tools.builtin.ask_user_question_tool import (
+                                        cancel_pending_asks_for_session as _cancel_asks,
+                                    )
+                                    if effective_session_id:
+                                        _cancel_asks(effective_session_id, reason="stream_cancelled")
+                                except Exception:
+                                    pass
                                 agent_task.cancel()
+                                try:
+                                    await asyncio.wait_for(agent_task, timeout=0.5)
+                                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                                    pass
+                            else:
+                                try:
+                                    await asyncio.wait_for(agent_task, timeout=1.0)
+                                except (asyncio.TimeoutError, Exception):
+                                    agent_task.cancel()
 
                     if agent_error is not None:
                         await persist_if_needed(
@@ -1715,8 +1748,9 @@ async def chat(request: ChatRequest, http_request: Request = None):
                         from backend.goal_models import get_session_goal, set_session_goal, GoalIteration
                         from backend.goal_evaluator import evaluate_goal_turn
                         from backend.llm_client import get_llm_client
+                        from backend.tools.builtin.ask_user_question_tool import has_unanswered_or_ended_ask
                         current_goal = get_session_goal(session) if session else None
-                        if current_goal and current_goal.status == "active":
+                        if current_goal and current_goal.status == "active" and not has_unanswered_or_ended_ask(collected_segments):
                             current_goal.used_turns += 1
 
                             # 1. 轮次上限预算熔断（Budget Guard）

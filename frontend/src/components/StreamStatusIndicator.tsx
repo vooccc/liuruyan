@@ -1,6 +1,57 @@
 import { useEffect, useState } from 'react'
-import type { ContentSegment } from '../api/chat'
+import type { ContentSegment, Message as MessageType } from '../api/chat'
 import { tryParseAskPayload, type AskStatesByAskId } from './runtimeBlocks'
+import type { AskUserQuestionPayload } from './AskUserQuestionCard'
+
+export interface ActivePendingAsk {
+  askId: string
+  toolUseId?: string
+  messageId?: number
+  payload: AskUserQuestionPayload
+}
+
+/**
+ * 从单条消息的 segments 中找出当前仍处于阻塞待答的 ask_user_question。
+ * 作为流式状态提示与底部输入框自动跳过 ask 逻辑的唯一真相源。
+ */
+export function findPendingAskInSegments(
+  segments?: ContentSegment[],
+  askStatesByAskId?: AskStatesByAskId,
+): Omit<ActivePendingAsk, 'messageId'> | null {
+  const list = segments || []
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const seg = list[i]
+    if (!seg || seg.type !== 'tool_result') continue
+    const payload = tryParseAskPayload(seg)
+    if (!payload || payload.status !== 'awaiting_user_choice' || payload.resolvedAnswers?.length) continue
+    const state = askStatesByAskId?.[payload.ask_id]?.state
+    if (state === 'submitting' || state === 'submitted' || state === 'cancelled' || state === 'timeout') {
+      continue
+    }
+    return {
+      askId: payload.ask_id,
+      toolUseId: seg.tool_use_id,
+      payload,
+    }
+  }
+  return null
+}
+
+/** 从会话消息列表中找出正在流式挂起等待用户选择的 ask_user_question。 */
+export function findActivePendingAsk(
+  messages: MessageType[],
+  askStatesByAskId?: AskStatesByAskId,
+): ActivePendingAsk | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]
+    if (!msg || msg.role !== 'assistant' || !msg.isStreaming) continue
+    const pending = findPendingAskInSegments(msg.segments, askStatesByAskId)
+    if (pending) {
+      return { ...pending, messageId: msg.id }
+    }
+  }
+  return null
+}
 
 export type StreamWaitingPhase =
   | 'waiting_first'
@@ -83,18 +134,13 @@ export function deriveStreamWaitingStatus({
   const list = segments || []
 
   // 1) ask_user 阻塞等待：后端挂起等待用户点击选项，绝不误显“思考中”
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    const seg = list[i]
-    if (!seg || seg.type !== 'tool_result') continue
-    const payload = tryParseAskPayload(seg)
-    if (!payload || payload.resolvedAnswers?.length) continue
-    const state = askStatesByAskId?.[payload.ask_id]?.state
-    if (state === 'submitting' || state === 'submitted') continue
+  const pendingAsk = findPendingAskInSegments(list, askStatesByAskId)
+  if (pendingAsk) {
     return {
       phase: 'waiting_choice',
       label: '等待你的选择…',
       showElapsed: false,
-      resetKey: `waiting_choice:${payload.ask_id}`,
+      resetKey: `waiting_choice:${pendingAsk.askId}`,
     }
   }
 
@@ -122,6 +168,15 @@ export function deriveStreamWaitingStatus({
     if (seg.type === 'tool_result') {
       const askPayload = tryParseAskPayload(seg)
       if (askPayload) {
+        const askState = askStatesByAskId?.[askPayload.ask_id]?.state
+        if (
+          askPayload.status === 'ask_user_cancelled'
+          || askPayload.status === 'ask_user_timeout'
+          || askState === 'cancelled'
+          || askState === 'timeout'
+        ) {
+          return null
+        }
         return {
           phase: 'continuing_stream',
           label: '继续处理中…',

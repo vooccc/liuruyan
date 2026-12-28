@@ -81,6 +81,7 @@ def resolve_pending_ask(
     ask_id: str,
     answers: Optional[List[Dict[str, Any]]] = None,
     cancelled: bool = False,
+    cancel_reason: Optional[str] = None,
 ) -> bool:
     """由 HTTP 端点调用：把用户的回答/取消投递给正在 await 的工具循环。
 
@@ -91,19 +92,31 @@ def resolve_pending_ask(
     if entry is None or entry.future.done():
         return False
     if cancelled:
-        entry.future.set_result({"outcome": "cancelled", "answers": None})
+        entry.future.set_result({
+            "outcome": "cancelled",
+            "answers": None,
+            "reason": cancel_reason or "cancelled",
+        })
     else:
         entry.future.set_result({"outcome": "answered", "answers": answers or []})
     return True
 
 
-def cancel_pending_asks_for_session(session_id: str, reason: str = "turn_ended") -> int:
-    """会话级清理：本轮被停止/断连时由循环 finally 调用，防注册表泄漏。"""
+def cancel_pending_asks_for_session(
+    session_id: str,
+    reason: str = "turn_ended",
+    cancel_reason: str = "interrupted",
+) -> int:
+    """会话级清理：本轮被停止/断连时由循环 finally 调用，防注册表泄漏并立即解除挂起。"""
     removed = 0
     for key in [k for k in _PENDING_ASKS if k[0] == session_id]:
         entry = _PENDING_ASKS.pop(key)
         if not entry.future.done():
-            entry.future.set_result({"outcome": "cancelled", "answers": None})
+            entry.future.set_result({
+                "outcome": "cancelled",
+                "answers": None,
+                "reason": cancel_reason,
+            })
         removed += 1
     if removed:
         logger.info(
@@ -277,15 +290,73 @@ def _answered_ui_payload(payload: Dict[str, Any], answers: List[Dict[str, Any]])
     )
 
 
+def _cancelled_ui_payload(payload: Dict[str, Any], reason: Optional[str] = None) -> str:
+    effective_reason = reason or "cancelled"
+    note = (
+        "已跳过选择卡，改由下方消息回复。"
+        if effective_reason == "superseded"
+        else "本轮已中断，此提问未作答。"
+        if effective_reason == "interrupted"
+        else "用户取消了本次回答，本轮已结束。"
+    )
+    return json.dumps(
+        {
+            "status": "ask_user_cancelled",
+            "ask_id": payload.get("ask_id"),
+            "questions": payload.get("questions") or [],
+            "reason": effective_reason,
+            "note": note,
+        },
+        ensure_ascii=False,
+    )
+
+
 def _timeout_ui_payload(payload: Dict[str, Any]) -> str:
     return json.dumps(
         {
             "status": "ask_user_timeout",
             "ask_id": payload.get("ask_id"),
+            "questions": payload.get("questions") or [],
             "note": "用户长时间未回答，本轮已结束；用户之后的回复会作为新消息接续。",
         },
         ensure_ascii=False,
     )
+
+
+def mark_pending_ask_segments_cancelled(
+    segments: List[Dict[str, Any]],
+    reason: str = "interrupted",
+) -> int:
+    """将中断/异常落盘时仍停留在 awaiting_user_choice 的 ask 段改写为 ask_user_cancelled。"""
+    updated = 0
+    for idx, seg in enumerate(segments or []):
+        if not isinstance(seg, dict) or seg.get("type") not in ("tool_result", "tool_call_result"):
+            continue
+        raw = seg.get("result") if seg.get("result") is not None else seg.get("content")
+        raw_str = raw if isinstance(raw, str) else None
+        payload = _parse_ask_payload(raw_str)
+        if payload is None:
+            continue
+        cancelled_json = _cancelled_ui_payload(payload, reason=reason)
+        segments[idx] = {**seg, "content": cancelled_json, "result": cancelled_json}
+        updated += 1
+    return updated
+
+
+def has_unanswered_or_ended_ask(segments: Optional[List[Dict[str, Any]]]) -> bool:
+    """判断本轮末尾是否因为 ask_user_question（待答/跳过/超时）而停轮。"""
+    for seg in reversed(segments or []):
+        if not isinstance(seg, dict):
+            continue
+        if seg.get("type") not in ("tool_result", "tool_call_result"):
+            continue
+        content = str(seg.get("content") or "")
+        if any(
+            token in content
+            for token in ("awaiting_user_choice", "ask_user_cancelled", "ask_user_timeout")
+        ):
+            return True
+    return False
 
 
 def _update_round_tool_messages(round_done: Dict[str, Any], tool_use_id: str, final_text: str) -> None:
@@ -418,10 +489,18 @@ async def pause_for_ask_user_answers(
                 }
             )
         else:  # cancelled
-            cancel_text = "用户取消了本次回答。本轮到此结束；用户之后的回复会作为新消息接续。"
+            cancel_reason = outcome.get("reason")
+            cancel_text = (
+                "用户跳过了选择卡片，改用下方新消息直接回复。本轮到此结束；请直接回应用户的下一条消息。"
+                if cancel_reason == "superseded"
+                else "用户取消了本次回答。本轮到此结束；用户之后的回复会作为新消息接续。"
+            )
             _update_round_tool_messages(round_done, tool_use_id, cancel_text)
             updates.append(
-                {"tool_use_id": tool_use_id, "result": _timeout_ui_payload(payload)}
+                {
+                    "tool_use_id": tool_use_id,
+                    "result": _cancelled_ui_payload(payload, reason=cancel_reason),
+                }
             )
             action = "append_then_stop"
 

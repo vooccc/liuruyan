@@ -243,4 +243,38 @@ describe('AskUserQuestionCard', () => {
     expect(el.querySelector('.ask-user-preview-pane')).not.toBeNull()
     expect(el.querySelector('.ask-user-preview-head')?.textContent).toBe('左树右文')
   })
+
+  it('renders closed archival card for superseded, interrupted, and timed-out asks', () => {
+    const supersededPayload: AskUserQuestionPayload = {
+      ...singlePayload,
+      status: 'ask_user_cancelled',
+      reason: 'superseded',
+    }
+    const el1 = mountCard({ payload: supersededPayload })
+    expect(el1.querySelector('.ask-user-card.is-closed.is-cancelled')).not.toBeNull()
+    expect(el1.querySelector('.ask-user-submit-btn')).toBeNull()
+    expect(el1.textContent).toContain('已改用下方回复')
+
+    // 仍可展开查看原始选项（只读）
+    act(() => {
+      ;(el1.querySelector('.ask-user-toggle-details-btn') as HTMLButtonElement).click()
+    })
+    expect(el1.querySelector('.ask-user-submitted-details')).not.toBeNull()
+
+    const interruptedPayload: AskUserQuestionPayload = {
+      ...singlePayload,
+      status: 'ask_user_cancelled',
+      reason: 'interrupted',
+    }
+    const el2 = mountCard({ payload: interruptedPayload })
+    expect(el2.textContent).toContain('已中断')
+
+    const timeoutPayload: AskUserQuestionPayload = {
+      ...singlePayload,
+      status: 'ask_user_timeout',
+    }
+    const el3 = mountCard({ payload: timeoutPayload })
+    expect(el3.querySelector('.ask-user-card.is-closed.is-timeout')).not.toBeNull()
+    expect(el3.textContent).toContain('已超时')
+  })
 })

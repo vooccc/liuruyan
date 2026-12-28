@@ -34,6 +34,8 @@ interface ChatInputBottomToolbarProps {
   pickerPanelRef: RefObject<HTMLDivElement>
   getModelProvider: (model?: { provider?: string | null }) => string
   isLoading: boolean
+  /** 当前流正挂起在 ask_user_question 等待选择：允许用户直接在底部发图/文字跳过卡片并发送 */
+  isWaitingAskChoice?: boolean
   canSubmit: boolean
   onToggleModelPicker: () => void
   onSelectCustomModel: (model: Model) => void
@@ -78,6 +80,7 @@ export default function ChatInputBottomToolbar({
   pickerPanelRef,
   getModelProvider,
   isLoading,
+  isWaitingAskChoice = false,
   canSubmit,
   onToggleModelPicker,
   onSelectCustomModel,
@@ -227,7 +230,7 @@ export default function ChatInputBottomToolbar({
         {onVoiceTranscription ? (
           <VoiceInputSlot
             ref={micButtonRef}
-            disabled={isLoading}
+            disabled={isLoading && !isWaitingAskChoice}
             onTranscription={onVoiceTranscription}
             onError={onVoiceError}
             onDraftChange={onVoiceDraft}
@@ -256,6 +259,16 @@ export default function ChatInputBottomToolbar({
             >
               <Square size={14} fill="currentColor" />
             </button>
+            {isWaitingAskChoice && canSubmit && (
+              <button
+                type="button"
+                className="send-button-modern"
+                onClick={onSubmit}
+                title="跳过上方选择卡并发送此消息（含图片/文字）"
+              >
+                <SendGlyph />
+              </button>
+            )}
           </>
         ) : (
           <button

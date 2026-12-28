@@ -83,7 +83,15 @@ function isAskUserResultSegment(seg?: ContentSegment): boolean {
   if (!seg || seg.type !== 'tool_result') return false
   const raw = seg.result ?? seg.content
   const str = typeof raw === 'string' ? raw : raw != null ? (() => { try { return JSON.stringify(raw) } catch { return '' } })() : ''
-  return Boolean(str && (str.includes('awaiting_user_choice') || str.includes('answered_user_choice')))
+  return Boolean(
+    str
+    && (
+      str.includes('awaiting_user_choice')
+      || str.includes('answered_user_choice')
+      || str.includes('ask_user_cancelled')
+      || str.includes('ask_user_timeout')
+    ),
+  )
 }
 
 /**

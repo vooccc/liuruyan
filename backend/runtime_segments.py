@@ -239,7 +239,15 @@ def needs_empty_assistant_fallback(
         if (
             stype in ("tool_result", "tool_call_result")
             and (seg.get("name") or seg.get("tool_name")) == "ask_user_question"
-            and "awaiting_user_choice" in str(seg.get("content") or "")
+            and any(
+                token in str(seg.get("content") or "")
+                for token in (
+                    "awaiting_user_choice",
+                    "answered_user_choice",
+                    "ask_user_cancelled",
+                    "ask_user_timeout",
+                )
+            )
         ):
             return False
     return True

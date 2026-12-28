@@ -13024,6 +13024,11 @@ html[data-css-zoom="1"] .app-layout {
   flex-shrink: 0;
 }
 
+.ask-user-done-dot.is-muted {
+  background: var(--ask-indicator-bg);
+  color: var(--text-muted);
+}
+
 .ask-user-summary-title {
   font-size: 12px;
   font-weight: 500;

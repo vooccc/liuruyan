@@ -7,8 +7,10 @@ import ChatMessageItem from './ChatMessageItem'
 import {
   StreamStatusIndicator,
   deriveStreamWaitingStatus,
+  findActivePendingAsk,
   formatStreamWaitingElapsed,
 } from './StreamStatusIndicator'
+import { resolveAskCardDisplayState, tryParseAskPayload } from './runtimeBlocks'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -86,6 +88,51 @@ describe('deriveStreamWaitingStatus', () => {
       label: '继续处理中…',
       showElapsed: true,
     })
+
+    // cancelled / timeout 后不再误报等待选择或继续处理中
+    expect(
+      deriveStreamWaitingStatus({
+        isStreaming: true,
+        segments,
+        askStatesByAskId: { 'ask-99': { state: 'cancelled', reason: 'superseded' } },
+      }),
+    ).toBeNull()
+
+    const cancelledSegments: ContentSegment[] = [
+      { type: 'tool_call', tool_use_id: 'tc-ask', tool_name: 'ask_user_question' },
+      {
+        type: 'tool_result',
+        tool_use_id: 'tc-ask',
+        result: JSON.stringify({
+          status: 'ask_user_cancelled',
+          ask_id: 'ask-99',
+          reason: 'superseded',
+          questions: [{ header: '方向', question: '选哪个？', options: [{ label: 'A', description: 'a' }], multiSelect: false }],
+        }),
+      },
+    ]
+    expect(tryParseAskPayload(cancelledSegments[1])?.status).toBe('ask_user_cancelled')
+    expect(deriveStreamWaitingStatus({ isStreaming: true, segments: cancelledSegments })).toBeNull()
+    expect(
+      findActivePendingAsk([{ id: 1, role: 'assistant', content: '', isStreaming: true, segments }]),
+    ).toMatchObject({ askId: 'ask-99', toolUseId: 'tc-ask' })
+    expect(
+      findActivePendingAsk([{ id: 1, role: 'assistant', content: '', isStreaming: true, segments: cancelledSegments }]),
+    ).toBeNull()
+
+    // 历史已落盘的中断消息（awaiting_user_choice 后紧跟「本轮被中断」）自动收口为已中断
+    const legacyInterruptedSegments: ContentSegment[] = [
+      ...segments,
+      { type: 'text', content: '\n\n⚠️ 本轮被中断（用户停止 / 连接断开）' },
+    ]
+    const parsedLegacy = tryParseAskPayload(legacyInterruptedSegments[1])!
+    expect(
+      resolveAskCardDisplayState(parsedLegacy, undefined, {
+        streaming: false,
+        segments: legacyInterruptedSegments,
+        afterIndex: 1,
+      }),
+    ).toEqual({ executionState: 'cancelled', cancelReason: 'interrupted' })
   })
 
   it('returns continuing_stream after context compaction completes, and null during live prose or after stream ends', () => {

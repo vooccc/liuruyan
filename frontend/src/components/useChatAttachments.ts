@@ -162,6 +162,8 @@ export function useChatAttachments(opts?: UseChatAttachmentsOptions) {
   }, [])
 
   const clearAttachments = useCallback(() => {
+    attachmentsRef.current = []
+    hasUploadingRef.current = false
     setAttachments(prev => {
       for (const a of prev) {
         if (a.thumbUrl) {

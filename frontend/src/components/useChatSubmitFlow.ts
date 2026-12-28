@@ -40,6 +40,7 @@ import { buildIdeContextBlock } from '../utils/ideContext'
 import { tryInjectLryWorkflow } from '../utils/lryWorkflowContext'
 import { buildUserMessageWithAttachments } from './userAttachmentFooter'
 import { finalizeLastThinkingSegment, isToolChunkNotice } from './chatStreamMessage'
+import { findActivePendingAsk } from './StreamStatusIndicator'
 
 /**
  * 安全生成 v4 UUID。
@@ -100,6 +101,8 @@ interface UseChatSubmitFlowParams {
   /** 用户从 📎 上传的附件路径 ref（仅包含已上传成功的绝对路径）。
    *  ref 模式：避免 attachments state 变动触发 handleSubmit useCallback 重建。 */
   attachmentsRef?: MutableRefObject<string[]>
+  /** 仅在底部输入框真正提交发送并落入发送态时清空附件，避免被拦截/防抖/bail 时误删图片。 */
+  onClearAttachments?: () => void
   /** 发送被防重复/防抖分支拦下时告知用户。
    *  没有它这些分支只 console.warn，用户看到的是「点了发送什么都没发生」。 */
   onNotice?: (title: string, desc?: string) => void
@@ -162,6 +165,7 @@ export function useChatSubmitFlow({
   applyStreamEventToMessage,
   onSessionCreated,
   attachmentsRef,
+  onClearAttachments,
   onNotice,
   onGoalUpdate,
   onRefreshGoal,
@@ -173,11 +177,21 @@ export function useChatSubmitFlow({
   const lastRequestIdRef = useRef<Record<string, string>>({})
   // 发送锁的获取时刻（per sid），用于识别永远不会被释放的陈旧锁。见 SEND_LOCK_STALE_MS。
   const sendLockAtRef = useRef<Record<string, number>>({})
+  // per-session 在途流完成信号：当用户通过底部输入框直接跳过阻塞中的 ask 卡片时，
+  // 等待上一轮流干净收口并释放发送锁，再无缝发起新一轮发送（零竞态）。
+  const inFlightDoneRef = useRef<Record<string, Promise<void>>>({})
+  // 防止跳过 ask 等待收口期间重复触发并发提交
+  const supersedingAskRef = useRef<Record<string, boolean>>({})
   // AskUserQuestion 提交 override：handleSubmitAskAnswer 写入，handleSubmit 顶部消费
   const submitOverrideTextRef = useRef<string | null>(null)
   const [askStatesByAskId, setAskStatesByAskId] = useState<AskStatesByAskId>({})
+  const askStatesRef = useRef<AskStatesByAskId>({})
   const setAskState = useCallback((askId: string, entry: AskStateEntry) => {
-    setAskStatesByAskId(prev => ({ ...prev, [askId]: entry }))
+    setAskStatesByAskId((prev) => {
+      const next = { ...prev, [askId]: entry }
+      askStatesRef.current = next
+      return next
+    })
   }, [])
 
   const refreshSessionState = useCallback(async (sid: string) => {
@@ -238,6 +252,21 @@ export function useChatSubmitFlow({
 
   const handleStop = useCallback(() => {
     const sid = currentSession?.id || ''
+    delete lastRequestIdRef.current[sid]
+    const pendingAsk = sid
+      ? findActivePendingAsk(readSessionChatMessages(sid), askStatesRef.current)
+      : null
+    if (pendingAsk && sid) {
+      setAskState(pendingAsk.askId, { state: 'cancelled', error: null, reason: 'interrupted' })
+      void submitAskAnswer({
+        session_id: sid,
+        ask_id: pendingAsk.askId,
+        tool_use_id: pendingAsk.toolUseId ?? null,
+        answers: [],
+        cancelled: true,
+        cancel_reason: 'interrupted',
+      }).catch(() => {})
+    }
     // P1.3（架构重构 2026-05-23）：调 streamRegistry.abort——abort 同时从 registry 清掉。
     // 即使 Chat 中间 unmount过，registry 上仍有 entry，停止按钮付原。
     abortStream(sid, 'user_stop')
@@ -255,44 +284,94 @@ export function useChatSubmitFlow({
     syncTimelineItems(sid)
   }, [
     currentSession?.id,
+    setAskState,
     setIsLoading,
     setSessionLoading,
     syncTimelineItems,
   ])
 
-  const handleSubmit = useCallback(async (event?: FormEvent, messageOverride?: string) => {
+  const handleSubmit = useCallback(async (
+    event?: FormEvent,
+    messageOverride?: string,
+    options?: { fromComposer?: boolean },
+  ) => {
     if (event) event.preventDefault()
 
+    // 区分「底部输入框提交」与外部 override（/goal resume、内联编辑重发、ask 404 降级）：
+    // 仅底部输入框提交才捕获并消费附件，避免外部 override 误吞用户草稿图片。
+    const queuedAskOverride = messageOverride === undefined ? submitOverrideTextRef.current : null
+    const overrideText = messageOverride ?? queuedAskOverride
+    const isComposerSubmit = options?.fromComposer ?? (overrideText === null)
+
     // 附件 snapshot：必须在 handleSubmit 顶部同步抓一份独立拷贝。
-    //
-    // bug 复现（2026-05-12 用户报"点角色卡片→选图问图里是啥→LLM 说没看到图"）：
-    //   Chat.tsx 的 wrap `handleSubmit` 调本函数后立刻 `clearAttachments()`，
-    //   `setAttachments([])` 会触发 useChatAttachments 内 useEffect 把
-    //   `attachmentsRef.current` 重置为 []。
-    //   "无 activeSessionId 首条消息"路径要 `await createSession(...)`——这个
-    //   真异步会把控制权交还 event loop，clearAttachments 的 re-render +
-    //   useEffect 先跑完；等 createSession 返回，原代码读 ref 已是空数组，
-    //   后端收到的 chat body 不含 attachments，LLM 完全感知不到有图。
-    //   "已有 session" 路径同步执行到 `await sendMessage(...)` 前才 await，
-    //   参数表达式同步求值，clear 来不及跑，所以不出 bug。
-    //
-    // 抓快照后续读 snapshot 不读 ref，clear 何时跑都不影响。
-    const attachmentSnapshot: string[] = attachmentsRef?.current
+    // 真正清空附件（onClearAttachments）延后到所有锁/防抖/bail 校验通过、消息即将落入发送态时执行，
+    // 彻底避免被拦下或失败后图片凭空消失、文字却留下的问题。
+    const attachmentSnapshot: string[] = (isComposerSubmit && attachmentsRef?.current)
       ? [...attachmentsRef.current]
       : []
 
     // session 还没创建时（首条消息），用占位 key '__no_session__'。
     // 创建成功后通过 sessionIdRef 接续，这里仅决定节流/锁的索引粒度。
     const submitSid = currentSession?.id || sessionIdRef.current || '__no_session__'
+    const composerRawInput = messageOverride ?? input
+    const candidateText = (overrideText ?? input).trim()
+
+    // 场景根治：当前会话正挂起等待 ask_user_question 选择卡时，用户在底部输入框直接发图或打字发送 →
+    // 自动取消挂起的 ask 让上一轮干净收口，再无缝接着发送本次消息（含附件），无需手动点停止重发。
+    let supersededPendingAsk = false
+    if (
+      isComposerSubmit
+      && submitSid !== '__no_session__'
+      && (candidateText || attachmentSnapshot.length > 0)
+      && (isSendingRef.current[submitSid] || hasInFlightStream(submitSid) || isLoading)
+    ) {
+      const pendingAsk = findActivePendingAsk(readSessionChatMessages(submitSid), askStatesRef.current)
+      if (pendingAsk) {
+        if (supersedingAskRef.current[submitSid]) {
+          return
+        }
+        supersedingAskRef.current[submitSid] = true
+        try {
+          setAskState(pendingAsk.askId, { state: 'cancelled', error: null, reason: 'superseded' })
+          const prevDone = inFlightDoneRef.current[submitSid]
+          try {
+            await submitAskAnswer({
+              session_id: submitSid,
+              ask_id: pendingAsk.askId,
+              tool_use_id: pendingAsk.toolUseId ?? null,
+              answers: [],
+              cancelled: true,
+              cancel_reason: 'superseded',
+            })
+          } catch {
+            abortStream(submitSid, 'ask_superseded')
+          }
+          if (prevDone) {
+            await Promise.race([
+              prevDone,
+              new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+            ])
+          }
+          if (hasInFlightStream(submitSid) || isSendingRef.current[submitSid]) {
+            abortStream(submitSid, 'ask_superseded')
+            if (prevDone) {
+              await Promise.race([
+                prevDone,
+                new Promise<void>((resolve) => setTimeout(resolve, 300)),
+              ])
+            }
+            isSendingRef.current[submitSid] = false
+            delete sendLockAtRef.current[submitSid]
+          }
+          delete lastRequestIdRef.current[submitSid]
+          supersededPendingAsk = true
+        } finally {
+          delete supersedingAskRef.current[submitSid]
+        }
+      }
+    }
 
     const now = Date.now()
-    const lastTs = lastRequestIdRef.current[submitSid]
-    if (lastTs && (now - parseInt(lastTs, 10)) < REQUEST_DEBOUNCE_MS) {
-      console.warn(`[Chat] Request throttled (sid=${submitSid}): ${now - parseInt(lastTs, 10)}ms < ${REQUEST_DEBOUNCE_MS}ms`)
-      return
-    }
-    lastRequestIdRef.current[submitSid] = String(now)
-
     if (isSendingRef.current[submitSid]) {
       const lockedAt = sendLockAtRef.current[submitSid] || 0
       const heldMs = now - lockedAt
@@ -310,6 +389,14 @@ export function useChatSubmitFlow({
       }
       console.warn(`[Chat] stale send lock cleared (sid=${submitSid}, held=${heldMs}ms)`)
     }
+
+    const lastTs = lastRequestIdRef.current[submitSid]
+    if (lastTs && (now - parseInt(lastTs, 10)) < REQUEST_DEBOUNCE_MS) {
+      console.warn(`[Chat] Request throttled (sid=${submitSid}): ${now - parseInt(lastTs, 10)}ms < ${REQUEST_DEBOUNCE_MS}ms`)
+      return
+    }
+    lastRequestIdRef.current[submitSid] = String(now)
+
     isSendingRef.current[submitSid] = true
     sendLockAtRef.current[submitSid] = now
     const releaseLock = () => {
@@ -317,10 +404,11 @@ export function useChatSubmitFlow({
       delete sendLockAtRef.current[submitSid]
     }
 
-    // 优先消费入参 messageOverride 或 AskUserQuestion 的 override 文本（由 handleSubmitAskAnswer 写入）
-    const overrideText = messageOverride ?? submitOverrideTextRef.current
-    submitOverrideTextRef.current = null
-    let rawText = (overrideText ?? input).trim()
+    // 仅在通过发送锁与防抖后才真正消费排队的 AskUserQuestion override
+    if (queuedAskOverride !== null) {
+      submitOverrideTextRef.current = null
+    }
+    let rawText = candidateText
     if (!rawText && attachmentSnapshot.length === 0) {
       releaseLock()
       return
@@ -329,7 +417,7 @@ export function useChatSubmitFlow({
     // 预载 TTS 配置
     void ensureTtsStreamingConfig()
 
-    if (isLoading) {
+    if (isLoading && !supersededPendingAsk) {
       handleStop()
       releaseLock()
       return
@@ -381,8 +469,8 @@ export function useChatSubmitFlow({
     // 三部分全空极端情况不发生：rawText 判空已在本函数顶部拦截。
     const text = `${workflowBlock}${ideContextBlock}${messageBody}`
 
-    // 如果不是外部 override 文本发送，则清空用户当前输入框
-    if (!overrideText) {
+    // 如果是底部输入框发送，则清空用户当前输入框（附件仍保留至真正 commit 发送时清空）
+    if (isComposerSubmit) {
       setInput('')
     }
     setShowCommands(false)
@@ -391,13 +479,14 @@ export function useChatSubmitFlow({
       forceScrollToBottomRef.current = true
     }
     // 输入框已经清空，后面任何一条防重复/建会话失败分支提前 return 都必须把文字
-    // 送回去 —— 否则用户的输入既没发出去也没了（override 文本不属于输入框，不回填）。
+    // 送回去 —— 否则用户的输入既没发出去也没了（外部 override 不属于输入框，不回填）。
     const restoreInput = () => {
-      if (overrideText === null) setInput(input)
+      if (isComposerSubmit) setInput(composerRawInput)
     }
     const bail = (title: string, desc?: string) => {
       restoreInput()
       releaseLock()
+      delete lastRequestIdRef.current[submitSid]
       onNotice?.(title, desc)
     }
 
@@ -461,9 +550,10 @@ export function useChatSubmitFlow({
 
     const sid = sessionId || ''
     const currentMessages = readSessionChatMessages(sid)
+    const displayContent = buildUserMessageWithAttachments(text, attachmentSnapshot)
     const lastUserMessage = [...currentMessages].reverse().find((message) => message.role === 'user')
 
-    if (lastUserMessage && lastUserMessage.content === text && lastUserMessage.timestamp) {
+    if (lastUserMessage && lastUserMessage.content === displayContent && lastUserMessage.timestamp) {
       const lastTime = new Date(lastUserMessage.timestamp).getTime()
       if (Date.now() - lastTime < 2000) {
         console.warn(`[Chat] Duplicate content blocked (within 2s): "${rawText.substring(0, 30)}..."`)
@@ -475,7 +565,7 @@ export function useChatSubmitFlow({
     const userTimestamp = new Date().toISOString()
     const nextMessages = (() => {
       const currentLast = currentMessages[currentMessages.length - 1]
-      if (currentLast?.role === 'user' && currentLast.content === text) {
+      if (currentLast?.role === 'user' && currentLast.content === displayContent) {
         // 只把「刚入 cache」的同文本当成重复点击。不卡时间的话，「修改并重新提问」
         // （截断后原文原样回到输入框）会被永久判为重复 —— 发送静默丢弃，用户
         // 看到的就是「点了重发之后发不出去」。无 timestamp 时保守处理（当作重复）。
@@ -491,7 +581,6 @@ export function useChatSubmitFlow({
       // → 用户气泡发完就显图，不等 backend 持久化 + session 刷新那一拍。
       // 注意：text 本身不能拼 footer——它是发往 /chat 的 wire body，backend
       // 自己会再拼一次，重复就 footer×2。所以这里只用于 cache content。
-      const displayContent = buildUserMessageWithAttachments(text, attachmentSnapshot)
       return [
         ...currentMessages,
         {
@@ -520,6 +609,12 @@ export function useChatSubmitFlow({
       return
     }
 
+    // 走到此处所有防抖 / 发送锁 / 建会话 / 截断 / 防重校验均已通过，消息确定发出，
+    // 此时才清空底部输入框的附件 chip（既保证发送瞬间 UI 清爽，又杜绝任何拦截路径误删附件）。
+    if (isComposerSubmit) {
+      onClearAttachments?.()
+    }
+
     // 流式开始前不预 push 任何占位 segment：backend 持久化时会丢掉所有空段，
     // 只要 cache 多一个空段，buildMessageSignature 就漂移，in-flight assistant 永远
     // 匹配不上 backend，每轮发消息都把 cache 那条接到末尾累积（"发 N 条回 N 条"）。
@@ -541,6 +636,12 @@ export function useChatSubmitFlow({
     // 同时抓上 assistantMessageId 以便后续诊断 / 可能的多 session 并发识别。
     registerStream(sid, { controller, assistantMessageId })
     setSessionLoading(sid, true)
+
+    let resolveInFlightDone!: () => void
+    const inFlightDone = new Promise<void>((resolve) => {
+      resolveInFlightDone = resolve
+    })
+    inFlightDoneRef.current[sid] = inFlightDone
 
     // ── P3 抛光（2026-05-16）：SSE 事件 rAF micro-batch ──────────────────
     // 5 个 tool_call 同帧到达时原本要触发 5 次 writeSessionChatMessages + 5 次
@@ -952,10 +1053,15 @@ export function useChatSubmitFlow({
       }
     } finally {
       releaseLock()
+      if (inFlightDoneRef.current[sid] === inFlightDone) {
+        delete inFlightDoneRef.current[sid]
+      }
+      resolveInFlightDone()
     }
   }, [
     applyStreamEventToMessage,
     agents,
+    attachmentsRef,
     currentAgent?.name,
     currentAgentId,
     currentSession?.id,
@@ -964,8 +1070,11 @@ export function useChatSubmitFlow({
     inputRef,
     isLoading,
     isSendingRef,
+    onClearAttachments,
+    onNotice,
     onSessionCreated,
     selectedModel,
+    setAskState,
     submitProvider,
     sessionIdRef,
     setExpandedThinking,

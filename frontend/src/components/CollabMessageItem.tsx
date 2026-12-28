@@ -12,6 +12,7 @@ import { renderChatMarkdown, renderUserMessageHtml } from './chatMarkdown'
 import {
   RuntimeChainSegments,
   isToolCallBlockingAutoCollapse,
+  resolveAskCardDisplayState,
   tryParseAskPayload,
   useToolCallDisplayLockTick,
   type AskStatesByAskId,
@@ -407,9 +408,11 @@ function CollabMessageItem({
       const payload = tryParseAskPayload(resultSegment)
       if (!payload) return
       const askState = askStatesByAskId?.[payload.ask_id]
-      const executionState = payload.resolvedAnswers?.length
-        ? ('submitted' as const)
-        : askState?.state
+      const { executionState, cancelReason } = resolveAskCardDisplayState(
+        payload,
+        askState,
+        { streaming: Boolean(bubble.isStreaming), segments: bubble.segments, afterIndex: index },
+      )
       nodes.push(
         <AskUserQuestionCard
           key={`collab-ask-${bubble.id}-${index}`}
@@ -417,6 +420,7 @@ function CollabMessageItem({
           toolUseId={segment.tool_use_id}
           executionState={executionState}
           executionError={askState?.error ?? null}
+          cancelReason={cancelReason}
           onSubmit={onSubmitAskAnswer}
         />,
       )

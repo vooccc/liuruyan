@@ -542,8 +542,8 @@ export function useToolCallDisplayLockTick(segments: ContentSegment[]): void {
 }
 
 // 尝试把 tool_result 解析成 AskUserQuestion 载荷；不是则返回 null。
-// 两种形态：awaiting_user_choice（提问待答）/ answered_user_choice（阻塞等待
-// 的终态回写，刷新页面后从持久化段恢复"已回答"卡片）。
+// 四种形态：awaiting_user_choice（提问待答）/ answered_user_choice（阻塞等待
+// 终态回写）/ ask_user_cancelled（跳过、改用下方回复或中断）/ ask_user_timeout（超时）。
 // 2026-09-29 P1：议事厅内联 ask 卡（CollabMessageItem）也要识别 ask 载荷，
 // 从私有改导出——识别逻辑仍只有这一份，两端共享。
 export function tryParseAskPayload(seg: ContentSegment | undefined): AskUserQuestionPayload | null {
@@ -552,7 +552,17 @@ export function tryParseAskPayload(seg: ContentSegment | undefined): AskUserQues
   const text = typeof raw === 'string' ? raw : (() => {
     try { return JSON.stringify(raw) } catch { return '' }
   })()
-  if (!text || (!text.includes('awaiting_user_choice') && !text.includes('answered_user_choice'))) return null
+  if (
+    !text
+    || (
+      !text.includes('awaiting_user_choice')
+      && !text.includes('answered_user_choice')
+      && !text.includes('ask_user_cancelled')
+      && !text.includes('ask_user_timeout')
+    )
+  ) {
+    return null
+  }
   try {
     const parsed = JSON.parse(text)
     if (
@@ -572,6 +582,17 @@ export function tryParseAskPayload(seg: ContentSegment | undefined): AskUserQues
     ) {
       return { ...parsed, resolvedAnswers: parsed.answers } as AskUserQuestionPayload
     }
+    if (
+      parsed &&
+      (parsed.status === 'ask_user_cancelled' || parsed.status === 'ask_user_timeout') &&
+      typeof parsed.ask_id === 'string'
+    ) {
+      return {
+        ...parsed,
+        questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+        resolvedAnswers: null,
+      } as AskUserQuestionPayload
+    }
   } catch {
     // 不是合法 JSON 或结构不符，走老路径
   }
@@ -581,8 +602,44 @@ export function tryParseAskPayload(seg: ContentSegment | undefined): AskUserQues
 export interface AskStateEntry {
   state: AskExecutionState
   error?: string | null
+  reason?: string | null
 }
 export type AskStatesByAskId = Record<string, AskStateEntry>
+
+export function resolveAskCardDisplayState(
+  payload: AskUserQuestionPayload,
+  askState: AskStateEntry | undefined,
+  options?: {
+    streaming?: boolean
+    segments?: ContentSegment[]
+    afterIndex?: number
+  },
+): { executionState: AskExecutionState | undefined; cancelReason: string | null } {
+  if (payload.status === 'answered_user_choice' || payload.resolvedAnswers?.length) {
+    return { executionState: 'submitted', cancelReason: null }
+  }
+  if (payload.status === 'ask_user_cancelled') {
+    return { executionState: 'cancelled', cancelReason: payload.reason ?? null }
+  }
+  if (payload.status === 'ask_user_timeout') {
+    return { executionState: 'timeout', cancelReason: null }
+  }
+  if (askState?.state) {
+    return { executionState: askState.state, cancelReason: askState.reason ?? null }
+  }
+  // 兼容旧历史已落盘的中断消息：awaiting_user_choice 后面紧跟「本轮被中断」时，
+  // 直接收口为已中断态，避免历史卡片保持可点击误导用户。
+  if (options && !options.streaming && Array.isArray(options.segments)) {
+    const start = typeof options.afterIndex === 'number' ? options.afterIndex + 1 : 0
+    const interruptedAfter = options.segments.slice(start).some(
+      (seg) => seg?.type === 'text' && String(seg.content || '').includes('本轮被中断'),
+    )
+    if (interruptedAfter) {
+      return { executionState: 'cancelled', cancelReason: 'interrupted' }
+    }
+  }
+  return { executionState: undefined, cancelReason: null }
+}
 
 type RuntimeVariant = 'chat' | 'collab'
 
@@ -1704,16 +1761,18 @@ export function RuntimeChainSegments({
                 ? (() => { try { return JSON.stringify(rawResultVal) } catch { return null } })()
                 : null
 
-            // AskUserQuestion —— tool_result 里带 awaiting_user_choice（或
-            // 阻塞等待终态 answered_user_choice，刷新后恢复"已回答"卡片）
-            const askPayload = rawResultStr && rawResultStr.includes('user_choice')
+            // AskUserQuestion —— tool_result 里带 awaiting_user_choice / answered_user_choice /
+            // ask_user_cancelled / ask_user_timeout
+            const askPayload = rawResultStr && (rawResultStr.includes('user_choice') || rawResultStr.includes('ask_user_'))
               ? tryParseAskPayload(memberResult)
               : null
             if (askPayload && (isChat || onSubmitAskAnswer)) {
               const askState = askStatesByAskId?.[askPayload.ask_id]
-              const askExecutionState = askPayload.resolvedAnswers?.length
-                ? 'submitted' as const
-                : askState?.state
+              const { executionState: askExecutionState, cancelReason } = resolveAskCardDisplayState(
+                askPayload,
+                askState,
+                { streaming, segments, afterIndex: memberIdx },
+              )
               return (
                 <AskUserQuestionCard
                   key={`${messageId}-ask-${memberIdx}`}
@@ -1721,6 +1780,7 @@ export function RuntimeChainSegments({
                   toolUseId={memberSeg.tool_use_id}
                   executionState={askExecutionState}
                   executionError={askState?.error ?? null}
+                  cancelReason={cancelReason}
                   onSubmit={onSubmitAskAnswer}
                 />
               )

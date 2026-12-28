@@ -168,6 +168,7 @@ class _AskAnswerRequest(BaseModel):
     tool_use_id: Optional[str] = None
     answers: Optional[List[_AskAnswerItem]] = None
     cancelled: bool = False
+    cancel_reason: Optional[str] = None
 
 
 @router.post("/chat/ask/answer")
@@ -180,6 +181,7 @@ async def chat_ask_answer(req: _AskAnswerRequest):
         req.ask_id,
         answers=[item.model_dump() for item in req.answers] if req.answers else None,
         cancelled=req.cancelled,
+        cancel_reason=req.cancel_reason,
     )
     if not ok:
         raise HTTPException(status_code=404, detail="pending ask not found or already resolved")

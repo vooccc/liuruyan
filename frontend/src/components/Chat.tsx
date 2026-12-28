@@ -52,6 +52,7 @@ import { useDispatchEventConsumer } from './useDispatchEventConsumer'
 import { useChatInteractions } from './useChatInteractions'
 import { applyStreamEventToMessage, extractTextFromSegments } from './chatStreamMessage'
 import { useChatSessionRuntime, writeSessionChatMessages } from './useChatSessionRuntime'
+import { findActivePendingAsk } from './StreamStatusIndicator'
 import WorkspaceBar from './WorkspaceBar'
 import { GoalBar } from './GoalBar'
 import MentionDropdown, { useMentionController } from './MentionDropdown'
@@ -786,6 +787,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     applyStreamEventToMessage,
     onSessionCreated,
     attachmentsRef,
+    onClearAttachments: clearAttachments,
     onNotice: handleSubmitNotice,
     onGoalUpdate: setCurrentGoal,
     onRefreshGoal: fetchSessionGoal,
@@ -894,10 +896,11 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     onFullSnapshot: handleSessionFullSnapshot,
   })
 
-  // wrap handleSubmit：依然同步起 fetch（内部读 attachmentsRef.current 时是最新值），
-  // 随后立刻清空 UI 上的 chip 列表。不 await：sendMessage 是 streaming，await 会等整个流结束。
+  // wrap handleSubmit：仅做上传中拦截与语音收尾；附件清空交由 useChatSubmitFlow
+  // 在通过所有发送锁/防抖/bail 校验、真正落入发送态时执行（避免被拦下时误删图片）。
   const handleSubmit = useCallback((event?: FormEvent, messageOverride?: string) => {
-    if (!messageOverride && hasUploadingRef.current) {
+    const isComposerSubmit = messageOverride === undefined
+    if (isComposerSubmit && hasUploadingRef.current) {
       handleSubmitNotice('附件正在上传中', '请等待上传完成后再发送')
       return
     }
@@ -905,16 +908,28 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     if (editingMessageRef.current) {
       clearEditMark()
     }
-    const wasRecording = micButtonRef.current?.isRecording() || micButtonRef.current?.isLoading()
+    const wasRecording = isComposerSubmit && (
+      micButtonRef.current?.isRecording() || micButtonRef.current?.isLoading()
+    )
     const text = messageOverride ?? inputValueRef.current
-    micButtonRef.current?.cancelRecording?.()
-    voiceDraftRef.current = ''
-    voiceDraftEditedRef.current = false
-    voiceSentencesRef.current = []
-    const result = handleSubmitBase(event, wasRecording ? text : messageOverride)
-    clearAttachments()
-    return result
-  }, [handleSubmitBase, clearAttachments, clearEditMark, handleSubmitNotice])
+    if (isComposerSubmit) {
+      micButtonRef.current?.cancelRecording?.()
+      voiceDraftRef.current = ''
+      voiceDraftEditedRef.current = false
+      voiceSentencesRef.current = []
+    }
+    return handleSubmitBase(
+      event,
+      wasRecording ? text : messageOverride,
+      { fromComposer: isComposerSubmit },
+    )
+  }, [handleSubmitBase, clearEditMark, handleSubmitNotice])
+
+  const activePendingAsk = useMemo(
+    () => findActivePendingAsk(messages, askStatesByAskId),
+    [messages, askStatesByAskId],
+  )
+  const isWaitingAskChoice = Boolean(activePendingAsk)
 
   // canSubmit 策略：
   // - 有文字 OR 有至少一个已上传成功的附件 → 允许发送
@@ -1284,7 +1299,9 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         onInputChange={handleInputChange}
         onKeyDown={handleKeyDown}
         placeholder={
-          currentAgent?.runtime?.type === 'acp' && isLoading
+          isWaitingAskChoice
+            ? '可直接输入或发图回复，发送将跳过上方选择卡…'
+            : currentAgent?.runtime?.type === 'acp' && isLoading
             ? `运行中，继续输入并按 Enter 可实时插话引导 ${currentAgentName}…`
             : getChatInputPlaceholder(permissionMode, {
               isEmpty: isEmptyStage,
@@ -1313,6 +1330,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             pickerPanelRef={pickerPanelRef}
             getModelProvider={getModelProvider}
             isLoading={isLoading}
+            isWaitingAskChoice={isWaitingAskChoice}
             canSubmit={canSubmit}
             onToggleModelPicker={handleToggleModelPicker}
             onSelectCustomModel={switchCustomModel}
