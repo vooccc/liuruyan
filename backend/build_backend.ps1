@@ -2,12 +2,14 @@
 # Generates an unpacked backend-dist directory so cold start skips self-extraction.
 # Run from any directory — the script re-anchors to its own folder.
 
+param([switch]$CheckOnly)
+
 $ErrorActionPreference = "Stop"
 $BackendDir = $PSScriptRoot
 $ProjectRoot = [System.IO.Path]::GetFullPath((Join-Path $BackendDir ".."))
 $DistBundleDir = Join-Path $ProjectRoot "frontend\src-tauri\backend-dist"
 $BinaryTarget = Join-Path $DistBundleDir "liuruyan-backend.exe"
-$LegacyBinaryTarget = Join-Path $ProjectRoot "frontend\src-tauri\binaries\liuruyan-backend-x86_64-pc-windows-msvc.exe"
+$PreviousBundle = "$DistBundleDir.previous"
 $SpecFile = Join-Path $BackendDir "liuruyan-backend.spec"
 $DistDir = Join-Path $BackendDir "dist"
 $BuildDir = Join-Path $BackendDir "build"
@@ -24,16 +26,29 @@ Write-Host "[build-backend] Spec File    : $SpecFile"
 Write-Host "[build-backend] Target Dir   : $DistBundleDir"
 Write-Host ""
 
-if (-not (Test-Path $PythonExe)) {
-    if (Get-Command python -ErrorAction SilentlyContinue) {
-        $PythonExe = "python"
-    } else {
-        throw "未找到 Python 环境 ($PythonExe)。请先配置虚拟环境。"
+if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'scripts\export_opensource.py')) {
+    throw '开发仓不原地构建后端。请从独立发行仓打包。'
+}
+foreach ($relative in @('backend','backend\venv','backend\build','backend\dist','backend\dist\liuruyan-backend','frontend','frontend\src-tauri','frontend\src-tauri\backend-dist')) {
+    $item = Get-Item -LiteralPath (Join-Path $ProjectRoot $relative) -Force -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "构建路径包含目录联接，拒绝写入: $($item.FullName)"
     }
 }
-
-# 若已有运行的 backend 进程，尝试停止以解除文件锁
-Get-Process -Name "liuruyan-backend" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $PreviousBundle) { throw "上次构建的备份仍在，请先检查: $PreviousBundle" }
+foreach ($proc in Get-Process -Name liuruyan-agent,liuruyan-backend -ErrorAction SilentlyContinue) {
+    if ($proc.Path -and $proc.Path.StartsWith($ProjectRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "发行仓内程序正在运行 (PID $($proc.Id))。已取消本次打包，不会停止程序。"
+    }
+}
+if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $PythonExe = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+    } else {
+        throw "发行仓没有独立 Python 环境 ($PythonExe)，取消构建。"
+    }
+}
+if ($CheckOnly) { return }
 
 # 执行 PyInstaller 打包
 Write-Host "[build-backend] 正在执行打包..."
@@ -53,20 +68,22 @@ if (-not (Test-Path $BuiltExe)) {
 
 # 同步整个 onedir 目录到 Tauri resources 目标路径
 Write-Host "[build-backend] 同步目录到 Tauri backend-dist..."
-if (Test-Path $DistBundleDir) {
-    $existingItem = Get-Item $DistBundleDir -Force
-    if ($existingItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        $existingItem.Delete()
-    } else {
-        Remove-Item -Recurse -Force $DistBundleDir
+$staging = "$DistBundleDir.new-$([Guid]::NewGuid().ToString('N'))"
+try {
+    Copy-Item -LiteralPath $BuiltDir -Destination $staging -Recurse -Force
+    if (-not (Test-Path -LiteralPath (Join-Path $staging 'liuruyan-backend.exe') -PathType Leaf)) {
+        throw '后端复制不完整，已取消替换。'
     }
-}
-New-Item -ItemType Directory -Force -Path $DistBundleDir | Out-Null
-Copy-Item (Join-Path $BuiltDir "*") -Destination $DistBundleDir -Recurse -Force
-
-# 清理旧版 onefile 遗留产物，避免重复占位或混淆
-if (Test-Path $LegacyBinaryTarget) {
-    Remove-Item -Force $LegacyBinaryTarget -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $DistBundleDir) { [IO.Directory]::Move($DistBundleDir, $PreviousBundle) }
+    try {
+        [IO.Directory]::Move($staging, $DistBundleDir)
+    } catch {
+        if (Test-Path -LiteralPath $PreviousBundle) { [IO.Directory]::Move($PreviousBundle, $DistBundleDir) }
+        throw
+    }
+    if (Test-Path -LiteralPath $PreviousBundle) { Remove-Item -LiteralPath $PreviousBundle -Recurse -Force }
+} finally {
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
 }
 
 $Duration = (Get-Date) - $StartTime

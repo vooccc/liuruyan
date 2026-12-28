@@ -2,9 +2,9 @@
     [Parameter(Mandatory=$true)]
     [string]$ProjectRoot,
 
-    [string]$PackageCommand = "npm run package",
-
-    [string]$PackageScript = ""
+    [ValidateSet('package','package:lite','package:lite:full')]
+    [string]$PackageScript = 'package',
+    [switch]$CheckOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,44 +15,47 @@ $FrontendDir = Join-Path $ProjectRoot "frontend"
 $LogPath = Join-Path $ProjectRoot "package_build.log"
 $SidecarExe = Join-Path $ProjectRoot "frontend\src-tauri\backend-dist\liuruyan-backend.exe"
 $SidecarDir = Join-Path $ProjectRoot "frontend\src-tauri\backend-dist"
-$TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Split-Path $ProjectRoot -Parent) "lry-target" }
+$TargetDir = Join-Path $FrontendDir 'src-tauri\target'
 $NsisDir = Join-Path $TargetDir "release\bundle\nsis"
 
-if ($PackageScript.Trim().Length -gt 0) {
-    $PackageCommand = "npm run $PackageScript"
+if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'scripts\export_opensource.py')) {
+    throw '禁止在开发仓原地打包。请使用独立发行仓。'
 }
-
-$isWritable = $false
-try {
-    $fs = [System.IO.File]::Open($LogPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
-    $fs.Close()
-    $isWritable = $true
-} catch {
-    $isWritable = $false
+foreach ($rel in @('.', 'backend','backend\venv','backend\dist','backend\build','frontend','frontend\node_modules','frontend\dist','frontend\src-tauri','frontend\src-tauri\target','frontend\src-tauri\backend-dist','package_build.log','package_build.log.lock')) {
+    $item = Get-Item -LiteralPath (Join-Path $ProjectRoot $rel) -Force -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "发现目录联接，拒绝跨仓构建: $rel" }
 }
-
-$startTime = Get-Date
-$process = $null
-if (-not $isWritable) {
-    # 检查是否已有打包编译任务正在进行
-    $existing = Get-CimInstance Win32_Process | Where-Object {
-        $_.CommandLine -match 'nuitka|build_backend\.ps1|tauri build|package:lite' -and $_.ProcessId -ne $PID
-    }
-    if ($existing) {
-        Write-Host "[WARN] 检测到已有打包任务正在运行 (PID: $($existing.ProcessId -join ', '))，正在挂接至当前进度看板..."
-        $process = Get-Process -Id $existing[0].ProcessId -ErrorAction SilentlyContinue
-        if ($process -and $process.StartTime) {
-            $startTime = $process.StartTime
-        }
-    } else {
-        $env:NODE_OPTIONS = "--max-old-space-size=4096"
-        $LogPath = Join-Path $ProjectRoot ("package_build_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".log")
-        $process = Start-Process -FilePath "cmd.exe" -ArgumentList "/d", "/c", "set NODE_OPTIONS=--max-old-space-size=4096 && $PackageCommand > `"$LogPath`" 2>&1" -WorkingDirectory $FrontendDir -WindowStyle Hidden -PassThru
-    }
+$manifest = Get-Content -LiteralPath (Join-Path $FrontendDir 'src-tauri\tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host "[check] v$($manifest.version) $ProjectRoot -> $TargetDir"
+$required = @('frontend\node_modules\.bin\tauri.cmd','frontend\node_modules\.bin\vite.cmd','frontend\node_modules\.bin\tsc.cmd')
+if ($PackageScript -eq 'package:lite') {
+    $required += 'frontend\src-tauri\backend-dist\liuruyan-backend.exe'
 } else {
-    $env:NODE_OPTIONS = "--max-old-space-size=4096"
-    $process = Start-Process -FilePath "cmd.exe" -ArgumentList "/d", "/c", "set NODE_OPTIONS=--max-old-space-size=4096 && $PackageCommand > `"$LogPath`" 2>&1" -WorkingDirectory $FrontendDir -WindowStyle Hidden -PassThru
+    $backendScript = Join-Path $ProjectRoot 'backend\build_backend.ps1'
+    $builder = Get-Command -Name $backendScript -CommandType ExternalScript -ErrorAction Stop
+    if (-not $builder.Parameters.ContainsKey('CheckOnly')) {
+        throw '发行仓后端打包脚本过旧，请先同步隔离版脚本。未启动构建。'
+    }
+    $required += 'backend\venv\Scripts\python.exe'
 }
+$missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $ProjectRoot $_) -PathType Leaf) })
+if ($missing.Count) { throw "发行仓缺少独立依赖: $($missing -join ', ')。请在发行仓准备前端 npm ci 和后端 venv，未启动打包。" }
+foreach ($proc in Get-Process -Name liuruyan-agent,liuruyan-backend -ErrorAction SilentlyContinue) {
+    if ($proc.Path -and $proc.Path.StartsWith($ProjectRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "当前发行仓程序仍在使用 (PID $($proc.Id))，取消构建。"
+    }
+}
+if ($PackageScript -ne 'package:lite') { & $backendScript -CheckOnly }
+if ($CheckOnly) { Write-Host '[check] OK'; exit 0 }
+$PackageCommand = "npm run $PackageScript"
+$startTime = Get-Date
+$env:CARGO_TARGET_DIR = $TargetDir
+$env:CARGO_BUILD_JOBS = '2'
+$env:RUST_MIN_STACK = '8388608'
+$env:NODE_OPTIONS = '--max-old-space-size=4096'
+$lock = [IO.FileStream]::new("$LogPath.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+try {
+    $process = Start-Process -FilePath 'cmd.exe' -ArgumentList '/d','/c',"$PackageCommand > `"$LogPath`" 2>&1" -WorkingDirectory $FrontendDir -WindowStyle Hidden -PassThru
 
 function Format-FileSize([long]$bytes) {
     if ($bytes -le 0) { return "-" }
@@ -136,16 +139,15 @@ function Write-Dashboard {
     $lines | ForEach-Object { Write-Host $_ }
 }
 
-while (-not $process.HasExited) {
+while (-not $process.WaitForExit(5000)) {
     Write-Dashboard
-    Start-Sleep -Seconds 5
-    $process.Refresh()
 }
-
-$process.WaitForExit()
 $exitCode = $process.ExitCode
 
 Write-Dashboard
 Write-Host ""
 
+} finally {
+    $lock.Dispose()
+}
 exit $exitCode
