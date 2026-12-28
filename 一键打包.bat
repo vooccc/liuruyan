@@ -9,28 +9,30 @@ set "CHECK="
 if /i "%~1"=="--check" set "CHECK=-CheckOnly"
 if /i "%~1"=="--lite" set "MODE=package:lite"
 if /i "%~1"=="lite" set "MODE=package:lite"
-if not "%~1"=="" if not defined CHECK if "%MODE%"=="package" goto :usage
-if not "%~2"=="" goto :usage
-if exist "%ROOT%\scripts\export_opensource.py" goto :unsafe
-if not exist "%ROOT%\frontend\src-tauri\tauri.conf.json" goto :unsafe
-if not exist "%ROOT%\scripts\package_dashboard.ps1" goto :unsafe
+if not "%~1"=="" if not defined CHECK if "%MODE%"=="package" set "MODE="
+if not "%~2"=="" set "MODE="
+if not defined MODE (
+    echo 用法: 一键打包.bat [--check 或 --lite]
+    exit /b 2
+)
+set "UNSAFE="
+if exist "%ROOT%\scripts\export_opensource.py" set "UNSAFE=1"
+if not exist "%ROOT%\frontend\src-tauri\tauri.conf.json" set "UNSAFE=1"
+if not exist "%ROOT%\scripts\package_dashboard.ps1" set "UNSAFE=1"
+if defined UNSAFE (
+    echo [ERROR] 未找到独立发行仓，已取消构建。
+    if "%~1"=="" pause
+    exit /b 2
+)
 echo [release] %MODE%  "%ROOT%"
 echo 仅构建发行仓当前版本，不自动导出、升版、提交或推送。
 powershell.exe -NoProfile -NonInteractive -File "%~dp0scripts\package_dashboard.ps1" -ProjectRoot "%ROOT%" -PackageScript "%MODE%" %CHECK%
 set "RESULT=%ERRORLEVEL%"
 if defined CHECK exit /b %RESULT%
-if not "%RESULT%"=="0" goto :failed
-echo 安装包目录: "%ROOT%\frontend\src-tauri\target\release\bundle\nsis"
-goto :done
-:usage
-echo 用法: 一键打包.bat [--check 或 --lite]
-exit /b 2
-:unsafe
-echo [ERROR] 未找到独立发行仓，已取消构建。
-set "RESULT=2"
-:failed
-if defined CHECK exit /b %RESULT%
-echo [ERROR] 打包未完成，请检查上方错误。
-:done
+if "%RESULT%"=="0" (
+    echo 安装包目录: "%ROOT%\frontend\src-tauri\target\release\bundle\nsis"
+) else (
+    echo [ERROR] 打包未完成，请检查上方错误。
+)
 if "%~1"=="" pause
 exit /b %RESULT%
