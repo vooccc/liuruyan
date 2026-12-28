@@ -86,6 +86,9 @@ cd /d "%~dp0"
 start "柳如烟-后端服务-Dev-%LIURUYAN_DEV_PORT%" cmd /k "set "LIURUYAN_DATA_DIR=%LIURUYAN_DATA_DIR%" && set "LIURUYAN_V2_CHANNELS=%LIURUYAN_V2_CHANNELS%" && set "LIURUYAN_MCP=%LIURUYAN_MCP%" && set "LIURUYAN_API_TOKEN=%LIURUYAN_API_TOKEN%" && backend\venv\Scripts\python.exe -m backend.main --host 127.0.0.1 --port %LIURUYAN_DEV_PORT%"
 
 echo [3/3] 正在启动桌面端界面 (Tauri Dev / liuruyan-agent-dev)...
+rem 限制并发 Rust 编译作业数与栈大小，防止 16GB 内存机器冷编译 Tauri 触发 rustc-LLVM OOM
+if not defined CARGO_BUILD_JOBS set "CARGO_BUILD_JOBS=2"
+if not defined RUST_MIN_STACK set "RUST_MIN_STACK=8388608"
 rem Frontend waitForBackend() polls /health until the new backend is ready.
 cd /d "%~dp0frontend"
 call npm run tauri:dev

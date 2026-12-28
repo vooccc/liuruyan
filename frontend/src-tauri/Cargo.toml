@@ -47,6 +47,12 @@ custom-protocol = ["tauri/custom-protocol"]
 devtools = ["tauri/devtools"]
 dev-bin = []
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 2
 codegen-units = 4
