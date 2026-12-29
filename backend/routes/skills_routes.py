@@ -52,6 +52,8 @@ async def list_skills():
             "name": skill.name,
             "display_name": skill.display_name or skill.name,
             "description": skill.description,
+            "category": skill.category,
+            "tags": skill.tags or [],
             "disabled": skill.disabled,
             "path": str(skill.path)
         })

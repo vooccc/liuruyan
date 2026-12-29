@@ -21,13 +21,34 @@ export interface ArchivedTaskBatch {
   hasFailed: boolean
 }
 
-const VALID_STATUSES = new Set<TaskStatus>([
-  'pending',
-  'in_progress',
-  'completed',
-  'failed',
-  'stale',
-])
+const STATUS_ALIASES: Record<string, TaskStatus> = {
+  pending: 'pending',
+  todo: 'pending',
+  queued: 'pending',
+  not_started: 'pending',
+  open: 'pending',
+  in_progress: 'in_progress',
+  'in-progress': 'in_progress',
+  inprogress: 'in_progress',
+  doing: 'in_progress',
+  running: 'in_progress',
+  working: 'in_progress',
+  active: 'in_progress',
+  completed: 'completed',
+  complete: 'completed',
+  done: 'completed',
+  finished: 'completed',
+  success: 'completed',
+  succeeded: 'completed',
+  failed: 'failed',
+  fail: 'failed',
+  error: 'failed',
+  blocked: 'failed',
+  stale: 'stale',
+  cancelled: 'stale',
+  canceled: 'stale',
+  skipped: 'stale',
+}
 
 const ENDED_STATUSES = new Set<TaskStatus>(['completed', 'failed', 'stale'])
 
@@ -43,9 +64,8 @@ const FLIGHT_DURATION_MS = 360
 const SETTLE_GLOW_MS = 460
 
 function normalizeStatus(raw: unknown): TaskStatus | null {
-  return typeof raw === 'string' && VALID_STATUSES.has(raw as TaskStatus)
-    ? (raw as TaskStatus)
-    : null
+  if (typeof raw !== 'string') return null
+  return STATUS_ALIASES[raw.trim().toLowerCase()] ?? null
 }
 
 function parseJsonRecord(raw: unknown): Record<string, any> | null {

@@ -14,11 +14,22 @@ Preserves every core engineering discipline of 柳如烟:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
+import re
+import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .models import AgentTurnRunner, TurnContext, TurnResult
+from .models import (
+    SYSTEM_ENDPOINT,
+    USER_ENDPOINT,
+    AgentTurnRunner,
+    TurnContext,
+    TurnResult,
+)
 from .tools import CollabTurnBinding, bind_collab_turn
 
 logger = logging.getLogger(__name__)
@@ -26,6 +37,379 @@ logger = logging.getLogger(__name__)
 # Compact middle turns once a member's private history exceeds this many entries
 _HISTORY_COMPACT_TRIGGER = 28
 _HISTORY_KEEP_RECENT = 10
+# 外部原生智能体单轮输出达到此长度（或名下有指派任务）时自动沉淀为共享制品，避免长文撑爆主理人邮箱
+_ACP_ARTIFACT_THRESHOLD_CHARS = 600
+_ACP_HANDOFF_PREVIEW_CHARS = 1200
+_SAFE_ARTIFACT_SLUG_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff_\-]+")
+_ACP_SILENT_MARKERS = frozenset({"[[no_reply]]", "[no_reply]"})
+
+
+def _is_acp_silent_reply(text: str) -> bool:
+    return (text or "").strip().lower() in _ACP_SILENT_MARKERS
+
+
+def _extract_concise_summary(text: str, max_len: int = 120) -> str:
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip().lstrip("#*- >").strip()
+        if not line or line.startswith("```") or line.startswith("---"):
+            continue
+        line = re.sub(r"^\*+|\*+$|^_+|_+$", "", line).strip()
+        if not line:
+            continue
+        return line[:max_len]
+    cleaned = (text or "").strip()
+    return cleaned[:max_len]
+
+
+def _make_acp_artifact_name(ctx: TurnContext) -> str:
+    """为外部原生智能体生成稳定、可读且符合沙箱校验规则的共享制品文件名。"""
+    spec = ctx.member.spec
+    raw_base = (spec.name or spec.engine_id or spec.agent_id).strip()
+    slug = _SAFE_ARTIFACT_SLUG_RE.sub("_", raw_base).strip("_.-")
+    if not slug or not re.match(r"^[A-Za-z0-9\u4e00-\u9fff]", slug):
+        slug = _SAFE_ARTIFACT_SLUG_RE.sub("_", spec.agent_id).strip("_.-") or "external"
+
+    # 若协作室内存在多个同名归一化前缀，附加 agent_id 尾段防止互相碰撞
+    same_slug_count = 0
+    for m in ctx.spec.members:
+        m_raw = (m.name or m.engine_id or m.agent_id).strip()
+        m_slug = _SAFE_ARTIFACT_SLUG_RE.sub("_", m_raw).strip("_.-")
+        if m_slug.lower() == slug.lower():
+            same_slug_count += 1
+    if same_slug_count > 1:
+        suffix = re.sub(r"[^A-Za-z0-9]+", "", spec.agent_id)[-6:] or "ext"
+        slug = f"{slug[:36]}_{suffix}"
+    else:
+        slug = slug[:48]
+    return f"{slug}_report.md"
+
+
+def _build_acp_static_context(
+    ctx: TurnContext,
+    perm_mode: str,
+    *,
+    bridge_ctx_path: Optional[Path] = None,
+) -> str:
+    """构造外部原生智能体的静态协作上下文块（首轮注入，及冷恢复重建时自动补注）。"""
+    spec = ctx.member.spec
+    member_names = {m.agent_id: m.name or m.agent_id for m in ctx.spec.members}
+    lead_name = member_names.get(ctx.spec.lead_id, ctx.spec.lead_id)
+    perm_note = (
+        "当前为【只读审查模式】，严禁修改工作区任何文件或执行会产生变更的命令。"
+        if perm_mode == "readonly"
+        else (
+            "当前为【变更前确认模式】，修改文件或执行变更命令前会触发人工审批。"
+            if perm_mode == "confirm"
+            else "当前为【自动执行模式】，可直接按需读取并修改工作区文件。"
+        )
+    )
+    peers = [
+        f"{m.name}（{'主理人' if m.agent_id == ctx.spec.lead_id else (m.role or '协作成员')}）"
+        for m in ctx.spec.members
+        if m.agent_id != spec.agent_id
+    ]
+    ctx_lines = [
+        f"你正在参与一次多智能体自主协作，主理人是「{lead_name}」。",
+        f"本次协作总目标：{ctx.spec.goal}",
+    ]
+    if spec.role or spec.instruction:
+        angle = " — ".join(p for p in (spec.role, spec.instruction) if p)
+        ctx_lines.append(f"你的专属分工：{angle}")
+    if peers:
+        ctx_lines.append("其他成员：" + "、".join(peers))
+    ctx_lines.append(f"权限边界：{perm_note}")
+    ctx_lines.append(
+        "工作方式：请直接运用你原生的读文件、代码搜索与分析工具完成委派任务，并直接输出完整、结构化、附带精确文件路径与行号依据的结论。"
+        "系统会自动把你的长报告归档为共享制品并回传给主理人，无需你调用额外协作工具；"
+        "如果本轮消息无需你补充新结论或行动，请仅回复 `[[NO_REPLY]]`。"
+    )
+    if bridge_ctx_path is not None:
+        from .bridge import COLLAB_CLI_SCRIPT_PATH
+
+        py_exe = sys.executable
+        cli_prefix = (
+            f'& "{py_exe}" "{COLLAB_CLI_SCRIPT_PATH}"'
+            if os.name == "nt"
+            else f'"{py_exe}" "{COLLAB_CLI_SCRIPT_PATH}"'
+        )
+        ctx_lines.append(
+            f"可选横向协作 CLI（仅当需要主动找其他成员讨论、认领/结单任务或中途读写制品时按需运行，任意工作目录可用）："
+            f'{cli_prefix} --ctx "{bridge_ctx_path}" <status|send|board>'
+            f"（可加 `--help` 查看参数；`send --to <成员ID或名字> --content ...` / `board claim|complete|write-artifact|read-artifact`；"
+            f"含换行或 `|` `>` `$` 等特殊符号的长正文请优先写入临时文件再用 `--content-file <路径>` 传入；"
+            f"重要顺序：若需写制品并发消息交接，务必先完成全部 `write-artifact` 与 `send`，最后一步再调用 `board complete` 结单，避免结单触发主理人提前收口打断后续命令）。"
+        )
+    return "<collab_task_context>\n" + "\n".join(ctx_lines) + "\n</collab_task_context>"
+
+
+def _build_acp_turn_prompt(
+    ctx: TurnContext,
+    perm_mode: str,
+    *,
+    bridge_ctx_path: Optional[Path] = None,
+    static_context_block: Optional[str] = None,
+) -> str:
+    """为外部原生智能体构造极简零工具任务上下文（绝不注入 5 工具原生协议，0 MCP 开销）。"""
+    rt = ctx.runtime_port
+    spec = ctx.member.spec
+    member_names = {m.agent_id: m.name or m.agent_id for m in ctx.spec.members}
+    sections: List[str] = []
+
+    # 1. 首轮仅注入精简静态上下文；后续唤醒沿用原生常驻 ACP 会话，只传增量消息
+    #    （若上游会话因超时回收或重启被迫冷新建，AcpRoleAgent 会通过 recovery_context 自动补注该静态块）
+    if not ctx.history:
+        sections.append(
+            static_context_block
+            if static_context_block is not None
+            else _build_acp_static_context(ctx, perm_mode, bridge_ctx_path=bridge_ctx_path)
+        )
+
+    # 2. 本轮新增的协作消息
+    referenced_artifacts: List[str] = []
+    msg_blocks: List[str] = []
+    for msg in ctx.incoming_messages:
+        if msg.from_id == USER_ENDPOINT:
+            sender = "老板"
+        elif msg.from_id == SYSTEM_ENDPOINT:
+            sender = "系统"
+        else:
+            sender = member_names.get(msg.from_id, msg.from_id)
+        for ref in msg.artifact_refs or []:
+            if ref and ref not in referenced_artifacts:
+                referenced_artifacts.append(ref)
+        ref_line = (
+            f"\n（附带共享制品：{', '.join(msg.artifact_refs)}）"
+            if msg.artifact_refs
+            else ""
+        )
+        msg_blocks.append(f"[来自 {sender}]\n{msg.content}{ref_line}")
+    if msg_blocks:
+        sections.append("\n\n".join(msg_blocks))
+    elif ctx.delta_user_prompt:
+        sections.append(ctx.delta_user_prompt)
+
+    # 3. 名下未完任务提示
+    tasks_dict = getattr(rt, "tasks", None) or {}
+    owned_open = [
+        t
+        for t in tasks_dict.values()
+        if t.owner_id == spec.agent_id and t.status in ("open", "in_progress")
+    ]
+    if owned_open:
+        task_lines = [
+            f"- {t.id}: {t.title}" + (f"（{t.description}）" if t.description else "")
+            for t in owned_open[:6]
+        ]
+        sections.append("[分配给你的当前任务]\n" + "\n".join(task_lines))
+
+    # 4. 共享制品的本地只读文件路径（外部 Agent 用原生 read_file 直接查阅，0 MCP / 0 CLI）
+    store = getattr(rt, "store", None)
+    artifacts_dict = getattr(rt, "artifacts", None) or {}
+    if store is not None and artifacts_dict:
+        # 优先放本轮显式引用的制品，其余已有他人制品最多附 4 份作为参考索引
+        ordered_refs = list(referenced_artifacts)
+        for name, meta in artifacts_dict.items():
+            if name not in ordered_refs and meta.owner_id != spec.agent_id:
+                ordered_refs.append(name)
+            if len(ordered_refs) >= 6:
+                break
+        path_lines: List[str] = []
+        for ref in ordered_refs:
+            meta = artifacts_dict.get(ref)
+            if meta is None:
+                continue
+            try:
+                p = store.resolve_artifact_path(ref)
+                if p.is_file():
+                    owner_label = member_names.get(meta.owner_id, meta.owner_id)
+                    path_lines.append(f"- {ref} (v{meta.version}, by {owner_label}): {p}")
+            except Exception:
+                continue
+        if path_lines:
+            sections.append(
+                "[可直读的共享制品本地路径（可直接用原生读文件工具查阅）]\n"
+                + "\n".join(path_lines)
+            )
+
+    return "\n\n".join(s for s in sections if s)
+
+
+def _deliver_acp_turn_result(
+    ctx: TurnContext,
+    final_text: str,
+    *,
+    conclusion_text: Optional[str] = None,
+) -> Dict[str, Any]:
+    """宿主代理闭环：为外部原生智能体自动归档制品、推进指派任务、回传摘要并唤醒主理人。
+
+    若外部智能体本轮已通过 P1 极简 CLI 主动写入制品或向目标发送消息，自动去重避免重复落盘与重复刷屏。
+    """
+    rt = ctx.runtime_port
+    agent_id = ctx.member.spec.agent_id
+    tasks_dict = getattr(rt, "tasks", None) or {}
+    owned_open = [
+        t
+        for t in tasks_dict.values()
+        if t.owner_id == agent_id and t.status in ("open", "in_progress")
+    ]
+    summary_source = (
+        conclusion_text
+        if conclusion_text and len(conclusion_text.strip()) >= 40
+        else final_text
+    )
+    summary_line = _extract_concise_summary(summary_source, max_len=120) or "已完成本轮分析"
+
+    already_written: List[str] = (
+        list(rt.get_wake_written_artifacts(agent_id))
+        if hasattr(rt, "get_wake_written_artifacts")
+        else []
+    )
+    already_sent: set[str] = (
+        set(rt.get_wake_sent_targets(agent_id))
+        if hasattr(rt, "get_wake_sent_targets")
+        else set()
+    )
+
+    written_refs: List[str] = list(dict.fromkeys(already_written))
+    auto_archived_artifact: Optional[str] = None
+    store = getattr(rt, "store", None)
+    should_archive = (
+        not written_refs
+        and store is not None
+        and (len(final_text) >= _ACP_ARTIFACT_THRESHOLD_CHARS or bool(owned_open))
+    )
+    if should_archive:
+        candidate_name = _make_acp_artifact_name(ctx)
+        try:
+            rt.op_board(
+                agent_id,
+                action="write_artifact",
+                artifact_name=candidate_name,
+                artifact_content=final_text,
+                artifact_summary=summary_line,
+            )
+            auto_archived_artifact = candidate_name
+            written_refs.append(candidate_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[collab_runner] auto write_artifact failed run=%s agent=%s: %s",
+                ctx.run_id,
+                agent_id,
+                exc,
+            )
+
+    # 决定触发本轮唤醒的同伴（通常是主理人）
+    members_map = getattr(rt, "members", None) or {}
+    reply_targets: List[str] = []
+    for msg in ctx.incoming_messages:
+        if (
+            msg.from_id not in (USER_ENDPOINT, SYSTEM_ENDPOINT, agent_id)
+            and msg.from_id in members_map
+            and msg.from_id not in reply_targets
+        ):
+            reply_targets.append(msg.from_id)
+    if not reply_targets and ctx.spec.lead_id != agent_id and ctx.spec.lead_id in members_map:
+        reply_targets.append(ctx.spec.lead_id)
+
+    # 严禁宿主仅凭「外部成员有文字回复」就盲目替其 complete_task 结单（防止明确报告失败/阻塞却误判为全部完成）：
+    # - 外部成员可显式通过 P1 CLI 调用 `board complete` 自行结单；
+    # - 同成员名下存在多个未完任务时，按本轮收件/正文中明确提及的任务 ID 精准归属（绝不把 T01 的回报错挂到 T02）；
+    # - 宿主仅将本轮关联且仍处于 open 的任务标记为 in_progress，并仅向主理人发验收提醒，由主理人独立核验后决定验收或打回。
+    completed_task_ids: List[str] = []
+    if len(owned_open) <= 1:
+        scoped_tasks = list(owned_open)
+    else:
+        # 优先按外部成员本轮实际回复正文匹配所汇报的任务 ID（避免收件中「先不要动 T02」误命中 T02）；
+        # 若回复正文未显式写出任何任务 ID，再退回到本轮收件消息文本推断关联任务。
+        reply_matched = [
+            t
+            for t in owned_open
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(t.id)}(?![A-Za-z0-9_])", final_text)
+        ]
+        if reply_matched:
+            scoped_tasks = reply_matched
+        else:
+            incoming_blob = "\n".join(str(m.content or "") for m in ctx.incoming_messages)
+            scoped_tasks = [
+                t
+                for t in owned_open
+                if re.search(rf"(?<![A-Za-z0-9_]){re.escape(t.id)}(?![A-Za-z0-9_])", incoming_blob)
+            ]
+
+    pending_acceptance_ids: List[str] = [t.id for t in scoped_tasks]
+    if pending_acceptance_ids and hasattr(rt, "record_wake_reported_tasks"):
+        rt.record_wake_reported_tasks(agent_id, pending_acceptance_ids)
+    for task_item in scoped_tasks:
+        if task_item.status == "open":
+            try:
+                rt.op_board(
+                    agent_id,
+                    action="claim_task",
+                    task_id=task_item.id,
+                    note=f"已提交本轮回报待主理人验收：{summary_line}",
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "[collab_runner] mark in_progress skipped run=%s agent=%s task=%s: %s",
+                    ctx.run_id,
+                    agent_id,
+                    task_item.id,
+                    exc,
+                )
+
+    # 路由去重：
+    # - 若外部智能体本轮已通过 CLI 主动调用 send（横向协作或定向回复），尊重其显式路由，不额外合成宿主代发消息；
+    # - 若本轮未调用 CLI send，则执行 P0 宿主零工具代发回传，确保协作室永不卡死。
+    sent_to: List[str] = list(already_sent)
+    if not already_sent and reply_targets:
+        primary_artifact = auto_archived_artifact or (written_refs[-1] if written_refs else None)
+        pending_hint = ""
+        if pending_acceptance_ids:
+            tid_list = "、".join(pending_acceptance_ids)
+            pending_hint = (
+                f"注意：任务 {tid_list} 尚未自动结单，请核实内容是否真正达标后再由主理人调用 "
+                f"`collab_board(action='complete_task', task_id=..., artifact_refs={written_refs or []})` 验收结单，若失败或未完成请打回重试。"
+            )
+        if primary_artifact:
+            if len(final_text) <= _ACP_HANDOFF_PREVIEW_CHARS:
+                preview = final_text
+            else:
+                preview = final_text[:_ACP_HANDOFF_PREVIEW_CHARS].rstrip() + "\n…（正文较长，已截断）"
+            extra_tail = f" {pending_hint}" if pending_hint else ""
+            handoff_body = (
+                f"{preview}\n\n"
+                f"[完整报告已归档至共享制品 `{primary_artifact}`，"
+                f"请通过 `collab_board(action='read_artifact', artifact_name='{primary_artifact}')` 查阅全文并独立核验。{extra_tail}]"
+            )
+        else:
+            handoff_body = (
+                f"{final_text}\n\n[系统提示：{pending_hint}]"
+                if pending_hint
+                else final_text
+            )
+        try:
+            rt.op_send(
+                agent_id,
+                to=reply_targets,
+                content=handoff_body,
+                urgent=True,
+                artifact_refs=written_refs or None,
+            )
+            sent_to.extend(reply_targets)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[collab_runner] auto op_send failed run=%s agent=%s to=%s: %s",
+                ctx.run_id,
+                agent_id,
+                reply_targets,
+                exc,
+            )
+
+    return {
+        "artifact_name": auto_archived_artifact or (written_refs[-1] if written_refs else None),
+        "completed_task_ids": completed_task_ids,
+        "sent_to": list(dict.fromkeys(sent_to)),
+    }
 
 
 def _truncate_text(val: Any, limit: int = 1200) -> str:
@@ -190,7 +574,373 @@ class LiuruyanAgentRunner(AgentTurnRunner):
         self._static_system_cache[key] = extra
         return extra
 
+    async def _run_acp_turn(self, ctx: TurnContext) -> TurnResult:
+        """Execute one autonomous wake for an external native ACP agent (0 MCP, host-mediated delivery)."""
+        from backend.acp.runtime.pool import (
+            AcpAuthRequiredError,
+            AcpEngineUnavailableError,
+            get_acp_host_pool,
+        )
+        from backend.acp.runtime.roles import get_chat_agent
+        from backend.llm_client import use_accounting_session
+        from backend.tools.defense.permission_gate import (
+            EXECUTION_PERMISSION_MODE,
+            normalize_permission_mode,
+        )
+
+        agent_id = ctx.member.spec.agent_id
+        agent = get_chat_agent(agent_id)
+        if agent is None or not getattr(agent, "is_acp", False):
+            return TurnResult(error=f"外部智能体角色 {agent_id} 不存在或不可用", error_kind="task_blocked")
+
+        base_history = _compact_member_history_if_needed(list(ctx.history))
+        virtual_sid = f"collab_{ctx.run_id}_{agent_id}"
+        accounting_sid = (ctx.spec.session_id or "").strip() or f"collab_{ctx.run_id}"
+        perm_mode = normalize_permission_mode(ctx.spec.permission_mode or "readonly")
+
+        bridge_ctx_path: Optional[Path] = None
+        store = getattr(ctx.runtime_port, "store", None)
+        if store is not None:
+            try:
+                from .bridge import provision_member_bridge
+                bridge_ctx_path = await asyncio.to_thread(
+                    provision_member_bridge,
+                    run_id=ctx.run_id,
+                    actor_id=agent_id,
+                    run_dir=store.run_dir,
+                    virtual_session_id=virtual_sid,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[collab_runner] provision bridge skipped run=%s agent=%s: %s", ctx.run_id, agent_id, exc)
+
+        static_ctx_block = _build_acp_static_context(ctx, perm_mode, bridge_ctx_path=bridge_ctx_path)
+        acp_prompt = _build_acp_turn_prompt(
+            ctx,
+            perm_mode,
+            bridge_ctx_path=bridge_ctx_path,
+            static_context_block=static_ctx_block,
+        )
+
+        # 按 (run, member) 在协作运行态持久化 ACP 绑定（绝不含桥接明文令牌），防止空闲回收或重启后无法 resume/load
+        raw_bindings = ctx.spec.metadata.get("acp_bindings")
+        existing_acp_binding = (
+            dict(raw_bindings[agent_id])
+            if isinstance(raw_bindings, dict) and isinstance(raw_bindings.get(agent_id), dict)
+            else {}
+        )
+
+        def _save_collab_acp_binding(new_binding: Dict[str, Any]) -> None:
+            if not isinstance(new_binding, dict):
+                return
+            bmap = ctx.spec.metadata.setdefault("acp_bindings", {})
+            if isinstance(bmap, dict):
+                bmap[agent_id] = dict(new_binding)
+                persist_fn = getattr(ctx.runtime_port, "_persist_state", None)
+                if callable(persist_fn):
+                    try:
+                        persist_fn()
+                    except Exception:
+                        pass
+
+        binding = CollabTurnBinding(
+            runtime=ctx.runtime_port,
+            actor_id=agent_id,
+            is_lead=ctx.member.spec.is_lead,
+            can_ask_user=ctx.member.spec.can_ask_user,
+            yield_check=ctx.yield_requested,
+            on_usage=ctx.on_usage,
+        )
+
+        perm_token = EXECUTION_PERMISSION_MODE.set(perm_mode)
+        wd_token = None
+        if ctx.spec.workspace_path:
+            try:
+                from backend.tools.builtin.file_tools import _current_working_directory_var
+                wd_token = _current_working_directory_var.set(ctx.spec.workspace_path)
+            except Exception:
+                wd_token = None
+
+        text_chunks: List[str] = []
+        post_tool_chunks: List[str] = []
+        saw_tool_since_last_text = False
+        tool_summaries: List[str] = []
+        auth_or_verify_notice: Optional[str] = None
+        stream_error_text: Optional[str] = None
+
+        async def _consume_acp_stream() -> None:
+            nonlocal saw_tool_since_last_text, auth_or_verify_notice, stream_error_text
+            gen = agent.chat(
+                user_message=acp_prompt,
+                stream=True,
+                session_id=virtual_sid,
+                conversation_history=base_history,
+                collab_mode=None,
+                saved_binding=existing_acp_binding,
+                on_save_binding=_save_collab_acp_binding,
+                recovery_context=static_ctx_block,
+            )
+            try:
+                async for ev in gen:
+                    if ctx.cancel_event.is_set():
+                        try:
+                            await gen.athrow(asyncio.CancelledError("collab external agent wake cancelled"))
+                        except StopAsyncIteration:
+                            pass
+                        raise asyncio.CancelledError("collab external agent wake cancelled")
+                    if not isinstance(ev, dict):
+                        continue
+                    etype = ev.get("type")
+                    if etype == "content":
+                        delta = str(ev.get("text") or "")
+                        if delta:
+                            # Codex 等引擎会在工具调用前输出过程播报到 content 流；工具返回后续写正文前补齐段落分隔，避免 Markdown 标题/加粗黏连
+                            if saw_tool_since_last_text and text_chunks and not delta.startswith("\n"):
+                                tail = text_chunks[-1]
+                                sep = "\n" if tail.endswith("\n") else "\n\n"
+                                if not tail.endswith("\n\n"):
+                                    text_chunks.append(sep)
+                                    await ctx.emit_stream({"kind": "text", "text": sep})
+                            saw_tool_since_last_text = False
+                            text_chunks.append(delta)
+                            post_tool_chunks.append(delta)
+                            await ctx.emit_stream({"kind": "text", "text": delta})
+                    elif etype == "thinking":
+                        think = str(ev.get("text") or "")
+                        if think:
+                            await ctx.emit_stream({"kind": "thinking", "text": think})
+                    elif etype == "tool_call_started":
+                        if text_chunks:
+                            saw_tool_since_last_text = True
+                        post_tool_chunks.clear()
+                        tname = str(ev.get("name") or "")
+                        if tname:
+                            await ctx.emit_stream(
+                                {
+                                    "kind": "tool_start",
+                                    "tool_use_id": ev.get("tool_use_id") or ev.get("id") or "",
+                                    "name": tname,
+                                }
+                            )
+                    elif etype == "tool_call":
+                        if text_chunks:
+                            saw_tool_since_last_text = True
+                        post_tool_chunks.clear()
+                        tname = str(ev.get("name") or "")
+                        if tname:
+                            tool_summaries.append(tname)
+                            raw_args = ev.get("input") if "input" in ev else ev.get("arguments")
+                            await ctx.emit_stream(
+                                {
+                                    "kind": "tool_call",
+                                    "tool_use_id": ev.get("tool_use_id") or ev.get("id") or "",
+                                    "name": tname,
+                                    "args_preview": _summarize_tool_args(tname, raw_args),
+                                    "args": _truncate_args_obj(raw_args),
+                                }
+                            )
+                    elif etype == "tool_result":
+                        if text_chunks:
+                            saw_tool_since_last_text = True
+                        post_tool_chunks.clear()
+                        tname = str(ev.get("name") or "")
+                        res_raw = ev.get("result")
+                        res_preview = _truncate_text(res_raw, 1200)
+                        is_err = bool(ev.get("is_error")) or res_preview.startswith("Tool execution failed:")
+                        await ctx.emit_stream(
+                            {
+                                "kind": "tool_result",
+                                "tool_use_id": ev.get("tool_use_id") or ev.get("id") or "",
+                                "name": tname,
+                                "result_preview": res_preview,
+                                "is_error": is_err,
+                            }
+                        )
+                    elif etype == "system_notice":
+                        kind = str(ev.get("kind") or "")
+                        if kind in ("acp_auth_required", "acp_verification_required"):
+                            auth_or_verify_notice = str(ev.get("content") or kind)
+                    elif etype == "error":
+                        stream_error_text = str(ev.get("error") or ev.get("message") or "ACP agent error")
+                        return
+            finally:
+                with contextlib.suppress(BaseException):
+                    await gen.aclose()
+
+        try:
+            with bind_collab_turn(binding), use_accounting_session(accounting_sid):
+                if ctx.cancel_event.is_set():
+                    raise asyncio.CancelledError("collab external agent wake cancelled")
+                # 在活体 bind_collab_turn 上下文内把流消费任务与 cancel_event 竞态：
+                # 一旦主理人提前 finish / pause / stop，立即向 agent.chat 注入真正的 CancelledError，
+                # 让 AcpRoleAgent._settle_aborted_turn_usage 趁 binding 仍有效时把中断用量与模型名实时同步给引擎。
+                stream_task = asyncio.create_task(_consume_acp_stream())
+                cancel_waiter = asyncio.create_task(ctx.cancel_event.wait())
+                delegated_cancel = False
+                try:
+                    done, _ = await asyncio.wait(
+                        {stream_task, cancel_waiter},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if cancel_waiter in done and not stream_task.done():
+                        delegated_cancel = True
+                        stream_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await stream_task
+                        raise asyncio.CancelledError("collab external agent wake cancelled")
+                    await stream_task
+                except asyncio.CancelledError:
+                    if not stream_task.done():
+                        delegated_cancel = True
+                        stream_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await stream_task
+                    if not delegated_cancel:
+                        with contextlib.suppress(Exception):
+                            await asyncio.shield(get_acp_host_pool().cancel_turn(virtual_sid, agent_id=agent_id))
+                    raise
+                finally:
+                    if not cancel_waiter.done():
+                        cancel_waiter.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await cancel_waiter
+        except asyncio.CancelledError:
+            raise
+        except AcpAuthRequiredError as exc:
+            return TurnResult(
+                error=str(exc),
+                error_kind="global_config",
+                input_tokens=binding.input_tokens,
+                cached_input_tokens=binding.cached_input_tokens,
+                output_tokens=binding.output_tokens,
+                model=getattr(agent, "display_model_label", None),
+                usage_already_recorded=binding.usage_live_synced,
+            )
+        except AcpEngineUnavailableError as exc:
+            return TurnResult(
+                error=str(exc),
+                error_kind="task_blocked",
+                input_tokens=binding.input_tokens,
+                cached_input_tokens=binding.cached_input_tokens,
+                output_tokens=binding.output_tokens,
+                model=getattr(agent, "display_model_label", None),
+                usage_already_recorded=binding.usage_live_synced,
+            )
+        except Exception as exc:  # noqa: BLE001
+            err_msg = auth_or_verify_notice or str(exc)
+            err_kind = "global_config" if auth_or_verify_notice else None
+            return TurnResult(
+                error=err_msg,
+                error_kind=err_kind,
+                input_tokens=binding.input_tokens,
+                cached_input_tokens=binding.cached_input_tokens,
+                output_tokens=binding.output_tokens,
+                model=getattr(agent, "display_model_label", None),
+                usage_already_recorded=binding.usage_live_synced,
+            )
+        finally:
+            if not ctx.member.spec.model:
+                fallback_model = (
+                    (binding.seen_models[-1] if binding.seen_models else None)
+                    or getattr(agent, "last_resolved_model", None)
+                    or getattr(agent, "default_model", None)
+                    or getattr(agent, "display_model_label", None)
+                )
+                if fallback_model:
+                    ctx.member.spec.model = str(fallback_model)
+            if wd_token is not None:
+                try:
+                    from backend.tools.builtin.file_tools import _current_working_directory_var
+                    _current_working_directory_var.reset(wd_token)
+                except Exception:
+                    pass
+            EXECUTION_PERMISSION_MODE.reset(perm_token)
+
+        if stream_error_text:
+            return TurnResult(
+                error=stream_error_text,
+                input_tokens=binding.input_tokens,
+                cached_input_tokens=binding.cached_input_tokens,
+                output_tokens=binding.output_tokens,
+                model=ctx.member.spec.model or getattr(agent, "display_model_label", None),
+                usage_already_recorded=binding.usage_live_synced,
+            )
+
+        if auth_or_verify_notice:
+            return TurnResult(
+                error=auth_or_verify_notice,
+                error_kind="global_config",
+                input_tokens=binding.input_tokens,
+                cached_input_tokens=binding.cached_input_tokens,
+                output_tokens=binding.output_tokens,
+                model=getattr(agent, "display_model_label", None),
+                usage_already_recorded=binding.usage_live_synced,
+            )
+
+        final_text = "".join(text_chunks).strip()
+        resolved_model = (
+            binding.seen_models[-1]
+            if binding.seen_models
+            else getattr(agent, "display_model_label", None)
+        )
+
+        # [[NO_REPLY]] 静默协议：不写制品、不刷消息、不触发下游唤醒
+        if _is_acp_silent_reply(final_text):
+            updated_history = list(base_history)
+            updated_history.append({"role": "user", "content": acp_prompt})
+            updated_history.append({"role": "assistant", "content": "[[NO_REPLY]]"})
+            return TurnResult(
+                text="",
+                updated_history=updated_history,
+                input_tokens=binding.input_tokens,
+                cached_input_tokens=binding.cached_input_tokens,
+                output_tokens=binding.output_tokens,
+                model=str(resolved_model) if resolved_model else None,
+                made_progress=False,
+                usage_already_recorded=binding.usage_live_synced,
+            )
+
+        delivered: Dict[str, Any] = {}
+        if final_text:
+            post_tool_text = "".join(post_tool_chunks).strip()
+            delivered = _deliver_acp_turn_result(
+                ctx,
+                final_text,
+                conclusion_text=post_tool_text or None,
+            )
+
+        assistant_record = final_text
+        if not assistant_record and tool_summaries:
+            assistant_record = f"[已执行原生工具: {', '.join(tool_summaries)}]"
+
+        updated_history = list(base_history)
+        updated_history.append({"role": "user", "content": acp_prompt})
+        if assistant_record:
+            updated_history.append({"role": "assistant", "content": assistant_record})
+
+        made_progress = bool(
+            delivered.get("sent_to")
+            or delivered.get("artifact_name")
+            or delivered.get("completed_task_ids")
+            or final_text
+        )
+        return TurnResult(
+            text=final_text,
+            updated_history=updated_history,
+            input_tokens=binding.input_tokens,
+            cached_input_tokens=binding.cached_input_tokens,
+            output_tokens=binding.output_tokens,
+            model=str(resolved_model) if resolved_model else None,
+            made_progress=made_progress,
+            usage_already_recorded=binding.usage_live_synced,
+        )
+
     async def run_turn(self, ctx: TurnContext) -> TurnResult:
+        from backend.acp.runtime.roles import is_acp_agent
+
+        agent_id = ctx.member.spec.agent_id
+        if is_acp_agent(agent_id):
+            return await self._run_acp_turn(ctx)
+
         from backend.agent import _skip_memory_context_var, get_agent
         from backend.llm_call_config import ModelResolutionError, resolve_call_model_config
         from backend.llm_client import use_accounting_session, use_call_config
@@ -199,7 +949,6 @@ class LiuruyanAgentRunner(AgentTurnRunner):
             normalize_permission_mode,
         )
 
-        agent_id = ctx.member.spec.agent_id
         agent = get_agent(agent_id)
         if agent is None:
             return TurnResult(error=f"角色 {agent_id} 不存在或不可用", error_kind="task_blocked")

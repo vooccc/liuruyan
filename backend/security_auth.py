@@ -57,6 +57,7 @@ _TRUSTED_STATIC_ORIGINS = frozenset(
 _LOCAL_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _OAUTH_CALLBACK_RE = re.compile(r"^/api/(?:pro/)?compute-accounts/[^/]+/callback$")
+_COLLAB_BRIDGE_RE = re.compile(r"^/social/collab-runs/[^/]+/bridge/(?:status|send|board)$")
 _AGENT_OPEN_FOLDER_RE = re.compile(r"^/agents/[^/]+/open-folder$")
 _PROVIDER_SECRET_RE = re.compile(r"^/providers/[^/]+/secret$")
 
@@ -383,6 +384,17 @@ class SecurityAuthMiddleware(BaseHTTPMiddleware):
                 status_code=403,
                 content={"detail": "Forbidden: admin endpoint is restricted to loopback"},
             )
+
+        # 3b) 自主协作外部 Agent 临时本地桥接端点：
+        # 严格仅限本机真实回环访问（拒绝非回环或未知来源），跳过全局 LIURUYAN_API_TOKEN 校验，
+        # 由路由内强校验 per-(run, member) 256-bit 临时令牌。
+        if _COLLAB_BRIDGE_RE.match(path):
+            if is_loopback_ip(client_host) is not True:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Forbidden: collab bridge is loopback-only"},
+                )
+            return await call_next(request)
 
         # 4) 会话令牌校验（Tauri 生产包 / 启动.bat / 远程 0.0.0.0 强制生效）
         expected = resolve_expected_api_tokens()

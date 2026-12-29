@@ -78,6 +78,8 @@ class CollabRunManager:
                     is_lead=is_lead,
                     can_ask_user=bool(m.can_ask_user or is_lead),
                     contacts=m.contacts,
+                    runtime_type=m.runtime_type,
+                    engine_id=m.engine_id,
                 )
             )
 

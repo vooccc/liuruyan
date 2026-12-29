@@ -1542,6 +1542,21 @@ export function CollabChat({
         })
         return
       }
+      // 优先选择第一位柳如烟自有伙伴担任主理人（拥有原生派工、休眠等待与交付工具），外部智能体专注执行
+      const preferredLeadId = runParticipants.find(
+        (id) => agents.find((a) => a.id === id)?.runtime?.type !== 'acp',
+      )
+      if (!preferredLeadId) {
+        addToast({
+          type: 'info',
+          title: '需要 1 位自有伙伴担任主理人',
+          desc: '自主协作需至少 1 位柳如烟自有伙伴（如：如烟）负责统筹派工与验收交付，外部智能体负责专注执行',
+          icon: 'ⓘ',
+          urgency: 'medium',
+          color: '#d97706',
+        })
+        return
+      }
       const targetScope = autoScopeKey || activeSessionKeyRef.current
       setInput('')
       if (readyAttachments.length > 0) clearAttachments()
@@ -1551,7 +1566,7 @@ export function CollabChat({
         scene_id: scene?.id || null,
         session_id: effectiveSessionId || null,
         participants: runParticipants,
-        lead_id: runParticipants[0],
+        lead_id: preferredLeadId,
         clean_blind: cleanBlind,
         permission_mode: permissionMode,
       }).catch((err: unknown) => {

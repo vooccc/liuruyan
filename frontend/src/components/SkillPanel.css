@@ -1,0 +1,1308 @@
+/* ==========================================================================
+ * SkillPanel — 技能管理统一视觉系统（纯哑光中性浅色 + 暗色自适配）
+ * 涵盖：顶部栏、分段导航、全局技能池、角色装备、纪律编辑器、技能详情弹窗
+ * 与 SkillPackPanel 共享完全一致的表面层级、边框、字阶与交互规范，零渐变、零荧光。
+ * ========================================================================== */
+
+.skill-panel--embedded {
+  --sk-surface: #ffffff;
+  --sk-surface-subtle: #f4f4f5;
+  --sk-surface-inset: #f7f7f8;
+  --sk-surface-hover: #fafafa;
+  --sk-border: rgba(15, 23, 42, 0.085);
+  --sk-border-strong: rgba(15, 23, 42, 0.16);
+  --sk-ink: #18181b;
+  --sk-ink-hover: #2c2c32;
+  --sk-ink-on: #ffffff;
+  --sk-focus-ring: rgba(15, 23, 42, 0.13);
+  --sk-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.035);
+  --sk-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 3px 10px rgba(15, 23, 42, 0.025);
+  --sk-shadow-md: 0 2px 6px rgba(15, 23, 42, 0.05), 0 8px 20px rgba(15, 23, 42, 0.05);
+
+  --sk-ok: #15803d;
+  --sk-ok-bg: rgba(21, 128, 61, 0.08);
+  --sk-ok-border: rgba(21, 128, 61, 0.19);
+
+  --sk-warn: #92600a;
+  --sk-warn-bg: rgba(161, 98, 7, 0.085);
+  --sk-warn-border: rgba(161, 98, 7, 0.22);
+
+  --sk-err: #c81e1e;
+  --sk-err-bg: rgba(220, 38, 38, 0.075);
+  --sk-err-border: rgba(220, 38, 38, 0.22);
+
+  --sk-idle: #71717a;
+
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-family: var(--font-ui);
+}
+
+[data-theme="dark"] .skill-panel--embedded {
+  --sk-surface: #141920;
+  --sk-surface-subtle: rgba(255, 255, 255, 0.06);
+  --sk-surface-inset: #10141a;
+  --sk-surface-hover: #192029;
+  --sk-border: rgba(255, 255, 255, 0.085);
+  --sk-border-strong: rgba(255, 255, 255, 0.16);
+  --sk-ink: #f4f4f5;
+  --sk-ink-hover: #ffffff;
+  --sk-ink-on: #111114;
+  --sk-focus-ring: rgba(255, 255, 255, 0.16);
+  --sk-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --sk-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.24);
+  --sk-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.34);
+
+  --sk-ok: #4ade80;
+  --sk-ok-bg: rgba(74, 222, 128, 0.10);
+  --sk-ok-border: rgba(74, 222, 128, 0.22);
+
+  --sk-warn: #e5b554;
+  --sk-warn-bg: rgba(229, 181, 84, 0.11);
+  --sk-warn-border: rgba(229, 181, 84, 0.24);
+
+  --sk-err: #f87171;
+  --sk-err-bg: rgba(248, 113, 113, 0.10);
+  --sk-err-border: rgba(248, 113, 113, 0.24);
+
+  --sk-idle: #a1a1aa;
+}
+
+/* ── 顶部标题栏 ── */
+.skill-panel--embedded .panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 15px 24px;
+  border-bottom: 1px solid var(--sk-border);
+  background: var(--bg-color);
+  flex-shrink: 0;
+}
+
+.skill-panel--embedded .panel-header h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  color: var(--text-color);
+}
+
+.sk-header-icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.skill-panel--embedded .panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sk-header-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface);
+  color: var(--text-secondary);
+  box-shadow: var(--sk-shadow-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.sk-header-btn:hover:not(:disabled) {
+  background: var(--sk-surface-hover);
+  border-color: var(--sk-border-strong);
+  color: var(--text-color);
+}
+
+.sk-header-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── 开发者模式状态条 ── */
+.sk-dev-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--sk-border);
+  background: var(--sk-surface-inset);
+  flex-shrink: 0;
+}
+
+.sk-dev-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  font-size: 12.25px;
+  line-height: 1.45;
+  flex-wrap: wrap;
+}
+
+.sk-dev-notice.is-warn {
+  background: var(--sk-warn-bg);
+  border: 1px solid var(--sk-warn-border);
+  color: var(--sk-warn);
+}
+
+.sk-dev-notice.is-ok {
+  background: var(--sk-ok-bg);
+  border: 1px solid var(--sk-ok-border);
+  color: var(--sk-ok);
+}
+
+.sk-dev-notice.is-err {
+  background: var(--sk-err-bg);
+  border: 1px solid var(--sk-err-border);
+  color: var(--sk-err);
+}
+
+.sk-dev-exit-btn {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--sk-warn-border);
+  background: var(--sk-surface);
+  color: var(--sk-warn);
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.sk-dev-exit-btn:hover {
+  background: var(--sk-warn-bg);
+}
+
+/* ── 分段切换栏 + 搜索框 ── */
+.skill-panel--embedded .panel-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 24px 8px;
+  flex-shrink: 0;
+}
+
+.skill-panel--embedded .view-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--sk-surface-subtle);
+  border: 1px solid var(--sk-border);
+  gap: 2px;
+}
+
+.skill-panel--embedded .mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7.5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.skill-panel--embedded .mode-btn:hover:not(.active) {
+  color: var(--text-color);
+}
+
+.skill-panel--embedded .mode-btn.active {
+  background: var(--sk-surface);
+  border-color: var(--sk-border);
+  color: var(--text-color);
+  font-weight: 600;
+  box-shadow: var(--sk-shadow-xs);
+}
+
+[data-theme="dark"] .skill-panel--embedded .mode-btn.active {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+.sk-seg-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .sk-seg-count {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.skill-panel--embedded .mode-btn.active .sk-seg-count {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-color);
+}
+
+[data-theme="dark"] .skill-panel--embedded .mode-btn.active .sk-seg-count {
+  background: rgba(255, 255, 255, 0.15);
+  color: #f4f4f5;
+}
+
+.skill-panel--embedded .search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 9px 0 11px;
+  border-radius: 9px;
+  background: var(--sk-surface);
+  border: 1px solid var(--sk-border);
+  color: var(--text-muted);
+  box-shadow: var(--sk-shadow-xs);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.skill-panel--embedded .search-box:focus-within {
+  border-color: var(--sk-border-strong);
+  box-shadow: 0 0 0 3px var(--sk-focus-ring);
+}
+
+.skill-panel--embedded .search-box input {
+  border: none;
+  background: transparent;
+  color: var(--text-color);
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  width: 190px;
+}
+
+.skill-panel--embedded .search-box input::placeholder {
+  color: var(--text-muted);
+}
+
+.skill-search-clear {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.skill-search-clear:hover {
+  background: var(--sk-surface-subtle);
+  color: var(--text-color);
+}
+
+/* ── 主内容滚动区 ── */
+.skill-panel--embedded .panel-content.skill-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.sk-view {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  padding-top: 2px;
+}
+
+.sk-view,
+.sk-view * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sk-view button,
+.sk-view .sk-chip,
+.sk-view .sk-pill,
+.sk-view .sk-discipline-badge,
+.sk-view .sk-count-pill {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ── 分区头与筛选标签行 ── */
+.sk-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sk-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 2px;
+}
+
+.sk-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+  color: var(--text-color);
+}
+
+.sk-section-title svg {
+  color: var(--text-secondary);
+}
+
+.sk-section-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.sk-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--sk-surface-subtle);
+  border: 1px solid var(--sk-border);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.sk-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.sk-chip:hover {
+  background: var(--sk-surface-hover);
+  border-color: var(--sk-border-strong);
+  color: var(--text-color);
+}
+
+.sk-chip.is-active {
+  background: var(--sk-ink);
+  border-color: transparent;
+  color: var(--sk-ink-on);
+  font-weight: 560;
+}
+
+.sk-chip-count {
+  font-size: 10.5px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.sk-chip.is-active .sk-chip-count {
+  opacity: 0.85;
+}
+
+/* ── 技能卡片网格（全局技能池 & 角色装备仓库共用） ── */
+.sk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 10px;
+}
+
+.sk-grid.is-compact {
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+
+.sk-card-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sk-card-wrap.is-editing {
+  grid-column: 1 / -1;
+}
+
+.sk-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  height: 100%;
+  padding: 14px 16px;
+  border-radius: 13px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface);
+  box-shadow: var(--sk-shadow-sm);
+  transition: border-color 0.15s ease, box-shadow 0.16s ease;
+}
+
+.sk-card:hover {
+  border-color: var(--sk-border-strong);
+  box-shadow: var(--sk-shadow-md);
+}
+
+.sk-card.is-disabled {
+  opacity: 0.58;
+  background: var(--sk-surface-inset);
+  box-shadow: none;
+}
+
+.sk-card.is-editing {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-color: var(--sk-border-strong);
+}
+
+.sk-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sk-card-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sk-card-identity.is-clickable {
+  cursor: pointer;
+}
+
+.sk-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sk-card-name {
+  margin: 0;
+  font-size: 13.75px;
+  font-weight: 620;
+  letter-spacing: -0.012em;
+  line-height: 1.35;
+  color: var(--text-color);
+  word-break: break-word;
+}
+
+.sk-card-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.54;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.sk-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.sk-card-tags {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sk-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+/* ── 统一哑光徽章 / Pill ── */
+.sk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7.5px;
+  border-radius: 6px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 520;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sk-pill.is-mono {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.sk-pill.is-ok {
+  border-color: var(--sk-ok-border);
+  background: var(--sk-ok-bg);
+  color: var(--sk-ok);
+  border-radius: 999px;
+}
+
+.sk-pill.is-muted {
+  color: var(--text-muted);
+  background: transparent;
+}
+
+.sk-pill-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* 工作纪律徽章（保留 5 连击开发者手势，去除刺眼边框与高饱和色） */
+.sk-discipline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7.5px;
+  border-radius: 999px;
+  background: var(--sk-warn-bg);
+  border: 1px solid var(--sk-warn-border);
+  color: var(--sk-warn);
+  font-size: 10.75px;
+  font-weight: 560;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: help;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.sk-discipline-badge.is-clickable {
+  cursor: pointer;
+}
+
+.sk-discipline-badge.is-clickable:hover {
+  border-color: var(--sk-warn);
+}
+
+.sk-discipline-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.25px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.sk-discipline-note svg {
+  color: var(--sk-warn);
+  flex-shrink: 0;
+}
+
+/* ── 统一哑光按钮 ── */
+.sk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7.5px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface);
+  color: var(--text-color);
+  font-size: 12px;
+  font-weight: 540;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: inherit;
+  box-shadow: var(--sk-shadow-xs);
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    transform 0.1s ease;
+}
+
+.sk-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.sk-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sk-btn:hover:not(:disabled) {
+  background: var(--sk-surface-hover);
+  border-color: var(--sk-border-strong);
+}
+
+.sk-btn-primary {
+  background: var(--sk-ink);
+  border-color: transparent;
+  color: var(--sk-ink-on);
+}
+
+.sk-btn-primary:hover:not(:disabled) {
+  background: var(--sk-ink-hover);
+  border-color: transparent;
+}
+
+.sk-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.sk-btn-ghost:hover:not(:disabled) {
+  background: var(--sk-surface-subtle);
+  border-color: var(--sk-border);
+  color: var(--text-color);
+}
+
+.sk-btn-danger-quiet {
+  background: var(--sk-surface);
+  border-color: var(--sk-border);
+  color: var(--text-secondary);
+}
+
+.sk-btn-danger-quiet:hover:not(:disabled) {
+  background: var(--sk-err-bg);
+  border-color: var(--sk-err-border);
+  color: var(--sk-err);
+}
+
+.sk-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7.5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.sk-icon-btn:hover:not(:disabled) {
+  background: var(--sk-surface-subtle);
+  border-color: var(--sk-border);
+  color: var(--text-color);
+}
+
+.sk-icon-btn.is-danger:hover:not(:disabled) {
+  background: var(--sk-err-bg);
+  border-color: var(--sk-err-border);
+  color: var(--sk-err);
+}
+
+.sk-icon-btn.is-save {
+  border-color: var(--sk-ok-border);
+  background: var(--sk-ok-bg);
+  color: var(--sk-ok);
+}
+
+.sk-icon-btn.is-save:hover:not(:disabled) {
+  border-color: var(--sk-ok);
+}
+
+.sk-icon-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* ── 纪律内嵌编辑器 ── */
+.sk-edit-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--sk-border-strong);
+  border-top: 1px solid var(--sk-border);
+  border-radius: 0 0 13px 13px;
+  background: var(--sk-surface-inset);
+}
+
+.sk-edit-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--sk-err-bg);
+  border: 1px solid var(--sk-err-border);
+  color: var(--sk-err);
+  font-size: 12px;
+}
+
+.sk-edit-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.sk-edit-textarea {
+  width: 100%;
+  min-height: 280px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface);
+  color: var(--text-color);
+  font-family: var(--font-mono);
+  font-size: 12.75px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+  tab-size: 2;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sk-edit-textarea:focus {
+  border-color: var(--sk-border-strong);
+  box-shadow: 0 0 0 3px var(--sk-focus-ring);
+}
+
+.sk-edit-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.75px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sk-edit-meta .is-over {
+  color: var(--sk-err);
+  font-weight: 600;
+}
+
+.sk-edit-warn {
+  color: var(--sk-warn);
+}
+
+/* ── 角色装备：顶部角色切换条 ── */
+.sk-agent-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface);
+  box-shadow: var(--sk-shadow-sm);
+}
+
+.sk-agent-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.sk-agent-picker {
+  position: relative;
+}
+
+.sk-agent-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 11px 0 8px;
+  border-radius: 9px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface-inset);
+  color: var(--text-color);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.sk-agent-trigger:hover {
+  background: var(--sk-surface-hover);
+  border-color: var(--sk-border-strong);
+}
+
+.sk-agent-chevron {
+  color: var(--text-muted);
+  transition: transform 0.18s ease;
+}
+
+.sk-agent-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.sk-agent-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sk-surface-subtle);
+  border: 1px solid var(--sk-border);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.sk-agent-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 210px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 11px;
+  border: 1px solid var(--sk-border-strong);
+  background: var(--sk-surface);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  z-index: 60;
+}
+
+[data-theme="dark"] .sk-agent-menu {
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+.sk-agent-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7.5px;
+  background: transparent;
+  color: var(--text-color);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.sk-agent-option:hover {
+  background: var(--sk-surface-subtle);
+}
+
+.sk-agent-option.is-selected {
+  background: var(--sk-surface-subtle);
+  font-weight: 600;
+}
+
+.sk-agent-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sk-agent-option-check {
+  color: var(--text-color);
+  flex-shrink: 0;
+}
+
+.sk-agent-caption {
+  font-size: 12.25px;
+  color: var(--text-secondary);
+}
+
+.sk-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--sk-surface-inset);
+  border: 1px solid var(--sk-border);
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.sk-telemetry-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.sk-telemetry-num {
+  color: var(--text-color);
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+
+.sk-telemetry-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--sk-border-strong);
+}
+
+.sk-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.sk-dot.is-ok {
+  background: var(--sk-ok);
+}
+
+.sk-dot.is-idle {
+  background: var(--sk-idle);
+}
+
+/* 分类分组标题 */
+.sk-cat-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sk-cat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 0;
+  font-size: 11.75px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* ── 空态与占位骨架（纯哑光脉冲，零渐变） ── */
+.sk-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 36px 24px;
+  border-radius: 14px;
+  border: 1px dashed var(--sk-border-strong);
+  background: var(--sk-surface);
+}
+
+.sk-empty-card.is-compact {
+  flex-direction: row;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 14px 16px;
+  gap: 10px;
+}
+
+.sk-empty-emblem {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--sk-surface-subtle);
+  border: 1px solid var(--sk-border);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sk-empty-title {
+  margin: 0;
+  font-size: 13.75px;
+  font-weight: 620;
+  color: var(--text-color);
+}
+
+.sk-empty-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  max-width: 460px;
+}
+
+.sk-skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 10px;
+}
+
+.sk-skeleton-card {
+  height: 104px;
+  border-radius: 13px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface-subtle);
+  animation: sk-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes sk-pulse {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.45; }
+}
+
+/* ── 技能详情弹窗（对齐 MCPSettings 哑光模态窗） ── */
+.sk-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+[data-theme="dark"] .sk-modal-backdrop {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.sk-modal {
+  width: min(560px, 100%);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 15px;
+  background: var(--sk-surface);
+  border: 1px solid var(--sk-border-strong);
+  box-shadow: 0 20px 56px rgba(15, 23, 42, 0.18);
+  overflow: hidden;
+  color: var(--text-color);
+}
+
+[data-theme="dark"] .sk-modal {
+  background: #171c24;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+.sk-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--sk-border);
+}
+
+.sk-modal-emblem {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--sk-surface-subtle);
+  border: 1px solid var(--sk-border);
+  color: var(--text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sk-modal-heading {
+  min-width: 0;
+  flex: 1;
+}
+
+.sk-modal-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  color: var(--text-color);
+  word-break: break-word;
+}
+
+.sk-modal-slug {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.sk-modal-body {
+  padding: 18px 20px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sk-modal-body,
+.sk-modal-body * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sk-modal-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.68;
+  color: var(--text-secondary);
+}
+
+.sk-modal-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sk-modal-meta-item {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--sk-border);
+  background: var(--sk-surface-inset);
+}
+
+.sk-modal-meta-item span {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sk-modal-meta-item strong {
+  display: block;
+  font-size: 12.25px;
+  font-weight: 580;
+  line-height: 1.5;
+  color: var(--text-color);
+  word-break: break-word;
+}
+
+.sk-modal-meta-item.is-wide {
+  grid-column: 1 / -1;
+}
+
+.sk-modal-meta-item.is-mono strong {
+  font-family: var(--font-mono);
+  font-size: 11.75px;
+  font-weight: 500;
+}
+
+.sk-modal-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ── 响应式 ── */
+@media (max-width: 720px) {
+  .skill-panel--embedded .panel-header,
+  .skill-panel--embedded .panel-toolbar,
+  .skill-panel--embedded .panel-content.skill-list {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .sk-grid,
+  .sk-grid.is-compact,
+  .sk-skeleton-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-panel--embedded * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -35,6 +35,13 @@ const MemoryPanel = lazy(() => import('./components/MemoryPanel'))
 // 运行观测已迁入「设置 → 运行观测」（ObservabilitySettings）。
 const CronJobsPanel = lazy(() => import('./components/CronJobsPanel'))
 const CharacterWorkshop = lazy(() => import('./components/CharacterWorkshop'))
+const AcpRoleEditorModal = lazy(() => import('./components/settings/AcpRoleEditorModal'))
+import {
+  getAcpOverview,
+  type AcpEngineRow,
+  type AcpInstructionPreset,
+  type AcpRoleRecord,
+} from './api/acp'
 const ExportImportDialog = lazy(() => import('./components/ExportImportDialog'))
 const CollabChat = lazy(() => import('./components/CollabChat').then((module) => ({ default: module.CollabChat })))
 const RoundtableList = lazy(() => import('./components/RoundtableList'))
@@ -169,6 +176,11 @@ function AppInner() {
   const [workshopOpen, setWorkshopOpen] = useState(false)
   const [workshopMode, setWorkshopMode] = useState<'create' | 'edit'>('edit')
   const [workshopAgentId, setWorkshopAgentId] = useState<string>()
+  const [acpEditModal, setAcpEditModal] = useState<{
+    engines: AcpEngineRow[]
+    presets: AcpInstructionPreset[]
+    editingRole: AcpRoleRecord
+  } | null>(null)
 
   // 数据导入/导出弹窗
   const [exportImportOpen, setExportImportOpen] = useState(false)
@@ -248,6 +260,34 @@ function AppInner() {
   openMemoryBrowserRef.current = openMemoryBrowser
 
   async function openCharacterWorkshop(mode: WorkshopMode, aid?: string) {
+    // 外部智能体（ACP 角色）直达专用配置弹窗，绝不误进人设工坊
+    if (mode === 'edit' && aid) {
+      const targetAgent = agentsLatestRef.current.find((a) => a.id === aid)
+      if (targetAgent?.runtime?.type === 'acp') {
+        try {
+          const overview = await getAcpOverview()
+          const matchedRole =
+            overview.roles.find((r) => r.id === aid) ||
+            ({
+              id: targetAgent.id,
+              name: targetAgent.name,
+              description: targetAgent.description || '',
+              avatar: targetAgent.avatar || `acp:${targetAgent.runtime.engine}`,
+              runtime: targetAgent.runtime,
+            } as AcpRoleRecord)
+          setAcpEditModal({
+            engines: overview.engines || [],
+            presets: overview.instruction_presets || [],
+            editingRole: matchedRole,
+          })
+        } catch (err) {
+          console.warn('[App] open ACP role editor failed, fallback to ACP settings', err)
+          window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))
+        }
+        return
+      }
+    }
+
     if (runtime?.kind === 'tauri') {
       try {
         const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
@@ -360,8 +400,10 @@ function AppInner() {
       void import('@tauri-apps/api/event')
         .then(async ({ listen }) => {
           unlisteners.push(
-            await listen('liuruyan://agents-changed', () => {
+            await listen<{ selectAgentId?: string }>('liuruyan://agents-changed', (event) => {
               syncAgentsFromBackend().then(setAgents).catch(() => {})
+              const selectId = event.payload?.selectAgentId
+              if (selectId) setCurrentAgentId(selectId)
             }),
           )
           unlisteners.push(
@@ -1440,6 +1482,33 @@ function AppInner() {
             onAgentUpdated={() => {
               // 刷新 agents 列表
               syncAgentsFromBackend().then(setAgents).catch(() => {})
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* 外部智能体角色编辑弹窗：从侧边栏直达，无需切去设置页 */}
+      {acpEditModal && (
+        <Suspense fallback={null}>
+          <AcpRoleEditorModal
+            open
+            engines={acpEditModal.engines}
+            presets={acpEditModal.presets}
+            editingRole={acpEditModal.editingRole}
+            onClose={() => setAcpEditModal(null)}
+            onSaved={() => {
+              syncAgentsFromBackend().then(setAgents).catch(() => {})
+              setAcpEditModal(null)
+            }}
+            onEngineUpdated={(updated) => {
+              setAcpEditModal((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      engines: prev.engines.map((e) => (e.id === updated.id ? updated : e)),
+                    }
+                  : null,
+              )
             }}
           />
         </Suspense>

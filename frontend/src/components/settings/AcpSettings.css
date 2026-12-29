@@ -3,11 +3,24 @@
  * ========================================================================== */
 
 .acp-page {
-  padding: 20px 24px 36px;
+  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: flex-start;
+  box-sizing: border-box;
+  container-type: inline-size;
+  container-name: acp-page;
+}
+
+.acp-page-inner {
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 18px 24px 36px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
-  max-width: 1020px;
+  gap: 14px;
+  box-sizing: border-box;
 }
 
 /* 顶部标题栏 */
@@ -809,7 +822,7 @@
 .acp-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 2600;
+  z-index: 10050;
   background: rgba(15, 23, 42, 0.36);
   backdrop-filter: blur(4px);
   display: flex;
@@ -1065,7 +1078,7 @@
   left: 50%;
   bottom: 26px;
   transform: translateX(-50%);
-  z-index: 9500;
+  z-index: 10100;
   pointer-events: none;
   max-width: min(460px, calc(100vw - 36px));
 }
@@ -1517,6 +1530,221 @@
   color: var(--text-color);
 }
 
+/* 模型选择器内联账号切换器 */
+.acp-mp-account-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.acp-mp-account-switch-btn:hover {
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
+  color: var(--text-color);
+}
+
+.acp-mp-account-switch-caret {
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.acp-mp-account-switch-btn:hover .acp-mp-account-switch-caret {
+  opacity: 0.95;
+}
+
+.acp-mp-trigger-account {
+  display: inline-flex;
+  align-items: center;
+  max-width: 84px;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.acp-mp-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px 0 2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-color);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 0.12s ease;
+}
+
+.acp-mp-back-btn:hover {
+  background: color-mix(in srgb, var(--text-color) 5.5%, transparent);
+}
+
+.acp-mp-account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 7px;
+}
+
+.acp-mp-account-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.acp-mp-account-row:hover {
+  background: color-mix(in srgb, var(--text-color) 5%, transparent);
+}
+
+.acp-mp-account-row.is-active {
+  background: color-mix(in srgb, var(--primary-color, #4f46e5) 9%, transparent);
+}
+
+.acp-mp-account-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+}
+
+.acp-mp-account-row-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.acp-mp-account-row-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-mp-account-row-tier {
+  font-size: 10px;
+  font-weight: 550;
+  padding: 0 5px;
+  height: 15px;
+  line-height: 15px;
+  border-radius: 999px;
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.12);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .acp-mp-account-row-tier {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.15);
+}
+
+.acp-mp-account-row-sub {
+  font-size: 10.5px;
+  color: var(--text-muted, var(--text-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.acp-mp-account-row-trail {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.acp-mp-inline-login-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.acp-mp-inline-login-btn:hover {
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.05));
+  border-color: var(--text-secondary);
+}
+
+.acp-mp-account-add-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 3px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px dashed var(--border-color);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.acp-mp-account-add-trigger:hover {
+  background: color-mix(in srgb, var(--text-color) 4%, transparent);
+  color: var(--text-color);
+  border-color: var(--text-secondary);
+}
+
+.acp-mp-account-add-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 2px 2px;
+}
+
+.acp-mp-account-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
 /* 多账号隔离档案区块 */
 .acp-accounts-box {
   display: flex;
@@ -1844,4 +2072,1072 @@
 [data-theme="dark"] .acp-status-pill.is-installed {
   color: #60a5fa;
   background: rgba(96, 165, 250, 0.14);
+}
+
+.acp-status-pill.is-error {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.1);
+}
+.acp-status-pill.is-error .acp-status-dot {
+  background: #dc2626;
+}
+[data-theme="dark"] .acp-status-pill.is-error {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.14);
+}
+[data-theme="dark"] .acp-status-pill.is-error .acp-status-dot {
+  background: #f87171;
+}
+
+.acp-account-dot.is-error {
+  background: #dc2626;
+}
+[data-theme="dark"] .acp-account-dot.is-error {
+  background: #f87171;
+}
+.acp-account-dot.is-missing {
+  background: var(--text-tertiary, #94a3b8);
+}
+
+/* ==========================================================================
+ * 双 Tab + 左右分栏工作台（容器查询自适应：窄/中/宽屏无缝响应）
+ * ========================================================================== */
+
+/* 顶栏：页面主标题 + 状态摘要 + 原厂直连 + 主操作 */
+.acp-topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.acp-topbar-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.acp-topbar-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.acp-compliance-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.acp-compliance-toggle svg {
+  color: #16a34a;
+  flex-shrink: 0;
+}
+
+.acp-compliance-toggle:hover,
+.acp-compliance-toggle.is-open {
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.04));
+  border-color: var(--border-color);
+  color: var(--text-color);
+}
+
+/* 双 Tab 导航条 */
+.acp-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-color);
+  margin-top: -4px;
+}
+
+.acp-tabs-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: -1px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.acp-tabs-group::-webkit-scrollbar {
+  display: none;
+}
+
+.acp-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px 10px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.acp-tab-btn:first-child {
+  padding-left: 4px;
+}
+
+.acp-tab-btn:hover {
+  color: var(--text-color);
+}
+
+.acp-tab-btn.is-active {
+  color: var(--text-color);
+  border-bottom-color: var(--text-color);
+}
+
+.acp-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.05));
+  font-variant-numeric: tabular-nums;
+}
+
+.acp-tab-count.is-ready {
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.acp-tab-count.is-warn {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.13);
+}
+
+.acp-tab-count.is-error {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.1);
+}
+
+[data-theme="dark"] .acp-tab-count.is-ready {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.14);
+}
+
+[data-theme="dark"] .acp-tab-count.is-warn {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.16);
+}
+
+[data-theme="dark"] .acp-tab-count.is-error {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.15);
+}
+
+.acp-tab-alert-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.acp-tab-alert-dot.is-warn {
+  background: #d97706;
+}
+
+.acp-tab-alert-dot.is-error {
+  background: #dc2626;
+}
+
+[data-theme="dark"] .acp-tab-alert-dot.is-warn {
+  background: #fbbf24;
+}
+
+[data-theme="dark"] .acp-tab-alert-dot.is-error {
+  background: #f87171;
+}
+
+.acp-compliance-popover {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.025));
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  max-width: 720px;
+}
+
+/* Tab 1：工作角色视图 */
+.acp-roles-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 第二行：筛选栏（合并引擎健康点） */
+.acp-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.acp-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.acp-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.acp-filter-chip:hover {
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.04));
+  color: var(--text-color);
+}
+
+.acp-filter-chip.is-active {
+  background: var(--bg-color);
+  border-color: var(--border-color);
+  color: var(--text-color);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.acp-filter-count {
+  font-size: 11px;
+  color: var(--text-tertiary, var(--text-secondary));
+  font-variant-numeric: tabular-nums;
+}
+
+.acp-filter-chip.is-active .acp-filter-count {
+  color: var(--text-secondary);
+}
+
+/* 自适应角色卡片网格（容器宽度驱动：1 列 → 2 列 → 宽屏 3 列） */
+.acp-role-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.acp-role-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 15px;
+  border-radius: 13px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  min-width: 0;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.acp-role-card:hover {
+  border-color: rgba(15, 23, 42, 0.18);
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.045);
+}
+
+[data-theme="dark"] .acp-role-card:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+
+.acp-role-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.acp-role-card-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.acp-role-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.acp-role-model-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.acp-role-model-name {
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-role-model-sep {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.acp-role-thought {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.acp-role-card-actions {
+  opacity: 0.48;
+  transition: opacity 0.15s ease;
+}
+
+.acp-role-card:hover .acp-role-card-actions,
+.acp-role-card:focus-within .acp-role-card-actions {
+  opacity: 1;
+}
+
+.acp-role-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  min-width: 0;
+}
+
+.acp-role-account-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 68%;
+  padding: 2px 7px;
+  margin-left: -7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.acp-role-account-link:hover {
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.045));
+  border-color: var(--border-color);
+  color: var(--text-color);
+}
+
+.acp-role-account-link.is-warn {
+  margin-left: 0;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.1);
+}
+
+[data-theme="dark"] .acp-role-account-link.is-warn {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.14);
+}
+
+.acp-role-account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-role-account-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--text-color);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.acp-role-account-warn {
+  font-weight: 600;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.acp-role-perm-label {
+  font-size: 11.5px;
+  color: var(--text-tertiary, var(--text-secondary));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Tab 2：Master-Detail 引擎与账号工作区 */
+.acp-md-layout {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.acp-md-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.acp-md-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-color);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.acp-md-rail-item:hover {
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.03));
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+[data-theme="dark"] .acp-md-rail-item:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.acp-md-rail-item.is-active {
+  border-color: var(--text-color);
+  background: color-mix(in srgb, var(--text-color) 4%, var(--bg-color));
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+[data-theme="dark"] .acp-md-rail-item.is-active {
+  border-color: rgba(255, 255, 255, 0.38);
+  background: color-mix(in srgb, var(--text-color) 8%, var(--bg-color));
+}
+
+.acp-md-rail-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.acp-md-rail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.acp-md-rail-name-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.acp-md-rail-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-md-rail-ver {
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--text-tertiary, var(--text-secondary));
+  flex-shrink: 0;
+}
+
+.acp-md-rail-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.acp-md-rail-trail {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.acp-md-rail-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.acp-md-rail-add:hover {
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.03));
+  border-color: var(--text-secondary);
+  color: var(--text-color);
+}
+
+/* 右侧详情主面板（独享全宽 + 独立容器查询上下文） */
+.acp-md-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  min-width: 0;
+  container-type: inline-size;
+  container-name: acp-detail;
+}
+
+.acp-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.acp-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.acp-detail-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.acp-detail-subbar-stats {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.acp-detail-subbar-stats strong {
+  color: var(--text-color);
+  font-weight: 600;
+}
+
+.acp-detail-caps-text {
+  color: var(--text-tertiary, var(--text-secondary));
+}
+
+.acp-detail-tech-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.acp-detail-tech-toggle:hover {
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.04));
+  color: var(--text-color);
+}
+
+.acp-awaiting-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.acp-awaiting-notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.acp-awaiting-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.acp-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.acp-detail-block-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* 错误诊断卡 */
+.acp-detail-error-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 14px;
+  border-radius: 11px;
+  background: rgba(220, 38, 38, 0.06);
+  border: 1px solid rgba(220, 38, 38, 0.22);
+}
+
+[data-theme="dark"] .acp-detail-error-card {
+  background: rgba(248, 113, 113, 0.08);
+  border-color: rgba(248, 113, 113, 0.24);
+}
+
+.acp-detail-error-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #dc2626;
+}
+
+[data-theme="dark"] .acp-detail-error-head {
+  color: #f87171;
+}
+
+.acp-detail-error-msg {
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-color);
+  word-break: break-word;
+}
+
+.acp-detail-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* 单账号已就绪面板（扁平轻量） */
+.acp-single-account-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
+  border-radius: 10px;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.acp-single-account-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.acp-single-account-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.acp-single-account-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+}
+
+.acp-single-account-note {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-color) 3%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+/* 多账号扁平列表（零多层套娃边框） */
+.acp-acct-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.acp-acct-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.acp-acct-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.acp-account-add-bar {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-color) 3%, transparent);
+  border: 1px solid var(--border-color);
+}
+
+.acp-acct-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.acp-acct-row {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 10px;
+  margin: 0 -10px;
+  border-radius: 10px;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.acp-acct-row + .acp-acct-row {
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+/* 点击角色卡绑定账号后定位高亮动画 */
+.acp-acct-row.is-highlighted,
+.acp-single-account-panel.is-highlighted {
+  border-radius: 10px;
+  padding: 13px 10px;
+  margin: 0 -10px;
+  animation: acpAccountHighlight 2.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes acpAccountHighlight {
+  0% {
+    background: color-mix(in srgb, var(--primary-color, #4f46e5) 14%, transparent);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary-color, #4f46e5) 45%, transparent);
+  }
+  65% {
+    background: color-mix(in srgb, var(--primary-color, #4f46e5) 9%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-color, #4f46e5) 30%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+
+.acp-acct-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.acp-acct-row-identity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.acp-acct-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  word-break: break-word;
+}
+
+.acp-acct-row-email {
+  font-size: 12px;
+  color: var(--text-secondary);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-acct-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+/* 宽栏无重框额度表面 */
+.acp-acct-row .acp-quota-group,
+.acp-single-account-panel .acp-quota-flat-card,
+.acp-acct-row .acp-quota-flat-card {
+  background: color-mix(in srgb, var(--text-color) 3%, transparent);
+  border-color: color-mix(in srgb, var(--border-color) 55%, transparent);
+  padding: 9px 12px;
+}
+
+/* 关联角色速览条 */
+.acp-detail-roles-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+}
+
+.acp-detail-roles-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.acp-detail-roles-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.acp-detail-role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.03));
+  color: var(--text-color);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.acp-detail-role-pill:hover {
+  background: color-mix(in srgb, var(--text-color) 6%, transparent);
+  border-color: rgba(15, 23, 42, 0.22);
+}
+
+[data-theme="dark"] .acp-detail-role-pill:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.acp-detail-role-model {
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+ * 容器查询响应式：跟随设置区实际可用宽度（无论缩放窗口还是拖动左侧栏）
+ * ========================================================================== */
+
+/* 宽屏（容器 >= 1020px 且 >= 3 个角色）：自动 3 列舒展排布，避免双列卡片过宽 */
+@container acp-page (min-width: 1020px) {
+  .acp-role-grid.is-many {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .acp-md-layout {
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 18px;
+  }
+}
+
+/* 中等宽度（容器 <= 880px）：略微收窄左栏，优先给右侧详情区留空间 */
+@container acp-page (max-width: 880px) {
+  .acp-md-layout {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .acp-md-detail {
+    padding: 15px 16px;
+  }
+}
+
+/* 窄容器（容器 <= 660px）：左栏平滑停靠到顶部变成横滑引擎条，详情面板始终可见不丢失 */
+@container acp-page (max-width: 660px) {
+  .acp-md-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .acp-md-rail {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    gap: 7px;
+    scrollbar-width: thin;
+  }
+
+  .acp-md-rail-item {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 7px 10px;
+    gap: 8px;
+    border-radius: 10px;
+  }
+
+  .acp-md-rail-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+  }
+
+  .acp-md-rail-ver,
+  .acp-md-rail-sub {
+    display: none;
+  }
+
+  .acp-md-rail-add {
+    margin-top: 0;
+    height: auto;
+    flex: 0 0 auto;
+    padding: 7px 11px;
+  }
+}
+
+/* 超窄容器（容器 <= 580px）：角色卡片单列排布、操作按钮常显、边距收紧 */
+@container acp-page (max-width: 580px) {
+  .acp-page-inner {
+    padding: 14px 14px 28px;
+    gap: 12px;
+  }
+
+  .acp-role-grid,
+  .acp-role-grid.is-many {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .acp-role-card-actions {
+    opacity: 1;
+  }
+
+  .acp-acct-row-email {
+    max-width: 170px;
+  }
+}
+
+/* 详情面板内部容器查询：窄详情区自动将双列额度堆叠为单列，防止文字拥挤或溢出 */
+@container acp-detail (max-width: 470px) {
+  .acp-quota-grid,
+  .acp-quota-flat-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .acp-account-add-bar {
+    flex-wrap: wrap;
+  }
 }

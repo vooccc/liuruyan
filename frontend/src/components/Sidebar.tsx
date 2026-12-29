@@ -2,8 +2,9 @@ import { memo, useState, useEffect, useMemo, useRef } from 'react'
 import {
   Plus, MessageSquare, Trash2, Edit3,
   Search, MoreHorizontal, X,
-  ChevronDown, ChevronRight, Smile, Upload, FolderOpen, Users, FileArchive,
+  ChevronDown, ChevronRight, Smile, Upload, FolderOpen, Users, FileArchive, SlidersHorizontal,
 } from 'lucide-react'
+import { deleteAcpRole } from '../api/acp'
 import { Session, listSessions, searchSessions, type SessionSearchHit, deleteSession, updateSessionTitle, Agent, Template, deleteAgent as apiDeleteAgent, updateAgent as apiUpdateAgent, updateAgentBackend, fetchTemplates, createSession, applyTemplateAvatarBackend, getSession, INITIAL_SESSION_PAGE_SIZE } from '../api/chat'
 import { API_BASE, appendAuthToken, waitForBackend } from '../api/base'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
@@ -533,11 +534,22 @@ function Sidebar({
     e.target.value = ''
   }
 
-  /** 删除 Agent（本地 + 后端） */
+  /** 删除 Agent（本地 + 后端；ACP 角色走专用路由回收常驻会话） */
   async function handleDeleteAgent(agentId: string) {
-    const ok = await confirmAction('删除智能体', '确定删除此智能体？其下的会话不会被删除。', 'danger', '删除')
+    const target = agents.find(a => a.id === agentId)
+    const isAcp = target?.runtime?.type === 'acp'
+    const ok = await confirmAction(
+      isAcp ? '移除外部智能体' : '删除智能体',
+      isAcp ? '确定移除此外部智能体角色？其下的历史会话不会被删除。' : '确定删除此智能体？其下的会话不会被删除。',
+      'danger',
+      isAcp ? '移除' : '删除',
+    )
     if (!ok) return
-    apiDeleteAgent(agentId)  // 本地删除 + 异步后端删除
+    if (isAcp) {
+      void deleteAcpRole(agentId).catch((e) => console.error('删除 ACP 角色失败:', e))
+    } else {
+      apiDeleteAgent(agentId)  // 本地删除 + 异步后端删除
+    }
     setAgents(prev => prev.filter(a => a.id !== agentId))
     setExpandedAgents(prev => { const n = new Set(prev); n.delete(agentId); return n })
     setOpenMenuAgentId(null)
@@ -949,23 +961,34 @@ function Sidebar({
               }}
               onClick={e => e.stopPropagation()}
             >
-              <button className="dropdown-item" onClick={() => {
-                // 用菜单按钮位置算头像选择器位置
-                const sidebarRect = sidebarRef.current?.getBoundingClientRect()
-                const left = sidebarRect?.left ?? menuBtnRect.left
-                const bottomUp = menuBtnRect.bottom > window.innerHeight - 260
-                const top = bottomUp ? menuBtnRect.top - 4 : menuBtnRect.bottom + 4
-                setPickerPos({ top, left, bottomUp })
-                setShowAvatarPicker(agent.id)
-                setOpenMenuAgentId(null)
-                setMenuBtnRect(null)
-              }}>
-                <Smile size={14} />
-                <span>更换头像</span>
-              </button>
+              {agent.runtime?.type !== 'acp' && (
+                <button className="dropdown-item" onClick={() => {
+                  // 用菜单按钮位置算头像选择器位置
+                  const sidebarRect = sidebarRef.current?.getBoundingClientRect()
+                  const left = sidebarRect?.left ?? menuBtnRect.left
+                  const bottomUp = menuBtnRect.bottom > window.innerHeight - 260
+                  const top = bottomUp ? menuBtnRect.top - 4 : menuBtnRect.bottom + 4
+                  setPickerPos({ top, left, bottomUp })
+                  setShowAvatarPicker(agent.id)
+                  setOpenMenuAgentId(null)
+                  setMenuBtnRect(null)
+                }}>
+                  <Smile size={14} />
+                  <span>更换头像</span>
+                </button>
+              )}
               <button className="dropdown-item" onClick={() => { onOpenWorkshop?.('edit', agent.id); setOpenMenuAgentId(null); setMenuBtnRect(null) }}>
-                <Edit3 size={14} />
-                <span>人设工坊</span>
+                {agent.runtime?.type === 'acp' ? (
+                  <>
+                    <SlidersHorizontal size={14} />
+                    <span>配置外部智能体</span>
+                  </>
+                ) : (
+                  <>
+                    <Edit3 size={14} />
+                    <span>人设工坊</span>
+                  </>
+                )}
               </button>
               <button className="dropdown-item" onClick={async () => {
                 try {

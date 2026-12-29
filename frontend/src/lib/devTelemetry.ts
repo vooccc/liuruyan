@@ -179,6 +179,9 @@ let _origConsoleError: typeof console.error | null = null
 let _origConsoleWarn: typeof console.warn | null = null
 let _origXhrOpen: typeof XMLHttpRequest.prototype.open | null = null
 let _origXhrSend: typeof XMLHttpRequest.prototype.send | null = null
+let _onGlobalError: ((ev: ErrorEvent) => void) | null = null
+let _onGlobalRejection: ((ev: PromiseRejectionEvent) => void) | null = null
+let _onSecurityPolicyViolation: ((ev: SecurityPolicyViolationEvent) => void) | null = null
 
 // ─── console wrap ──────────────────────────────────────────────────────────
 
@@ -368,10 +371,10 @@ function wrapXHR(): void {
   } as typeof XMLHttpRequest.prototype.send
 }
 
-// ─── 全局 error / unhandledrejection ──────────────────────────────────────
+// ─── 全局 error / unhandledrejection / securitypolicyviolation ──────────────
 
 function wrapGlobalErrors(): void {
-  window.addEventListener('error', (ev: ErrorEvent) => {
+  _onGlobalError = (ev: ErrorEvent) => {
     try {
       record({
         type: 'error',
@@ -388,9 +391,10 @@ function wrapGlobalErrors(): void {
     } catch {
       /* ignore */
     }
-  })
+  }
+  window.addEventListener('error', _onGlobalError)
 
-  window.addEventListener('unhandledrejection', (ev: PromiseRejectionEvent) => {
+  _onGlobalRejection = (ev: PromiseRejectionEvent) => {
     try {
       const reason = ev.reason
       record({
@@ -405,7 +409,32 @@ function wrapGlobalErrors(): void {
     } catch {
       /* ignore */
     }
-  })
+  }
+  window.addEventListener('unhandledrejection', _onGlobalRejection)
+
+  _onSecurityPolicyViolation = (ev: SecurityPolicyViolationEvent) => {
+    try {
+      const directive = ev.effectiveDirective || ev.violatedDirective || 'unknown'
+      const blocked = redactUrlToken(ev.blockedURI || 'inline')
+      const disposition = ev.disposition || 'enforce'
+      const sample = ev.sample ? ` (${ev.sample})` : ''
+      record({
+        type: 'error',
+        level: 'ERROR',
+        ts: Date.now(),
+        name: 'SecurityPolicyViolation',
+        msg: truncate(`[CSP ${disposition}] ${directive} blocked ${blocked}${sample}`, MAX_MSG_CHARS),
+        url: truncate(blocked, 1500),
+        source: ev.sourceFile ? truncate(redactUrlToken(ev.sourceFile), 1000) : undefined,
+        lineno: ev.lineNumber || undefined,
+        colno: ev.columnNumber || undefined,
+        page: nowPage(),
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+  window.addEventListener('securitypolicyviolation', _onSecurityPolicyViolation)
 }
 
 // ─── 入口 ──────────────────────────────────────────────────────────────────
@@ -463,4 +492,17 @@ export function _resetTelemetryForTest(): void {
     XMLHttpRequest.prototype.send = _origXhrSend
     _origXhrSend = null
   }
+  if (_onGlobalError) {
+    window.removeEventListener('error', _onGlobalError)
+    _onGlobalError = null
+  }
+  if (_onGlobalRejection) {
+    window.removeEventListener('unhandledrejection', _onGlobalRejection)
+    _onGlobalRejection = null
+  }
+  if (_onSecurityPolicyViolation) {
+    window.removeEventListener('securitypolicyviolation', _onSecurityPolicyViolation)
+    _onSecurityPolicyViolation = null
+  }
+  window.removeEventListener('beforeunload', flushOnUnload)
 }

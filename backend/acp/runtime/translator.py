@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 _WIN_SLASH_DRIVE_RE = re.compile(r"^/([A-Za-z]:[\\/].*)$")
 
@@ -57,11 +57,177 @@ _SWARM_ACTION_TOOL_NAMES = {
     "manage_subagents": "manage_subagents",
 }
 
+# 跨 ACP 引擎的声明式步骤/待办工具名集合（Antigravity / Claude Code / Codex）
+_TODO_TOOL_TITLES = frozenset({
+    "update_steps",
+    "todo_write",
+    "todowrite",
+    "update_plan",
+})
+
+_TODO_STATUS_ALIASES = {
+    "pending": "pending",
+    "todo": "pending",
+    "queued": "pending",
+    "not_started": "pending",
+    "open": "pending",
+    "in_progress": "in_progress",
+    "in-progress": "in_progress",
+    "inprogress": "in_progress",
+    "doing": "in_progress",
+    "running": "in_progress",
+    "working": "in_progress",
+    "active": "in_progress",
+    "completed": "completed",
+    "complete": "completed",
+    "done": "completed",
+    "finished": "completed",
+    "success": "completed",
+    "succeeded": "completed",
+    "failed": "failed",
+    "fail": "failed",
+    "error": "failed",
+    "blocked": "failed",
+    "stale": "stale",
+    "cancelled": "stale",
+    "canceled": "stale",
+    "skipped": "stale",
+}
+
+_TODO_VALID_PRIORITIES = frozenset({"high", "medium", "low"})
+
 
 def _strip_run_prefix(title: str) -> str:
     t = (title or "").strip()
     t = re.sub(r"^(?:running|run)\s+", "", t, flags=re.IGNORECASE)
     return t.rstrip("?").strip()
+
+
+def _normalize_todo_items(raw_items: Any) -> Optional[List[Dict[str, Any]]]:
+    """将各 ACP 引擎的 steps / plan / todos 条目归一为柳如烟 `todo_write` 标准项列表。"""
+    if not isinstance(raw_items, list):
+        return None
+    normalized: List[Dict[str, Any]] = []
+    for raw in raw_items:
+        item = _to_plain(raw)
+        if not isinstance(item, dict):
+            continue
+        title = ""
+        for key in ("title", "content", "step", "subject", "name"):
+            val = item.get(key)
+            if isinstance(val, str) and val.strip():
+                title = val.strip()
+                break
+        if not title:
+            continue
+
+        raw_status = item.get("status")
+        status = (
+            _TODO_STATUS_ALIASES.get(raw_status.strip().lower(), "pending")
+            if isinstance(raw_status, str) and raw_status.strip()
+            else "pending"
+        )
+        entry: Dict[str, Any] = {"title": title, "status": status}
+
+        raw_id = item.get("id")
+        if raw_id is None:
+            raw_id = item.get("task_id")
+        if raw_id is not None:
+            cleaned_id = str(raw_id).lstrip("#").strip()
+            if cleaned_id:
+                entry["id"] = cleaned_id
+
+        raw_desc = item.get("description")
+        if isinstance(raw_desc, str) and raw_desc.strip():
+            entry["description"] = raw_desc.strip()
+
+        raw_prio = item.get("priority")
+        if isinstance(raw_prio, str) and raw_prio.strip().lower() in _TODO_VALID_PRIORITIES:
+            prio = raw_prio.strip().lower()
+            if prio != "medium":
+                entry["priority"] = prio
+
+        raw_owner = item.get("owner")
+        if isinstance(raw_owner, str) and raw_owner.strip():
+            entry["owner"] = raw_owner.strip()
+
+        normalized.append(entry)
+    return normalized
+
+
+def _extract_todo_items_from_input(raw_input: Any) -> Optional[List[Dict[str, Any]]]:
+    """从工具入参字典中提取 steps / todos / plan / tasks / entries 列表。"""
+    plain = _to_plain(raw_input)
+    if not isinstance(plain, dict):
+        return None
+    for key in ("todos", "steps", "plan", "tasks", "entries", "items"):
+        if key in plain and isinstance(plain[key], list):
+            return _normalize_todo_items(plain[key])
+    return None
+
+
+def _todo_items_signature(todos: List[Dict[str, Any]]) -> Tuple[Tuple[str, str, str], ...]:
+    return tuple((t["title"], t["status"], str(t.get("priority") or "")) for t in todos)
+
+
+def _build_todo_write_result_json(todos: List[Dict[str, Any]]) -> str:
+    """构造与原生 `_handle_todo_write` 同口径的结构化 JSON 结果（纯函数兜底视图）。"""
+    summary: Dict[str, int] = {
+        "total": len(todos),
+        "pending": 0,
+        "in_progress": 0,
+        "completed": 0,
+        "failed": 0,
+    }
+    stale = 0
+    compact: List[Dict[str, Any]] = []
+    for idx, t in enumerate(todos):
+        st = str(t.get("status") or "pending")
+        if st in summary:
+            summary[st] += 1
+        elif st == "stale":
+            stale += 1
+        view: Dict[str, Any] = {
+            "title": t["title"],
+            "status": st,
+            "position": idx,
+        }
+        if t.get("id"):
+            view["id"] = str(t["id"])
+        if t.get("description"):
+            view["description"] = t["description"]
+        if t.get("priority") and t["priority"] != "medium":
+            view["priority"] = t["priority"]
+        if t.get("owner"):
+            view["owner"] = t["owner"]
+        compact.append(view)
+    if stale:
+        summary["stale"] = stale
+    return json.dumps(
+        {"success": True, "summary": summary, "todos": compact},
+        ensure_ascii=False,
+    )
+
+
+def _detect_todo_tool(
+    tool_kind: str,
+    title: str,
+    plain_in: Any,
+    meta: Any = None,
+) -> bool:
+    """识别非 MCP 的声明式执行计划工具（Antigravity update_steps / Claude TodoWrite / Codex update_plan）。"""
+    kind_l = (tool_kind or "").strip().lower()
+    if kind_l not in ("", "other", "think"):
+        return False
+    if isinstance(meta, dict) and meta.get("is_mcp_tool_call") is True:
+        return False
+    stripped_l = _strip_run_prefix(title).lower()
+    if stripped_l in _TODO_TOOL_TITLES:
+        return True
+    head = stripped_l.split(":", 1)[0].strip()
+    if head in _TODO_TOOL_TITLES and _extract_todo_items_from_input(plain_in) is not None:
+        return True
+    return False
 
 
 def _detect_subagent_or_swarm(
@@ -138,6 +304,9 @@ def _infer_display_tool_name(
     subagent_name = _detect_subagent_or_swarm(kind_l, title, plain_in, meta=meta)
     if subagent_name:
         return subagent_name
+
+    if _detect_todo_tool(kind_l, title, plain_in, meta=meta):
+        return "todo_write"
 
     if kind_l == "search":
         is_web = (
@@ -379,6 +548,15 @@ def _extract_tool_input(
 ) -> Dict[str, Any]:
     """把各家 ACP 工具的 rawInput + locations 归一为简洁可读的 input dict。"""
     plain = _to_plain(raw_input)
+    if tool_name == "todo_write":
+        todos = _extract_todo_items_from_input(plain)
+        clean_todo_in: Dict[str, Any] = {}
+        if todos is not None:
+            clean_todo_in["todos"] = todos
+        if isinstance(plain, dict) and plain.get("merge") is True:
+            clean_todo_in["merge"] = True
+        return clean_todo_in
+
     result: Dict[str, Any] = {}
     if isinstance(plain, dict):
         result.update(plain)
@@ -427,7 +605,13 @@ def _extract_tool_input(
     return result
 
 
-def _extract_tool_result_payload(update: Any, tool_name: str) -> str:
+def _extract_tool_result_payload(
+    update: Any,
+    tool_name: str,
+    *,
+    buffered_output: str = "",
+    exit_code: Optional[int] = None,
+) -> str:
     """将 ACP `tool_call_update` 的 content / rawOutput 转为字符串结果（支持原生 FileDiffCard）。"""
     status = str(_get(update, "status") or "completed").lower()
     content_blocks = _get(update, "content") or []
@@ -491,11 +675,31 @@ def _extract_tool_result_payload(update: Any, tool_name: str) -> str:
         if isinstance(plain, str) and plain.strip():
             return plain.strip()[:4000]
 
+    # 4. 回退到流式 _meta.terminal_output_delta / terminal_output 累积缓冲（如 @agentclientprotocol/codex-acp）
+    if buffered_output and buffered_output.strip():
+        out = buffered_output.strip()
+        if len(out) > 4000:
+            out = out[:4000] + "\n…（输出已截断）"
+        if exit_code is not None and exit_code != 0 and f"exit {exit_code}" not in out.lower():
+            return f"[exit {exit_code}]\n{out}"
+        if status == "failed" and not out.lower().startswith("error"):
+            return f"[failed] {out}"
+        return out
+
     if status == "failed":
-        return f"工具 {tool_name} 执行失败"
+        return (
+            f"工具 {tool_name} 执行失败 (exit {exit_code})"
+            if exit_code is not None
+            else f"工具 {tool_name} 执行失败"
+        )
     if status == "cancelled":
         return f"工具 {tool_name} 已取消"
+    if exit_code is not None:
+        return f"已完成 (exit {exit_code})"
     return "已完成"
+
+
+_MAX_BUFFERED_TOOL_OUTPUT_CHARS = 16000
 
 
 class AcpTurnEventTranslator:
@@ -503,6 +707,7 @@ class AcpTurnEventTranslator:
 
     职责：
     - 跟踪本轮已开启的 tool_call_id 对应的展示名
+    - 累积 `_meta.terminal_output_delta` / `terminal_output` / `terminal_exit` 等流式终端输出
     - 避免重复的 tool_call_update(in_progress) 产出多余 tool_result
     - 当流结束时补齐仍未闭环的工具卡片，避免前端永远转圈
     """
@@ -511,8 +716,76 @@ class AcpTurnEventTranslator:
         self._tool_names: Dict[str, str] = {}
         self._emitted_tool_calls: set[str] = set()
         self._emitted_tool_results: set[str] = set()
+        self._tool_output_buffers: Dict[str, List[str]] = {}
+        self._tool_output_lens: Dict[str, int] = {}
+        self._tool_exit_codes: Dict[str, int] = {}
+        self._todo_items_by_call: Dict[str, List[Dict[str, Any]]] = {}
+        self._plan_seq: int = 0
+        self._last_plan_signature: Optional[Tuple[Tuple[str, str, str], ...]] = None
         self.last_usage_model: Optional[str] = None
         self.last_turn_usage: Optional[Dict[str, Any]] = None
+
+    def _remember_todo_input(self, tc_id: str, tool_name: str, raw_in: Any) -> None:
+        if tool_name != "todo_write":
+            return
+        todos = _extract_todo_items_from_input(raw_in)
+        if todos is not None:
+            self._todo_items_by_call[tc_id] = todos
+
+    def _resolve_tool_result_text(
+        self,
+        tc_id: str,
+        tool_name: str,
+        update: Any,
+        *,
+        buffered_output: str,
+        exit_code: Optional[int],
+    ) -> str:
+        status = str(_get(update, "status") or "completed").lower()
+        cached_todos = self._todo_items_by_call.pop(tc_id, None)
+        if tool_name == "todo_write" and status not in ("failed", "cancelled") and cached_todos is not None:
+            self._last_plan_signature = _todo_items_signature(cached_todos)
+            return _build_todo_write_result_json(cached_todos)
+        return _extract_tool_result_payload(
+            update,
+            tool_name,
+            buffered_output=buffered_output,
+            exit_code=exit_code,
+        )
+
+    def _collect_meta_output(self, tc_id: str, meta: Any) -> None:
+        if not tc_id or not isinstance(meta, dict):
+            return
+        for key in ("terminal_output_delta", "terminal_output", "mcp_output_delta"):
+            entry = meta.get(key)
+            if isinstance(entry, dict):
+                chunk = entry.get("data")
+                if chunk is None:
+                    chunk = entry.get("output") or entry.get("text")
+            elif isinstance(entry, str):
+                chunk = entry
+            else:
+                chunk = None
+            if isinstance(chunk, str) and chunk:
+                cur_len = self._tool_output_lens.get(tc_id, 0)
+                if cur_len < _MAX_BUFFERED_TOOL_OUTPUT_CHARS:
+                    remain = _MAX_BUFFERED_TOOL_OUTPUT_CHARS - cur_len
+                    piece = chunk[:remain]
+                    self._tool_output_buffers.setdefault(tc_id, []).append(piece)
+                    self._tool_output_lens[tc_id] = cur_len + len(piece)
+        term_exit = meta.get("terminal_exit")
+        if isinstance(term_exit, dict):
+            ec = term_exit.get("exit_code")
+            if ec is None:
+                ec = term_exit.get("exitCode")
+            if isinstance(ec, int) and not isinstance(ec, bool):
+                self._tool_exit_codes[tc_id] = ec
+
+    def _consume_buffered_output(self, tc_id: str) -> tuple[str, Optional[int]]:
+        chunks = self._tool_output_buffers.pop(tc_id, None) or []
+        self._tool_output_lens.pop(tc_id, None)
+        exit_code = self._tool_exit_codes.pop(tc_id, None)
+        return "".join(chunks), exit_code
 
     def translate(self, update: Any) -> List[Dict[str, Any]]:
         kind = str(_get(update, "session_update", "sessionUpdate", "type") or "")
@@ -540,8 +813,10 @@ class AcpTurnEventTranslator:
             title = str(_get(update, "title") or "")
             raw_in = _get(update, "raw_input", "rawInput")
             meta = _to_plain(_get(update, "field_meta", "_meta", "meta"))
+            self._collect_meta_output(tc_id, meta)
             tool_name = _infer_display_tool_name(tool_kind, title, raw_in, meta=meta)
             self._tool_names[tc_id] = tool_name
+            self._remember_todo_input(tc_id, tool_name, raw_in)
             if tc_id not in self._emitted_tool_calls:
                 self._emitted_tool_calls.add(tc_id)
                 locations = _get(update, "locations")
@@ -556,11 +831,18 @@ class AcpTurnEventTranslator:
             status = str(_get(update, "status") or "").lower()
             if status in ("completed", "failed", "cancelled") and tc_id not in self._emitted_tool_results:
                 self._emitted_tool_results.add(tc_id)
+                buf_out, exit_code = self._consume_buffered_output(tc_id)
                 events.append({
                     "type": "tool_result",
                     "tool_use_id": tc_id,
                     "name": tool_name,
-                    "result": _extract_tool_result_payload(update, tool_name),
+                    "result": self._resolve_tool_result_text(
+                        tc_id,
+                        tool_name,
+                        update,
+                        buffered_output=buf_out,
+                        exit_code=exit_code,
+                    ),
                 })
             return events
 
@@ -572,11 +854,13 @@ class AcpTurnEventTranslator:
             title = str(_get(update, "title") or "")
             raw_in = _get(update, "raw_input", "rawInput")
             meta = _to_plain(_get(update, "field_meta", "_meta", "meta"))
+            self._collect_meta_output(tc_id, meta)
             tool_name = (
                 self._tool_names.get(tc_id)
                 or _infer_display_tool_name(tool_kind, title, raw_in, meta=meta)
             )
             self._tool_names.setdefault(tc_id, tool_name)
+            self._remember_todo_input(tc_id, tool_name, raw_in)
 
             # 若之前未收到 tool_call，先补发一个 tool_call 避免前端孤儿 tool_result
             if tc_id not in self._emitted_tool_calls:
@@ -592,31 +876,49 @@ class AcpTurnEventTranslator:
             status = str(_get(update, "status") or "").lower()
             if status in ("completed", "failed", "cancelled") and tc_id not in self._emitted_tool_results:
                 self._emitted_tool_results.add(tc_id)
+                buf_out, exit_code = self._consume_buffered_output(tc_id)
                 events.append({
                     "type": "tool_result",
                     "tool_use_id": tc_id,
                     "name": tool_name,
-                    "result": _extract_tool_result_payload(update, tool_name),
+                    "result": self._resolve_tool_result_text(
+                        tc_id,
+                        tool_name,
+                        update,
+                        buffered_output=buf_out,
+                        exit_code=exit_code,
+                    ),
                 })
             return events
 
         if kind == "plan":
-            entries = _get(update, "entries") or []
-            if isinstance(entries, list) and entries:
-                lines: List[str] = []
-                icon_map = {"completed": "✓", "in_progress": "▸", "pending": "○"}
-                for item in entries:
-                    st = str(_get(item, "status") or "pending").lower()
-                    content_str = str(_get(item, "content") or "").strip()
-                    if content_str:
-                        lines.append(f"{icon_map.get(st, '○')} {content_str}")
-                if lines:
-                    events.append({
-                        "type": "system_notice",
-                        "kind": "acp_plan",
-                        "content": "\n".join(lines),
-                        "payload": {"entries": [_to_plain(e) for e in entries]},
-                    })
+            # 标准 ACP `plan` 通知（Claude Code TodoWrite/Task*、Codex turn/plan/updated、
+            # 以及合规自定义 ACP 引擎）统一翻译为柳如烟原生 `todo_write` 契约，直接复用任务卡片全链路。
+            raw_entries = _get(update, "entries")
+            todos = _normalize_todo_items(raw_entries)
+            if todos is None:
+                return events
+            if not todos and self._last_plan_signature is None:
+                return events
+            sig = _todo_items_signature(todos)
+            if sig == self._last_plan_signature:
+                return events
+            self._last_plan_signature = sig
+            self._plan_seq += 1
+            tc_id = f"acp_plan_{self._plan_seq}"
+            events.append({
+                "type": "tool_call",
+                "id": tc_id,
+                "tool_use_id": tc_id,
+                "name": "todo_write",
+                "input": {"todos": todos},
+            })
+            events.append({
+                "type": "tool_result",
+                "tool_use_id": tc_id,
+                "name": "todo_write",
+                "result": _build_todo_write_result_json(todos),
+            })
             return events
 
         if kind == "usage_update":
@@ -665,11 +967,23 @@ class AcpTurnEventTranslator:
         for tc_id in list(self._emitted_tool_calls):
             if tc_id not in self._emitted_tool_results:
                 self._emitted_tool_results.add(tc_id)
+                buf_out, exit_code = self._consume_buffered_output(tc_id)
+                tool_name = self._tool_names.get(tc_id, "tool")
+                cached_todos = self._todo_items_by_call.pop(tc_id, None)
+                if tool_name == "todo_write" and cached_todos is not None:
+                    self._last_plan_signature = _todo_items_signature(cached_todos)
+                    result_text = _build_todo_write_result_json(cached_todos)
+                else:
+                    result_text = (
+                        buf_out.strip()[:4000]
+                        if buf_out and buf_out.strip()
+                        else (f"已完成 (exit {exit_code})" if exit_code is not None else "已完成")
+                    )
                 events.append({
                     "type": "tool_result",
                     "tool_use_id": tc_id,
-                    "name": self._tool_names.get(tc_id, "tool"),
-                    "result": "已完成",
+                    "name": tool_name,
+                    "result": result_text,
                 })
         return events
 

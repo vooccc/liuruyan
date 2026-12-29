@@ -310,6 +310,52 @@
           opacity: 1;
         }
       }
+
+      /* 启动失败兜底页样式：放在自带 Tauri nonce 的 <style> 内，避免行内 style="..." 被 CSP 拦截 */
+      .boot-err-overlay,
+      .boot-err-overlay * {
+        user-select: text;
+        -webkit-user-select: text;
+        -webkit-touch-callout: default;
+      }
+      .boot-err-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: #fff;
+        color: #000;
+        font: 13px monospace;
+        padding: 16px;
+        overflow: auto;
+        z-index: 99999;
+      }
+      .boot-err-title {
+        color: #c00;
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+      .boot-err-label {
+        margin: 0 0 4px;
+      }
+      .boot-err-pre {
+        background: #f6f8fa;
+        padding: 8px;
+        border: 1px solid #ddd;
+        margin: 0;
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-all;
+        overflow-wrap: break-word;
+      }
+      .boot-err-meta {
+        color: #666;
+        margin: 12px 0 0;
+        font-size: 11px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
     </style>
     <script>
       // FAIL-SAFE BOOT ERROR REPORTER
@@ -340,15 +386,18 @@
             if (splash && splash.parentNode) splash.parentNode.removeChild(splash);
             var msg = (err && err.stack) || (err && err.message) || String(err);
             var ua = (navigator && navigator.userAgent) || '';
-            var baseUserSelect = 'user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;';
             var html =
-              '<div style="position:fixed;top:0;left:0;right:0;bottom:0;background:#fff;color:#000;font:13px monospace;padding:16px;overflow:auto;z-index:99999;' + baseUserSelect + '">' +
-              '<h2 style="color:#c00;margin:0 0 8px;font-size:16px;' + baseUserSelect + '">柳如烟启动失败</h2>' +
-              '<p style="margin:0 0 4px;' + baseUserSelect + '"><b>' + escapeHtml(label) + '</b></p>' +
-              '<pre style="background:#f6f8fa;padding:8px;border:1px solid #ddd;margin:0;font-size:12px;white-space:pre-wrap;word-break:break-all;overflow-wrap:break-word;' + baseUserSelect + '">' + escapeHtml(msg) + '</pre>' +
-              '<p style="color:#666;margin:12px 0 0;font-size:11px;white-space:pre-wrap;word-break:break-all;' + baseUserSelect + '">URL: ' + escapeHtml(location.href) + '<br>UA: ' + escapeHtml(ua) + '</p>' +
+              '<div class="boot-err-overlay">' +
+              '<h2 class="boot-err-title">柳如烟启动失败</h2>' +
+              '<p class="boot-err-label"><b>' + escapeHtml(label) + '</b></p>' +
+              '<pre class="boot-err-pre">' + escapeHtml(msg) + '</pre>' +
+              '<p class="boot-err-meta">URL: ' + escapeHtml(location.href) + '<br>UA: ' + escapeHtml(ua) + '</p>' +
               '</div>';
-            var root = document.body || document.documentElement;
+            var root = document.body;
+            if (!root && document.documentElement) {
+              root = document.createElement('body');
+              document.documentElement.appendChild(root);
+            }
             if (root) root.innerHTML = html;
           } catch (_) { /* 兜底的兜底也挂了，无能为力 */ }
         }

@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startPcmCapture } from './pcmCapture'
+import { PCM_CAPTURE_WORKLET_URL, startPcmCapture } from './pcmCapture'
 
-let workletSource = ''
+let addModuleSpy: ReturnType<typeof vi.fn>
 let port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn> }
 let stopTrack: ReturnType<typeof vi.fn>
 let closeContext: ReturnType<typeof vi.fn>
@@ -10,17 +12,16 @@ let disconnectNode: ReturnType<typeof vi.fn>
 let disconnectSource: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
+  addModuleSpy = vi.fn().mockResolvedValue(undefined)
   stopTrack = vi.fn()
   closeContext = vi.fn().mockResolvedValue(undefined)
   failNode = false
   disconnectNode = vi.fn()
   disconnectSource = vi.fn()
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: stopTrack }] }) } })
-  vi.stubGlobal('URL', { createObjectURL: () => 'blob:worklet' })
-  vi.stubGlobal('Blob', class { constructor(parts: string[]) { workletSource = parts.join('') } })
   vi.stubGlobal('AudioContext', class {
     state = 'running'
-    audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) }
+    audioWorklet = { addModule: addModuleSpy }
     resume = vi.fn().mockResolvedValue(undefined)
     close = closeContext
     createMediaStreamSource = () => ({ connect: vi.fn(), disconnect: disconnectSource })
@@ -42,6 +43,15 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('PCM capture lifecycle', () => {
+  it('loads AudioWorklet from same-origin static URL compatible with CSP script-src self', async () => {
+    const stream = await startPcmCapture(vi.fn())
+    expect(addModuleSpy).toHaveBeenCalledTimes(1)
+    expect(addModuleSpy).toHaveBeenCalledWith(PCM_CAPTURE_WORKLET_URL)
+    expect(PCM_CAPTURE_WORKLET_URL).toBe('/voice-pcm-worklet.js')
+    expect(PCM_CAPTURE_WORKLET_URL.startsWith('blob:')).toBe(false)
+    await stream.stop()
+  })
+
   it('releases remaining resources when node disconnection fails', async () => {
     const stream = await startPcmCapture(vi.fn())
     disconnectNode.mockImplementation(() => { throw new Error('disconnect failed') })
@@ -94,12 +104,21 @@ describe('PCM capture lifecycle', () => {
 
   it('flushes a short processor frame before acknowledging stop', async () => {
     const stream = await startPcmCapture(vi.fn())
+    const workletSource = readFileSync(
+      resolve(__dirname, '../../public/voice-pcm-worklet.js'),
+      'utf-8',
+    )
     const messages: Array<{ pcm?: Int16Array; type?: string }> = []
+    let registeredName = ''
     let Processor: any
     class Base { port = { postMessage: (data: object) => messages.push(data), onmessage: null } }
     new Function('AudioWorkletProcessor', 'sampleRate', 'registerProcessor', workletSource)(
-      Base, 16000, (_name: string, processor: unknown) => { Processor = processor },
+      Base, 16000, (name: string, processor: unknown) => {
+        registeredName = name
+        Processor = processor
+      },
     )
+    expect(registeredName).toBe('voice-pcm-capture')
     const processor = new Processor()
     processor.process([[new Float32Array(128).fill(0.5)]])
     expect(messages).toHaveLength(0)

@@ -360,6 +360,222 @@
   cursor: not-allowed;
 }
 
+/* 新建角色双轨分流条（自有伙伴 vs 外部智能体） */
+.ws-create-track-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 580px;
+  margin: 0 auto 18px;
+}
+
+.ws-create-track-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.025));
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ws-create-track-btn:hover {
+  border-color: color-mix(in srgb, var(--primary-color, #c4a77d) 42%, var(--border-color));
+  color: var(--text-color);
+}
+
+.ws-create-track-btn.is-active {
+  border-color: var(--primary-color, #c4a77d);
+  background: color-mix(in srgb, var(--primary-color, #c4a77d) 9%, var(--bg-color));
+  color: var(--text-color);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color, #c4a77d) 28%, transparent);
+}
+
+.ws-create-track-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ws-create-track-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  line-height: 1.2;
+}
+
+.ws-create-track-text small {
+  font-size: 11px;
+  color: var(--text-muted, var(--text-secondary));
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 外部智能体快速接入卡片区 */
+.ws-ext-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.ws-ext-panel {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-ext-intro {
+  margin-bottom: 2px;
+}
+
+.ws-ext-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 620px) {
+  .ws-ext-grid,
+  .ws-create-track-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ws-ext-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ws-ext-card.is-ready {
+  border-color: color-mix(in srgb, #16a34a 28%, var(--border-color));
+}
+
+.ws-ext-card:hover {
+  border-color: color-mix(in srgb, var(--primary-color, #c4a77d) 40%, var(--border-color));
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+}
+
+.ws-ext-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-ext-card-id {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ws-ext-card-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.03));
+  flex-shrink: 0;
+}
+
+.ws-ext-card-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ws-ext-card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ws-ext-card-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-ext-card-vendor {
+  font-size: 10.5px;
+  color: var(--text-muted, var(--text-secondary));
+  flex-shrink: 0;
+}
+
+.ws-ext-card-tag {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-ext-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 20px;
+}
+
+.ws-ext-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+.ws-ext-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.03));
+  border: 1px solid var(--border-color);
+}
+
+.ws-ext-footer-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  flex: 1;
+  min-width: 220px;
+}
+
 /* --- Body (scrollable area) --- */
 .workshop-body {
   flex: 1;

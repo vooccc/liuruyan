@@ -430,9 +430,9 @@ function Root() {
           mode={mode}
           agentId={agentId}
           onClose={() => { void closeStandaloneWindow() }}
-          onAgentCreated={async () => {
+          onAgentCreated={async (newId) => {
             const { emitTo } = await import('@tauri-apps/api/event')
-            await emitTo('main', 'liuruyan://agents-changed')
+            await emitTo('main', 'liuruyan://agents-changed', { selectAgentId: newId })
           }}
           onAgentUpdated={async () => {
             const { emitTo } = await import('@tauri-apps/api/event')

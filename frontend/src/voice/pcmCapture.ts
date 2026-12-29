@@ -2,7 +2,8 @@
  * 麦克风 PCM 采集：AudioContext（设备原生采样率）→ 线性插值重采样到 16k 单声道 PCM16，
  * 每 100ms 回调一帧（1600 样本 / 3200 字节），附 RMS 电平（0..1，驱动波形动画）。
  *
- * 用 Blob URL 内联 AudioWorklet（不落盘、不受构建管线影响，删除本模块无残留文件）。
+ * AudioWorklet 代码位于 public/voice-pcm-worklet.js，以同源静态路径加载，
+ * 严格兼容 Tauri 生产包 CSP `script-src 'self'`（不使用会被拦截的 Blob URL）。
  * 兼容 WebView2 / Chrome / Edge / Safari 14.1+。
  */
 
@@ -20,89 +21,16 @@ export interface PcmStream {
   stop: () => Promise<void>
 }
 
-const TARGET_RATE = 16000
-const CHUNK_SAMPLES = TARGET_RATE / 10 // 100ms
+const BASE_URL = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '')
 
-const WORKLET_SRC = `
-class PcmCaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super()
-    this._ratio = sampleRate / ${TARGET_RATE}
-    this._phase = 0      // 重采样游标（相对本帧 buf[0]，取值 [0, ratio)）
-    this._prevTail = 0   // 上一帧最后一个样本（跨帧插值用）
-    this._out = []       // 待打包的 16k 输出样本
-    this._stopped = false
-    this.port.onmessage = ({ data }) => {
-      if (data.type !== 'stop') return
-      this._stopped = true
-      this._flush(true)
-      this.port.postMessage({ type: 'stopped' })
-    }
-  }
+/** 同源静态 AudioWorklet 模块路径（满足 CSP script-src 'self'）。 */
+export const PCM_CAPTURE_WORKLET_URL = `${BASE_URL}/voice-pcm-worklet.js`
 
-  process(inputs) {
-    if (this._stopped) return false
-    const input = inputs[0]
-    if (!input || input.length === 0 || !input[0]) return true
-    const ch = input[0]
-    if (ch.length === 0) return true
-
-    // buf = [上帧尾样本, ...本帧样本]，线性插值可跨帧边界
-    const buf = new Float32Array(ch.length + 1)
-    buf[0] = this._prevTail
-    for (let i = 0; i < ch.length; i++) buf[i + 1] = ch[i]
-    this._prevTail = ch[ch.length - 1]
-
-    const last = buf.length - 1
-    let t = this._phase
-    while (t < last) {
-      const i = Math.floor(t)
-      const frac = t - i
-      const s = buf[i] + (buf[i + 1] - buf[i]) * frac
-      this._emit(s)
-      t += this._ratio
-    }
-    // 游标折到下帧坐标：下帧 buf'[0] == 本帧 buf[last]
-    this._phase = t - last
-
-    this._flush()
-    return true
-  }
-
-  _emit(s) {
-    this._out.push(s)
-  }
-
-  _flush(final = false) {
-    const count = final ? this._out.length : ${CHUNK_SAMPLES}
-    if (!count || this._out.length < count) return
-    let sumSq = 0
-    const pcm = new Int16Array(count)
-    for (let i = 0; i < count; i++) {
-      let s = this._out[i]
-      if (s > 1) s = 1; else if (s < -1) s = -1
-      sumSq += s * s
-      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff
-    }
-    this._out = this._out.slice(count)
-    const rms = Math.sqrt(sumSq / count)
-    this.port.postMessage({ pcm: pcm, level: rms }, [pcm.buffer])
-  }
-}
-registerProcessor('voice-pcm-capture', PcmCaptureProcessor)
-`
-
-let _workletUrl: string | null = null
-let _workletLoadedCtxs = new WeakSet<AudioContext>()
+const _workletLoadedCtxs = new WeakSet<AudioContext>()
 
 async function ensureWorklet(ctx: AudioContext): Promise<void> {
   if (_workletLoadedCtxs.has(ctx)) return
-  if (!_workletUrl) {
-    _workletUrl = URL.createObjectURL(
-      new Blob([WORKLET_SRC], { type: 'application/javascript' }),
-    )
-  }
-  await ctx.audioWorklet.addModule(_workletUrl)
+  await ctx.audioWorklet.addModule(PCM_CAPTURE_WORKLET_URL)
   _workletLoadedCtxs.add(ctx)
 }
 

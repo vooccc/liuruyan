@@ -9,9 +9,12 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, ChevronRight, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Loader2, LogIn, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import {
+  createAcpAccount,
   createAcpRole,
+  launchAcpAccountLogin,
+  launchAcpEngineLogin,
   probeAcpAccount,
   probeAcpEngine,
   updateAcpRole,
@@ -20,6 +23,7 @@ import {
   type AcpPermissionMode,
   type AcpRoleRecord,
 } from '../../api/acp'
+import { invalidateAcpOptionsCache } from '../AcpRoleModelPicker'
 
 import AcpEngineIcon, { LEGACY_ACP_EMOJI_AVATARS, parseAcpAvatarEngine } from '../AcpEngineIcon'
 
@@ -37,6 +41,7 @@ interface AcpRoleEditorModalProps {
   engines: AcpEngineRow[]
   presets: AcpInstructionPreset[]
   initialEngineId?: string
+  initialAccountId?: string
   editingRole?: AcpRoleRecord | null
   onClose: () => void
   onSaved: (role: AcpRoleRecord) => void
@@ -48,6 +53,7 @@ export default function AcpRoleEditorModal({
   engines,
   presets,
   initialEngineId,
+  initialAccountId,
   editingRole,
   onClose,
   onSaved,
@@ -80,6 +86,16 @@ export default function AcpRoleEditorModal({
   const [probingEngine, setProbingEngine] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [addingAccount, setAddingAccount] = useState(false)
+  const [newAccountLabel, setNewAccountLabel] = useState('')
+  const [creatingAccount, setCreatingAccount] = useState(false)
+  const [awaitingLogin, setAwaitingLogin] = useState<{
+    engineId: string
+    accountId: string
+    label: string
+    startedAt: number
+  } | null>(null)
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null)
 
   const activeEngine = useMemo(
     () => engines.find((e) => e.id === engineId) || engines[0] || null,
@@ -89,6 +105,10 @@ export default function AcpRoleEditorModal({
   useEffect(() => {
     if (!open) return
     setError(null)
+    setInlineNotice(null)
+    setAddingAccount(false)
+    setNewAccountLabel('')
+    setAwaitingLogin(null)
     setShowAdvanced(false)
     if (editingRole) {
       const rt = editingRole.runtime
@@ -110,7 +130,11 @@ export default function AcpRoleEditorModal({
       const eng = engines.find((e) => e.id === defaultEngine) || engines[0]
       const eid = eng?.id || 'antigravity'
       setEngineId(eid)
-      setAccountId('')
+      const validInitAcc =
+        initialAccountId && (eng?.accounts || []).some((a) => a.id === initialAccountId && !a.is_default)
+          ? initialAccountId
+          : ''
+      setAccountId(validInitAcc)
       setName('')
       setAvatar(`acp:${eid}`)
       setDescription('')
@@ -120,7 +144,7 @@ export default function AcpRoleEditorModal({
       setInstructions('')
       setIncludeCustomizations(false)
     }
-  }, [open, editingRole, defaultEngine, engines])
+  }, [open, editingRole, defaultEngine, initialAccountId, engines])
 
   // 打开弹窗、切引擎或切账号时，若目标引擎/账号已安装但尚未探测过，自动轻探测拉一次模型目录
   useEffect(() => {
@@ -170,6 +194,58 @@ export default function AcpRoleEditorModal({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
+  // 弹窗内原地拉起官方登录后，自动轮询 + 聚焦探测登录态与模型目录
+  useEffect(() => {
+    if (!open || !awaitingLogin) return undefined
+    let stopped = false
+    let inFlight = false
+    const { engineId: targetEngineId, accountId: targetAccountId, label, startedAt } = awaitingLogin
+
+    const checkOnce = async (fromFocus: boolean) => {
+      if (stopped || inFlight) return
+      if (fromFocus && Date.now() - startedAt < 2500) return
+      inFlight = true
+      try {
+        if (targetAccountId && targetAccountId !== 'default') {
+          const res = await probeAcpAccount(targetEngineId, targetAccountId, true)
+          if (stopped) return
+          invalidateAcpOptionsCache(targetEngineId)
+          onEngineUpdated?.(res.engine)
+          if (res.status.connected) {
+            setAwaitingLogin(null)
+            setInlineNotice(`账号「${label}」已完成官方登录并就绪`)
+          }
+        } else {
+          const updated = await probeAcpEngine(targetEngineId, { forceQuota: true })
+          if (stopped) return
+          invalidateAcpOptionsCache(targetEngineId)
+          onEngineUpdated?.(updated)
+          if (updated.status.connected) {
+            setAwaitingLogin(null)
+            setInlineNotice(`${updated.name} 已完成官方登录并就绪`)
+          }
+        }
+      } catch {
+        // 静默重试
+      } finally {
+        inFlight = false
+      }
+    }
+
+    const timer = window.setInterval(() => {
+      void checkOnce(false)
+    }, 3500)
+    const onFocus = () => {
+      void checkOnce(true)
+    }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [open, awaitingLogin, onEngineUpdated])
+
   if (!open) return null
 
   const engineAccounts = activeEngine?.supports_multi_account ? (activeEngine.accounts || []) : []
@@ -188,8 +264,75 @@ export default function AcpRoleEditorModal({
     setAccountId('')
     setModel('')
     setThoughtLevel('')
+    setAddingAccount(false)
+    setNewAccountLabel('')
+    setInlineNotice(null)
     if (!isEditing || parseAcpAvatarEngine(avatar)) {
       setAvatar(`acp:${nextId}`)
+    }
+  }
+
+  const handleCreateAccountInline = async () => {
+    const label = newAccountLabel.trim()
+    if (!activeEngine || !label || creatingAccount) return
+    setCreatingAccount(true)
+    setError(null)
+    setInlineNotice(null)
+    try {
+      const res = await createAcpAccount(activeEngine.id, label)
+      onEngineUpdated?.(res.engine)
+      setAccountId(res.account.id)
+      setNewAccountLabel('')
+      setAddingAccount(false)
+      invalidateAcpOptionsCache(activeEngine.id)
+      try {
+        await launchAcpAccountLogin(activeEngine.id, res.account.id)
+        setAwaitingLogin({
+          engineId: activeEngine.id,
+          accountId: res.account.id,
+          label: res.account.label,
+          startedAt: Date.now(),
+        })
+        setInlineNotice(`已创建并选中「${res.account.label}」，已打开官方登录终端，授权完成后自动刷新模型列表`)
+      } catch (loginExc) {
+        const msg = loginExc instanceof Error ? loginExc.message : String(loginExc)
+        setInlineNotice(`已创建并选中「${res.account.label}」，请点击下方「官方登录」完成授权（${msg}）`)
+      }
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc))
+    } finally {
+      setCreatingAccount(false)
+    }
+  }
+
+  const handleLaunchInlineLogin = async () => {
+    if (!activeEngine) return
+    setError(null)
+    setInlineNotice(null)
+    try {
+      if (accountId && accountId !== 'default') {
+        const acc = engineAccounts.find((a) => a.id === accountId)
+        await launchAcpAccountLogin(activeEngine.id, accountId)
+        setAwaitingLogin({
+          engineId: activeEngine.id,
+          accountId,
+          label: acc?.label || accountId,
+          startedAt: Date.now(),
+        })
+        setInlineNotice(`已打开「${acc?.label || accountId}」官方登录终端，授权完成后自动刷新`)
+      } else {
+        await launchAcpEngineLogin(activeEngine.id)
+        setAwaitingLogin({
+          engineId: activeEngine.id,
+          accountId: 'default',
+          label: activeEngine.name,
+          startedAt: Date.now(),
+        })
+        setInlineNotice(`已打开 ${activeEngine.name} 官方登录终端，授权完成后自动刷新`)
+      }
+      invalidateAcpOptionsCache(activeEngine.id)
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc))
     }
   }
 
@@ -293,15 +436,13 @@ export default function AcpRoleEditorModal({
             </div>
           </div>
 
-          {/* 1.5 多账号绑定（所有支持目录隔离多账号的引擎：Antigravity / Codex） */}
+          {/* 1.5 多账号绑定（所有支持目录隔离多账号的引擎：Antigravity / Codex；支持原地新增并登录） */}
           {activeEngine?.supports_multi_account && engineAccounts.length > 0 && (
             <div className="acp-field">
               <span className="acp-label">
                 <span>绑定官方账号</span>
                 <span className="acp-label-sub">
-                  {engineAccounts.length > 1
-                    ? '手动为该角色指定使用哪一个隔离账号'
-                    : '可在 ACP 设置页添加更多隔离账号'}
+                  也可随时在聊天底栏手动切换，此处支持原地新增隔离账号
                 </span>
               </span>
               <div className="acp-seg-group">
@@ -334,7 +475,83 @@ export default function AcpRoleEditorModal({
                     </button>
                   )
                 })}
+                {!addingAccount && (
+                  <button
+                    type="button"
+                    className="acp-seg-btn"
+                    style={{ borderStyle: 'dashed', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    onClick={() => {
+                      setAddingAccount(true)
+                      setError(null)
+                    }}
+                  >
+                    <Plus size={12} />
+                    <span>新增账号</span>
+                  </button>
+                )}
               </div>
+
+              {addingAccount && (
+                <div className="acp-account-add-row" style={{ marginTop: 4 }}>
+                  <input
+                    type="text"
+                    className="acp-input acp-account-add-input"
+                    value={newAccountLabel}
+                    onChange={(e) => setNewAccountLabel(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void handleCreateAccountInline()
+                      } else if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        setAddingAccount(false)
+                        setNewAccountLabel('')
+                      }
+                    }}
+                    placeholder="备注名（如：工作号 / 备用号），回车即创建并打开登录终端"
+                    maxLength={40}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="acp-btn acp-btn-sm acp-btn-primary"
+                    style={{ height: 28, padding: '0 10px' }}
+                    disabled={!newAccountLabel.trim() || creatingAccount}
+                    onClick={() => void handleCreateAccountInline()}
+                  >
+                    {creatingAccount ? <Loader2 size={11} className="spin" /> : '创建并登录'}
+                  </button>
+                  <button
+                    type="button"
+                    className="acp-btn acp-btn-sm acp-btn-soft"
+                    style={{ height: 28, padding: '0 8px' }}
+                    onClick={() => {
+                      setAddingAccount(false)
+                      setNewAccountLabel('')
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+
+              {inlineNotice && (
+                <div className="acp-notice-inline" style={{ marginTop: 4, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>{inlineNotice}</span>
+                  {awaitingLogin && (
+                    <button
+                      type="button"
+                      className="acp-btn acp-btn-sm acp-btn-soft"
+                      style={{ height: 22, padding: '0 8px', fontSize: 11, flexShrink: 0 }}
+                      onClick={() => void handleRefreshOptions()}
+                      disabled={probingEngine}
+                    >
+                      {probingEngine ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
+                      <span>立即检测</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -444,12 +661,25 @@ export default function AcpRoleEditorModal({
                 ))}
               </div>
             ) : (
-              <div className="acp-notice-inline">
-                {probingEngine
-                  ? '正在向官方 CLI 读取可用模型列表…'
-                  : effectiveStatus?.auth_required
-                    ? '该账号尚未登录，创建后可随时完成官方登录并切换模型（目前将使用 CLI 默认模型）。'
-                    : '未探测到模型列表，将直接使用官方 CLI 的默认模型（也可点击右上角「拉取原生列表」）。'}
+              <div className="acp-notice-inline" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <span>
+                  {probingEngine
+                    ? '正在向官方 CLI 读取可用模型列表…'
+                    : effectiveStatus?.auth_required
+                      ? '该账号尚未登录，可直接原地完成官方登录，或先创建角色稍后再登。'
+                      : '未探测到模型列表，将直接使用官方 CLI 的默认模型（也可点击右上角「拉取原生列表」）。'}
+                </span>
+                {effectiveStatus?.auth_required && activeEngine?.status.installed && (
+                  <button
+                    type="button"
+                    className="acp-btn acp-btn-sm acp-btn-primary"
+                    style={{ height: 24, padding: '0 9px', fontSize: 11, flexShrink: 0 }}
+                    onClick={() => void handleLaunchInlineLogin()}
+                  >
+                    <LogIn size={11} />
+                    <span>官方登录</span>
+                  </button>
+                )}
               </div>
             )}
 

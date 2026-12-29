@@ -20,7 +20,21 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, ExternalLink, Loader2, RefreshCw, Settings2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
+  Copy,
+  ExternalLink,
+  Loader2,
+  LogIn,
+  Plus,
+  RefreshCw,
+  Settings2,
+} from 'lucide-react'
 import { openExternal } from '../lib/externalLinks'
 import AntigravityColor from '@lobehub/icons/es/Antigravity/components/Color'
 import ClaudeColor from '@lobehub/icons/es/Claude/components/Color'
@@ -31,9 +45,14 @@ import OpenAIMono from '@lobehub/icons/es/OpenAI/components/Mono'
 import QwenColor from '@lobehub/icons/es/Qwen/components/Color'
 import type { Agent } from '../api/chat'
 import {
+  createAcpAccount,
   getAcpEngineBadgeMeta,
   getAcpRoleOptions,
+  launchAcpAccountLogin,
+  launchAcpEngineLogin,
+  probeAcpAccount,
   updateAcpRole,
+  type AcpAccountRow,
   type AcpConfigOptionItem,
   type AcpRoleOptionsResponse,
 } from '../api/acp'
@@ -320,6 +339,18 @@ export function AcpModelOptionPanel({
   const [copiedVerify, setCopiedVerify] = useState(false)
   const [highlightIdx, setHighlightIdx] = useState(-1)
   const [flyoutTarget, setFlyoutTarget] = useState<FlyoutTarget | null>(null)
+  const [accountViewOpen, setAccountViewOpen] = useState(false)
+  const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null)
+  const [addingAccount, setAddingAccount] = useState(false)
+  const [newAccountLabel, setNewAccountLabel] = useState('')
+  const [creatingAccount, setCreatingAccount] = useState(false)
+  const [awaitingAccountLogin, setAwaitingAccountLogin] = useState<{
+    engineId: string
+    accountId: string
+    label: string
+    startedAt: number
+  } | null>(null)
+  const [accountNotice, setAccountNotice] = useState<string | null>(null)
 
   const rootRef = useRef<HTMLDivElement>(null)
   const openFlyoutTimerRef = useRef<number | null>(null)
@@ -406,6 +437,149 @@ export function AcpModelOptionPanel({
   const cliDefaultThought = catalog?.current_thought_level ?? null
   const hasThoughts = thoughtLevels.length > 0
   const engineId = data?.runtime?.engine || initialEngineId || undefined
+  const supportsMultiAccount = Boolean(data?.engine?.supports_multi_account)
+  const currentAccountId = data?.runtime?.account_id || 'default'
+
+  const accountRows = useMemo<AcpAccountRow[]>(() => {
+    if (!supportsMultiAccount) return []
+    if (Array.isArray(data?.accounts) && data.accounts.length > 0) {
+      return data.accounts
+    }
+    if (data?.account && data?.status) {
+      return [
+        {
+          ...data.account,
+          role_count: 1,
+          status: data.status,
+        },
+      ]
+    }
+    return []
+  }, [data?.account, data?.accounts, data?.status, supportsMultiAccount])
+
+  // 在弹窗内为隔离账号拉起登录后，窗口重新聚焦时自动探测并刷新账号列表
+  useEffect(() => {
+    if (!awaitingAccountLogin) return undefined
+    let stopped = false
+    let inFlight = false
+    const { engineId: targetEngineId, accountId: targetAccountId, label, startedAt } = awaitingAccountLogin
+
+    const checkOnce = async (fromFocus: boolean) => {
+      if (stopped || inFlight) return
+      if (fromFocus && Date.now() - startedAt < 2500) return
+      inFlight = true
+      try {
+        const res = await probeAcpAccount(targetEngineId, targetAccountId, true)
+        if (stopped) return
+        if (res.status.connected) {
+          setAwaitingAccountLogin(null)
+          setAccountNotice(`账号「${label}」登录成功，可直接点击切换`)
+          invalidateAcpOptionsCache(targetEngineId)
+          await fetchOptions(false)
+        }
+      } catch {
+        // 静默等待下次检测
+      } finally {
+        inFlight = false
+      }
+    }
+
+    const timer = window.setInterval(() => {
+      void checkOnce(false)
+    }, 3500)
+    const onFocus = () => {
+      void checkOnce(true)
+    }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [awaitingAccountLogin, fetchOptions])
+
+  const handleSwitchAccount = useCallback(async (acc: AcpAccountRow) => {
+    if (!engineId || switchingAccountId || saving) return
+    const nextAccId = acc.is_default ? null : acc.id
+    const curAccId = data?.runtime?.account_id || null
+    if (nextAccId === curAccId) {
+      setAccountViewOpen(false)
+      return
+    }
+    setSwitchingAccountId(acc.id)
+    setError(null)
+    setAccountNotice(null)
+    try {
+      await updateAcpRole(agentId, { account_id: nextAccId })
+      OPTIONS_CACHE.delete(agentId)
+      OPTIONS_CACHE_AT.delete(agentId)
+      const fresh = await fetchAcpRoleOptionsDedup(agentId, false)
+      setData(fresh)
+      onDataLoadedRef.current?.(fresh)
+      onChanged?.(fresh.runtime?.model ?? null, fresh.runtime?.thought_level ?? null)
+      setAccountViewOpen(false)
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc))
+    } finally {
+      setSwitchingAccountId(null)
+    }
+  }, [agentId, data?.runtime?.account_id, engineId, onChanged, saving, switchingAccountId])
+
+  const handleLoginInlineAccount = useCallback(async (acc: AcpAccountRow) => {
+    if (!engineId) return
+    setError(null)
+    setAccountNotice(null)
+    try {
+      if (acc.is_default) {
+        await launchAcpEngineLogin(engineId)
+      } else {
+        await launchAcpAccountLogin(engineId, acc.id)
+      }
+      invalidateAcpOptionsCache(engineId)
+      setAwaitingAccountLogin({
+        engineId,
+        accountId: acc.id,
+        label: acc.label,
+        startedAt: Date.now(),
+      })
+      setAccountNotice(`已打开「${acc.label}」官方登录终端，授权完成后切回窗口自动就绪`)
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc))
+    }
+  }, [engineId])
+
+  const handleCreateAndLoginAccount = useCallback(async () => {
+    const label = newAccountLabel.trim()
+    if (!engineId || !label || creatingAccount) return
+    setCreatingAccount(true)
+    setError(null)
+    setAccountNotice(null)
+    try {
+      const created = await createAcpAccount(engineId, label)
+      setNewAccountLabel('')
+      setAddingAccount(false)
+      invalidateAcpOptionsCache(engineId)
+      // 创建即自动拉起官方登录终端，省去「先建空壳再手动点登录」两步操作
+      try {
+        await launchAcpAccountLogin(engineId, created.account.id)
+        setAwaitingAccountLogin({
+          engineId,
+          accountId: created.account.id,
+          label: created.account.label,
+          startedAt: Date.now(),
+        })
+        setAccountNotice(`已创建「${created.account.label}」并打开官方登录终端，授权完成后自动刷新`)
+      } catch (loginExc) {
+        const msg = loginExc instanceof Error ? loginExc.message : String(loginExc)
+        setAccountNotice(`已创建「${created.account.label}」，请点击右侧「登录」完成授权（${msg}）`)
+      }
+      await fetchOptions(false)
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc))
+    } finally {
+      setCreatingAccount(false)
+    }
+  }, [creatingAccount, engineId, fetchOptions, newAccountLabel])
 
   const compactQuota = useMemo(
     () => pickCompactQuotaBuckets(data?.status?.quota_buckets, activeModel || cliDefaultModelId),
@@ -538,6 +712,15 @@ export function AcpModelOptionPanel({
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault()
+      if (accountViewOpen) {
+        if (addingAccount) {
+          setAddingAccount(false)
+          setNewAccountLabel('')
+        } else {
+          setAccountViewOpen(false)
+        }
+        return
+      }
       if (flyoutTarget) {
         clearFlyoutTimers()
         setFlyoutTarget(null)
@@ -546,6 +729,7 @@ export function AcpModelOptionPanel({
       }
       return
     }
+    if (accountViewOpen) return
     if (selectableRows.length === 0) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -708,6 +892,195 @@ export function AcpModelOptionPanel({
         </div>
       </div>,
       document.body,
+    )
+  }
+
+  if (accountViewOpen && supportsMultiAccount) {
+    return (
+      <div
+        ref={rootRef}
+        className={`acp-mp-root ${embedded ? 'is-embedded' : ''}`}
+        onKeyDown={handleKeyDown}
+        tabIndex={-1}
+        data-testid="acp-mp-account-drawer"
+      >
+        <div className="acp-mp-head">
+          <button
+            type="button"
+            className="acp-mp-back-btn"
+            onClick={() => {
+              setAccountViewOpen(false)
+              setAddingAccount(false)
+              setNewAccountLabel('')
+            }}
+          >
+            <ArrowLeft size={13} />
+            <span>切换 {data?.engine?.name || badge.name} 账号</span>
+          </button>
+          <button
+            type="button"
+            className="lr-model-panel__search-action"
+            onClick={() => void fetchOptions(true)}
+            disabled={loading || Boolean(switchingAccountId)}
+            title="刷新各账号登录态与剩余额度"
+            aria-label="刷新账号状态"
+          >
+            {loading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={12.5} />}
+          </button>
+        </div>
+
+        <div className="lr-model-panel__list acp-mp-list acp-mp-account-list" role="listbox" aria-label="选择隔离账号">
+          {error && <div className="acp-error-banner" style={{ margin: '2px 4px 6px' }}>{error}</div>}
+          {accountNotice && (
+            <div className="acp-notice-inline" style={{ margin: '2px 4px 6px', fontSize: 11 }}>
+              {accountNotice}
+            </div>
+          )}
+
+          {accountRows.map((acc) => {
+            const isSelected = acc.is_default
+              ? (!currentAccountId || currentAccountId === 'default')
+              : currentAccountId === acc.id
+            const isSwitching = switchingAccountId === acc.id
+            const accSt = acc.status
+            const accNeedsVerify = Boolean(accSt.connected && accSt.verification_required)
+            const concreteEmail =
+              accSt.account_label &&
+              accSt.account_label !== acc.label &&
+              !accSt.account_label.includes('官方账号') &&
+              accSt.account_label !== 'Google Cloud / Gemini'
+                ? accSt.account_label
+                : null
+            const quotaPicked = pickCompactQuotaBuckets(accSt.quota_buckets, activeModel || cliDefaultModelId)
+            const quotaSummary = !accNeedsVerify && quotaPicked.items.length > 0
+              ? quotaPicked.items.map((b) => `${formatCompactQuotaWindow(b)} ${b.remaining_percent}%`).join(' · ')
+              : null
+            const dotCls = accNeedsVerify
+              ? 'is-auth'
+              : accSt.connected
+                ? 'is-ready'
+                : accSt.auth_required
+                  ? 'is-auth'
+                  : 'is-installed'
+
+            return (
+              <div
+                key={acc.id}
+                role="option"
+                aria-selected={isSelected}
+                data-testid={`acp-mp-account-row-${acc.id}`}
+                className={`acp-mp-account-row ${isSelected ? 'is-active' : ''}`}
+                onClick={() => {
+                  if (!isSwitching) void handleSwitchAccount(acc)
+                }}
+              >
+                <span className={`acp-account-dot ${dotCls}`} />
+                <div className="acp-mp-account-row-main">
+                  <div className="acp-mp-account-row-top">
+                    <span className="acp-mp-account-row-name">{acc.label}</span>
+                    {accSt.account_tier && (
+                      <span className="acp-mp-account-row-tier">{accSt.account_tier}</span>
+                    )}
+                  </div>
+                  <div className="acp-mp-account-row-sub">
+                    {accNeedsVerify
+                      ? '需验证 Google 账号'
+                      : quotaSummary
+                        ? `${concreteEmail ? `${concreteEmail} · ` : ''}${quotaSummary}`
+                        : concreteEmail
+                          ? concreteEmail
+                          : accSt.connected
+                            ? '已就绪'
+                            : accSt.auth_required
+                              ? '未登录'
+                              : '待检测'}
+                  </div>
+                </div>
+                <div className="acp-mp-account-row-trail" onClick={(e) => e.stopPropagation()}>
+                  {isSwitching ? (
+                    <Loader2 size={13} className="spin" />
+                  ) : !accSt.connected && accSt.auth_required ? (
+                    <button
+                      type="button"
+                      className="acp-mp-inline-login-btn"
+                      onClick={() => void handleLoginInlineAccount(acc)}
+                      title={`打开「${acc.label}」官方登录终端`}
+                    >
+                      <LogIn size={11} />
+                      <span>登录</span>
+                    </button>
+                  ) : isSelected ? (
+                    <Check size={14} className="lr-model-row__check" />
+                  ) : null}
+                </div>
+              </div>
+            )
+          })}
+
+          {addingAccount ? (
+            <div className="acp-mp-account-add-form">
+              <input
+                type="text"
+                className="acp-input acp-mp-account-add-input"
+                value={newAccountLabel}
+                onChange={(e) => setNewAccountLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleCreateAndLoginAccount()
+                  } else if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setAddingAccount(false)
+                    setNewAccountLabel('')
+                  }
+                }}
+                placeholder="备注名（如：备用号），回车创建并登录"
+                maxLength={40}
+                autoFocus
+              />
+              <button
+                type="button"
+                className="acp-btn acp-btn-sm acp-btn-primary"
+                style={{ height: 26, padding: '0 9px', fontSize: 11 }}
+                disabled={!newAccountLabel.trim() || creatingAccount}
+                onClick={() => void handleCreateAndLoginAccount()}
+              >
+                {creatingAccount ? <Loader2 size={11} className="spin" /> : '创建并登录'}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="acp-mp-account-add-trigger"
+              data-testid="acp-mp-add-account-btn"
+              onClick={() => {
+                setAddingAccount(true)
+                setError(null)
+              }}
+            >
+              <Plus size={12.5} />
+              <span>新增隔离账号并登录</span>
+            </button>
+          )}
+        </div>
+
+        <div className="lr-model-panel__footer acp-mp-footer">
+          <span className="acp-mp-proto-hint">手动切号 · 目录物理隔离</span>
+          {onOpenAcpSettings && (
+            <button
+              type="button"
+              className="acp-mp-settings-btn"
+              onClick={() => {
+                onClose?.()
+                onOpenAcpSettings()
+              }}
+            >
+              <Settings2 size={12.5} />
+              <span>ACP 设置</span>
+            </button>
+          )}
+        </div>
+      </div>
     )
   }
 
@@ -1010,10 +1383,44 @@ export function AcpModelOptionPanel({
         </div>
       )}
 
-      {/* 固定底栏：套餐 + 当前账号身份 + ACP 设置 */}
+      {/* 固定底栏：套餐 + 当前账号身份（支持多账号引擎可原地点击切号）+ ACP 设置 */}
       <div className="lr-model-panel__footer acp-mp-footer">
         <div className="acp-mp-footer-meta" title={footerAccountInfo.tooltip}>
-          {footerAccountInfo.tier || footerAccountInfo.secondary ? (
+          {supportsMultiAccount ? (
+            <button
+              type="button"
+              className="acp-mp-account-switch-btn"
+              data-testid="acp-mp-account-trigger"
+              onClick={() => {
+                clearFlyoutTimers()
+                setFlyoutTarget(null)
+                setAccountNotice(null)
+                setError(null)
+                setAccountViewOpen(true)
+              }}
+              title={
+                footerAccountInfo.tooltip
+                  ? `${footerAccountInfo.tooltip}（点击手动切换或新增账号）`
+                  : '点击手动切换或新增隔离账号'
+              }
+            >
+              <span className="acp-mp-tier-badge">
+                <span className={`acp-mp-tier-dot ${data?.status?.verification_required ? 'is-warn' : ''}`} />
+                {footerAccountInfo.tier && (
+                  <span className="acp-mp-tier-text">{footerAccountInfo.tier}</span>
+                )}
+                {footerAccountInfo.tier && footerAccountInfo.secondary && (
+                  <span className="acp-mp-tier-sep" aria-hidden="true">·</span>
+                )}
+                {footerAccountInfo.secondary ? (
+                  <span className="acp-mp-account-ident">{footerAccountInfo.secondary}</span>
+                ) : !footerAccountInfo.tier ? (
+                  <span className="acp-mp-tier-text">{data?.account?.label || '本机默认账号'}</span>
+                ) : null}
+              </span>
+              <ChevronsUpDown size={11.5} className="acp-mp-account-switch-caret" />
+            </button>
+          ) : footerAccountInfo.tier || footerAccountInfo.secondary ? (
             <span className="acp-mp-tier-badge">
               <span className={`acp-mp-tier-dot ${data?.status?.verification_required ? 'is-warn' : ''}`} />
               {footerAccountInfo.tier && (
@@ -1085,6 +1492,9 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
   const [cachedVerificationRequired, setCachedVerificationRequired] = useState<boolean>(
     Boolean(cachedOpts?.status?.verification_required),
   )
+  const [cachedAccountLabel, setCachedAccountLabel] = useState<string | null>(
+    cachedOpts?.account && !cachedOpts.account.is_default ? cachedOpts.account.label : null,
+  )
   const [localModel, setLocalModel] = useState<string | null>(rt?.model ?? null)
   const [localThought, setLocalThought] = useState<string | null>(rt?.thought_level ?? null)
 
@@ -1096,6 +1506,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
     setCachedThoughts(hit?.status?.catalog?.thought_levels ?? [])
     setCachedQuotaBuckets(hit?.status?.quota_buckets ?? [])
     setCachedVerificationRequired(Boolean(hit?.status?.verification_required))
+    setCachedAccountLabel(hit?.account && !hit.account.is_default ? hit.account.label : null)
     if (!hit) {
       let cancelled = false
       void fetchAcpRoleOptionsDedup(agent.id, false)
@@ -1105,6 +1516,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
           setCachedThoughts(res.status?.catalog?.thought_levels ?? [])
           setCachedQuotaBuckets(res.status?.quota_buckets ?? [])
           setCachedVerificationRequired(Boolean(res.status?.verification_required))
+          setCachedAccountLabel(res.account && !res.account.is_default ? res.account.label : null)
         })
         .catch(() => {})
       return () => {
@@ -1112,7 +1524,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
       }
     }
     return undefined
-  }, [agent.id, rt?.model, rt?.thought_level])
+  }, [agent.id, rt?.account_id, rt?.model, rt?.thought_level])
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return
@@ -1224,6 +1636,14 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
           </span>
         )}
         <span className="model-current-provider">· {badge.name}</span>
+        {cachedAccountLabel && cachedAccountLabel !== agent.name && (
+          <span
+            className="acp-mp-trigger-account"
+            title={`当前绑定隔离账号：${cachedAccountLabel}`}
+          >
+            {cachedAccountLabel}
+          </span>
+        )}
         {cachedVerificationRequired ? (
           <span
             className="acp-mp-low-quota-dot"
@@ -1268,6 +1688,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
               setCachedThoughts(res.status?.catalog?.thought_levels ?? [])
               setCachedQuotaBuckets(res.status?.quota_buckets ?? [])
               setCachedVerificationRequired(Boolean(res.status?.verification_required))
+              setCachedAccountLabel(res.account && !res.account.is_default ? res.account.label : null)
             }}
             onClose={() => setOpen(false)}
             onOpenAcpSettings={onOpenAcpSettings}

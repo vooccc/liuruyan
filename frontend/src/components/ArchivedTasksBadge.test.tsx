@@ -757,4 +757,38 @@ describe('ArchivedTasksBadge UI', () => {
     expect(wrap.classList.contains('is-dock-pending')).toBe(false)
     expect(useTasksStore.getState().dockHandoff['sid-off']?.stage).toBe('landed')
   })
+
+  it('normalizes external ACP status aliases (done / skipped) from todo_write fallback args', () => {
+    const segments: ContentSegment[] = [
+      {
+        id: 0,
+        type: 'tool_call',
+        tool_use_id: 'agy-1',
+        tool_name: 'todo_write',
+        input: {
+          steps: [
+            { title: 'Extract CSS files', status: 'done' },
+            { title: 'Optional lint check', status: 'skipped' },
+          ],
+        },
+        toolCall: { name: 'todo_write', input: {}, status: 'done' },
+      },
+      {
+        id: 1,
+        type: 'tool_result',
+        tool_use_id: 'agy-1',
+        result: '已完成',
+      },
+    ]
+
+    const map = deriveArchivedTaskBatches([{ role: 'assistant', id: 92, segments }])
+    const batches = map.get('92')
+    expect(batches).toHaveLength(1)
+    expect(batches![0].completedCount).toBe(1)
+    expect(batches![0].totalCount).toBe(2)
+    expect(batches![0].tasks.map((t) => [t.title, t.status])).toEqual([
+      ['Extract CSS files', 'completed'],
+      ['Optional lint check', 'stale'],
+    ])
+  })
 })

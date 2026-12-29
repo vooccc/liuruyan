@@ -71,6 +71,10 @@ _SESSION_NOT_FOUND_PHRASES = (
     "invalid session id",
     "session is closed",
     "session closed",
+    "no rollout found",
+    "thread not found",
+    "unknown thread",
+    "no such thread",
 )
 
 
@@ -422,10 +426,17 @@ class AcpHostPool:
         binding_key = (lry_session_id, agent_id)
         host_key = (spec.id, norm_acc, bool(include_default_customizations), bool(use_sandbox))
 
-        # 1. 热命中：同 host（含同账号）、同 cwd 且进程健康（force_new 时跳过）
+        # 1. 热命中：同 host（含同账号）、同 cwd 且进程健康（force_new 或存在未确认远端终止的取消轮次时跳过）
         existing = self._sessions.get(binding_key)
+        existing_unconfirmed = bool(
+            existing is not None
+            and existing.host.alive
+            and hasattr(existing.host.conn, "has_unconfirmed_cancel")
+            and existing.host.conn.has_unconfirmed_cancel(existing.acp_session_id)
+        )
         if (
             not force_new
+            and not existing_unconfirmed
             and existing is not None
             and existing.host.alive
             and existing.host.host_key == host_key
@@ -438,9 +449,14 @@ class AcpHostPool:
             existing.reused_from_cache = True
             return existing
 
-        # 若 cwd / 账号 / 配置变了，或显式 force_new，先移出旧热会话
+        # 若 cwd / 账号 / 配置变了，或显式 force_new，或存在未确认取消轮次，先移出旧热会话
+        # 注意：未确认取消时 notify_remote=False，保留底层状态以便迟到的 turn/start 仍可后台补发 turn/interrupt
         if existing is not None:
-            await self.release_session(lry_session_id, agent_id, notify_remote=not force_new)
+            await self.release_session(
+                lry_session_id,
+                agent_id,
+                notify_remote=(not force_new and not existing_unconfirmed),
+            )
 
         host = await self._get_or_spawn_host(
             spec,
@@ -455,9 +471,15 @@ class AcpHostPool:
         acp_sid = ""
         is_fresh = False
         needs_handoff = False
+        saved_unconfirmed = bool(
+            saved_acp_session_id
+            and hasattr(host.conn, "has_unconfirmed_cancel")
+            and host.conn.has_unconfirmed_cancel(saved_acp_session_id)
+        )
+        skip_resume = bool(force_new or existing_unconfirmed or saved_unconfirmed)
 
-        # 2. 冷恢复：严格按引擎策略决定是否 resume/load（force_new 时直接跳过重建）
-        if not force_new and saved_acp_session_id and spec.resume_strategy == "resume_then_load":
+        # 2. 冷恢复：严格按引擎策略决定是否 resume/load（force_new 或线程仍有未确认取消时跳过重建）
+        if not skip_resume and saved_acp_session_id and spec.resume_strategy == "resume_then_load":
             if host.capabilities.get("resume_session") and hasattr(host.conn, "resume_session"):
                 try:
                     sess_resp = await asyncio.wait_for(
@@ -505,20 +527,22 @@ class AcpHostPool:
 
         # 3. 首次建会话或冷恢复未命中 → 至多一次 session/new
         if sess_resp is None:
+            from .codex_app_server import CodexAppServerRpcError
+
             try:
                 sess_resp = await asyncio.wait_for(
                     host.conn.new_session(cwd=norm_cwd, mcp_servers=[]),
                     timeout=spec.probe_timeout_sec,
                 )
-            except RequestError as rerr:
+            except (RequestError, CodexAppServerRpcError) as rerr:
                 msg = str(rerr)
                 if rerr.code == -32000 or "auth" in msg.lower() or "login" in msg.lower():
                     raise AcpAuthRequiredError(spec.id, msg) from rerr
                 raise
             acp_sid = str(getattr(sess_resp, "session_id", "") or "")
             is_fresh = True
-            # 若原先已有保存会话但冷恢复失败（或像 Gemini CLI 跳过 load），需要补发一次历史移交
-            needs_handoff = bool(saved_acp_session_id)
+            # 若原先已有保存会话但冷恢复失败（或因未确认取消而隔离重建），需要补发一次历史移交
+            needs_handoff = bool(saved_acp_session_id or existing_unconfirmed)
 
         catalog = extract_config_catalog(sess_resp)
         update_probe_catalog_from_live_session(
@@ -665,11 +689,73 @@ class AcpHostPool:
                 f"当前引擎 `{target.host.spec.name}` 暂不支持运行中途插话，可先停止后再发送"
             )
 
+        from acp.exceptions import RequestError
         from acp.schema import TextContentBlock
 
         channel = target.active_channel
         acp_sid = target.acp_session_id
         conn = target.host.conn
+
+        # 路径 A：优先走专用 `_session/steering` 扩展（Codex / Claude ACP 适配器）
+        # 使用 `idleBehavior: "promptRequired"` 杜绝误开新轮，并等待真实回执（injected / promptRequired / failed）
+        steering_method = target.host.capabilities.get("steering_method")
+        if steering_method == "ext_session_steering" and hasattr(conn, "ext_method"):
+            try:
+                ext_resp = await asyncio.wait_for(
+                    conn.ext_method(
+                        "session/steering",
+                        {
+                            "sessionId": acp_sid,
+                            "prompt": [{"type": "text", "text": text}],
+                            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+                        },
+                    ),
+                    timeout=10.0,
+                )
+                outcome = str(
+                    (ext_resp.get("outcome") if isinstance(ext_resp, dict) else getattr(ext_resp, "outcome", "")) or ""
+                ).strip()
+                if outcome == "injected":
+                    await channel.queue.put(("steer_notice", text))
+                    logger.info(
+                        "[ACP-POOL] steered via _session/steering engine=%s sid=%s agent=%s outcome=injected",
+                        target.host.spec.id, lry_session_id, target.binding_key[1],
+                    )
+                    return {
+                        "steered": True,
+                        "outcome": "injected",
+                        "confirmed": True,
+                        "session_id": lry_session_id,
+                        "agent_id": target.binding_key[1],
+                        "engine_id": target.host.spec.id,
+                    }
+                if outcome == "promptRequired":
+                    raise RuntimeError("当前轮次已结束，未注入插话，可直接发送新消息")
+                if outcome == "failed":
+                    raise RuntimeError("引擎未能将插话注入当前轮次，请重试或等待本轮结束")
+                # 兜底兼容其他已接受回执（如 startedNewTurn）
+                if outcome:
+                    await channel.queue.put(("steer_notice", text))
+                    return {
+                        "steered": True,
+                        "outcome": outcome,
+                        "confirmed": True,
+                        "session_id": lry_session_id,
+                        "agent_id": target.binding_key[1],
+                        "engine_id": target.host.spec.id,
+                    }
+            except RequestError as rerr:
+                # 仅在旧版适配器未实现 `_session/steering`（-32601 Method not found）时回退标准 prompt
+                if getattr(rerr, "code", None) != -32601:
+                    raise RuntimeError(f"插话被引擎拒绝：{rerr}") from rerr
+                logger.info(
+                    "[ACP-POOL] _session/steering not implemented on engine=%s, falling back to session/prompt",
+                    target.host.spec.id,
+                )
+            except TimeoutError as exc:
+                raise RuntimeError("等待引擎确认插话超时，请稍后重试") from exc
+
+        # 路径 B：Antigravity 原生并发 `session/prompt` 实时插话（及旧版适配器回退）
         blocks = [TextContentBlock(type="text", text=text)]
         immediate_error: List[str] = []
 
@@ -708,6 +794,8 @@ class AcpHostPool:
         )
         return {
             "steered": True,
+            "outcome": "submitted",
+            "confirmed": False,
             "session_id": lry_session_id,
             "agent_id": target.binding_key[1],
             "engine_id": target.host.spec.id,
@@ -736,12 +824,13 @@ class AcpHostPool:
             if not managed.host.alive:
                 continue
             try:
-                await asyncio.wait_for(
+                res = await asyncio.wait_for(
                     managed.host.conn.cancel(session_id=managed.acp_session_id),
                     timeout=3.0,
                 )
-                cancelled = True
-                logger.info("[ACP-POOL] sent session/cancel sid=%s agent=%s", sid, aid)
+                if res is not False:
+                    cancelled = True
+                    logger.info("[ACP-POOL] sent session/cancel sid=%s agent=%s", sid, aid)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[ACP-POOL] cancel failed sid=%s agent=%s: %s", sid, aid, exc)
         return cancelled

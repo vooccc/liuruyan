@@ -107,6 +107,7 @@ class AutonomousRoomRuntime:
         self._wake_progress_flag: Dict[str, bool] = {}
         self._wake_sent_to: Dict[str, set[str]] = {}
         self._wake_written_artifacts: Dict[str, List[str]] = {}
+        self._wake_reported_tasks: Dict[str, List[str]] = {}
         self._coalesce_ready_at: Dict[str, float] = {}
         self._driver_task: Optional[asyncio.Task] = None
 
@@ -161,12 +162,40 @@ class AutonomousRoomRuntime:
     def _member_names_map(self) -> Dict[str, str]:
         return {mid: m.spec.name for mid, m in self.members.items()}
 
+    def get_wake_sent_targets(self, member_id: str) -> set[str]:
+        """Return peers already messaged by `member_id` during its currently active wake."""
+        return set(self._wake_sent_to.get(member_id, ()))
+
+    def get_wake_written_artifacts(self, member_id: str) -> List[str]:
+        """Return artifact names already written by `member_id` during its currently active wake."""
+        return list(self._wake_written_artifacts.get(member_id, ()))
+
+    def record_wake_reported_tasks(self, member_id: str, task_ids: Sequence[str]) -> None:
+        """Record tasks explicitly reported by an external member during the current wake."""
+        bucket = self._wake_reported_tasks.setdefault(member_id, [])
+        for tid in task_ids:
+            clean = str(tid or "").strip()
+            if clean and clean not in bucket:
+                bucket.append(clean)
+
+    def _cleanup_bridges(self) -> None:
+        try:
+            from .bridge import revoke_run_bridges
+            run_dir = self.store.run_dir if self.store is not None else None
+            revoke_run_bridges(self.spec.run_id, run_dir=run_dir)
+        except Exception:
+            pass
+
     def _build_static_roster_text(self) -> str:
         lines = ["## 本次协作室成员"]
         for m in self.members.values():
             lead_tag = " [主理人/Lead]" if m.spec.is_lead else ""
+            ext_tag = ""
+            if m.spec.runtime_type == "acp":
+                eng = f" · {m.spec.engine_id}" if m.spec.engine_id else ""
+                ext_tag = f" [外部原生智能体{eng}]"
             role_tag = f"（{m.spec.role}）" if m.spec.role else ""
-            lines.append(f"- `{m.spec.agent_id}` · {m.spec.name}{lead_tag}{role_tag}")
+            lines.append(f"- `{m.spec.agent_id}` · {m.spec.name}{lead_tag}{ext_tag}{role_tag}")
         return "\n".join(lines)
 
     # ─── Event emission, persistence, and /ws/events fan-out ───
@@ -710,7 +739,9 @@ class AutonomousRoomRuntime:
     def get_view(self, *, last_seen_seq: Optional[int] = None) -> Dict[str, Any]:
         seen = self._last_seen_seq if last_seen_seq is None else max(0, int(last_seen_seq))
         events: Sequence[CollabEvent]
-        if self.store is not None and self._seq > len(self._event_ring):
+        min_needed_seq = max(1, self._seq - 500 + 1)
+        ring_covers = bool(self._event_ring) and self._event_ring[0].seq <= min_needed_seq
+        if self.store is not None and self._seq > 0 and not ring_covers:
             events = self.store.read_events(since_seq=max(0, self._seq - 500))
         else:
             events = list(self._event_ring)
@@ -918,6 +949,7 @@ class AutonomousRoomRuntime:
         self._wake_progress_flag[member_id] = False
         self._wake_sent_to[member_id] = set()
         self._wake_written_artifacts[member_id] = []
+        self._wake_reported_tasks[member_id] = []
         self._wake_action_recorded[member_id] = False
         self._member_active_tool[member_id] = None
         self.budget.record_wake_start()
@@ -1055,6 +1087,7 @@ class AutonomousRoomRuntime:
             self._wake_action_recorded.pop(member_id, None)
             self._wake_yield_reason.pop(member_id, None)
             self._wake_sent_to.pop(member_id, None)
+            self._wake_reported_tasks.pop(member_id, None)
 
             partial_text = "".join(aborted_active["text_parts"]).strip() if aborted_active else ""
             partial_thinking = "".join(aborted_active["thinking_parts"])[:2000] if aborted_active else ""
@@ -1172,6 +1205,7 @@ class AutonomousRoomRuntime:
         self._wake_yield_reason.pop(member_id, None)
         self._wake_sent_to.pop(member_id, None)
         self._wake_written_artifacts.pop(member_id, None)
+        reported_task_ids = self._wake_reported_tasks.pop(member_id, [])
 
         # Record usage & check budget thresholds (only if runner didn't already live-sync via on_usage)
         if result is not None:
@@ -1271,6 +1305,20 @@ class AutonomousRoomRuntime:
         # If member finished cleanly into idle, settle any peers waiting on it!
         if member.status == "idle":
             self._settle_waiters_for(member_id, summary=member.last_reply or member.note)
+            # 外部原生智能体取消了盲目自动结单：仅对本轮明确关联并汇报的未结单任务，
+            # 只唤醒主理人（only_lead=True）前来核验验收或打回，绝不碰无关任务，也绝不误唤醒等待任务完成的下游成员。
+            if member.spec.runtime_type == "acp" and progressed and reported_task_ids:
+                for tid in reported_task_ids:
+                    task_item = self.tasks.get(tid)
+                    if task_item is not None and task_item.owner_id == member_id and task_item.status != "completed":
+                        self._settle_waiters_for(
+                            f"task:{task_item.id}",
+                            summary=(
+                                f"外部成员 {member.spec.name} 已提交本轮回报（任务 {task_item.id} 尚未自动结单），"
+                                "请独立核验回复与制品是否真正完成，再决定验收结单或要求重试。"
+                            ),
+                            only_lead=True,
+                        )
 
         # Guard against per-member stagnant spinning
         if (
@@ -2148,9 +2196,16 @@ class AutonomousRoomRuntime:
             f"已完成部分交付（尚缺 {len(unfinished_required)} 项必选任务）" if is_partial else "已完成最终交付",
         )
 
-        # Cancel any other running wakes cleanly and clear pending resume markers
-        for m in self.members.values():
+        # Cancel any other running wakes cleanly and clear pending resume/wait markers
+        for mid, m in self.members.items():
             m.resume_pending = False
+            m.wait = None
+            if (
+                mid != actor_id
+                and mid not in self._active_tasks
+                and m.status in ("queued", "waiting_peer", "waiting_user")
+            ):
+                m.status = "idle"
         for mid, ev in self._member_cancel.items():
             if mid != actor_id:
                 ev.set()
@@ -2173,6 +2228,7 @@ class AutonomousRoomRuntime:
                 "usage": self.budget.total.to_dict(),
             },
         )
+        self._cleanup_bridges()
         self._persist_state()
         self._wakeup_event.set()
         if callable(self._on_completed):
@@ -2300,6 +2356,8 @@ class AutonomousRoomRuntime:
             if m.status == "running":
                 m.status = "paused"
             self._member_active_tool[mid] = None
+        # 暂停态同步吊销临时桥接令牌；恢复后由下一次唤醒无缝重签发至同一路径
+        self._cleanup_bridges()
 
     def _lift_exhausted_limits(
         self,
@@ -2381,11 +2439,18 @@ class AutonomousRoomRuntime:
         self.phase = "cancelled"
         self.pause_reason = reason
         self.budget.pause_clock()
-        for m in self.members.values():
+        for mid, m in self.members.items():
             m.resume_pending = False
+            m.wait = None
+            if (
+                mid not in self._active_tasks
+                and m.status in ("queued", "waiting_peer", "waiting_user", "paused")
+            ):
+                m.status = "idle"
         for ev in self._member_cancel.values():
             ev.set()
         self._emit("run.cancelled", actor_id=USER_ENDPOINT, data={"reason": reason})
+        self._cleanup_bridges()
         self._persist_state()
         self._wakeup_event.set()
 

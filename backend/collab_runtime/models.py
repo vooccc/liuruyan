@@ -245,9 +245,11 @@ class MemberSpec:
     is_lead: bool = False
     can_ask_user: bool = False
     contacts: Optional[List[str]] = None
+    runtime_type: str = "native"  # "native" | "acp"
+    engine_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "agent_id": self.agent_id,
             "name": self.name,
             "role": self.role,
@@ -257,6 +259,11 @@ class MemberSpec:
             "can_ask_user": self.can_ask_user,
             "contacts": list(self.contacts) if self.contacts is not None else None,
         }
+        if self.runtime_type and self.runtime_type != "native":
+            out["runtime_type"] = self.runtime_type
+        if self.engine_id:
+            out["engine_id"] = self.engine_id
+        return out
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MemberSpec":
@@ -270,6 +277,8 @@ class MemberSpec:
             is_lead=bool(data.get("is_lead", False)),
             can_ask_user=bool(data.get("can_ask_user", False)),
             contacts=[str(x) for x in raw_contacts] if isinstance(raw_contacts, list) else None,
+            runtime_type=str(data.get("runtime_type") or "native"),
+            engine_id=str(data["engine_id"]) if data.get("engine_id") else None,
         )
 
 

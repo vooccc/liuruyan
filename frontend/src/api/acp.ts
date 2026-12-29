@@ -151,6 +151,7 @@ export interface AcpRoleOptionsResponse {
   agent_id: string
   engine: Omit<AcpEngineRow, 'status' | 'role_count' | 'accounts'>
   account?: Omit<AcpAccountRow, 'status' | 'role_count'> | null
+  accounts?: AcpAccountRow[]
   runtime: AcpRuntimeConfig
   status: AcpEngineStatus
 }

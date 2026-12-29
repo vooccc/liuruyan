@@ -9,10 +9,15 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from backend.collab_runtime.bridge import (
+    BRIDGE_ACTOR_HEADER,
+    BRIDGE_TOKEN_HEADER,
+    verify_bridge_token,
+)
 from backend.collab_runtime.mailbox import MailboxError
 from backend.collab_runtime.manager import get_collab_run_manager
 from backend.collab_runtime.models import BudgetLimits, MemberSpec
@@ -62,6 +67,29 @@ class ResumeRunRequest(BaseModel):
     unlimited_budget: bool = False
 
 
+class BridgeSendRequest(BaseModel):
+    to: Any = Field(..., description="目标成员 ID、名字、列表或 'all'")
+    content: str = Field(..., min_length=1)
+    urgent: Optional[bool] = None
+    artifact_refs: Optional[List[str]] = None
+
+
+class BridgeBoardRequest(BaseModel):
+    action: str = Field(..., min_length=1)
+    task_id: Optional[str] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+    owner_id: Optional[str] = None
+    depends_on: Optional[List[str]] = None
+    required: bool = True
+    note: Optional[str] = None
+    artifact_name: Optional[str] = None
+    artifact_content: Optional[str] = None
+    artifact_summary: Optional[str] = None
+    expected_version: Optional[int] = None
+    artifact_refs: Optional[List[str]] = None
+
+
 def _build_member_specs(
     *,
     scene_id: Optional[str],
@@ -69,6 +97,7 @@ def _build_member_specs(
     lead_id: Optional[str],
 ) -> tuple[List[MemberSpec], Optional[str]]:
     """Resolve participant display names, role assignments, and lead from Orchestrator + AgentManager."""
+    from backend.acp.runtime.roles import is_acp_role_meta
     from backend.agent_config import get_agent_manager
     from backend.orchestrator import get_orchestrator
 
@@ -95,16 +124,31 @@ def _build_member_specs(
         info = agent_mgr.get_agent(aid) or {}
         name = str(info.get("name") or aid)
         ra = role_assignments.get(aid) if isinstance(role_assignments.get(aid), dict) else {}
+        is_acp = is_acp_role_meta(info)
+        rt = info.get("runtime") if isinstance(info.get("runtime"), dict) else {}
         specs.append(
             MemberSpec(
                 agent_id=aid,
                 name=name,
                 role=str(ra.get("role") or ""),
                 instruction=str(ra.get("instruction") or ""),
+                runtime_type="acp" if is_acp else "native",
+                engine_id=str(rt.get("engine") or "") or None if is_acp else None,
             )
         )
 
-    resolved_lead = lead_id if lead_id in member_ids else member_ids[0]
+    native_ids = [s.agent_id for s in specs if s.runtime_type != "acp"]
+    if not native_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="自主协作需要至少 1 位柳如烟自有伙伴担任主理人负责拆解任务与验收交付，请拉入自有伙伴后再开启自主协作。",
+        )
+
+    if lead_id and lead_id in native_ids:
+        resolved_lead = lead_id
+    else:
+        # 若未显式指定主理人，或首成员恰好是外部原生智能体，自动选第一位自有伙伴担任主理人
+        resolved_lead = native_ids[0]
     return specs, resolved_lead
 
 
@@ -307,3 +351,118 @@ async def mark_collab_seen(run_id: str, body: Optional[MarkSeenRequest] = None):
         raise HTTPException(status_code=404, detail=f"协作运行不存在: {run_id}")
     seen_seq = rt.mark_seen(body.seq if body else None)
     return {"status": "ok", "run_id": run_id, "last_seen_seq": seen_seq}
+
+
+# ─── P1 Zero-Trust Loopback Bridge for External Native Agents (CLI) ───
+
+
+def _authorize_bridge_request(
+    run_id: str,
+    actor_id: Optional[str],
+    token: Optional[str],
+):
+    clean_actor = str(actor_id or "").strip()
+    if not clean_actor or not verify_bridge_token(run_id, clean_actor, token):
+        raise HTTPException(status_code=403, detail="协作桥接令牌无效或已过期")
+    rt = get_collab_run_manager().get_run(run_id)
+    if rt is None:
+        raise HTTPException(status_code=404, detail=f"协作运行不存在: {run_id}")
+    if rt.phase not in ("running", "waiting_user"):
+        raise HTTPException(status_code=409, detail=f"当前协作状态为 {rt.phase}，桥接通道已关闭")
+    if clean_actor not in rt.members:
+        raise HTTPException(status_code=403, detail="当前成员不属于该协作室")
+    return rt, clean_actor
+
+
+@router.get("/social/collab-runs/{run_id}/bridge/status")
+async def collab_bridge_status(
+    run_id: str,
+    x_collab_bridge_token: Optional[str] = Header(default=None, alias=BRIDGE_TOKEN_HEADER),
+    x_collab_actor_id: Optional[str] = Header(default=None, alias=BRIDGE_ACTOR_HEADER),
+):
+    rt, actor_id = _authorize_bridge_request(run_id, x_collab_actor_id, x_collab_bridge_token)
+    members = [
+        {
+            "agent_id": m.spec.agent_id,
+            "name": m.spec.name,
+            "role": m.spec.role,
+            "is_lead": m.spec.is_lead,
+            "runtime_type": m.spec.runtime_type,
+            "status": m.status,
+        }
+        for m in rt.members.values()
+    ]
+    tasks = [t.to_dict() for t in rt.tasks.values()]
+    artifacts = []
+    for a in rt.artifacts.values():
+        item = a.to_dict()
+        if rt.store is not None:
+            try:
+                p = rt.store.resolve_artifact_path(a.name)
+                if p.is_file():
+                    item["path"] = str(p)
+            except Exception:
+                pass
+        artifacts.append(item)
+    return {
+        "ok": True,
+        "run_id": run_id,
+        "you": actor_id,
+        "lead_id": rt.spec.lead_id,
+        "goal": rt.spec.goal,
+        "phase": rt.phase,
+        "members": members,
+        "tasks": tasks,
+        "artifacts": artifacts,
+    }
+
+
+@router.post("/social/collab-runs/{run_id}/bridge/send")
+async def collab_bridge_send(
+    run_id: str,
+    body: BridgeSendRequest,
+    x_collab_bridge_token: Optional[str] = Header(default=None, alias=BRIDGE_TOKEN_HEADER),
+    x_collab_actor_id: Optional[str] = Header(default=None, alias=BRIDGE_ACTOR_HEADER),
+):
+    rt, actor_id = _authorize_bridge_request(run_id, x_collab_actor_id, x_collab_bridge_token)
+    try:
+        res = rt.op_send(
+            actor_id,
+            to=body.to,
+            content=body.content,
+            urgent=body.urgent,
+            artifact_refs=body.artifact_refs,
+        )
+    except (ValueError, MailboxError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return res
+
+
+@router.post("/social/collab-runs/{run_id}/bridge/board")
+async def collab_bridge_board(
+    run_id: str,
+    body: BridgeBoardRequest,
+    x_collab_bridge_token: Optional[str] = Header(default=None, alias=BRIDGE_TOKEN_HEADER),
+    x_collab_actor_id: Optional[str] = Header(default=None, alias=BRIDGE_ACTOR_HEADER),
+):
+    rt, actor_id = _authorize_bridge_request(run_id, x_collab_actor_id, x_collab_bridge_token)
+    try:
+        res = rt.op_board(
+            actor_id,
+            action=body.action,
+            task_id=body.task_id,
+            title=body.title,
+            description=body.description,
+            owner_id=body.owner_id,
+            depends_on=body.depends_on,
+            required=body.required,
+            note=body.note,
+            artifact_name=body.artifact_name,
+            artifact_content=body.artifact_content,
+            artifact_summary=body.artifact_summary,
+            expected_version=body.expected_version,
+            artifact_refs=body.artifact_refs,
+        )
+    except (ValueError, MailboxError, ArtifactError, PermissionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return res

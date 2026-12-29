@@ -28,9 +28,11 @@ import {
   Merge,
   MessageSquareQuote,
   Plus,
+  Terminal,
   Trash2,
   Zap,
 } from 'lucide-react'
+import ExternalAgentQuickCreatePanel from './settings/ExternalAgentQuickCreatePanel'
 import type { LucideIcon } from 'lucide-react'
 
 import MarkdownEditor from './workshop/MarkdownEditor'
@@ -124,7 +126,7 @@ interface CharacterWorkshopProps {
   /** 可选：跳转到记忆浏览器查看该角色的指定页签（默认 user） */
   onOpenMemoryBrowser?: (agentId: string, tab?: MemoryPanelTab) => void
   /** 可选：跳转到主窗口设置页指定页签（独立 Tauri 窗口通过 IPC 转发给主窗口） */
-  onOpenSettings?: (tab: 'skills' | 'tools' | 'aux', agentId: string, auxSubTab?: 'tts') => void
+  onOpenSettings?: (tab: 'skills' | 'tools' | 'aux' | 'acp', agentId: string, auxSubTab?: 'tts') => void
 }
 
 // ====== 3 个正交页签定义 ======
@@ -195,10 +197,11 @@ export default function CharacterWorkshop({
   const [pendingToolPreset, setPendingToolPreset] = useState<WorkshopToolPresetChoice>('full')
   const [customToolCount, setCustomToolCount] = useState<number | undefined>(undefined)
 
-  // 模板选择（仅 create 模式）
+  // 模板选择（仅 create 模式：双轨分流「自有伙伴」与「外部智能体」）
   const [templates, setTemplates] = useState<Template[]>([])
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [step, setStep] = useState<'select' | 'edit'>('select')
+  const [createTrack, setCreateTrack] = useState<'persona' | 'external'>('persona')
 
   const applyTemplatePreview = useCallback((tpl: Template) => {
     setSelectedTemplateId(tpl.template_id)
@@ -276,6 +279,7 @@ export default function CharacterWorkshop({
     if (mode === 'edit' && agentId) {
       void loadFullPersona(agentId)
     } else if (mode === 'create') {
+      setCreateTrack('persona')
       setInitialLessons([])
       setInitialPeers([])
       void loadTemplateList()
@@ -675,10 +679,11 @@ export default function CharacterWorkshop({
 
   // ====== 跨面板导航辅助 ======
 
-  function jumpToSettings(tab: 'skills' | 'tools' | 'aux', auxSubTab?: 'tts') {
-    if (!agentId) return
+  function jumpToSettings(tab: 'skills' | 'tools' | 'aux' | 'acp', auxSubTab?: 'tts') {
+    if (!agentId && tab !== 'acp') return
+    const targetAid = agentId || ''
     if (onOpenSettings) {
-      onOpenSettings(tab, agentId, auxSubTab)
+      onOpenSettings(tab, targetAid, auxSubTab)
       if (!standalone) onClose()
       return
     }
@@ -686,7 +691,7 @@ export default function CharacterWorkshop({
       void (async () => {
         try {
           const { emitTo } = await import('@tauri-apps/api/event')
-          await emitTo('main', 'liuruyan://open-settings', { tab, agentId, auxSubTab })
+          await emitTo('main', 'liuruyan://open-settings', { tab, agentId: targetAid || null, auxSubTab })
           const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
           const mainWin = await WebviewWindow.getByLabel('main')
           if (mainWin) {
@@ -699,9 +704,13 @@ export default function CharacterWorkshop({
       })()
       return
     }
-    window.dispatchEvent(new CustomEvent('lry:open-settings', {
-      detail: { tab, agentId, auxSubTab },
-    }))
+    if (tab === 'acp') {
+      window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))
+    } else {
+      window.dispatchEvent(new CustomEvent('lry:open-settings', {
+        detail: { tab, agentId: targetAid, auxSubTab },
+      }))
+    }
     if (!standalone) onClose()
   }
 
@@ -820,25 +829,27 @@ export default function CharacterWorkshop({
                 另存为模板
               </button>
             )}
-            <button
-              className={`btn-save ${saving ? 'saving' : ''} ${!hasUnsavedChanges && mode === 'edit' ? 'disabled' : ''}`}
-              onClick={handleSave}
-              disabled={
-                saving ||
-                !data.name.trim() ||
-                (mode === 'create' && step === 'select') ||
-                (mode === 'create' && !selectedTemplateId && step === 'edit') ||
-                (mode === 'edit' && !hasUnsavedChanges)
-              }
-              type="button"
-            >
-              {saving ? '保存中...' : (
-                <>
-                  <Save size={15} />
-                  {mode === 'create' ? '创建' : '保存'}
-                </>
-              )}
-            </button>
+            {!(mode === 'create' && step === 'select' && createTrack === 'external') && (
+              <button
+                className={`btn-save ${saving ? 'saving' : ''} ${!hasUnsavedChanges && mode === 'edit' ? 'disabled' : ''}`}
+                onClick={handleSave}
+                disabled={
+                  saving ||
+                  !data.name.trim() ||
+                  (mode === 'create' && step === 'select') ||
+                  (mode === 'create' && !selectedTemplateId && step === 'edit') ||
+                  (mode === 'edit' && !hasUnsavedChanges)
+                }
+                type="button"
+              >
+                {saving ? '保存中...' : (
+                  <>
+                    <Save size={15} />
+                    {mode === 'create' ? '创建' : '保存'}
+                  </>
+                )}
+              </button>
+            )}
             <button className="btn-close-workshop" onClick={onClose} type="button" title="关闭人设工坊">
               <X size={18} />
             </button>
@@ -847,10 +858,47 @@ export default function CharacterWorkshop({
 
         {/* === Body === */}
         <div className="workshop-body">
-          {/* Step 1: 模板选择（create 模式） */}
+          {/* Step 1: 双轨入口（create 模式：自有伙伴 vs 外部智能体） */}
           {mode === 'create' && step === 'select' && (
             <div className="workshop-step-select">
-              {loading ? (
+              <div className="ws-create-track-bar" role="tablist" aria-label="创建类型">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createTrack === 'persona'}
+                  className={`ws-create-track-btn ${createTrack === 'persona' ? 'is-active' : ''}`}
+                  onClick={() => setCreateTrack('persona')}
+                >
+                  <Sparkles size={14} />
+                  <span className="ws-create-track-text">
+                    <strong>自有伙伴</strong>
+                    <small>独立人格、长期记忆与声线</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createTrack === 'external'}
+                  className={`ws-create-track-btn ${createTrack === 'external' ? 'is-active' : ''}`}
+                  onClick={() => setCreateTrack('external')}
+                >
+                  <Terminal size={14} />
+                  <span className="ws-create-track-text">
+                    <strong>外部智能体</strong>
+                    <small>Antigravity / Codex / Claude Code 等官方 CLI</small>
+                  </span>
+                </button>
+              </div>
+
+              {createTrack === 'external' ? (
+                <ExternalAgentQuickCreatePanel
+                  onCreated={(role) => {
+                    onAgentCreated?.(role.id)
+                    onClose()
+                  }}
+                  onOpenAdvancedSettings={() => jumpToSettings('acp')}
+                />
+              ) : loading ? (
                 <div className="workshop-loading">加载模板中...</div>
               ) : (
                 <>

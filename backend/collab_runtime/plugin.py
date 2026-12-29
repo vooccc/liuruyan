@@ -61,9 +61,18 @@ class WorkCollabPlugin:
             angle_parts = [p for p in (member.spec.role, member.spec.instruction) if p]
             angle_line = f"\n- 你的专属分工视角：{' — '.join(angle_parts)}"
 
+        external_note = ""
+        if member.spec.is_lead and any(m.runtime_type == "acp" for m in spec.members):
+            external_note = (
+                "\n- **调度外部原生智能体**：花名册标有「外部原生智能体」的成员（如 Codex / Antigravity）运行在各自原厂 CLI 中，"
+                "专注执行具体代码审查、调研或实现任务；完成后系统会自动将其长报告落盘为共享制品并回传摘要与制品引用给你，但**不会替它盲目结单**（除非对方显式通过内置 CLI 执行了 `board complete`）。"
+                "它们同时也配备了按需使用的轻量本地协作 CLI（支持 `status` / `send` / `board`），在需要跨成员横向交叉核验、直接交接或主动写定制制品时，你可以直接要求它们用内置协作 CLI 互相通信，无需强行绕回主理人中转。"
+                "请先建好任务（`owner_id` 指派给对应成员），用 `collab_send` 派发清晰独立、带验收标准的指令，再调用 `collab_wait`（优先等对应成员 ID）休眠等待结果，切勿替它们编造结论；收到报告后请通过 `collab_board(action='read_artifact')` 独立核验内容确实达标，再由你调用 `collab_board(action='complete_task')` 验收结单（若对方报告失败或未完成，切勿结单，应打回重试或请示老板）。"
+            )
+
         return (
             "## 自主协作协议（静态纪律）\n"
-            f"- {role_line}{angle_line}\n"
+            f"- {role_line}{angle_line}{external_note}\n"
             "- **用工具产生真实行动**：不要在文本里假装对话或替他人回答，必须调用协作工具：\n"
             "  1. `collab_send(to, content, urgent=true, artifact_refs?)`：向同伴发消息/交接成果；非紧急同步可设 `urgent=false` 避免打断对方。\n"
             "  2. `collab_board(action=...)`：维护共享任务板（`create_task`/`claim_task`/`complete_task`/`reopen_task`）和共享制品（`write_artifact`/`read_artifact`/`list`）。长文档/调研报告务必写入共享制品，聊天里只发摘要+制品名，节省全员上下文；调用 `complete_task` 结单时务必在 `artifact_refs` 挂上已写入的制品名。\n"

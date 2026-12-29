@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import logging
 import mimetypes
 import os
@@ -234,6 +235,88 @@ def _resolve_cwd_and_permission(role_permission_mode: Optional[str]) -> Tuple[st
     return cwd, perm
 
 
+def _sync_acp_todo_event(
+    ev: Dict[str, Any],
+    *,
+    session_id: Optional[str],
+    agent_id: str,
+    pending_merge_by_call: Dict[str, bool],
+) -> bool:
+    """将 ACP 翻译产出的 `todo_write` 事件同步到柳如烟 `TaskManager` 并回填权威任务视图。
+
+    返回值表示本事件是否实际写入了 `TaskManager`（供轮次结束 `close_stale_tasks` 兜底判断是否需要收口）。
+    """
+    if ev.get("name") != "todo_write":
+        return False
+
+    ev_type = ev.get("type")
+    tc_id = str(ev.get("tool_use_id") or ev.get("id") or "")
+    if ev_type == "tool_call":
+        inp = ev.get("input")
+        if tc_id and isinstance(inp, dict) and inp.get("merge") is True:
+            pending_merge_by_call[tc_id] = True
+        return False
+
+    if ev_type != "tool_result":
+        return False
+
+    merge = pending_merge_by_call.pop(tc_id, False) if tc_id else False
+    if not session_id:
+        return False
+
+    raw_res = ev.get("result")
+    if not isinstance(raw_res, str) or not raw_res.lstrip().startswith("{"):
+        return False
+    try:
+        parsed = json.loads(raw_res)
+    except Exception:
+        return False
+    if not isinstance(parsed, dict) or parsed.get("success") is not True:
+        return False
+    raw_todos = parsed.get("todos")
+    if not isinstance(raw_todos, list):
+        return False
+
+    try:
+        from backend.tools.builtin.task_tools import (
+            _compact_todo_view,
+            _emit_tasks_changed,
+            get_task_manager,
+        )
+
+        result_tasks, summary = get_task_manager().replace_todos(
+            raw_todos,
+            session_id=session_id,
+            agent_id=agent_id,
+            merge=merge,
+        )
+        _emit_tasks_changed(
+            "sync",
+            session_id=session_id,
+            agent_id=agent_id,
+        )
+        ev["result"] = json.dumps(
+            {
+                "success": True,
+                "summary": summary,
+                "todos": [
+                    _compact_todo_view(t, idx)
+                    for idx, t in enumerate(result_tasks)
+                ],
+            },
+            ensure_ascii=False,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[ACP-RUNNER] sync todo_write to TaskManager failed sid=%s agent=%s: %s",
+            session_id,
+            agent_id,
+            exc,
+        )
+        return False
+
+
 async def _evict_stale_managed_session(
     pool: Any,
     lry_sid: str,
@@ -332,6 +415,7 @@ class AcpRoleAgent:
         conversation_history: Optional[Sequence[Dict[str, Any]]],
         collab_mode: Optional[str],
         already_briefed: bool,
+        recovery_context: Optional[str] = None,
     ) -> str:
         """按场景拼装最干净、最低干扰的用户输入（绝不触碰官方系统提示词）。"""
         sections: List[str] = []
@@ -348,6 +432,15 @@ class AcpRoleAgent:
                 )
             if brief_lines:
                 sections.append("<role_brief>\n" + "\n".join(brief_lines) + "\n</role_brief>")
+
+        # 1b. 自主协作冷恢复防丢背景：仅当会话全新重建/移交且本轮增量消息尚未包含静态上下文时补注
+        if (
+            recovery_context
+            and (managed.is_fresh or managed.needs_handoff)
+            and recovery_context not in user_message
+            and "<collab_task_context>" not in user_message
+        ):
+            sections.append(recovery_context)
 
         # 2. 上下文衔接
         if collab_mode == "blind_parallel":
@@ -391,6 +484,9 @@ class AcpRoleAgent:
         requested_thought_level: Optional[str] = None,
         collab_mode: Optional[str] = None,
         attachments: Optional[Sequence[str]] = None,
+        saved_binding: Optional[Dict[str, Any]] = None,
+        on_save_binding: Optional[Any] = None,
+        recovery_context: Optional[str] = None,
         **kwargs: Any,  # noqa: ARG002
     ) -> AsyncIterator[Dict[str, Any]]:
         """执行一轮 ACP 原生对话并产出柳如烟标准运行时事件流。"""
@@ -400,15 +496,21 @@ class AcpRoleAgent:
 
         lry_sid = session_id or f"ephemeral_{self.agent_id}"
         cwd, perm_mode = _resolve_cwd_and_permission(self.role_permission_mode)
-        saved_binding = await _load_saved_binding(session_id, self.agent_id)
-        saved_account_id = normalize_account_id(saved_binding.get("account_id"))
+        resolved_saved_binding = (
+            dict(saved_binding)
+            if isinstance(saved_binding, dict)
+            else await _load_saved_binding(session_id, self.agent_id)
+        )
+        saved_account_id = normalize_account_id(resolved_saved_binding.get("account_id"))
         saved_acp_sid = (
-            saved_binding.get("acp_session_id")
-            if saved_binding.get("engine") == self.engine_id
+            resolved_saved_binding.get("acp_session_id")
+            if resolved_saved_binding.get("engine") == self.engine_id
             and saved_account_id == self.account_id
-            and (not saved_binding.get("cwd") or os.path.abspath(str(saved_binding["cwd"])) == os.path.abspath(cwd))
+            and (not resolved_saved_binding.get("cwd") or os.path.abspath(str(resolved_saved_binding["cwd"])) == os.path.abspath(cwd))
             else None
         )
+        # 同一对话中途手动切换账号/工作目录时，目标账号上不存在旧 ACP 会话，需向新会话移交近期历史
+        switched_session_context = bool(resolved_saved_binding.get("acp_session_id")) and saved_acp_sid is None
 
         pool = get_acp_host_pool()
         sem = pool.get_engine_semaphore(self.engine_id)
@@ -435,6 +537,8 @@ class AcpRoleAgent:
                         use_sandbox=(perm_mode == "readonly" and spec.supports_sandbox_flag),
                         force_new=force_new_session,
                     )
+                    if switched_session_context and managed.is_fresh:
+                        managed.needs_handoff = True
                 except AcpAuthRequiredError as auth_err:
                     acc_prof = get_account_profile(spec.id, self.account_id)
                     acc_tag = (
@@ -463,6 +567,13 @@ class AcpRoleAgent:
                 stale_sid = managed.acp_session_id
 
                 async with managed.lock:
+                    seed_fn = getattr(managed.host.conn, "seed_thread_usage_baseline", None)
+                    if (
+                        callable(seed_fn)
+                        and not managed.is_fresh
+                        and isinstance(resolved_saved_binding.get("codex_total_tokens"), dict)
+                    ):
+                        seed_fn(managed.acp_session_id, resolved_saved_binding["codex_total_tokens"])
                     await pool.apply_session_preferences(
                         managed,
                         model=effective_model,
@@ -493,7 +604,8 @@ class AcpRoleAgent:
                         managed=managed,
                         conversation_history=conversation_history,
                         collab_mode=collab_mode,
-                        already_briefed=bool(saved_binding.get("briefed")) and not managed.is_fresh,
+                        already_briefed=bool(resolved_saved_binding.get("briefed")) and not managed.is_fresh,
+                        recovery_context=recovery_context,
                     )
                     prompt_blocks = _build_prompt_blocks(
                         prompt_text,
@@ -611,10 +723,13 @@ class AcpRoleAgent:
                     prompt_task = asyncio.create_task(_run_prompt_rpc())
                     prompt_response: Any = None
                     turn_started = time.monotonic()
+                    turn_wall_start = time.time()
                     emitted_text_chunks: List[str] = []
                     emitted_text_len = 0
                     had_tool_activity = False
                     emitted_visible_output = False
+                    synced_todos_in_turn = False
+                    pending_todo_merge: Dict[str, bool] = {}
 
                     def _build_verification_notice(validation_url: Optional[str]) -> Dict[str, Any]:
                         acc_prof = get_account_profile(spec.id, self.account_id)
@@ -751,6 +866,13 @@ class AcpRoleAgent:
                                 continue
                             if kind == "update":
                                 for ev in translator.translate(item):
+                                    if _sync_acp_todo_event(
+                                        ev,
+                                        session_id=session_id,
+                                        agent_id=self.agent_id,
+                                        pending_merge_by_call=pending_todo_merge,
+                                    ):
+                                        synced_todos_in_turn = True
                                     ev_type = ev.get("type")
                                     if ev_type in ("content", "thinking", "tool_call", "tool_result"):
                                         emitted_visible_output = True
@@ -764,6 +886,13 @@ class AcpRoleAgent:
 
                         if retry_action is None:
                             for ev in translator.finalize_pending_tools():
+                                if _sync_acp_todo_event(
+                                    ev,
+                                    session_id=session_id,
+                                    agent_id=self.agent_id,
+                                    pending_merge_by_call=pending_todo_merge,
+                                ):
+                                    synced_todos_in_turn = True
                                 yield ev
 
                             # 统一结算本轮 ACP 真实 Token 消耗（受 shield 保护单次结算，防取消漏记/双算）
@@ -799,26 +928,55 @@ class AcpRoleAgent:
                             managed.needs_handoff = False
                             managed.reused_from_cache = True
 
-                            await _save_binding(
-                                session_id,
-                                self.agent_id,
-                                {
-                                    "engine": self.engine_id,
-                                    "account_id": self.account_id,
-                                    "acp_session_id": managed.acp_session_id,
-                                    "cwd": managed.cwd,
-                                    "model": managed.applied_model,
-                                    "thought_level": managed.applied_thought_level,
-                                    "briefed": True,
-                                    "updated_at": time.time(),
-                                },
-                            )
+                            binding_payload = {
+                                "engine": self.engine_id,
+                                "account_id": self.account_id,
+                                "acp_session_id": managed.acp_session_id,
+                                "cwd": managed.cwd,
+                                "model": managed.applied_model,
+                                "thought_level": managed.applied_thought_level,
+                                "briefed": True,
+                                "updated_at": time.time(),
+                            }
+                            usage_snap_fn = getattr(managed.host.conn, "get_thread_usage_snapshot", None)
+                            if callable(usage_snap_fn):
+                                snap_toks = usage_snap_fn(managed.acp_session_id)
+                                if isinstance(snap_toks, dict):
+                                    binding_payload["codex_total_tokens"] = snap_toks
+                            if callable(on_save_binding):
+                                try:
+                                    maybe_coro = on_save_binding(binding_payload)
+                                    if asyncio.iscoroutine(maybe_coro):
+                                        await maybe_coro
+                                except Exception as exc:  # noqa: BLE001
+                                    logger.debug("[ACP-RUNNER] on_save_binding failed sid=%s agent=%s: %s", session_id, self.agent_id, exc)
+                            else:
+                                await _save_binding(session_id, self.agent_id, binding_payload)
                     except GeneratorExit:
                         raise
                     except asyncio.CancelledError:
                         await _settle_aborted_turn_usage(send_cancel=True)
                         raise
                     finally:
+                        if synced_todos_in_turn and session_id:
+                            try:
+                                from backend.tools.builtin.task_tools import (
+                                    _emit_tasks_changed,
+                                    get_task_manager,
+                                )
+                                closed = get_task_manager().close_stale_tasks(
+                                    session_id=session_id,
+                                    agent_id=self.agent_id,
+                                    cutoff_ts=turn_wall_start,
+                                )
+                                if closed:
+                                    _emit_tasks_changed(
+                                        "stale",
+                                        session_id=session_id,
+                                        agent_id=self.agent_id,
+                                    )
+                            except Exception as _exc:  # noqa: BLE001
+                                logger.warning("[ACP-RUNNER] close_stale_tasks failed: %s", _exc)
                         if managed.active_channel is channel:
                             managed.active_channel = None
                         managed.host.client.unregister_turn(channel)

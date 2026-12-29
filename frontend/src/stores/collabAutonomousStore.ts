@@ -100,7 +100,7 @@ const MAX_RUN_LAST_SEQ = 128
 
 // Module-level non-serializable resource registries (immune to React unmount/remount)
 const socketUnsubs = new Map<string, () => void>()
-const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const refreshTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; delayMs: number }>()
 const runLastSeq = new Map<string, number>()
 
 function recordRunLastSeq(runId: string, seq: number): void {
@@ -460,8 +460,19 @@ export const useCollabAutonomousStore = create<CollabAutonomousState & CollabAut
       try {
         const view = await getCollabRun(runId)
         get()._applyRunView(scopeKey, view)
-        if (view.phase === 'running' || view.phase === 'waiting_user' || view.phase === 'paused') {
+        const hasRunningMember = view.members.some((m) => m.status === 'running')
+        const isTerminal =
+          view.phase === 'completed' || view.phase === 'cancelled' || view.phase === 'failed'
+        if (
+          view.phase === 'running' ||
+          view.phase === 'waiting_user' ||
+          view.phase === 'paused' ||
+          hasRunningMember
+        ) {
           attachAutonomousRunSocket(scopeKey, view.run_id)
+          if (isTerminal && hasRunningMember) {
+            scheduleDebouncedRefresh(scopeKey, view.run_id, 1500)
+          }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
@@ -475,8 +486,16 @@ export const useCollabAutonomousStore = create<CollabAutonomousState & CollabAut
       try {
         const view = await getCollabRun(runId)
         get()._applyRunView(scopeKey, view)
-        if (view.phase === 'completed' || view.phase === 'cancelled' || view.phase === 'failed') {
-          detachAutonomousRunSocket(runId)
+        const isTerminal =
+          view.phase === 'completed' || view.phase === 'cancelled' || view.phase === 'failed'
+        if (isTerminal) {
+          const hasRunningMember = view.members.some((m) => m.status === 'running')
+          if (hasRunningMember) {
+            // 终态瞬间若有成员正在取消收尾并结算中断用量，保留订阅直到全部转为待命，同时挂兜底轮询防漏帧
+            scheduleDebouncedRefresh(scopeKey, runId, 1500)
+          } else {
+            detachAutonomousRunSocket(runId)
+          }
         }
       } catch {
         /* ignore transient poll error */
@@ -536,7 +555,11 @@ export const useCollabAutonomousStore = create<CollabAutonomousState & CollabAut
       if (!rid) return
       const view = await stopCollabRun(rid)
       get()._applyRunView(scopeKey, view)
-      detachAutonomousRunSocket(rid)
+      if (view.members.some((m) => m.status === 'running')) {
+        scheduleDebouncedRefresh(scopeKey, rid, 1500)
+      } else {
+        detachAutonomousRunSocket(rid)
+      }
     },
 
     toggleMemberPause: async (scopeKey, agentId, currentlyPaused) => {
@@ -631,14 +654,18 @@ export function attachAutonomousRunSocket(scopeKey: string, runId: string): void
   socketUnsubs.set(runId, unsub)
 }
 
-function scheduleDebouncedRefresh(scopeKey: string, runId: string): void {
+function scheduleDebouncedRefresh(scopeKey: string, runId: string, delayMs = 150): void {
   const existing = refreshTimers.get(runId)
-  if (existing) return
+  if (existing) {
+    if (existing.delayMs <= delayMs) return
+    clearTimeout(existing.timer)
+    refreshTimers.delete(runId)
+  }
   const timer = setTimeout(() => {
     refreshTimers.delete(runId)
     void useCollabAutonomousStore.getState().refreshRun(scopeKey, runId)
-  }, 150)
-  refreshTimers.set(runId, timer)
+  }, delayMs)
+  refreshTimers.set(runId, { timer, delayMs })
 }
 
 export function detachAutonomousRunSocket(runId: string): void {
@@ -647,9 +674,9 @@ export function detachAutonomousRunSocket(runId: string): void {
     unsub()
     socketUnsubs.delete(runId)
   }
-  const timer = refreshTimers.get(runId)
-  if (timer) {
-    clearTimeout(timer)
+  const entry = refreshTimers.get(runId)
+  if (entry) {
+    clearTimeout(entry.timer)
     refreshTimers.delete(runId)
   }
 }
@@ -658,6 +685,10 @@ export function resetAutonomousSocketsForTesting(): void {
   for (const rid of Array.from(socketUnsubs.keys())) {
     detachAutonomousRunSocket(rid)
   }
+  for (const entry of refreshTimers.values()) {
+    clearTimeout(entry.timer)
+  }
+  refreshTimers.clear()
   runLastSeq.clear()
   pendingTextChunks.clear()
   if (textFlushTimer) {

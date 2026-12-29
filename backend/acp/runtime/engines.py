@@ -208,8 +208,8 @@ BUILTIN_ENGINES: Tuple[AcpEngineSpec, ...] = (
         id="codex",
         name="Codex",
         vendor="OpenAI",
-        tagline="OpenAI 官方编码智能体（ACP 适配器）",
-        description="通过 @agentclientprotocol/codex-acp 原生运行，复用本机 Codex / ChatGPT 登录态，内置原生只读与工作区沙箱模式。",
+        tagline="OpenAI 官方编码智能体（原生 App Server 直连）",
+        description="优先通过官方 `codex app-server` 原生 JSON-RPC 直连运行，脱离 ACP 中间适配层，复用本机 Codex / ChatGPT 登录态与原生只读/工作区沙箱（自动兼容 codex-acp 回退）。",
         default_avatar="acp:codex",
         accent_color="#10A37F",
         launch_candidates=(
@@ -219,8 +219,8 @@ BUILTIN_ENGINES: Tuple[AcpEngineSpec, ...] = (
         version_command=("codex", ("--version",)),
         login_command=("codex", ("login",)),
         login_hint="在终端运行 `codex login` 完成 ChatGPT / OpenAI 登录",
-        install_hint="npm i -g @openai/codex @agentclientprotocol/codex-acp",
-        docs_url="https://agentclientprotocol.com/get-started/introduction",
+        install_hint="npm i -g @openai/codex",
+        docs_url="https://developers.openai.com/codex/cli/",
         resume_strategy="resume_then_load",
         supports_multi_account=True,
         mode_map={
@@ -478,6 +478,18 @@ def resolve_engine_argv(
         (argv, resolved_command_display, using_fallback_npx)
     """
     extra_args, _ = build_account_launch_overrides(spec.id, account_id)
+
+    # Codex 优先使用官方原生 `codex app-server --stdio`（脱离 Node.js codex-acp 适配层，零额外依赖）
+    if spec.id == "codex":
+        from .codex_app_server import resolve_codex_app_server_argv
+
+        native_argv, native_resolved = resolve_codex_app_server_argv(
+            resolve_cli_executable,
+            lambda path, args: unwrap_windows_cmd_shim(path) + list(args),
+        )
+        if native_argv:
+            return native_argv + list(extra_args), native_resolved, False
+
     for idx, (cmd, base_args) in enumerate(spec.launch_candidates):
         resolved = resolve_cli_executable(cmd)
         if not resolved:
@@ -491,14 +503,43 @@ def resolve_engine_argv(
     return None, None, False
 
 
+_HOST_PRIVATE_ENV_EXACT = frozenset(
+    {
+        "LIURUYAN_API_TOKEN",
+        "VITE_API_TOKEN",
+        "LIURUYAN_REMOTE_AUTH_TOKEN",
+        "LIURUYAN_GATEWAY_TOKEN",
+        "GOOGLE_ANTIGRAVITY_CLIENT_SECRET",
+        "GOOGLE_ANTIGRAVITY_CLIENT_ID",
+    }
+)
+_HOST_PRIVATE_SECRET_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "PRIVATE_KEY", "COOKIE")
+
+
+def _is_host_private_secret_env(key: str) -> bool:
+    up = str(key or "").strip().upper()
+    if not up:
+        return False
+    if up in _HOST_PRIVATE_ENV_EXACT:
+        return True
+    if up.startswith("LIURUYAN_") and any(marker in up for marker in _HOST_PRIVATE_SECRET_MARKERS):
+        return True
+    return False
+
+
 def build_clean_spawn_env(extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """构造干净的原生子进程环境变量。
 
     原则：
-    - 继承系统环境（保留 Windows USERPROFILE / APPDATA / LOCALAPPDATA / SystemRoot / PATH）
+    - 继承系统环境（保留 Windows USERPROFILE / APPDATA / LOCALAPPDATA / SystemRoot / PATH 及用户自有官方 CLI Key）
+    - 强制剔除柳如烟宿主私有管理凭据（如 LIURUYAN_API_TOKEN / VITE_API_TOKEN 等），防止外部子进程继承后台管理权限
     - 绝不擅自把柳如烟「模型服务」里的 API Key 塞进官方 CLI（保护 OAuth 订阅模式与合规边界）
     """
-    env = os.environ.copy()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not _is_host_private_secret_env(k)
+    }
     if extra_env:
         for k, v in extra_env.items():
             if v is not None:
@@ -548,6 +589,20 @@ async def terminate_process_tree(proc: asyncio.subprocess.Process, grace_sec: fl
                 except Exception:
                     pass
 
+    # 显式关闭底层 asyncio subprocess / pipe transport，避免 Python 3.11 Windows ProactorEventLoop
+    # 在垃圾回收时抛出 `ValueError: I/O operation on closed pipe`
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        for pipe_idx in (0, 1, 2):
+            with contextlib.suppress(Exception):
+                pt = transport.get_pipe_transport(pipe_idx)
+                if pt is not None:
+                    pt.close()
+        with contextlib.suppress(Exception):
+            transport.close()
+        with contextlib.suppress(Exception):
+            await asyncio.sleep(0)
+
 
 @contextlib.asynccontextmanager
 async def spawn_quiet_acp_process(
@@ -565,8 +620,6 @@ async def spawn_quiet_acp_process(
     - 16 MiB StreamReader 缓冲，防止大文件/大 Diff 帧触发 LimitOverrunError
     - 退出时调用 `terminate_process_tree` 彻底回收进程树
     """
-    from acp import ClientSideConnection
-
     if not argv:
         raise ValueError("Empty ACP argv")
 
@@ -586,7 +639,14 @@ async def spawn_quiet_acp_process(
         await terminate_process_tree(proc, grace_sec=0.5)
         raise RuntimeError("ACP subprocess failed to attach stdio pipes")
 
-    conn = ClientSideConnection(client, proc.stdin, proc.stdout)
+    from .codex_app_server import CodexAppServerConnection, is_codex_app_server_argv
+
+    if is_codex_app_server_argv(argv):
+        conn: Any = CodexAppServerConnection(client, proc.stdin, proc.stdout)
+    else:
+        from acp import ClientSideConnection
+
+        conn = ClientSideConnection(client, proc.stdin, proc.stdout)
     try:
         yield conn, proc
     finally:
@@ -806,13 +866,22 @@ def _invalidate_quick_install_cache(engine_id: Optional[str] = None) -> None:
         _QUICK_INSTALL_CACHE.pop(key, None)
 
 
+def _quick_install_cache_key(spec: AcpEngineSpec) -> Tuple[Any, ...]:
+    codex_driver = (
+        (os.environ.get("LIURUYAN_CODEX_DRIVER") or "").strip().lower()
+        if spec.id == "codex"
+        else ""
+    )
+    return (spec.id, spec.launch_candidates, os.environ.get("PATH", ""), codex_driver)
+
+
 def _store_quick_install_cache(
     spec: AcpEngineSpec,
     installed: bool,
     resolved: Optional[str],
     using_fallback: bool,
 ) -> None:
-    cache_key = (spec.id, spec.launch_candidates, os.environ.get("PATH", ""))
+    cache_key = _quick_install_cache_key(spec)
     _QUICK_INSTALL_CACHE[cache_key] = (time.monotonic(), installed, resolved, using_fallback)
 
 
@@ -825,14 +894,25 @@ def _resolve_engine_install_quick(
 
     优先级：
     1. 已有磁盘/内存探测快照且记录了非 npx 的 `resolved_command`：仅做单次 `is_file()` 快验（<0.1ms），
-       对 Antigravity 额外比较 `~/.gemini/bin/agy[.exe]` 新旧，绝不触发 `shutil.which` 扫慢盘。
-    2. 命中进程内 60s TTL 缓存（按 `PATH` 签名隔离）且目标文件仍在：直接返回。
-    3. 冷未命中时才顺序调用 `resolve_cli_executable`（不解包 `.cmd`，免除多余的 `which("node")`）。
+       对 Antigravity 额外比较 `~/.gemini/bin/agy[.exe]` 新旧，对 Codex 校验驱动模式一致性。
+    2. 命中进程内 60s TTL 缓存（按 `PATH` 与驱动签名隔离）且目标文件仍在：直接返回。
+    3. 冷未命中时与 `resolve_engine_argv` 共用同一套优先级（Codex 优先原生 `codex`，否则回退 `launch_candidates`）。
     """
+    codex_force_acp = (
+        spec.id == "codex"
+        and (os.environ.get("LIURUYAN_CODEX_DRIVER") or "").strip().lower() == "acp"
+    )
+
     # 1. 快照快路径（重启后直接命中 acp_probe_cache.json，无需扫 PATH）
     if cached is not None and cached.installed and cached.resolved_command and not cached.using_fallback_npx:
         cached_path = Path(cached.resolved_command)
         cached_exists = cached_path.is_file()
+        cached_name_low = cached_path.name.lower()
+        codex_driver_mismatch = (
+            spec.id == "codex"
+            and codex_force_acp
+            and "codex-acp" not in cached_name_low
+        )
         if spec.id == "antigravity":
             managed = _managed_agy_binary_path()
             if managed is not None:
@@ -840,13 +920,13 @@ def _resolve_engine_install_quick(
                     resolved_str = str(managed)
                     _store_quick_install_cache(spec, True, resolved_str, False)
                     return True, resolved_str, False
-        if cached_exists:
+        if cached_exists and not codex_driver_mismatch:
             _store_quick_install_cache(spec, True, cached.resolved_command, False)
             return True, cached.resolved_command, False
 
     # 2. 进程内 TTL 缓存
     now_mono = time.monotonic()
-    cache_key = (spec.id, spec.launch_candidates, os.environ.get("PATH", ""))
+    cache_key = _quick_install_cache_key(spec)
     entry = _QUICK_INSTALL_CACHE.get(cache_key)
     if entry is not None:
         ts, inst, res_cmd, fb = entry
@@ -855,7 +935,18 @@ def _resolve_engine_install_quick(
                 return inst, res_cmd, fb
             _QUICK_INSTALL_CACHE.pop(cache_key, None)
 
-    # 3. 冷未命中：只解析命令本身，不做 unwrap_windows_cmd_shim（省掉额外的 which("node")）
+    # 3. 冷未命中：与 resolve_engine_argv 保持严格一致的候选优先级
+    if spec.id == "codex" and not codex_force_acp:
+        from .codex_app_server import resolve_codex_app_server_argv
+
+        native_argv, native_resolved = resolve_codex_app_server_argv(
+            resolve_cli_executable,
+            lambda path, args: [path, *args],
+        )
+        if native_argv and native_resolved:
+            _store_quick_install_cache(spec, True, native_resolved, False)
+            return True, native_resolved, False
+
     for idx, (cmd, _base_args) in enumerate(spec.launch_candidates):
         resolved = resolve_cli_executable(cmd)
         if resolved:
@@ -1288,16 +1379,23 @@ async def query_acp_codex_account_and_quota(
     *,
     timeout_sec: float = 8.0,
 ) -> Tuple[Optional[str], Optional[str], List[Dict[str, Any]]]:
-    """向已建连的 `codex-acp` 发送官方标准只读 RPC `auth/status` 与 `quota/status`。"""
-    raw_conn = getattr(conn, "_conn", None)
-    if raw_conn is None or not hasattr(raw_conn, "send_request"):
-        return None, None, []
+    """向已建连的 Codex 原生 `app-server` 或 `codex-acp` 查询官方账号与 5h/周配额。"""
+    if getattr(conn, "is_codex_app_server", False):
+        async def _call(method: str) -> Any:
+            try:
+                return await asyncio.wait_for(conn.ext_method(method, {}), timeout=timeout_sec)
+            except Exception:
+                return None
+    else:
+        raw_conn = getattr(conn, "_conn", None)
+        if raw_conn is None or not hasattr(raw_conn, "send_request"):
+            return None, None, []
 
-    async def _call(method: str) -> Any:
-        try:
-            return await asyncio.wait_for(raw_conn.send_request(method, {}), timeout=timeout_sec)
-        except Exception:
-            return None
+        async def _call(method: str) -> Any:
+            try:
+                return await asyncio.wait_for(raw_conn.send_request(method, {}), timeout=timeout_sec)
+            except Exception:
+                return None
 
     auth_res, quota_res = await asyncio.gather(_call("auth/status"), _call("quota/status"))
     acc_label, acc_tier = parse_acp_auth_status(auth_res)
@@ -1943,40 +2041,57 @@ def _parse_semver_tuple(version: Optional[str]) -> Optional[Tuple[int, int, int]
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
 
-def _detect_steering_capability(init_resp: Any, engine_id: Optional[str] = None) -> bool:
-    """检测引擎是否支持执行中途实时插话引导（Live Steering）。"""
+def _detect_steering_mode(init_resp: Any, engine_id: Optional[str] = None) -> Optional[str]:
+    """检测引擎支持的运行中途实时插话协议：
+    - `'ext_session_steering'`：支持专用 `_session/steering` 扩展（返回 `injected`/`promptRequired`/`failed` 精确回执，如 codex-acp / claude-agent-acp）。
+    - `'prompt'`：支持运行中并发再次发送标准 `session/prompt`（如 Antigravity >= 1.5.0）。
+    - `None`：不支持插话。
+    """
     caps = getattr(init_resp, "agent_capabilities", None)
     for holder in (init_resp, caps):
         meta = getattr(holder, "field_meta", None) or getattr(holder, "_meta", None)
         if isinstance(meta, dict):
             steering = meta.get("steering")
-            if isinstance(steering, dict) and steering.get("supported") is True:
-                return True
-            if steering is True:
-                return True
+            if (isinstance(steering, dict) and steering.get("supported") is True) or steering is True:
+                return "ext_session_steering"
 
     # Antigravity `agy acp` >= 1.5.0 原生支持运行中再次发送 session/prompt 进行实时插话引导
     if engine_id == "antigravity":
         agent_info = getattr(init_resp, "agent_info", None)
         ver = _parse_semver_tuple(getattr(agent_info, "version", None))
         if ver is not None and ver >= (1, 5, 0):
-            return True
-    return False
+            return "prompt"
+    return None
+
+
+def _detect_steering_capability(init_resp: Any, engine_id: Optional[str] = None) -> bool:
+    """检测引擎是否支持执行中途实时插话引导（Live Steering）。"""
+    return _detect_steering_mode(init_resp, engine_id=engine_id) is not None
 
 
 def parse_capabilities_summary(init_resp: Any, *, engine_id: Optional[str] = None) -> Dict[str, Any]:
     caps = getattr(init_resp, "agent_capabilities", None)
     sess_caps = getattr(caps, "session_capabilities", None) if caps else None
     prompt_caps = getattr(caps, "prompt_capabilities", None) if caps else None
+    steering_mode = _detect_steering_mode(init_resp, engine_id=engine_id)
+    driver = "acp"
+    for holder in (init_resp, caps):
+        meta = getattr(holder, "field_meta", None) or getattr(holder, "_meta", None)
+        if isinstance(meta, dict) and meta.get("driver"):
+            driver = str(meta["driver"])
+            break
     return {
+        "driver": driver,
         "load_session": bool(getattr(caps, "load_session", False)) if caps else False,
         "resume_session": getattr(sess_caps, "resume", None) is not None if sess_caps else False,
         "fork_session": getattr(sess_caps, "fork", None) is not None if sess_caps else False,
         "close_session": getattr(sess_caps, "close", None) is not None if sess_caps else False,
+        "list_sessions": getattr(sess_caps, "list", None) is not None if sess_caps else False,
         "image": bool(getattr(prompt_caps, "image", False)) if prompt_caps else False,
         "audio": bool(getattr(prompt_caps, "audio", False)) if prompt_caps else False,
         "embedded_context": bool(getattr(prompt_caps, "embedded_context", False)) if prompt_caps else False,
-        "steering": _detect_steering_capability(init_resp, engine_id=engine_id),
+        "steering": steering_mode is not None,
+        "steering_method": steering_mode,
     }
 
 
@@ -2071,6 +2186,15 @@ async def probe_engine(
             ]
 
             try:
+                if getattr(conn, "is_codex_app_server", False):
+                    auth_check = await asyncio.wait_for(conn.ext_method("auth/status", {}), timeout=10.0)
+                    if isinstance(auth_check, dict) and auth_check.get("state") == "unauthenticated":
+                        snap.auth_required = True
+                        snap.auth_message = "Codex 尚未完成官方登录，请先运行 `codex login`。"
+                        _PROBE_CACHE[key] = snap
+                        _persist_probe_cache()
+                        return snap
+
                 sess_resp = await asyncio.wait_for(
                     conn.new_session(cwd=workdir, mcp_servers=[]),
                     timeout=spec.probe_timeout_sec,
@@ -2129,6 +2253,18 @@ async def probe_engine(
                     snap.auth_message = msg
                 else:
                     snap.error = f"会话初始化失败 ({rerr.code}): {msg}"
+            except Exception as sess_exc:
+                from .codex_app_server import CodexAppServerRpcError
+
+                if isinstance(sess_exc, CodexAppServerRpcError):
+                    msg = str(sess_exc)
+                    if sess_exc.code == -32000 or "auth" in msg.lower() or "login" in msg.lower():
+                        snap.auth_required = True
+                        snap.auth_message = msg
+                    else:
+                        snap.error = f"会话初始化失败 ({sess_exc.code}): {msg}"
+                else:
+                    raise
     except asyncio.TimeoutError:
         snap.error = f"引擎握手超时（>{int(spec.probe_timeout_sec)}s），请确认本机终端可直接运行该 CLI。"
     except Exception as exc:  # noqa: BLE001

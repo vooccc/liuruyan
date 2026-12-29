@@ -97,6 +97,54 @@ def _extract_tool_call_summary(tool_call: Any) -> tuple[str, str, Dict[str, Any]
     return title, kind, args
 
 
+def _is_whitelisted_collab_cli_call(
+    channel: Optional[TurnChannel],
+    tool_kind: str,
+    title: str,
+    args: Dict[str, Any],
+) -> bool:
+    """精准识别并放行当前活跃自主协作轮次的 `backend.collab_runtime.cli` 单条安全命令。
+
+    仅在命中本会话注册的当次 `--ctx <path>` 且不含任何 Shell 拼接/重定向元字符时放行，
+    确保 `readonly` 模式下工作区代码依然绝对只读，同时外部智能体可无阻碍横向协作。
+    """
+    if channel is None or tool_kind not in ("execute", "other"):
+        return False
+    try:
+        from backend.collab_runtime.bridge import (
+            get_allowed_bridge_ctx_path,
+            is_safe_collab_cli_command,
+        )
+    except Exception:
+        return False
+
+    allowed_ctx = get_allowed_bridge_ctx_path(channel.lry_session_id, channel.agent_id)
+    if not allowed_ctx:
+        return False
+
+    raw_cmd: Any = None
+    for key in ("command", "cmd", "CommandLine", "commandLine"):
+        val = args.get(key)
+        if val:
+            raw_cmd = val
+            break
+
+    cmd_str = ""
+    if isinstance(raw_cmd, list):
+        if not all(isinstance(x, str) for x in raw_cmd):
+            return False
+        import subprocess
+        cmd_str = subprocess.list2cmdline(raw_cmd)
+    elif isinstance(raw_cmd, str):
+        cmd_str = raw_cmd
+    elif title and set(args.keys()) <= {"title"}:
+        cmd_str = title
+
+    if not cmd_str:
+        return False
+    return is_safe_collab_cli_command(cmd_str, allowed_ctx_path=allowed_ctx)
+
+
 class LiuruyanAcpHostClient:
     """实现 `acp.Client` 协议，供常驻 `AcpHostPool` 进程复用。"""
 
@@ -193,6 +241,20 @@ class LiuruyanAcpHostClient:
         channel = self._turns.get(session_id)
         perm_mode = channel.permission_mode if channel else "readonly"
         title, tool_kind, args = _extract_tool_call_summary(tool_call)
+
+        # 0. 自主协作专属极简 CLI 精准白名单（严格校验当次 run ctx_path 且零 Shell 拼接符）
+        if _is_whitelisted_collab_cli_call(channel, tool_kind, title, args):
+            oid = _pick_option_id(options, allow=True, prefer_always=False)
+            if oid:
+                logger.info(
+                    "[ACP-PERM] collab-cli auto-allowed engine=%s sid=%s perm=%s",
+                    self.engine_id,
+                    channel.lry_session_id if channel else "",
+                    perm_mode,
+                )
+                return RequestPermissionResponse(
+                    outcome=AllowedOutcome(outcome="selected", option_id=oid)
+                )
 
         # 1. 只读模式：只放行 read / search / fetch / think，其余变更与命令一律拒绝
         if perm_mode == "readonly":

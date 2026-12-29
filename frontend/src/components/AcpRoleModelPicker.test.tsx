@@ -380,4 +380,157 @@ describe('AcpRoleModelPicker', () => {
     })
     expect(openSpy).toHaveBeenCalledTimes(2)
   })
+
+  it('switches isolated accounts inline and auto-launches login when adding a new account', async () => {
+    const switchAgent: Agent = {
+      ...AGY_AGENT,
+      id: 'acp_antigravity_switch_test',
+      name: 'Antigravity',
+    }
+    const accDefault: acpApi.AcpAccountRow = {
+      id: 'default',
+      engine_id: 'antigravity',
+      label: '本机默认账号',
+      is_default: true,
+      created_at: '',
+      profile_dir: null,
+      role_count: 1,
+      status: {
+        ...MOCK_OPTIONS.status,
+        account_label: 'main@gmail.com',
+        account_tier: 'Google AI Pro',
+      },
+    }
+    const accBackup: acpApi.AcpAccountRow = {
+      id: 'acc_backup_1',
+      engine_id: 'antigravity',
+      label: '工作备用号',
+      is_default: false,
+      created_at: '2026-12-28',
+      profile_dir: '/tmp/acc_backup_1',
+      role_count: 0,
+      status: {
+        ...MOCK_OPTIONS.status,
+        account_id: 'acc_backup_1',
+        account_label: 'work@gmail.com',
+        account_tier: 'Google AI Ultra',
+      },
+    }
+
+    const optsDefault: acpApi.AcpRoleOptionsResponse = {
+      ...MOCK_OPTIONS,
+      agent_id: switchAgent.id,
+      accounts: [accDefault, accBackup],
+    }
+    const optsBackup: acpApi.AcpRoleOptionsResponse = {
+      ...optsDefault,
+      account: {
+        id: accBackup.id,
+        engine_id: accBackup.engine_id,
+        label: accBackup.label,
+        is_default: false,
+        created_at: accBackup.created_at,
+        profile_dir: accBackup.profile_dir,
+      },
+      runtime: {
+        ...optsDefault.runtime,
+        account_id: accBackup.id,
+      },
+      status: accBackup.status,
+    }
+
+    const getOptsSpy = vi.spyOn(acpApi, 'getAcpRoleOptions')
+      .mockResolvedValueOnce(optsDefault)
+      .mockResolvedValueOnce(optsBackup)
+      .mockResolvedValueOnce(optsBackup)
+    const updateSpy = vi.spyOn(acpApi, 'updateAcpRole').mockResolvedValue({
+      role: {
+        id: switchAgent.id,
+        name: switchAgent.name,
+        description: switchAgent.description,
+        avatar: switchAgent.avatar,
+        runtime: { ...optsBackup.runtime },
+      },
+    })
+    const createAccSpy = vi.spyOn(acpApi, 'createAcpAccount').mockResolvedValue({
+      account: {
+        id: 'acc_new_2',
+        engine_id: 'antigravity',
+        label: '新账号',
+        is_default: false,
+        created_at: '2026-12-29',
+        profile_dir: '/tmp/acc_new_2',
+      },
+      engine: {} as acpApi.AcpEngineRow,
+    })
+    const loginAccSpy = vi.spyOn(acpApi, 'launchAcpAccountLogin').mockResolvedValue({
+      launched: true,
+      engine_id: 'antigravity',
+      account_id: 'acc_new_2',
+      command: 'agy acp --login',
+      hint: '',
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    dispose = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    await act(async () => {
+      root.render(<AcpRoleModelPicker agent={switchAgent} onOpenAcpSettings={() => {}} />)
+    })
+
+    const trigger = container.querySelector('.model-selector') as HTMLElement
+    await act(async () => {
+      trigger.click()
+    })
+
+    // Click account trigger in footer -> opens inline account switcher
+    const accTrigger = document.body.querySelector('[data-testid="acp-mp-account-trigger"]') as HTMLButtonElement
+    expect(accTrigger).not.toBeNull()
+    await act(async () => {
+      accTrigger.click()
+    })
+
+    const drawer = document.body.querySelector('[data-testid="acp-mp-account-drawer"]') as HTMLElement
+    expect(drawer).not.toBeNull()
+    expect(drawer.textContent).toContain('本机默认账号')
+    expect(drawer.textContent).toContain('工作备用号')
+
+    // Click backup account row -> persists account_id switch and updates trigger badge
+    const backupRow = drawer.querySelector('[data-testid="acp-mp-account-row-acc_backup_1"]') as HTMLElement
+    await act(async () => {
+      backupRow.click()
+    })
+    expect(updateSpy).toHaveBeenCalledWith(switchAgent.id, { account_id: 'acc_backup_1' })
+    expect(trigger.textContent).toContain('工作备用号')
+
+    // Re-open account drawer and add a new isolated account -> auto-launches login terminal
+    const accTrigger2 = document.body.querySelector('[data-testid="acp-mp-account-trigger"]') as HTMLButtonElement
+    await act(async () => {
+      accTrigger2.click()
+    })
+    const addBtn = document.body.querySelector('[data-testid="acp-mp-add-account-btn"]') as HTMLButtonElement
+    await act(async () => {
+      addBtn.click()
+    })
+    const input = document.body.querySelector('.acp-mp-account-add-input') as HTMLInputElement
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+    await act(async () => {
+      nativeSetter?.call(input, '新账号')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const submitBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('创建并登录'),
+    ) as HTMLButtonElement
+    await act(async () => {
+      submitBtn.click()
+    })
+    expect(createAccSpy).toHaveBeenCalledWith('antigravity', '新账号')
+    expect(loginAccSpy).toHaveBeenCalledWith('antigravity', 'acc_new_2')
+    expect(getOptsSpy).toHaveBeenCalledTimes(3)
+  })
 })

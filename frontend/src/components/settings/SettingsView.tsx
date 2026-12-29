@@ -145,9 +145,9 @@ const TAB_GROUPS: TabGroupDef[] = [
     items: [
       {
         id: 'acp',
-        label: 'ACP',
+        label: '外部智能体',
         icon: <Terminal size={16} />,
-        description: '原生接入 Antigravity / Claude Code / Codex / Gemini CLI 为工作角色（单聊与议事厅通用）',
+        description: '通过官方 ACP / 原生 CLI 接入 Antigravity / Codex / Claude Code / Gemini CLI 为工作角色',
       },
       {
         id: 'channels',

@@ -80,4 +80,65 @@ describe('devTelemetry + installApiFetchInterceptor ordering', () => {
     expect(API_BASE).toMatch(/^https?:\/\//)
     expect(typeof installApiFetchInterceptor).toBe('function')
   })
+
+  it('records securitypolicyviolation events with token redaction and cleans up on reset', async () => {
+    const postedBodies: string[] = []
+    const mockRawFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      postedBodies.push(String(init?.body ?? ''))
+      return new Response(JSON.stringify({ accepted: 1 }), { status: 200 })
+    })
+    window.fetch = mockRawFetch as typeof window.fetch
+
+    initDevTelemetry()
+
+    const cspEvent = new Event('securitypolicyviolation')
+    Object.assign(cspEvent, {
+      effectiveDirective: 'script-src-elem',
+      violatedDirective: 'script-src',
+      blockedURI: 'blob:http://tauri.localhost/abc?token=csp_secret_123',
+      sourceFile: 'http://tauri.localhost/assets/index.js?token=src_secret_456',
+      lineNumber: 42,
+      columnNumber: 9,
+      disposition: 'enforce',
+      sample: 'eval()',
+    })
+    window.dispatchEvent(cspEvent)
+
+    const flushFn = (window as unknown as { __lryFlush?: () => Promise<void> }).__lryFlush
+    await flushFn!()
+
+    expect(postedBodies).toHaveLength(1)
+    const payload = JSON.parse(postedBodies[0]) as {
+      events: Array<{
+        type: string
+        level: string
+        name?: string
+        msg?: string
+        url?: string
+        source?: string
+        lineno?: number
+        colno?: number
+      }>
+    }
+    expect(payload.events).toHaveLength(1)
+    const ev = payload.events[0]
+    expect(ev.type).toBe('error')
+    expect(ev.level).toBe('ERROR')
+    expect(ev.name).toBe('SecurityPolicyViolation')
+    expect(ev.msg).toContain('[CSP enforce] script-src-elem blocked')
+    expect(ev.msg).toContain('<REDACTED>')
+    expect(ev.msg).not.toContain('csp_secret_123')
+    expect(ev.url).toContain('<REDACTED>')
+    expect(ev.source).toContain('<REDACTED>')
+    expect(ev.source).not.toContain('src_secret_456')
+    expect(ev.lineno).toBe(42)
+    expect(ev.colno).toBe(9)
+
+    // 验证 reset 后注销监听，不再继续记录
+    _resetTelemetryForTest()
+    postedBodies.length = 0
+    window.dispatchEvent(cspEvent)
+    await flushFn!()
+    expect(postedBodies).toHaveLength(0)
+  })
 })

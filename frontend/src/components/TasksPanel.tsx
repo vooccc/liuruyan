@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CheckSquare, RefreshCw, Trash2, X } from 'lucide-react'
+import './TasksPanel.css'
 import { API_BASE } from '../api/base'
 import { startPolling } from '../lib/pollingLoop'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
@@ -189,101 +190,6 @@ export default function TasksPanel({ sessionId, onClose }: TasksPanelProps) {
         )}
       </div>
 
-      <style>{`
-        .tool-stats-panel {
-          position: fixed;
-          top: 60px;
-          bottom: 160px;
-          right: 20px;
-          width: 420px;
-          max-width: calc(100vw - 40px);
-          background: var(--bg-color);
-          border: 1px solid var(--border-color);
-          border-radius: 8px;
-          box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
-          z-index: 1000;
-          display: flex;
-          flex-direction: column;
-          overflow: hidden;
-        }
-
-        .stats-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          padding: 16px 20px;
-          border-bottom: 1px solid var(--border-color);
-          flex-shrink: 0;
-        }
-
-        .stats-header h2 {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          margin: 0;
-          font-size: 15px;
-          font-weight: 400;
-          color: var(--text-color);
-        }
-
-        .stats-actions {
-          display: flex;
-          gap: 8px;
-        }
-
-        .stats-actions button {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          padding: 6px;
-          background: transparent;
-          border: 1px solid var(--border-color);
-          border-radius: 4px;
-          color: var(--text-secondary);
-          cursor: pointer;
-          transition: all 0.15s;
-        }
-
-        .stats-actions button:hover:not(:disabled) {
-          background: var(--bg-secondary);
-          color: var(--text-color);
-          border-color: var(--text-tertiary);
-        }
-
-        .stats-actions button:disabled {
-          opacity: 0.4;
-          cursor: not-allowed;
-        }
-
-        .stats-actions button.close-btn:hover {
-          border-color: rgba(248, 81, 73, 0.5);
-          color: #f85149;
-        }
-
-        .spinning {
-          animation: spin 1s linear infinite;
-        }
-
-        @keyframes spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
-        }
-
-        .tasks-panel-elegant .stats-header h2 {
-          font-size: 15px;
-          font-weight: 400;
-          gap: 8px;
-        }
-
-        .tasks-panel-elegant .stats-actions button {
-          opacity: 0.6;
-          transition: opacity 0.2s;
-        }
-
-        .tasks-panel-elegant .stats-actions button:hover {
-          opacity: 1;
-        }
-      `}</style>
       {confirmDialog}
       {alertDialog}
     </div>

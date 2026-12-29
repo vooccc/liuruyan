@@ -33,8 +33,8 @@
  *   后老用户刷新两次即可拿到新版（第一次后台 install 新 SW，第二次新 SW 接管）。
  */
 
-const CACHE = 'liuruyan-shell-v2'
-const SHELL = ['/', '/index.html', '/manifest.json', '/favicon.png', '/favicon.svg']
+const CACHE = 'liuruyan-shell-v3'
+const SHELL = ['/', '/index.html', '/manifest.json', '/favicon.png', '/favicon.svg', '/voice-pcm-worklet.js']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

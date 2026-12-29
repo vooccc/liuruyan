@@ -478,7 +478,8 @@ async def delete_acp_role_route(agent_id: str) -> Dict[str, Any]:
 async def get_acp_role_options(agent_id: str, refresh: bool = False) -> Dict[str, Any]:
     """返回指定 ACP 角色所属引擎（及绑定账号）的实时原生模型 / 思考强度 / 模式列表。
 
-    供单聊输入框与议事厅模型切换器使用，与普通模型服务 / 算力账号完全隔离。
+    若底层引擎支持目录隔离多账号，一并返回全部已配置账号快照，供聊天底栏与议事厅原地手动切号。
+    与普通模型服务 / 算力账号完全隔离。
     """
     meta = get_acp_role_meta(agent_id)
     if meta is None:
@@ -496,11 +497,36 @@ async def get_acp_role_options(agent_id: str, refresh: bool = False) -> Dict[str
     elif snap.connected and engine_id in ("antigravity", "codex"):
         ensure_engine_quota_fresh(engine_id, account_id=account_id)
 
-    prof = get_account_profile(engine_id, account_id)
+    def _collect_role_accounts_sync():
+        prof = get_account_profile(engine_id, account_id)
+        if not spec.supports_multi_account:
+            return prof, []
+        roles = list_acp_roles()
+        profiles = list_engine_accounts(engine_id)
+        install_state = (snap.installed, snap.resolved_command, snap.using_fallback_npx)
+        rows = _serialize_engine_accounts(
+            spec,
+            roles,
+            install_state=install_state,
+            profiles=profiles,
+            account_snaps={account_id: snap},
+        )
+        return prof, rows
+
+    prof, accounts_rows = await asyncio.to_thread(_collect_role_accounts_sync)
+
+    if spec.supports_multi_account and engine_id in ("antigravity", "codex"):
+        for acc_row in accounts_rows:
+            acc_id = str(acc_row.get("id") or "")
+            acc_st = acc_row.get("status") or {}
+            if acc_id and acc_id != account_id and acc_st.get("connected"):
+                ensure_engine_quota_fresh(engine_id, account_id=acc_id)
+
     return {
         "agent_id": agent_id,
         "engine": spec.to_public_dict(),
         "account": prof.to_public_dict() if prof else None,
+        "accounts": accounts_rows,
         "runtime": rt,
         "status": snap.to_dict(),
     }
