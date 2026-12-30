@@ -6,16 +6,13 @@
 
 [下载 Windows 安装包](https://github.com/vooccc/liuruyan/releases/latest) · [查看各版更新](https://github.com/vooccc/liuruyan/releases) · [看界面截图](#界面一览)
 
-<!-- 徽章行：静态徽章（私有仓库也能正常显示），不需要可整行删除。
-     仓库公开且发布 Release 后，可换回动态徽章：
-     [![Release](https://img.shields.io/github/v/release/vooccc/liuruyan?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/vooccc/liuruyan/releases/latest)
-     [![Stars](https://img.shields.io/github/stars/vooccc/liuruyan?style=flat&label=Stars)](https://github.com/vooccc/liuruyan/stargazers) -->
+[![Release](https://img.shields.io/github/v/release/vooccc/liuruyan?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/vooccc/liuruyan/releases/latest)
+[![Stars](https://img.shields.io/github/stars/vooccc/liuruyan?style=flat&label=Stars)](https://github.com/vooccc/liuruyan/stargazers)
 ![Desktop](https://img.shields.io/badge/Desktop-Tauri_v2-blue?logo=tauri)
 ![Frontend](https://img.shields.io/badge/Frontend-React_18_%7C_TypeScript-61dafb?logo=react)
 ![Backend](https://img.shields.io/badge/Backend-Python_Harness-yellow?logo=python)
 ![Protocol](https://img.shields.io/badge/Protocol-MCP_%7C_Skills_%7C_ACP-purple)
 ![Platform](https://img.shields.io/badge/Platform-Windows_10_%7C_11-lightgrey?logo=windows)
-[![Release](https://img.shields.io/badge/Release-Download-brightgreen?logo=github)](https://github.com/vooccc/liuruyan/releases/latest)
 ![License](https://img.shields.io/badge/License-Apache_2.0-blue)
 
 [加入 QQ 群](https://qm.qq.com/q/K4vJX8Eaci) · [交流与反馈](#community) · [反馈问题](https://github.com/vooccc/liuruyan/issues/new?template=bug.yml) · [功能建议](https://github.com/vooccc/liuruyan/issues/new?template=feature.yml)
