@@ -4,6 +4,7 @@ import type { CollabRunMember } from '../api/collabRuns'
 import type { MemberLiveState } from '../stores/collabAutonomousStore'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
+import { useI18n } from '../i18n'
 
 interface CollabSeatStageProps {
   members: CollabRunMember[]
@@ -30,6 +31,8 @@ export default function CollabSeatStage({
   memberLive,
   onSelectMember,
 }: CollabSeatStageProps) {
+  const { t } = useI18n()
+  const listSep = t('collab.ui.listSep')
   const agentById = new Map<string, Agent>()
   for (const a of agents) agentById.set(a.id, a)
 
@@ -37,7 +40,7 @@ export default function CollabSeatStage({
 
   return (
     <div className="mc-seat-stage">
-      <div className="mc-seat-grid" role="list" aria-label="协作席位">
+      <div className="mc-seat-grid" role="list" aria-label={t('collab.seat.listAria')}>
         {members.map((m) => {
           const agent = agentById.get(m.agent_id)
           const avatarSrc = getAvatarSrc(agent)
@@ -51,38 +54,38 @@ export default function CollabSeatStage({
 
           // Strictly fixed 1-line status slot (zero vertical layout shift)
           let slotKind: 'tool' | 'stream' | 'wait' | 'error' | 'idle' = 'idle'
-          let slotText = m.latest_action || m.note || '待命中'
+          let slotText = m.latest_action || m.note || t('collab.seat.standby')
           if (m.last_error) {
             slotKind = 'error'
-            slotText = `异常：${m.last_error}`
+            slotText = t('collab.seat.errorPrefix', { error: m.last_error })
           } else if (isRunning && activeTool) {
             slotKind = 'tool'
             const argsTxt =
               'argsPreview' in activeTool ? activeTool.argsPreview : activeTool.args_preview
-            slotText = argsTxt ? `${activeTool.name} · ${argsTxt}` : `调用 ${activeTool.name}…`
+            slotText = argsTxt ? `${activeTool.name} · ${argsTxt}` : t('collab.seat.callingTool', { name: activeTool.name })
           } else if (isRunning && live?.statusLine) {
             slotKind = 'stream'
             slotText = live.statusLine
           } else if (isRunning) {
             slotKind = 'stream'
-            slotText = '正在分析与推进中…'
+            slotText = t('collab.seat.analyzing')
           } else if (m.status === 'waiting_peer' && m.wait) {
             slotKind = 'wait'
-            slotText = `等待 ${m.wait.pending_labels.join('、')}`
+            slotText = t('collab.seat.waitingPeer', { labels: m.wait.pending_labels.join(listSep) })
           } else if (m.status === 'waiting_user') {
             slotKind = 'wait'
-            slotText = '等待你拍板决定'
+            slotText = t('collab.seat.waitingUser')
           } else if (m.status === 'paused') {
             slotKind = 'idle'
-            slotText = m.latest_action || '已暂停'
+            slotText = m.latest_action || t('collab.seat.paused')
           }
 
           const tooltip = [
-            `${m.name}${m.is_lead ? '（主理人）' : ''}`,
-            m.model ? `模型：${m.model}` : '',
-            `唤醒 ${m.usage.wakes} 次 · 工具 ${toolCount} 次`,
+            `${m.name}${m.is_lead ? t('collab.seat.leadParen') : ''}`,
+            m.model ? t('collab.seat.tooltipModel', { model: m.model }) : '',
+            t('collab.seat.tooltipStats', { wakes: m.usage.wakes, tools: toolCount }),
             m.usage.budget_tokens > 0
-              ? `加权 ${formatCompactTokens(m.usage.budget_tokens)} · KV 命中 ${cachePct}%`
+              ? t('collab.seat.tooltipBudget', { tokens: formatCompactTokens(m.usage.budget_tokens), pct: cachePct })
               : '',
           ]
             .filter(Boolean)
@@ -113,15 +116,15 @@ export default function CollabSeatStage({
                 <div className="mc-seat-identity">
                   <div className="mc-seat-name-row">
                     <span className="mc-seat-name">{m.name}</span>
-                    {m.is_lead && <span className="mc-badge is-lead">主理人</span>}
+                    {m.is_lead && <span className="mc-badge is-lead">{t('collab.seat.leadBadge')}</span>}
                     <span className={`mc-status-label is-${isRunning ? 'running' : m.status}`}>
-                      {isRunning ? '执行中' : m.status_label}
+                      {isRunning ? t('collab.seat.runningStatus') : m.status_label}
                     </span>
                   </div>
                 </div>
 
                 {toolCount > 0 && (
-                  <span className="mc-tool-badge" title={`已调用 ${toolCount} 次工具`}>
+                  <span className="mc-tool-badge" title={t('collab.seat.toolCountTitle', { count: toolCount })}>
                     <Wrench size={10} /> {toolCount}
                   </span>
                 )}

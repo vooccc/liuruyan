@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { useUpdaterContext } from '../../context/UpdaterContext'
+import { useI18n } from '../../i18n'
 import { openExternal } from '../../lib/externalLinks'
 import {
   formatBytes,
@@ -67,6 +68,7 @@ function BrandVesicaEmblem({ active = false }: { active?: boolean }) {
 }
 
 export default function UpdateSettings() {
+  const { locale, t } = useI18n()
   const {
     phase,
     checking,
@@ -96,9 +98,9 @@ export default function UpdateSettings() {
   const isInstalling = phase === 'installing'
   const isUpToDate = phase === 'up-to-date' && !updateAvailable
 
-  const routeLabel = formatRouteLabel(telemetry.route)
+  const routeLabel = formatRouteLabel(telemetry.route, locale)
   const speedStr = formatSpeed(telemetry.speedBps)
-  const etaStr = formatEta(telemetry.etaSeconds)
+  const etaStr = formatEta(telemetry.etaSeconds, locale)
 
   // 卡片内固定高度的简洁单行状态提示，切换状态零抖动
   const statusLine = useMemo(() => {
@@ -106,35 +108,38 @@ export default function UpdateSettings() {
       return {
         tone: 'muted' as const,
         icon: <Loader2 size={13} className="animate-spin" />,
-        text: '正在检查新版本…',
+        text: t('update.settings.statusChecking'),
       }
     }
     if (isInstalling) {
       return {
         tone: 'gold' as const,
         icon: <Loader2 size={13} className="animate-spin" />,
-        text: '正在启动自动安装，完成后将自动重启柳如烟…',
+        text: t('update.settings.statusInstalling'),
       }
     }
     if (isDownloading) {
       return {
         tone: 'gold' as const,
         icon: <Loader2 size={13} className="animate-spin" />,
-        text: `正在下载 v${updateInfo?.version || ''} · ${downloadProgress}%`,
+        text: t('update.settings.statusDownloading', {
+          version: updateInfo?.version || '',
+          progress: downloadProgress,
+        }),
       }
     }
     if (isVerifying) {
       return {
         tone: 'gold' as const,
         icon: <Loader2 size={13} className="animate-spin" />,
-        text: '正在核验官方 SHA-256 安全摘要…',
+        text: t('update.settings.statusVerifying'),
       }
     }
     if (isReady) {
       return {
         tone: 'emerald' as const,
         icon: <ShieldCheck size={14} />,
-        text: `v${updateInfo?.version || ''} 已通过安全校验并就绪，点击即可重启升级`,
+        text: t('update.settings.statusReady', { version: updateInfo?.version || '' }),
       }
     }
     if (error) {
@@ -148,20 +153,24 @@ export default function UpdateSettings() {
       return {
         tone: 'gold' as const,
         icon: <Sparkles size={13} />,
-        text: `发现新版本 v${updateInfo.version}，点击「立即更新」即可自动下载并安装`,
+        text: t('update.settings.statusAvailable', { version: updateInfo.version }),
       }
     }
     if (isUpToDate) {
       return {
         tone: 'emerald' as const,
         icon: <CheckCircle2 size={13} />,
-        text: `当前已是最新版本${lastCheckedAt ? ` · ${formatRelativeCheckedAt(lastCheckedAt)}检查` : ''}`,
+        text: lastCheckedAt
+          ? t('update.settings.statusUpToDateChecked', {
+              checkedAt: formatRelativeCheckedAt(lastCheckedAt, locale),
+            })
+          : t('update.settings.statusUpToDate'),
       }
     }
     return {
       tone: 'muted' as const,
       icon: <ShieldCheck size={13} />,
-      text: '通过 GitHub Releases 官方安全分发，支持一键自动更新',
+      text: t('update.settings.statusIdle'),
     }
   }, [
     checking,
@@ -175,15 +184,15 @@ export default function UpdateSettings() {
     downloadProgress,
     isUpToDate,
     lastCheckedAt,
+    locale,
+    t,
   ])
 
   return (
     <div className="upd-page">
       <header className="upd-page-header">
-        <h2 className="upd-page-title">软件版本与更新</h2>
-        <p className="upd-page-subtitle">
-          支持应用内自动检测、一键下载与无缝覆盖安装，完整保留全部本地对话与记忆数据。
-        </p>
+        <h2 className="upd-page-title">{t('update.settings.title')}</h2>
+        <p className="upd-page-subtitle">{t('update.settings.subtitle')}</p>
       </header>
 
       {/* ============ 主版本卡片 ============ */}
@@ -196,7 +205,7 @@ export default function UpdateSettings() {
 
             <div className="upd-hero-text">
               <div className="upd-hero-title-row">
-                <span className="upd-app-name">柳如烟</span>
+                <span className="upd-app-name">{t('app.name')}</span>
                 <span className="upd-version-current">v{currentInstalledVersion}</span>
                 <span className="upd-channel-tag">Stable</span>
               </div>
@@ -212,7 +221,7 @@ export default function UpdateSettings() {
             {isDownloading ? (
               <button type="button" className="upd-btn-secondary" onClick={cancelDownload}>
                 <Pause size={14} />
-                <span>取消下载</span>
+                <span>{t('update.settings.cancelDownload')}</span>
               </button>
             ) : isReady ? (
               <button
@@ -222,7 +231,7 @@ export default function UpdateSettings() {
                 disabled={isInstalling}
               >
                 <RotateCw size={14} />
-                <span>重启并安装</span>
+                <span>{t('update.settings.restartAndInstall')}</span>
               </button>
             ) : updateAvailable && updateInfo ? (
               <button
@@ -234,12 +243,12 @@ export default function UpdateSettings() {
                 {isVerifying ? (
                   <>
                     <Loader2 size={14} className="animate-spin" />
-                    <span>校验中…</span>
+                    <span>{t('update.modal.verifyingBtn')}</span>
                   </>
                 ) : (
                   <>
                     <Download size={14} />
-                    <span>立即更新</span>
+                    <span>{t('update.settings.updateNow')}</span>
                   </>
                 )}
               </button>
@@ -251,7 +260,9 @@ export default function UpdateSettings() {
                 disabled={checking || downloading || isInstalling}
               >
                 <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
-                <span>{checking ? '检查中…' : '检查更新'}</span>
+                <span>
+                  {checking ? t('update.settings.checkingBtn') : t('update.settings.checkUpdates')}
+                </span>
               </button>
             )}
 
@@ -259,10 +270,10 @@ export default function UpdateSettings() {
               type="button"
               className="upd-btn-secondary"
               onClick={openManualDownload}
-              title="前往 GitHub Releases 页面查看或手动下载"
+              title={t('update.settings.manualDownloadTitle')}
             >
               <ExternalLink size={13} />
-              <span>手动下载</span>
+              <span>{t('update.settings.manualDownload')}</span>
             </button>
           </div>
         </div>
@@ -298,15 +309,17 @@ export default function UpdateSettings() {
               <div className="upd-countdown-text">
                 <RotateCw size={14} className="animate-spin" />
                 <span>
-                  将在 <strong>{autoInstallCountdown}</strong> 秒后自动关闭并完成升级，完成后自动重启柳如烟
+                  {t('update.modal.countdownBefore')}
+                  <strong>{autoInstallCountdown}</strong>
+                  {t('update.settings.countdownAfter')}
                 </span>
               </div>
               <div className="upd-countdown-actions">
                 <button type="button" className="upd-chip-btn is-primary" onClick={installNow}>
-                  立即安装
+                  {t('update.settings.installNow')}
                 </button>
                 <button type="button" className="upd-chip-btn" onClick={cancelPendingInstall}>
-                  暂不安装
+                  {t('update.modal.skipInstall')}
                 </button>
               </div>
             </div>
@@ -317,15 +330,19 @@ export default function UpdateSettings() {
         <div className="upd-hero-meta-strip">
           <div className="upd-meta-item">
             <Cpu size={12.5} />
-            <span>{formatPlatformLabel(runtimeInfo.platform)}</span>
+            <span>{formatPlatformLabel(runtimeInfo.platform, locale)}</span>
           </div>
           <div className="upd-meta-item">
             <ShieldCheck size={12.5} />
-            <span>SHA-256 自动校验</span>
+            <span>{t('update.settings.sha256Auto')}</span>
           </div>
           <div className="upd-meta-item">
             <Clock size={12.5} />
-            <span>上次检查：{formatRelativeCheckedAt(lastCheckedAt)}</span>
+            <span>
+              {t('update.settings.lastChecked', {
+                time: formatRelativeCheckedAt(lastCheckedAt, locale),
+              })}
+            </span>
           </div>
         </div>
       </section>
@@ -335,7 +352,7 @@ export default function UpdateSettings() {
         <section className="upd-release-card">
           <div className="upd-release-card-head">
             <div className="upd-release-card-title-row">
-              <span className="upd-release-badge">新版本</span>
+              <span className="upd-release-badge">{t('update.settings.newReleaseBadge')}</span>
               <span className="upd-release-ver">v{updateInfo.version}</span>
               {updateInfo.date && (
                 <span className="upd-release-date">{formatReleaseDate(updateInfo.date)}</span>
@@ -350,7 +367,7 @@ export default function UpdateSettings() {
               className="upd-inline-link"
               onClick={() => openExternal(updateInfo.htmlUrl || 'https://github.com/vooccc/liuruyan/releases')}
             >
-              <span>Release 说明</span>
+              <span>{t('update.settings.releaseNotesLink')}</span>
               <ExternalLink size={12} />
             </button>
           </div>
@@ -362,12 +379,13 @@ export default function UpdateSettings() {
       )}
 
       {history.length > 0 && (
-        <section className="upd-release-card update-history" aria-label="近期更新">
-          <div className="upd-release-card-head">近期更新</div>
+        <section className="upd-release-card update-history" aria-label={t('update.settings.recentUpdates')}>
+          <div className="upd-release-card-head">{t('update.settings.recentUpdates')}</div>
           {history.map(item => (
             <details key={item.version}>
               <summary>
-                v{item.version}{item.version === currentInstalledVersion && ' · 当前版本'}
+                v{item.version}
+                {item.version === currentInstalledVersion && ` · ${t('update.settings.currentTag')}`}
                 {item.publishedAt && <time>{formatReleaseDate(item.publishedAt)}</time>}
               </summary>
               <div className="upd-release-card-body">

@@ -57,6 +57,12 @@ from backend.win_quiet_subprocess import apply as _apply_win_quiet_subprocess
 
 _apply_win_quiet_subprocess()
 
+# 2027-01-01：Windows ProactorEventLoop accept 容错护栏（CPython gh-93821 兼容补丁）。
+# 防止 Python 3.11/3.12 在客户端提前断开触发 WinError 64/10054 时误关监听端口。
+from backend.win_proactor_guard import apply as _apply_win_proactor_guard
+
+_apply_win_proactor_guard()
+
 from backend.agent import get_agent, clear_agent_cache
 from backend.config import get_config_loader
 from backend.memory_manager import get_memory_manager
@@ -2294,6 +2300,11 @@ app.include_router(_tts_router)
 # 配置，不引第二个 model 选择器。设计文档：backend/routes/utility_routes.py
 from backend.routes import utility_router as _utility_router
 app.include_router(_utility_router)
+
+
+# ----- 共创画布安全预览与会话资源端点（/canvas/ephemeral, /canvas/files, /sessions/{id}/canvas-*）----
+from backend.routes import canvas_router as _canvas_router
+app.include_router(_canvas_router)
 
 
 # ----- Embedding 长期记忆配置：GET/PUT /embedding/config + /test + /stats + /reindex ----

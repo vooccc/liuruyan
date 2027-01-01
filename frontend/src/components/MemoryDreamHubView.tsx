@@ -30,6 +30,7 @@ import {
 } from '../api/chat'
 import { listProviders, type ProviderView } from '../api/providers'
 import { useAlertDialog, useConfirmDialog } from './ConfirmDialog'
+import { useI18n, type TranslationKey, type TranslationParams } from '../i18n'
 
 interface MemoryDreamHubViewProps {
   agentId: string
@@ -53,22 +54,31 @@ interface MemoryReport {
   }
 }
 
-const TIER_META: Record<string, { label: string; badgeClass: string; desc: string }> = {
-  frontier: {
-    label: '前沿档 · Frontier',
-    badgeClass: 'tier-frontier',
-    desc: '高配推理模型：开启丰富专题树叉、完整 Wiki 互链与自然指令风格',
-  },
-  standard: {
-    label: '标准档 · Standard',
+type Translator = (key: TranslationKey, params?: TranslationParams) => string
+
+function getTierMeta(
+  tier: string,
+  t: Translator,
+): { label: string; badgeClass: string; desc: string } {
+  if (tier === 'frontier') {
+    return {
+      label: t('memory.dream.tier.frontier.label'),
+      badgeClass: 'tier-frontier',
+      desc: t('memory.dream.tier.frontier.desc'),
+    }
+  }
+  if (tier === 'light') {
+    return {
+      label: t('memory.dream.tier.light.label'),
+      badgeClass: 'tier-light',
+      desc: t('memory.dream.tier.light.desc'),
+    }
+  }
+  return {
+    label: t('memory.dream.tier.standard.label'),
     badgeClass: 'tier-standard',
-    desc: '均衡主力模型：适中专题上限、开启 Wiki 互链与清晰结构约束',
-  },
-  light: {
-    label: '轻量档 · Light',
-    badgeClass: 'tier-light',
-    desc: '轻量/本地模型：收敛专题数量、精简提示以防规则漂移',
-  },
+    desc: t('memory.dream.tier.standard.desc'),
+  }
 }
 
 function formatBytes(bytes: number): string {
@@ -77,11 +87,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function formatRelativeHours(hours: number | null | undefined): string {
-  if (hours == null || !Number.isFinite(hours)) return '尚未执行'
-  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} 分钟前`
-  if (hours < 24) return `${hours.toFixed(1)} 小时前`
-  return `${(hours / 24).toFixed(1)} 天前`
+function formatRelativeHours(hours: number | null | undefined, t: Translator): string {
+  if (hours == null || !Number.isFinite(hours)) return t('memory.dream.relTime.never')
+  if (hours < 1) return t('memory.dream.relTime.minutesAgo', { count: Math.max(1, Math.round(hours * 60)) })
+  if (hours < 24) return t('memory.dream.relTime.hoursAgo', { count: hours.toFixed(1) })
+  return t('memory.dream.relTime.daysAgo', { count: (hours / 24).toFixed(1) })
 }
 
 function formatShortTs(iso?: string): string {
@@ -132,6 +142,7 @@ export default function MemoryDreamHubView({
 
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
+  const { t } = useI18n()
 
   const loadAll = useCallback(async () => {
     setLoading(true)
@@ -154,10 +165,10 @@ export default function MemoryDreamHubView({
         setProviders(provRes.providers)
       }
     } catch (e) {
-      await alertAction(`加载记忆中枢失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.dream.error.load', { error: (e as Error)?.message || String(e || '') }))
     }
     setLoading(false)
-  }, [agentId, alertAction])
+  }, [agentId, alertAction, t])
 
   useEffect(() => {
     setLastRunReport(null)
@@ -201,7 +212,7 @@ export default function MemoryDreamHubView({
       const tel = await getMemoryTelemetry(agentId).catch(() => null)
       if (tel) setTelemetry(tel)
     } catch (e) {
-      await alertAction(`保存配置失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.dream.error.saveConfig', { error: (e as Error)?.message || String(e || '') }))
     }
     setSavingConfig(false)
   }
@@ -228,10 +239,10 @@ export default function MemoryDreamHubView({
 
   async function handleRunDream(mode: 'dry' | 'local' | 'llm') {
     if (mode === 'llm') {
-      const targetModel = config.model || telemetry?.governance?.model || '当前角色激活模型'
+      const targetModel = config.model || telemetry?.governance?.model || t('memory.dream.defaultActiveModel')
       const ok = await confirm(
-        '执行深度睡眠记忆整理？',
-        `将调用「${targetModel}」抽读近期会话补漏、合并重叠专题、精炼臃肿文档与修复 Wiki 断链。执行前会自动创建本地安全快照，随时可一键回滚。`,
+        t('memory.dream.confirm.deepTitle'),
+        t('memory.dream.confirm.deepMessage', { model: targetModel }),
       )
       if (!ok) return
     }
@@ -249,37 +260,37 @@ export default function MemoryDreamHubView({
         if (onMemoryMutated) await onMemoryMutated()
       }
     } catch (e) {
-      await alertAction(`执行失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.dream.error.run', { error: (e as Error)?.message || String(e || '') }))
     }
     setRunningMode(null)
   }
 
   async function handleRollback(dreamId: string) {
     const ok = await confirm(
-      '一键回滚至整理前快照？',
-      `将把本次梦境（${dreamId}）改写的所有记忆文件原子恢复为整理前内容，并清理本次新增文件。`,
+      t('memory.dream.confirm.rollbackTitle'),
+      t('memory.dream.confirm.rollbackMessage', { dreamId: dreamId || '' }),
       'danger',
-      '确认回滚',
+      t('memory.dream.confirm.rollbackBtn'),
     )
     if (!ok) return
     setRollingBackId(dreamId)
     try {
       const res = await rollbackMemoryDream(dreamId, agentId)
       await alertAction(
-        `回滚成功：已恢复 ${res.restored_files} 个文件` +
-          (res.removed_files > 0 ? `，清理 ${res.removed_files} 个新增文件` : '') +
-          '。',
+        res.removed_files > 0
+          ? t('memory.dream.rollbackSuccessWithRemoved', { restored: res.restored_files ?? 0, removed: res.removed_files ?? 0 })
+          : t('memory.dream.rollbackSuccess', { restored: res.restored_files ?? 0 }),
       )
       await loadAll()
       if (onMemoryMutated) await onMemoryMutated()
     } catch (e) {
-      await alertAction(`回滚失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.dream.error.rollback', { error: (e as Error)?.message || String(e || '') }))
     }
     setRollingBackId(null)
   }
 
   const gov = telemetry?.governance
-  const tierInfo = TIER_META[gov?.tier || 'standard'] || TIER_META.standard
+  const tierInfo = getTierMeta(gov?.tier || 'standard', t)
   const dream = telemetry?.dream
   const tel = telemetry?.telemetry
   const queue = telemetry?.refine_queue || {}
@@ -299,15 +310,15 @@ export default function MemoryDreamHubView({
         <div className="dream-hub-heading">
           <span className="dream-hub-heading-icon"><Sparkles size={15} /></span>
           <div>
-            <h3>记忆中枢 · 观测与睡眠整理</h3>
+            <h3>{t('memory.dream.title')}</h3>
             <p className="dream-hub-subtitle">
-              实时洞察记忆治理档位、Wiki 健康度、漂移守卫与 AutoDream 离线整合引擎
+              {t('memory.dream.subtitle')}
             </p>
           </div>
         </div>
         <button className="text-btn" onClick={() => void loadAll()} disabled={loading}>
           <RefreshCw size={12} className={loading ? 'spin' : ''} style={{ display: 'inline', marginRight: 4 }} />
-          {loading ? '刷新中...' : '刷新状态'}
+          {loading ? t('memory.dream.refreshing') : t('memory.dream.refresh')}
         </button>
       </div>
 
@@ -315,45 +326,45 @@ export default function MemoryDreamHubView({
       <div className="dream-kpi-grid">
         <div className="dream-kpi-card">
           <div className="dream-kpi-head">
-            <span className="dream-kpi-label"><Cpu size={13} /> 自适应治理档位</span>
-            <span className={`dream-tier-pill ${tierInfo.badgeClass}`}>
+            <span className="dream-kpi-label"><Cpu size={13} /> {t('memory.dream.kpi.tierLabel')}</span>
+            <span className={`dream-tier-pill ${tierInfo.badgeClass}`} title={tierInfo.desc}>
               {tierInfo.label}
             </span>
           </div>
-          <div className="dream-kpi-value-sm" title={gov?.model || '未解析到模型'}>
-            {gov?.model || '默认模型'}
+          <div className="dream-kpi-value-sm" title={gov?.model || t('memory.dream.kpi.unresolvedModel')}>
+            {gov?.model || t('memory.dream.kpi.defaultModel')}
           </div>
           <div className="dream-kpi-foot">
-            <span>专题软上限 ≤ {gov?.topics_soft_limit ?? 6}</span>
+            <span>{t('memory.dream.kpi.topicsSoftLimit', { limit: gov?.topics_soft_limit ?? 6 })}</span>
             <span>·</span>
-            <span>Wiki 互链 {gov?.allow_wiki_linking === false ? '关闭' : '开启'}</span>
+            <span>{gov?.allow_wiki_linking === false ? t('memory.dream.kpi.wikiLinksOff') : t('memory.dream.kpi.wikiLinksOn')}</span>
           </div>
         </div>
 
         <div className="dream-kpi-card">
           <div className="dream-kpi-head">
-            <span className="dream-kpi-label"><Moon size={13} /> AutoDream 状态</span>
+            <span className="dream-kpi-label"><Moon size={13} /> {t('memory.dream.kpi.autoDreamLabel')}</span>
             <span className={`dream-status-dot ${config.auto_enabled ? 'is-on' : 'is-off'}`}>
-              {config.auto_enabled ? '自动已开' : '仅手动'}
+              {config.auto_enabled ? t('memory.dream.kpi.autoOn') : t('memory.dream.kpi.manualOnly')}
             </span>
           </div>
           <div className="dream-kpi-value">
             {dream?.uncovered_sessions ?? 0}
-            <span className="dream-kpi-unit">/ {dream?.gate?.min_new_sessions ?? config.min_new_sessions} 新会话</span>
+            <span className="dream-kpi-unit">{t('memory.dream.kpi.newSessionsUnit', { min: dream?.gate?.min_new_sessions ?? config.min_new_sessions })}</span>
           </div>
           <div className="dream-kpi-foot">
-            <span>上次：{formatRelativeHours(dream?.hours_since_last)}</span>
+            <span>{t('memory.dream.kpi.lastRun', { time: formatRelativeHours(dream?.hours_since_last, t) })}</span>
             <span>·</span>
-            <span>累计 {dream?.runs_count ?? 0} 次</span>
+            <span>{t('memory.dream.kpi.totalRuns', { count: dream?.runs_count ?? 0 })}</span>
           </div>
         </div>
 
         <div className="dream-kpi-card">
           <div className="dream-kpi-head">
-            <span className="dream-kpi-label"><Activity size={13} /> 检索引用实效</span>
+            <span className="dream-kpi-label"><Activity size={13} /> {t('memory.dream.kpi.citationLabel')}</span>
             {(tel?.unread_candidates?.length || 0) > 0 && (
               <span className="dream-warn-chip">
-                {tel!.unread_candidates.length} 条零引用噪声
+                {t('memory.dream.kpi.zeroCitationNoise', { count: tel!.unread_candidates.length })}
               </span>
             )}
           </div>
@@ -363,9 +374,9 @@ export default function MemoryDreamHubView({
               : '—'}
           </div>
           <div className="dream-kpi-foot">
-            <span>{tel?.searches ?? 0} 次检索</span>
+            <span>{t('memory.dream.kpi.searchesCount', { count: tel?.searches ?? 0 })}</span>
             <span>·</span>
-            <span>{tel?.total_citations ?? 0} 次有效引用</span>
+            <span>{t('memory.dream.kpi.citationsCount', { count: tel?.total_citations ?? 0 })}</span>
           </div>
         </div>
 
@@ -373,22 +384,22 @@ export default function MemoryDreamHubView({
           <div className="dream-kpi-head">
             <span className="dream-kpi-label">
               {(tel?.drift_alerts || 0) > 0 ? <ShieldAlert size={13} /> : <ShieldCheck size={13} />}
-              写入队列 & 漂移守卫
+              {t('memory.dream.kpi.queueDriftLabel')}
             </span>
             <span className={`dream-queue-pill ${activeQueueJobs > 0 ? 'is-busy' : 'is-idle'}`}>
-              {activeQueueJobs > 0 ? `处理中 ${activeQueueJobs}` : '队列空闲'}
+              {activeQueueJobs > 0 ? t('memory.dream.kpi.queueBusy', { count: activeQueueJobs }) : t('memory.dream.kpi.queueIdle')}
             </span>
           </div>
           <div className="dream-kpi-value">
             {tel?.drift_alerts ?? 0}
-            <span className="dream-kpi-unit">次代码漂移告警</span>
+            <span className="dream-kpi-unit">{t('memory.dream.kpi.driftAlertsUnit')}</span>
           </div>
           <div className="dream-kpi-foot">
-            <span>已完成提炼 {queue.done ?? 0}</span>
+            <span>{t('memory.dream.kpi.refineDone', { count: queue.done ?? 0 })}</span>
             {(queue.failed || 0) > 0 && (
               <>
                 <span>·</span>
-                <span className="dream-text-danger">失败 {queue.failed}</span>
+                <span className="dream-text-danger">{t('memory.dream.kpi.refineFailed', { count: queue.failed ?? 0 })}</span>
               </>
             )}
           </div>
@@ -404,20 +415,20 @@ export default function MemoryDreamHubView({
               <div className="dream-console-title-wrap">
                 <Activity size={16} className="dream-accent-icon" />
                 <div>
-                  <h4>后台逐轮提炼（项目卡 / 全局记忆）</h4>
+                  <h4>{t('memory.dream.refine.title')}</h4>
                   <p className="dream-console-desc">
-                    用户画像与行为准则已由主模型通过 <code>memory_hub</code> 自主维护；此开关仅控制对话结束后是否异步提炼项目记忆卡与 <code>GLOBAL.md</code>
+                    {t('memory.dream.refine.descPrefix')}<code>memory_hub</code>{t('memory.dream.refine.descMiddle')}<code>GLOBAL.md</code>
                   </p>
                 </div>
               </div>
 
               <label
                 className="dream-switch-wrap"
-                title="关闭后对话结束零后台模型调用，完全由主模型主动沉淀与睡眠整理兜底"
+                title={t('memory.dream.refine.switchTitle')}
               >
                 <span className="dream-switch-label">
-                  后台逐轮提炼
-                  <strong>{onlineRefineOn ? '已开启' : '已关闭'}</strong>
+                  {t('memory.dream.refine.switchLabel')}
+                  <strong>{onlineRefineOn ? t('memory.dream.switch.on') : t('memory.dream.switch.off')}</strong>
                 </span>
                 <button
                   type="button"
@@ -437,14 +448,14 @@ export default function MemoryDreamHubView({
                 <>
                   <CheckCircle2 size={14} />
                   <span>
-                    <strong>按会话冷却节流中：</strong>每 5 轮或检测到里程碑决策时才入队提炼一次；若本轮主模型已亲自归档项目，会自动跳过重复提炼。
+                    <strong>{t('memory.dream.refine.noteOnBold')}</strong>{t('memory.dream.refine.noteOnBody')}
                   </span>
                 </>
               ) : (
                 <>
                   <ShieldCheck size={14} />
                   <span>
-                    <strong>零后台小模型调用：</strong>已停用每轮静默提炼；所有记忆沉淀完全交给主模型按需调用 <code>memory_hub</code>，配合下方手动或定时睡眠整理收口。
+                    <strong>{t('memory.dream.refine.noteOffBold')}</strong>{t('memory.dream.refine.noteOffBodyPrefix')}<code>memory_hub</code>{t('memory.dream.refine.noteOffBodySuffix')}
                   </span>
                 </>
               )}
@@ -459,17 +470,17 @@ export default function MemoryDreamHubView({
           <div className="dream-console-title-wrap">
             <Moon size={16} className="dream-accent-icon" />
             <div>
-              <h4>AutoDream 睡眠记忆整合控制台</h4>
+              <h4>{t('memory.dream.console.title')}</h4>
               <p className="dream-console-desc">
-                定期审视跨会话遗漏、合并重叠专题、修复 <code>[[Wiki]]</code> 断链并蒸馏臃肿笔记；每次改写前自动生成原子快照
+                {t('memory.dream.console.descPrefix')}<code>[[Wiki]]</code>{t('memory.dream.console.descSuffix')}
               </p>
             </div>
           </div>
 
-          <label className="dream-switch-wrap" title="控制软件在后台空闲时是否自动触发做梦">
+          <label className="dream-switch-wrap" title={t('memory.dream.console.autoSwitchTitle')}>
             <span className="dream-switch-label">
-              后台自动做梦
-              <strong>{config.auto_enabled ? '已开启' : '已关闭'}</strong>
+              {t('memory.dream.console.autoSwitchLabel')}
+              <strong>{config.auto_enabled ? t('memory.dream.switch.on') : t('memory.dream.switch.off')}</strong>
             </span>
             <button
               type="button"
@@ -490,15 +501,15 @@ export default function MemoryDreamHubView({
             <>
               <CheckCircle2 size={14} />
               <span>
-                <strong>保守门控保护中：</strong>后台每小时仅做本地文件时间检查（0 Token），必须同时满足
-                「距上次 ≥ {config.min_interval_hours} 小时」且「新增 ≥ {config.min_new_sessions} 个会话」才静默整理一次，绝不会循环刷 API。
+                <strong>{t('memory.dream.console.noteOnBold')}</strong>
+                {t('memory.dream.console.noteOnBody', { hours: config.min_interval_hours, sessions: config.min_new_sessions })}
               </span>
             </>
           ) : (
             <>
               <ShieldCheck size={14} />
               <span>
-                <strong>零意外 Token 消耗：</strong>当前已关闭后台自动做梦，软件挂在后台绝不会偷偷调用大模型；你可随时按需点击下方按钮体检或手动整理。
+                <strong>{t('memory.dream.console.noteOffBold')}</strong>{t('memory.dream.console.noteOffBody')}
               </span>
             </>
           )}
@@ -507,7 +518,7 @@ export default function MemoryDreamHubView({
         {/* 模型选择 + 触发门槛配置行 */}
         <div className="dream-config-grid">
           <div className="dream-field dream-field-model">
-            <label htmlFor="dream-model-select">做梦专用模型（可选便宜/快模型）</label>
+            <label htmlFor="dream-model-select">{t('memory.dream.config.modelLabel')}</label>
             <select
               id="dream-model-select"
               className="dream-select"
@@ -516,11 +527,13 @@ export default function MemoryDreamHubView({
               onChange={e => void handleModelChange(e.target.value)}
             >
               <option value="">
-                跟随当前角色激活模型{gov?.model ? `（当前：${gov.model}）` : ''}
+                {gov?.model
+                  ? t('memory.dream.config.followAgentCurrent', { model: gov.model })
+                  : t('memory.dream.config.followAgent')}
               </option>
               {!selectedModelExistsInList && config.model && (
                 <option value={selectedModelValue}>
-                  当前指定：{config.model}{config.provider_id ? ` (${config.provider_id})` : ''}
+                  {t('memory.dream.config.customSpecified', { model: config.model })}{config.provider_id ? ` (${config.provider_id})` : ''}
                 </option>
               )}
               {availableProviders.map(prov => (
@@ -536,7 +549,7 @@ export default function MemoryDreamHubView({
           </div>
 
           <div className="dream-field">
-            <label htmlFor="dream-interval-input">最短间隔（小时）</label>
+            <label htmlFor="dream-interval-input">{t('memory.dream.config.minIntervalLabel')}</label>
             <input
               id="dream-interval-input"
               type="number"
@@ -549,7 +562,7 @@ export default function MemoryDreamHubView({
           </div>
 
           <div className="dream-field">
-            <label htmlFor="dream-sessions-input">新增会话门槛</label>
+            <label htmlFor="dream-sessions-input">{t('memory.dream.config.minSessionsLabel')}</label>
             <input
               id="dream-sessions-input"
               type="number"
@@ -569,7 +582,7 @@ export default function MemoryDreamHubView({
               disabled={savingConfig || !gateDirty}
               onClick={() => void handleSaveGate()}
             >
-              {savedHint ? '已保存 ✓' : '保存门槛'}
+              {savedHint ? t('memory.dream.config.savedHint') : t('memory.dream.config.saveGate')}
             </button>
           </div>
         </div>
@@ -583,8 +596,8 @@ export default function MemoryDreamHubView({
             onClick={() => void handleRunDream('dry')}
           >
             <Stethoscope size={14} />
-            <span>{runningMode === 'dry' ? '体检中...' : '免费体检'}</span>
-            <em className="dream-cost-tag is-free">0 Token</em>
+            <span>{runningMode === 'dry' ? t('memory.dream.action.dryRunning') : t('memory.dream.action.dryRun')}</span>
+            <em className="dream-cost-tag is-free">{t('memory.dream.cost.free')}</em>
           </button>
 
           <button
@@ -592,11 +605,11 @@ export default function MemoryDreamHubView({
             className="dream-action-btn"
             disabled={runningMode !== null}
             onClick={() => void handleRunDream('local')}
-            title="不调用大模型：本地修复 [[断链]]、合并重叠专题、去重反思与衰减冷 KV"
+            title={t('memory.dream.action.localTitle')}
           >
             <Wrench size={14} />
-            <span>{runningMode === 'local' ? '整理中...' : '本地零费用整理'}</span>
-            <em className="dream-cost-tag is-free">0 Token</em>
+            <span>{runningMode === 'local' ? t('memory.dream.action.localRunning') : t('memory.dream.action.localRun')}</span>
+            <em className="dream-cost-tag is-free">{t('memory.dream.cost.free')}</em>
           </button>
 
           <button
@@ -604,10 +617,10 @@ export default function MemoryDreamHubView({
             className="dream-action-btn is-primary"
             disabled={runningMode !== null}
             onClick={() => void handleRunDream('llm')}
-            title="调用选定模型执行全流程深度睡眠整理（含跨会话补漏与文档蒸馏）"
+            title={t('memory.dream.action.llmTitle')}
           >
             <Sparkles size={14} />
-            <span>{runningMode === 'llm' ? '深度睡眠整理中...' : '深度睡眠整理'}</span>
+            <span>{runningMode === 'llm' ? t('memory.dream.action.llmRunning') : t('memory.dream.action.llmRun')}</span>
             <em className="dream-cost-tag is-llm">LLM</em>
           </button>
         </div>
@@ -621,15 +634,15 @@ export default function MemoryDreamHubView({
               <div className="dream-run-summary">
                 <div className="dream-run-summary-head">
                   <CheckCircle2 size={15} className="dream-ok-icon" />
-                  <strong>{lastRunReport.summary || '睡眠整理已完成'}</strong>
+                  <strong>{lastRunReport.summary || t('memory.dream.run.defaultSummary')}</strong>
                 </div>
                 <div className="dream-stat-chips">
-                  <span>扫描会话 {lastRunReport.sessions_scanned ?? 0}</span>
-                  {(lastRunReport.harvested || 0) > 0 && <span>跨会话补漏 +{lastRunReport.harvested}</span>}
-                  {(lastRunReport.topics_merged || 0) > 0 && <span>合并专题 {lastRunReport.topics_merged}</span>}
-                  {(lastRunReport.broken_links_fixed || 0) > 0 && <span>修复断链 {lastRunReport.broken_links_fixed}</span>}
-                  {(lastRunReport.kv_decayed || 0) > 0 && <span>冷 KV 衰减 {lastRunReport.kv_decayed}</span>}
-                  {lastRunReport.can_rollback && <span className="is-safe">已创建回滚快照</span>}
+                  <span>{t('memory.dream.run.sessionsScanned', { count: lastRunReport.sessions_scanned ?? 0 })}</span>
+                  {(lastRunReport.harvested || 0) > 0 && <span>{t('memory.dream.run.harvested', { count: lastRunReport.harvested ?? 0 })}</span>}
+                  {(lastRunReport.topics_merged || 0) > 0 && <span>{t('memory.dream.run.topicsMerged', { count: lastRunReport.topics_merged ?? 0 })}</span>}
+                  {(lastRunReport.broken_links_fixed || 0) > 0 && <span>{t('memory.dream.run.brokenLinksFixed', { count: lastRunReport.broken_links_fixed ?? 0 })}</span>}
+                  {(lastRunReport.kv_decayed || 0) > 0 && <span>{t('memory.dream.run.kvDecayed', { count: lastRunReport.kv_decayed ?? 0 })}</span>}
+                  {lastRunReport.can_rollback && <span className="is-safe">{t('memory.dream.run.snapshotCreated')}</span>}
                 </div>
               </div>
             )}
@@ -640,8 +653,8 @@ export default function MemoryDreamHubView({
       {/* 3. 梦境简报与一键回滚时间线 */}
       <div className="dream-card">
         <div className="dream-card-header">
-          <h4><History size={15} /> 梦境简报与快照回滚</h4>
-          <span className="dream-card-meta">保留最近 10 份原子快照，零风险可逆</span>
+          <h4><History size={15} /> {t('memory.dream.history.title')}</h4>
+          <span className="dream-card-meta">{t('memory.dream.history.meta')}</span>
         </div>
 
         {history.length > 0 ? (
@@ -653,19 +666,19 @@ export default function MemoryDreamHubView({
                   <div className="dream-history-main">
                     <div className="dream-history-meta">
                       <span className={`dream-kind-badge ${isRollback ? 'is-rollback' : 'is-dream'}`}>
-                        {isRollback ? '快照回滚' : '睡眠整理'}
+                        {isRollback ? t('memory.dream.history.kindRollback') : t('memory.dream.history.kindDream')}
                       </span>
                       <span className="dream-history-time">{formatShortTs(item.ts)}</span>
                       <code className="dream-history-id">{item.dream_id}</code>
                     </div>
-                    <p className="dream-history-summary">{item.summary || '完成巡检'}</p>
+                    <p className="dream-history-summary">{item.summary || t('memory.dream.history.defaultSummary')}</p>
                     {!isRollback && (
                       <div className="dream-stat-chips is-compact">
-                        <span>会话 {item.sessions_scanned ?? 0}</span>
-                        {(item.harvested || 0) > 0 && <span>补漏 +{item.harvested}</span>}
-                        {(item.topics_merged || 0) > 0 && <span>合并 {item.topics_merged}</span>}
-                        {(item.broken_links_fixed || 0) > 0 && <span>修断链 {item.broken_links_fixed}</span>}
-                        {(item.kv_decayed || 0) > 0 && <span>衰减 {item.kv_decayed}</span>}
+                        <span>{t('memory.dream.history.sessions', { count: item.sessions_scanned ?? 0 })}</span>
+                        {(item.harvested || 0) > 0 && <span>{t('memory.dream.history.harvested', { count: item.harvested ?? 0 })}</span>}
+                        {(item.topics_merged || 0) > 0 && <span>{t('memory.dream.history.merged', { count: item.topics_merged ?? 0 })}</span>}
+                        {(item.broken_links_fixed || 0) > 0 && <span>{t('memory.dream.history.linksFixed', { count: item.broken_links_fixed ?? 0 })}</span>}
+                        {(item.kv_decayed || 0) > 0 && <span>{t('memory.dream.history.decayed', { count: item.kv_decayed ?? 0 })}</span>}
                       </div>
                     )}
                   </div>
@@ -675,10 +688,10 @@ export default function MemoryDreamHubView({
                       className="dream-rollback-btn"
                       disabled={rollingBackId === item.dream_id}
                       onClick={() => void handleRollback(item.dream_id)}
-                      title="原子还原至此轮梦境整理之前的状态"
+                      title={t('memory.dream.history.rollbackTitle')}
                     >
                       <RotateCcw size={12} />
-                      {rollingBackId === item.dream_id ? '回滚中...' : '一键回滚'}
+                      {rollingBackId === item.dream_id ? t('memory.dream.history.rollingBack') : t('memory.dream.history.rollbackBtn')}
                     </button>
                   )}
                 </div>
@@ -688,7 +701,7 @@ export default function MemoryDreamHubView({
         ) : (
           <div className="dream-empty-inline">
             <Moon size={16} />
-            <span>尚无睡眠整理记录。点击上方「免费体检」或「本地零费用整理」即可体验。</span>
+            <span>{t('memory.dream.history.empty')}</span>
           </div>
         )}
       </div>
@@ -697,30 +710,30 @@ export default function MemoryDreamHubView({
       <div className="dream-bottom-grid">
         <div className="dream-card">
           <div className="dream-card-header">
-            <h4><Link2 size={15} /> 引用溯源洞察</h4>
-            <span className="dream-card-meta">追踪哪些记忆真正帮到回答</span>
+            <h4><Link2 size={15} /> {t('memory.dream.cite.title')}</h4>
+            <span className="dream-card-meta">{t('memory.dream.cite.meta')}</span>
           </div>
 
           {tel && (tel.top_cited.length > 0 || tel.unread_candidates.length > 0) ? (
             <div className="dream-cite-lists">
               {tel.top_cited.length > 0 && (
                 <div className="dream-cite-group">
-                  <span className="dream-cite-group-title">高价值引用 Top</span>
+                  <span className="dream-cite-group-title">{t('memory.dream.cite.topTitle')}</span>
                   {tel.top_cited.slice(0, 5).map(item => (
                     <div key={item.id} className="dream-cite-row">
                       <code className="dream-cite-id">{item.id}</code>
-                      <span className="dream-cite-stat">引用 {item.cited} / 召回 {item.returned}</span>
+                      <span className="dream-cite-stat">{t('memory.dream.cite.topStat', { cited: item.cited ?? 0, returned: item.returned ?? 0 })}</span>
                     </div>
                   ))}
                 </div>
               )}
               {tel.unread_candidates.length > 0 && (
                 <div className="dream-cite-group">
-                  <span className="dream-cite-group-title is-warn">高频召回但零引用（候选清理）</span>
+                  <span className="dream-cite-group-title is-warn">{t('memory.dream.cite.unreadTitle')}</span>
                   {tel.unread_candidates.slice(0, 5).map(item => (
                     <div key={item.id} className="dream-cite-row">
                       <code className="dream-cite-id">{item.id}</code>
-                      <span className="dream-cite-stat is-warn">召回 {item.returned} 次未用</span>
+                      <span className="dream-cite-stat is-warn">{t('memory.dream.cite.unreadStat', { returned: item.returned ?? 0 })}</span>
                     </div>
                   ))}
                 </div>
@@ -729,17 +742,17 @@ export default function MemoryDreamHubView({
           ) : (
             <div className="dream-empty-inline">
               <Activity size={16} />
-              <span>开始检索记忆并对话后，这里将展示高频有效引用与冗余噪声条目。</span>
+              <span>{t('memory.dream.cite.empty')}</span>
             </div>
           )}
         </div>
 
         <div className="dream-card">
           <div className="dream-card-header">
-            <h4><BarChart3 size={15} /> 存储容量概览</h4>
+            <h4><BarChart3 size={15} /> {t('memory.dream.capacity.title')}</h4>
             {report && (
               <span className="dream-card-meta">
-                总估算 <strong>{report.total_tokens_estimate || 0}</strong> tok
+                {t('memory.dream.capacity.totalPrefix')}<strong>{report.total_tokens_estimate || 0}</strong> tok
               </span>
             )}
           </div>
@@ -748,10 +761,13 @@ export default function MemoryDreamHubView({
             <div className="dream-capacity-list">
               {report.namespaces?.active && (
                 <div className="dream-capacity-row is-highlight">
-                  <span className="dream-capacity-name">项目档案（v5 分层）</span>
+                  <span className="dream-capacity-name">{t('memory.dream.capacity.projectsLabel')}</span>
                   <span className="dream-capacity-meta">
-                    {report.namespaces.active_projects || 0} 活跃 / {report.namespaces.archived_projects || 0} 归档 ·{' '}
-                    {report.namespaces.total_timeline_entries || 0} 时间线
+                    {t('memory.dream.capacity.projectsMeta', {
+                      active: report.namespaces.active_projects || 0,
+                      archived: report.namespaces.archived_projects || 0,
+                      timeline: report.namespaces.total_timeline_entries || 0,
+                    })}
                   </span>
                 </div>
               )}
@@ -759,22 +775,29 @@ export default function MemoryDreamHubView({
                 <div key={name} className={`dream-capacity-row ${info.exceeds_limit ? 'is-over' : ''}`}>
                   <span className="dream-capacity-name">{name}</span>
                   <span className="dream-capacity-meta">
-                    {formatBytes(info.bytes)} · {info.lines} 行 · {info.tokens} tok
-                    {info.exceeds_limit && <em className="dream-over-tag">超限</em>}
+                    {t('memory.dream.capacity.fileMeta', {
+                      bytes: formatBytes(info.bytes),
+                      lines: info.lines ?? 0,
+                      tokens: info.tokens ?? 0,
+                    })}
+                    {info.exceeds_limit && <em className="dream-over-tag">{t('memory.dream.capacity.overLimit')}</em>}
                   </span>
                 </div>
               ))}
               <div className="dream-capacity-row">
-                <span className="dream-capacity-name">当前会话历史</span>
+                <span className="dream-capacity-name">{t('memory.dream.capacity.historyLabel')}</span>
                 <span className="dream-capacity-meta">
-                  {report.conversation_history_messages || 0} 条 · {report.conversation_history_tokens || 0} tok
+                  {t('memory.dream.capacity.historyMeta', {
+                    messages: report.conversation_history_messages || 0,
+                    tokens: report.conversation_history_tokens || 0,
+                  })}
                 </span>
               </div>
             </div>
           ) : (
             <div className="dream-empty-inline">
               <BarChart3 size={16} />
-              <span>容量数据加载中...</span>
+              <span>{t('memory.dream.capacity.loading')}</span>
             </div>
           )}
         </div>
@@ -793,6 +816,7 @@ function DreamDryRunResult({
   audit: NonNullable<DreamRunReport['audit']>
   wouldChange: boolean
 }) {
+  const { t } = useI18n()
   const projectFindings = audit.projects.filter(
     p =>
       p.bloated_card ||
@@ -814,13 +838,13 @@ function DreamDryRunResult({
           <>
             <AlertTriangle size={15} className="dream-warn-icon" />
             <strong>
-              体检发现可优化项（未改动任何文件 · 发现 {audit.uncovered_session_count} 个未整理新会话）
+              {t('memory.dream.audit.findingsHead', { count: audit.uncovered_session_count ?? 0 })}
             </strong>
           </>
         ) : (
           <>
             <CheckCircle2 size={15} className="dream-ok-icon" />
-            <strong>所有记忆文档、Wiki 互链与代码锚点均状态健康（未改动任何文件）</strong>
+            <strong>{t('memory.dream.audit.healthyHead')}</strong>
           </>
         )}
       </div>
@@ -828,16 +852,19 @@ function DreamDryRunResult({
       <div className="dream-audit-tags">
         {audit.bloated_reflections && (
           <span className="dream-audit-pill is-warn">
-            REFLECTIONS.md 偏臃肿（{audit.reflections_lines} 行 / {audit.reflections_chars} 字）
+            {t('memory.dream.audit.bloatedReflections', {
+              lines: audit.reflections_lines ?? 0,
+              chars: audit.reflections_chars ?? 0,
+            })}
           </span>
         )}
         {audit.reflections_v2_needs_consolidate && (
           <span className="dream-audit-pill is-warn">
-            行为准则待去重或投影同步（{audit.reflections_v2_count ?? 0} 条）
+            {t('memory.dream.audit.reflectionsV2Consolidate', { count: audit.reflections_v2_count ?? 0 })}
           </span>
         )}
         {audit.bloated_global && (
-          <span className="dream-audit-pill is-warn">GLOBAL.md 偏长，建议蒸馏</span>
+          <span className="dream-audit-pill is-warn">{t('memory.dream.audit.bloatedGlobal')}</span>
         )}
       </div>
 
@@ -847,26 +874,28 @@ function DreamDryRunResult({
             <div key={p.ns_id} className="dream-audit-proj-row">
               <span className="dream-audit-proj-name">{p.name}</span>
               <div className="dream-audit-proj-badges">
-                {p.bloated_card && <span className="dream-audit-pill is-warn">状态卡偏长 ({p.card_chars}字)</span>}
-                {p.excess_topics && <span className="dream-audit-pill is-warn">专题超限 ({p.topic_count}个)</span>}
+                {p.bloated_card && <span className="dream-audit-pill is-warn">{t('memory.dream.audit.bloatedCard', { chars: p.card_chars ?? 0 })}</span>}
+                {p.excess_topics && <span className="dream-audit-pill is-warn">{t('memory.dream.audit.excessTopics', { count: p.topic_count ?? 0 })}</span>}
                 {p.overlap_pairs.length > 0 && (
                   <span className="dream-audit-pill is-warn">
-                    重叠专题 {p.overlap_pairs.map(x => `${x.a}≈${x.b}`).join('、')}
+                    {t('memory.dream.audit.overlapTopics', {
+                      pairs: p.overlap_pairs.map(x => `${x.a}≈${x.b}`).join(t('memory.dream.audit.overlapSep')),
+                    })}
                   </span>
                 )}
                 {p.broken_links.length > 0 && (
                   <span className="dream-audit-pill is-warn">
-                    {p.broken_links.length} 处 Wiki 断链
+                    {t('memory.dream.audit.brokenLinks', { count: p.broken_links.length })}
                   </span>
                 )}
                 {p.drifted_anchors.length > 0 && (
                   <span className="dream-audit-pill is-drift">
-                    {p.drifted_anchors.length} 处代码文件已修改
+                    {t('memory.dream.audit.driftedAnchors', { count: p.drifted_anchors.length })}
                   </span>
                 )}
                 {p.missing_anchors.length > 0 && (
                   <span className="dream-audit-pill is-danger">
-                    {p.missing_anchors.length} 处文件/符号缺失
+                    {t('memory.dream.audit.missingAnchors', { count: p.missing_anchors.length })}
                   </span>
                 )}
               </div>

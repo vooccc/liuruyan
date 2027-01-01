@@ -19,8 +19,13 @@
 import { useEffect, useRef } from 'react'
 import { API_BASE, appendAuthToken } from '../api/base'
 import type { Agent } from '../api/chat'
+import { t } from '../i18n'
 import { useToast } from './ToastSystem'
-import { notifyTasksChanged } from '../stores/tasksStore'
+import {
+  normalizeTasksPayload,
+  notifyTasksChanged,
+  useTasksStore,
+} from '../stores/tasksStore'
 import { useDailyTokenStore } from '../stores/dailyTokenStore'
 import { subscribeEventChannel } from '../lib/eventSocket'
 
@@ -36,7 +41,17 @@ interface GlobalEvent {
 
 const SEEN_CAP = 100
 
-/** cron 表达式 → 中文自然语言（覆盖常用模式，不识别的 fallback 原表达式）。 */
+const CRON_DAY_KEYS = [
+  'chatx.cron.day0',
+  'chatx.cron.day1',
+  'chatx.cron.day2',
+  'chatx.cron.day3',
+  'chatx.cron.day4',
+  'chatx.cron.day5',
+  'chatx.cron.day6',
+] as const
+
+/** cron 表达式 → 自然语言（覆盖常用模式，不识别的 fallback 原表达式）。 */
 function cronToNatural(expr: string): string {
   if (!expr) return ''
   const parts = expr.trim().split(/\s+/)
@@ -46,24 +61,34 @@ function cronToNatural(expr: string): string {
   const fmt = (hh: string, mm: string) => `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`
 
   // 每分钟
-  if (m === '*' && h === '*' && dom === '*' && mon === '*' && dow === '*') return '每分钟'
+  if (m === '*' && h === '*' && dom === '*' && mon === '*' && dow === '*') return t('chatx.cron.everyMinute')
   // 每 N 分钟
   const stepMatch = m.match(/^\*\/(\d+)$/)
-  if (stepMatch && h === '*' && dom === '*' && mon === '*' && dow === '*') return `每 ${stepMatch[1]} 分钟`
+  if (stepMatch && h === '*' && dom === '*' && mon === '*' && dow === '*') {
+    return t('chatx.cron.everyNMinutes', { n: stepMatch[1] })
+  }
   // 每小时 N 分
-  if (isNum(m) && h === '*' && dom === '*' && mon === '*' && dow === '*') return `每小时 ${m} 分`
+  if (isNum(m) && h === '*' && dom === '*' && mon === '*' && dow === '*') {
+    return t('chatx.cron.hourlyAt', { m })
+  }
 
   // 工作日某时刻
-  if (isNum(m) && isNum(h) && dom === '*' && mon === '*' && dow === '1-5') return `工作日 ${fmt(h, m)}`
+  if (isNum(m) && isNum(h) && dom === '*' && mon === '*' && dow === '1-5') {
+    return t('chatx.cron.weekdaysAt', { time: fmt(h, m) })
+  }
   // 每周 N 某时刻
   if (isNum(m) && isNum(h) && dom === '*' && mon === '*' && isNum(dow)) {
-    const days = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-    return `每${days[parseInt(dow) % 7]} ${fmt(h, m)}`
+    const day = t(CRON_DAY_KEYS[parseInt(dow, 10) % 7])
+    return t('chatx.cron.weeklyAt', { day, time: fmt(h, m) })
   }
   // 每月 D 号某时刻
-  if (isNum(m) && isNum(h) && isNum(dom) && mon === '*' && dow === '*') return `每月 ${dom} 号 ${fmt(h, m)}`
+  if (isNum(m) && isNum(h) && isNum(dom) && mon === '*' && dow === '*') {
+    return t('chatx.cron.monthlyAt', { dom, time: fmt(h, m) })
+  }
   // 每天某时刻
-  if (isNum(m) && isNum(h) && dom === '*' && mon === '*' && dow === '*') return `每天 ${fmt(h, m)}`
+  if (isNum(m) && isNum(h) && dom === '*' && mon === '*' && dow === '*') {
+    return t('chatx.cron.dailyAt', { time: fmt(h, m) })
+  }
   // 一次性具体日期：N N D M *
   if (isNum(m) && isNum(h) && isNum(dom) && isNum(mon) && dow === '*') return `${mon}/${dom} ${fmt(h, m)}`
 
@@ -98,11 +123,17 @@ export function useGlobalEventStream(agents: Agent[] = []) {
         seenIds.current = new Set(arr.slice(Math.floor(arr.length / 2)))
       }
 
-      // tasks_changed：仅通知 InlineTasksPanel refetch，不弹 toast。
-      // payload 不含完整列表，前端订阅方拿信号去 refetch /tasks?session_id=
-      // session_id 为空（clear all 等）则 broadcast 给所有订阅的 sid
+      // tasks_changed：仅通知 InlineTasksPanel 更新，不弹 toast。
+      // 优先直接消费后端随事件推送的会话权威快照 payload.tasks（零额外 HTTP 往返，
+      // 短连接抖动时也不丢步）；缺快照或全局 broadcast（session_id 为空）时回退 refetch。
       if (event.type === 'tasks_changed') {
-        notifyTasksChanged(event.session_id ?? '')
+        const sid = event.session_id ?? ''
+        const inlineTasks = sid ? normalizeTasksPayload(event.payload?.tasks, sid) : null
+        if (sid && inlineTasks !== null) {
+          useTasksStore.getState().setTasks(sid, inlineTasks)
+        } else {
+          notifyTasksChanged(sid)
+        }
         return
       }
 
@@ -127,12 +158,16 @@ export function useGlobalEventStream(agents: Agent[] = []) {
 
       if (event.type === 'cron_completed' || event.type === 'cron_failed') {
         const p = event.payload ?? {}
-        const desc = p.description ?? '定时任务'
+        const desc = p.description ?? t('chatx.cron.defaultTask')
         const ok = event.type === 'cron_completed'
         addToast({
           type: 'info',
-          title: ok ? `定时任务已完成：${desc}` : `定时任务执行失败：${desc}`,
-          desc: ok ? '结果已写回对应聊天会话。' : String(p.error || '请打开对应会话查看失败详情。'),
+          title: ok
+            ? t('chatx.cron.completedTitle', { desc })
+            : t('chatx.cron.failedTitle', { desc }),
+          desc: ok
+            ? t('chatx.cron.completedDesc')
+            : String(p.error || t('chatx.cron.failedDescFallback')),
           icon: ok ? '✓' : '!',
           urgency: ok ? 'low' : 'high',
           color: ok ? '#22c55e' : '#ef4444',
@@ -143,7 +178,7 @@ export function useGlobalEventStream(agents: Agent[] = []) {
 
       if (event.type === 'cron_fired') {
         const p = event.payload ?? {}
-        const desc = p.description ?? '定时任务'
+        const desc = p.description ?? t('chatx.cron.defaultTask')
         const cron = p.cron ?? ''
         const isOnce = p.mode === 'once'
         const nextFireAt: string | null = p.next_fire_at ?? null
@@ -153,7 +188,7 @@ export function useGlobalEventStream(agents: Agent[] = []) {
         // 头像优先级跟 Sidebar.getAvatarSrc 一致：
         //   avatar_url（拼 API_BASE） > avatar 是 data:/http 直接用 > emoji fallback
         const agentEntry = agentsRef.current.find(a => a.id === agentId)
-        const agentName = agentEntry?.name || agentId || '当前角色'
+        const agentName = agentEntry?.name || agentId || t('chatx.cron.currentAgentFallback')
         let avatarUrl: string | undefined
         let avatarEmoji: string | undefined
         if (agentEntry) {
@@ -176,14 +211,15 @@ export function useGlobalEventStream(agents: Agent[] = []) {
           const now = new Date()
           const hh = d.getHours().toString().padStart(2, '0')
           const mm = d.getMinutes().toString().padStart(2, '0')
-          if (d.toDateString() === now.toDateString()) return `今天 ${hh}:${mm}`
+          const hm = `${hh}:${mm}`
+          if (d.toDateString() === now.toDateString()) return t('chatx.cron.todayAt', { time: hm })
           const tmr = new Date(now); tmr.setDate(tmr.getDate() + 1)
-          if (d.toDateString() === tmr.toDateString()) return `明天 ${hh}:${mm}`
-          return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`
+          if (d.toDateString() === tmr.toDateString()) return t('chatx.cron.tomorrowAt', { time: hm })
+          return `${d.getMonth() + 1}/${d.getDate()} ${hm}`
         }
         const nextText = isOnce
-          ? '已完成 · 可手动清理'
-          : nextFireAt ? `下次 ${formatNext(nextFireAt)}` : ''
+          ? t('chatx.cron.onceDoneCleanable')
+          : nextFireAt ? t('chatx.cron.nextRun', { time: formatNext(nextFireAt) }) : ''
 
         addToast({
           type: 'cron',
@@ -199,7 +235,7 @@ export function useGlobalEventStream(agents: Agent[] = []) {
             agent_avatar_emoji: avatarEmoji,
             cron,
             cron_natural: cronToNatural(cron),
-            mode_label: isOnce ? '一次性' : '周期任务',
+            mode_label: isOnce ? t('chatx.cron.modeOnce') : t('chatx.cron.modeRecurring'),
             once_completed: isOnce,
             next_text: nextText,
           },

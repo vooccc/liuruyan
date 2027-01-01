@@ -14,6 +14,7 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import { useUpdaterContext } from '../context/UpdaterContext'
+import { useI18n } from '../i18n'
 import {
   formatBytes,
   formatEta,
@@ -24,6 +25,7 @@ import {
 import { ReleaseNotes } from './ReleaseNotes'
 
 export function UpdateModal() {
+  const { locale, t } = useI18n()
   const {
     phase,
     showModal,
@@ -62,9 +64,9 @@ export function UpdateModal() {
   const isVerifying = phase === 'verifying'
   const isReady = phase === 'ready'
   const isInstalling = phase === 'installing'
-  const routeLabel = formatRouteLabel(telemetry.route)
+  const routeLabel = formatRouteLabel(telemetry.route, locale)
   const speedStr = formatSpeed(telemetry.speedBps)
-  const etaStr = formatEta(telemetry.etaSeconds)
+  const etaStr = formatEta(telemetry.etaSeconds, locale)
   const dateStr = formatReleaseDate(updateInfo.date)
 
   return (
@@ -86,12 +88,16 @@ export function UpdateModal() {
             </div>
             <div>
               <h2 className="update-modal-title">
-                {isReady ? `新版本 v${updateInfo.version} 已准备就绪` : `发现新版本 v${updateInfo.version}`}
+                {isReady
+                  ? t('update.modal.readyTitle', { version: updateInfo.version })
+                  : t('update.modal.foundTitle', { version: updateInfo.version })}
               </h2>
               <p className="update-modal-subtitle">
-                {dateStr ? `发布于 ${dateStr}` : '官方正式版'}
+                {dateStr
+                  ? t('update.modal.releasedOn', { date: dateStr })
+                  : t('update.modal.officialRelease')}
                 {updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ''}
-                {runtimeInfo.canAutoInstall ? ' · 全自动覆盖升级' : ''}
+                {runtimeInfo.canAutoInstall ? ` · ${t('update.modal.autoInstallTag')}` : ''}
               </p>
             </div>
           </div>
@@ -99,8 +105,8 @@ export function UpdateModal() {
             type="button"
             onClick={closeModal}
             className="update-modal-close-btn"
-            title="关闭"
-            aria-label="关闭更新弹窗"
+            title={t('window.close')}
+            aria-label={t('update.modal.closeAria')}
           >
             <X size={16} />
           </button>
@@ -109,7 +115,7 @@ export function UpdateModal() {
         {/* 版本跃迁对比条 */}
         <div className="update-modal-version-bar">
           <div className="version-pill current">
-            <span className="version-label">当前运行</span>
+            <span className="version-label">{t('update.modal.currentVersion')}</span>
             <span className="version-val">v{currentInstalledVersion}</span>
           </div>
 
@@ -118,7 +124,9 @@ export function UpdateModal() {
           </div>
 
           <div className="version-pill target">
-            <span className="version-label">{isReady ? '已就绪待安装' : '最新正式版'}</span>
+            <span className="version-label">
+              {isReady ? t('update.modal.readyToInstall') : t('update.modal.latestRelease')}
+            </span>
             <span className="version-val">v{updateInfo.version}</span>
           </div>
         </div>
@@ -131,7 +139,9 @@ export function UpdateModal() {
                 <div className="upd-progress-head">
                   <span className="upd-progress-status">
                     <Loader2 size={13} className="animate-spin" />
-                    {isVerifying ? '正在核验 SHA-256 官方安全摘要…' : '正在后台高速下载更新包…'}
+                    {isVerifying
+                      ? t('update.modal.verifyingStatus')
+                      : t('update.modal.downloadingStatus')}
                   </span>
                   <span className="upd-progress-pct">{downloadProgress}%</span>
                 </div>
@@ -158,11 +168,13 @@ export function UpdateModal() {
                 <div className="upd-countdown-text">
                   <RotateCw size={14} className="animate-spin" />
                   <span>
-                    将在 <strong>{autoInstallCountdown}</strong> 秒后自动关闭并安装更新，完成后自动重启柳如烟
+                    {t('update.modal.countdownBefore')}
+                    <strong>{autoInstallCountdown}</strong>
+                    {t('update.modal.countdownAfter')}
                   </span>
                 </div>
                 <button type="button" className="upd-chip-btn" onClick={cancelPendingInstall}>
-                  暂不安装
+                  {t('update.modal.skipInstall')}
                 </button>
               </div>
             )}
@@ -172,8 +184,8 @@ export function UpdateModal() {
                 <ShieldCheck size={15} className="upd-verified-icon" />
                 <span>
                   {telemetry.sha256Verified
-                    ? '官方 SHA-256 摘要校验通过 · 点击下方按钮立即静默覆盖升级并自动重启（保留全部数据）'
-                    : '安装包已在本地准备就绪 · 点击下方按钮立即覆盖升级并自动重启'}
+                    ? t('update.modal.verifiedReady')
+                    : t('update.modal.localReady')}
                 </span>
               </div>
             )}
@@ -181,7 +193,7 @@ export function UpdateModal() {
             {isInstalling && (
               <div className="upd-verified-banner">
                 <Loader2 size={15} className="animate-spin upd-verified-icon" />
-                <span>正在启动自动安装程序，应用即将关闭并在升级完成后自动重启…</span>
+                <span>{t('update.modal.installingBanner')}</span>
               </div>
             )}
 
@@ -198,7 +210,7 @@ export function UpdateModal() {
         <div className="update-modal-body">
           <div className="update-modal-section-title">
             <CheckCircle2 size={14} style={{ color: 'var(--accent-green)' }} />
-            <span>更新日志与特性</span>
+            <span>{t('update.modal.notesTitle')}</span>
           </div>
 
           <div className="update-modal-notes-scroll">
@@ -209,7 +221,7 @@ export function UpdateModal() {
         {/* 底部操作栏 */}
         <div className="update-modal-footer">
           <button type="button" onClick={closeModal} className="update-btn-ghost">
-            {downloading ? '转入后台继续' : '稍后再说'}
+            {downloading ? t('update.modal.continueBg') : t('update.modal.later')}
           </button>
 
           <div className="update-modal-actions">
@@ -217,16 +229,16 @@ export function UpdateModal() {
               type="button"
               onClick={openManualDownload}
               className="update-btn-outline"
-              title="前往 GitHub Releases 官方发布页"
+              title={t('update.modal.releasePageTitle')}
             >
               <ExternalLink size={13} />
-              <span>Release 页面</span>
+              <span>{t('update.modal.releasePage')}</span>
             </button>
 
             {isDownloading ? (
               <button type="button" onClick={cancelDownload} className="update-btn-outline">
                 <Pause size={13} />
-                <span>暂停下载</span>
+                <span>{t('update.modal.pauseDownload')}</span>
               </button>
             ) : isReady ? (
               <button
@@ -238,12 +250,12 @@ export function UpdateModal() {
                 {isInstalling ? (
                   <>
                     <Loader2 size={14} className="animate-spin" />
-                    <span>正在安装…</span>
+                    <span>{t('update.modal.installingBtn')}</span>
                   </>
                 ) : (
                   <>
                     <RotateCw size={14} />
-                    <span>立即重启并安装</span>
+                    <span>{t('update.modal.restartInstall')}</span>
                   </>
                 )}
               </button>
@@ -257,12 +269,20 @@ export function UpdateModal() {
                 {isVerifying || phase === 'checking' ? (
                   <>
                     <Loader2 size={14} className="animate-spin" />
-                    <span>{isVerifying ? '校验中…' : '正在检查安装包…'}</span>
+                    <span>
+                      {isVerifying
+                        ? t('update.modal.verifyingBtn')
+                        : t('update.modal.checkingPkg')}
+                    </span>
                   </>
                 ) : (
                   <>
                     <Download size={14} />
-                    <span>{runtimeInfo.canAutoInstall ? '一键自动更新并重启' : '下载新版本'}</span>
+                    <span>
+                      {runtimeInfo.canAutoInstall
+                        ? t('update.modal.oneClickUpdate')
+                        : t('update.modal.downloadNew')}
+                    </span>
                   </>
                 )}
               </button>

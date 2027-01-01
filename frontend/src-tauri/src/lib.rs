@@ -3,12 +3,13 @@ use lry_fast::{
     TreeRequest, TreeResult,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::TcpListener;
-use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
-#[cfg(not(debug_assertions))]
-use tauri::Emitter;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::ShellExt;
 
 #[cfg(not(debug_assertions))]
@@ -24,7 +25,7 @@ use std::process::{Child, Command, Stdio};
 #[cfg(not(debug_assertions))]
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
-    Mutex, OnceLock,
+    OnceLock,
 };
 #[cfg(not(debug_assertions))]
 use std::time::{Duration, Instant};
@@ -128,6 +129,216 @@ async fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     app.shell()
         .open(&url, None)
         .map_err(|e| format!("shell.open failed: {}", e))
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_unc_like(s: &str) -> bool {
+    s.starts_with(r"\\") || s.starts_with("//")
+}
+
+/// 将 `file:///` URI 或本地绝对路径规范化为安全的本机 PathBuf（拦截 UNC 网络共享与控制字符）。
+fn normalize_local_file_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| (c as u32) < 0x20) {
+        return Err("无效的本地文件路径".to_string());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file://") {
+        let rest = &trimmed[7..];
+        let after_host = if rest.starts_with('/') {
+            rest
+        } else if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+            &rest[9..]
+        } else {
+            return Err("安全拦截：不支持打开远程主机或网络共享文件链接".to_string());
+        };
+        let end = after_host
+            .find(|c| c == '?' || c == '#')
+            .unwrap_or(after_host.len());
+        let decoded = percent_decode_utf8(&after_host[..end]);
+        let mut path_str = decoded.as_str();
+        #[cfg(windows)]
+        {
+            let b = path_str.as_bytes();
+            if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+                path_str = &path_str[1..];
+            }
+        }
+        if path_str.is_empty() || is_unc_like(path_str) {
+            return Err("安全拦截：无效或受限的本地文件路径".to_string());
+        }
+        return Ok(PathBuf::from(path_str));
+    }
+
+    if is_unc_like(trimmed) {
+        return Err("安全拦截：不支持打开网络共享（UNC）路径".to_string());
+    }
+
+    let candidate = PathBuf::from(trimmed);
+    if !candidate.exists() {
+        if let Some(hash_idx) = trimmed.find('#') {
+            let without_frag = &trimmed[..hash_idx];
+            if !without_frag.is_empty() && !is_unc_like(without_frag) {
+                return Ok(PathBuf::from(without_frag));
+            }
+        }
+    }
+    Ok(candidate)
+}
+
+/// 严格白名单：仅允许非可执行、可安全查看/编辑的文件类型与目录直接由系统默认应用打开；
+/// 其余文件（如 .exe / .bat / .ps1 / .js / .py / .vbs / .lnk 等）一律降级为在文件管理器中选中定位，避免意外执行。
+fn should_open_local_path_directly(path: &Path) -> bool {
+    if path.is_dir() {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        // 图片
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "svg" | "avif" | "tif" | "tiff" | "heic" | "heif"
+        // 音视频
+        | "mp4" | "webm" | "mov" | "mkv" | "avi" | "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac"
+        // 文档与表格
+        | "pdf" | "txt" | "md" | "markdown" | "mdx" | "rst" | "csv" | "tsv" | "rtf"
+        | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "epub"
+        // 非 WSH 安全的源码/配置/日志文本（刻意排除 js/mjs/cjs/vbs/py/sh/bat/cmd/ps1/exe/lnk 等可执行后缀）
+        | "json" | "jsonc" | "json5" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "xml"
+        | "css" | "scss" | "less" | "html" | "htm"
+        | "ts" | "tsx" | "mts" | "cts" | "rs" | "go" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp"
+        | "cs" | "java" | "kt" | "swift" | "dart" | "sql" | "graphql" | "proto"
+        | "vue" | "svelte" | "astro" | "log" | "diff" | "patch" | "lock"
+    )
+}
+
+fn open_local_file_sync(raw_path: &str, force_reveal: bool) -> Result<String, String> {
+    let parsed = normalize_local_file_path(raw_path)?;
+    let canonical = std::fs::canonicalize(&parsed)
+        .map_err(|e| format!("本地文件不存在或无法访问: {}", e))?;
+    let clean = strip_win_verbatim(canonical);
+    let clean_str = clean.to_string_lossy();
+    if is_unc_like(&clean_str) {
+        return Err("安全拦截：禁止访问指向网络共享的符号链接".to_string());
+    }
+
+    let open_directly = !force_reveal && should_open_local_path_directly(&clean);
+
+    #[cfg(windows)]
+    {
+        if open_directly {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::UI::Shell::ShellExecuteW;
+            use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
+
+            fn to_wide(s: &OsStr) -> Vec<u16> {
+                s.encode_wide().chain(std::iter::once(0)).collect()
+            }
+
+            let verb = to_wide(OsStr::new("open"));
+            let target = to_wide(clean.as_os_str());
+            let res = unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    verb.as_ptr(),
+                    target.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOW,
+                )
+            } as isize;
+            if res <= 32 {
+                return Err(format!("系统无法打开该文件 (ShellExecuteW code={})", res));
+            }
+            return Ok("opened".to_string());
+        } else {
+            use std::os::windows::process::CommandExt;
+            let escaped = clean_str.replace('"', "");
+            std::process::Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{}\"", escaped))
+                .spawn()
+                .map_err(|e| format!("无法在资源管理器中定位文件: {}", e))?;
+            return Ok("revealed".to_string());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if !open_directly {
+            cmd.arg("-R");
+        }
+        cmd.arg(&clean)
+            .spawn()
+            .map_err(|e| format!("无法打开本地文件: {}", e))?;
+        return Ok(if open_directly { "opened" } else { "revealed" }.to_string());
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let target = if open_directly {
+            clean.as_path()
+        } else {
+            clean.parent().unwrap_or(clean.as_path())
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("无法打开本地文件: {}", e))?;
+        return Ok(if open_directly { "opened" } else { "revealed" }.to_string());
+    }
+}
+
+/// 安全打开本机文件（非可执行安全类型交由系统默认程序打开；脚本/可执行文件改为在文件管理器中定位）。
+#[tauri::command]
+async fn open_local_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || open_local_file_sync(&path, false))
+        .await
+        .map_err(|e| format!("open_local_file join error: {}", e))?
+}
+
+/// 在系统文件管理器中定位并选中指定本机文件（用于下载完成提示「打开所在文件夹」等场景）。
+#[tauri::command]
+async fn reveal_local_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || open_local_file_sync(&path, true))
+        .await
+        .map_err(|e| format!("reveal_local_file join error: {}", e))?
+}
+
+#[derive(Clone, serde::Serialize)]
+struct WebviewDownloadFinishedPayload {
+    path: Option<String>,
+    file_name: String,
+    success: bool,
 }
 
 /// 原生 Rust 并发文件 glob 搜索（与 Python 侧车共用 lry-fast 核心库，零 IPC 跳数）。
@@ -638,6 +849,8 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             open_external,
+            open_local_file,
+            reveal_local_file,
             get_api_token,
             get_api_base,
             fast_glob,
@@ -647,6 +860,53 @@ pub fn run() {
             install_downloaded_update
         ])
         .setup(|app| {
+            // 由代码创建主窗口并挂载 WebView 下载监听，解决桌面壳无浏览器下载栏导致「点导出无反馈」的体验问题
+            if app.get_webview_window("main").is_none() {
+                if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+                    let pending_downloads: Arc<Mutex<HashMap<String, PathBuf>>> =
+                        Arc::new(Mutex::new(HashMap::new()));
+                    let pending_for_cb = Arc::clone(&pending_downloads);
+                    WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?
+                        .on_download(move |webview, event| match event {
+                            DownloadEvent::Requested { url, destination } => {
+                                if let Ok(mut map) = pending_for_cb.lock() {
+                                    if map.len() > 64 {
+                                        map.clear();
+                                    }
+                                    map.insert(url.as_str().to_string(), destination.clone());
+                                }
+                                true
+                            }
+                            DownloadEvent::Finished { url, path, success } => {
+                                let fallback = pending_for_cb
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut map| map.remove(url.as_str()));
+                                let final_path = path.or(fallback).map(strip_win_verbatim);
+                                let file_name = final_path
+                                    .as_ref()
+                                    .and_then(|p| p.file_name())
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| "download".to_string());
+                                let path_str =
+                                    final_path.map(|p| p.to_string_lossy().into_owned());
+                                let _ = webview.emit(
+                                    "webview-download-finished",
+                                    WebviewDownloadFinishedPayload {
+                                        path: path_str,
+                                        file_name,
+                                        success,
+                                    },
+                                );
+                                true
+                            }
+                            _ => true,
+                        })
+                        .build()?;
+                }
+            }
+
             // Dev 模式不 spawn 后端进程：dev 时开发者靠 启动.bat 拉起 venv Python backend，
             // 走打包产物会和 venv 抢 127.0.0.1:8001 端口（10048）。
             // Prod（打包安装包后）拉起随包分发的 onedir backend-dist/liuruyan-backend.exe。
@@ -720,5 +980,41 @@ mod tests {
         assert_ne!(picked, busy_port);
         assert!(picked > 0);
         drop(occupied);
+    }
+
+    #[test]
+    fn normalizes_file_uris_and_blocks_unc_paths() {
+        let p = normalize_local_file_path("file:///./campus.jpg#L10-L20")
+            .expect("should parse valid file uri");
+        #[cfg(windows)]
+        assert_eq!(p, PathBuf::from("./campus.jpg"));
+        #[cfg(not(windows))]
+        assert_eq!(p, PathBuf::from("/./campus.jpg"));
+
+        assert!(normalize_local_file_path(r"\\evil-server\share\a.png").is_err());
+        assert!(normalize_local_file_path("file://evil-server/share/a.png").is_err());
+        assert!(normalize_local_file_path("file:///C:/foo\0bar.png").is_err());
+        assert!(normalize_local_file_path("").is_err());
+    }
+
+    #[test]
+    fn classifies_safe_viewable_vs_executable_files() {
+        assert!(should_open_local_path_directly(Path::new("portrait.jpg")));
+        assert!(should_open_local_path_directly(Path::new("diagram.PNG")));
+        assert!(should_open_local_path_directly(Path::new("SKILL.md")));
+        assert!(should_open_local_path_directly(Path::new("report.pdf")));
+        assert!(should_open_local_path_directly(Path::new("canvas.ts")));
+        assert!(should_open_local_path_directly(Path::new("lib.rs")));
+
+        // 可执行/脚本文件绝不允许直接 ShellExecute open（将安全降级为文件管理器定位）
+        assert!(!should_open_local_path_directly(Path::new("setup.exe")));
+        assert!(!should_open_local_path_directly(Path::new("run.bat")));
+        assert!(!should_open_local_path_directly(Path::new("run.cmd")));
+        assert!(!should_open_local_path_directly(Path::new("script.ps1")));
+        assert!(!should_open_local_path_directly(Path::new("evil.js")));
+        assert!(!should_open_local_path_directly(Path::new("evil.vbs")));
+        assert!(!should_open_local_path_directly(Path::new("shortcut.lnk")));
+        assert!(!should_open_local_path_directly(Path::new("tool.py")));
+        assert!(!should_open_local_path_directly(Path::new("deploy.sh")));
     }
 }

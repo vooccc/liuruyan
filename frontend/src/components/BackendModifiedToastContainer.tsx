@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Copy, FileDiff, FilePlus2, ShieldCheck, X } from 'lucide-react'
 import { getAgentsLocal } from '../api/agents'
 import type { Agent } from '../api/chat'
+import { t as translate, useI18n, type Locale } from '../i18n'
 import { useAppStore, type BackendToast } from '../stores/useAppStore'
 import './BackendModifiedToastContainer.css'
 
@@ -70,14 +71,19 @@ export function resolveAgentDisplayName(agentId?: string, agents?: Agent[]): str
   return matched?.name?.trim() || ''
 }
 
-export function formatLineDeltaLabel(toast: Pick<BackendToast, 'created' | 'linesBefore' | 'linesAfter'>): {
+export function formatLineDeltaLabel(
+  toast: Pick<BackendToast, 'created' | 'linesBefore' | 'linesAfter'>,
+  locale?: Locale,
+): {
   text: string
   tone: 'created' | 'add' | 'del' | 'flat'
 } {
   const diff = toast.linesAfter - toast.linesBefore
   if (toast.created) {
     return {
-      text: diff > 0 ? `新建 +${diff}` : '新建',
+      text: diff > 0
+        ? translate('chatx.backendToast.createdDelta', { diff }, locale)
+        : translate('chatx.backendToast.created', undefined, locale),
       tone: 'created',
     }
   }
@@ -93,6 +99,7 @@ interface ToastCardProps {
 }
 
 function ToastCard({ toast, agentName, onDismiss }: ToastCardProps) {
+  const { t, locale } = useI18n()
   const [hovered, setHovered] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [exiting, setExiting] = useState(false)
@@ -151,18 +158,31 @@ function ToastCard({ toast, agentName, onDismiss }: ToastCardProps) {
     }
   }, [paused, exiting, triggerDismiss])
 
-  const delta = formatLineDeltaLabel(toast)
+  const delta = formatLineDeltaLabel(toast, locale)
   const compactDir = formatCompactDir(toast.path)
   const metaParts = [compactDir, agentName].filter(Boolean)
-  const metaText = metaParts.join(' · ') || (toast.created ? '后端新建' : '后端修改')
+  const metaText = metaParts.join(' · ') || (
+    toast.created
+      ? t('chatx.backendToast.fallbackCreated')
+      : t('chatx.backendToast.fallbackModified')
+  )
   const copyTarget = toast.backupPath || toast.path
   const lineDiff = toast.linesAfter - toast.linesBefore
   const lineDiffSign = lineDiff > 0 ? '+' : ''
   const backupLabel = toast.backupPath ? formatBackupLabel(toast.backupPath) : ''
+  const statsLine = t('chatx.backendToast.changeStats', {
+    tool: toast.toolName,
+    charsBefore: toast.charsBefore,
+    charsAfter: toast.charsAfter,
+    linesBefore: toast.linesBefore,
+    linesAfter: toast.linesAfter,
+    sign: lineDiffSign,
+    diff: lineDiff,
+  })
   const cardTitle = [
     toast.path,
-    `${toast.toolName} · ${toast.charsBefore} → ${toast.charsAfter} 字 · ${toast.linesBefore} → ${toast.linesAfter} 行 (${lineDiffSign}${lineDiff})`,
-    backupLabel ? `备份：${backupLabel}` : '',
+    statsLine,
+    backupLabel ? t('chatx.backendToast.backupLine', { backup: backupLabel }) : '',
   ].filter(Boolean).join('\n')
 
   const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -208,8 +228,8 @@ function ToastCard({ toast, agentName, onDismiss }: ToastCardProps) {
               e.stopPropagation()
               triggerDismiss()
             }}
-            aria-label="关闭通知"
-            title="关闭"
+            aria-label={t('chatx.backendToast.closeAria')}
+            title={t('chatx.backendToast.closeTitle')}
           >
             <X size={12} />
           </button>
@@ -229,10 +249,18 @@ function ToastCard({ toast, agentName, onDismiss }: ToastCardProps) {
             type="button"
             className={`bm-toast-copy-btn${copied ? ' is-copied' : ''}`}
             onClick={handleCopy}
-            title={toast.backupPath ? `复制备份路径：${toast.backupPath}` : `复制文件路径：${toast.path}`}
+            title={toast.backupPath
+              ? t('chatx.backendToast.copyBackupTitle', { path: toast.backupPath })
+              : t('chatx.backendToast.copyPathTitle', { path: toast.path })}
           >
             {copied ? <Check size={11} strokeWidth={2.2} /> : <Copy size={11} strokeWidth={1.8} />}
-            <span>{copied ? '已复制' : toast.backupPath ? '复制备份' : '复制路径'}</span>
+            <span>
+              {copied
+                ? t('chatx.backendToast.copied')
+                : toast.backupPath
+                  ? t('chatx.backendToast.copyBackup')
+                  : t('chatx.backendToast.copyPath')}
+            </span>
           </button>
         </div>
       </div>
@@ -240,18 +268,18 @@ function ToastCard({ toast, agentName, onDismiss }: ToastCardProps) {
       {expanded && (
         <div className="bm-toast-details">
           <div className="bm-toast-detail-row">
-            <span className="bm-toast-detail-label">变更</span>
+            <span className="bm-toast-detail-label">{t('chatx.backendToast.detailChange')}</span>
             <span className="bm-toast-detail-value">
-              {toast.toolName} · {toast.charsBefore} → {toast.charsAfter} 字 · {toast.linesBefore} → {toast.linesAfter} 行 ({lineDiffSign}{lineDiff})
+              {statsLine}
             </span>
           </div>
           <div className="bm-toast-detail-row">
-            <span className="bm-toast-detail-label">路径</span>
+            <span className="bm-toast-detail-label">{t('chatx.backendToast.detailPath')}</span>
             <span className="bm-toast-detail-value">{toast.path}</span>
           </div>
           {backupLabel && (
             <div className="bm-toast-detail-row">
-              <span className="bm-toast-detail-label">备份</span>
+              <span className="bm-toast-detail-label">{t('chatx.backendToast.detailBackup')}</span>
               <span className="bm-toast-detail-value">{backupLabel}</span>
             </div>
           )}
@@ -282,6 +310,7 @@ export default function BackendModifiedToastContainer({
   embedded = false,
   agents,
 }: BackendModifiedToastContainerProps) {
+  const { t } = useI18n()
   const toasts = useAppStore((s) => s.backendToasts)
   const dismiss = useAppStore((s) => s.dismissBackendToast)
   const clearAll = useAppStore((s) => s.clearBackendToasts)
@@ -293,23 +322,23 @@ export default function BackendModifiedToastContainer({
 
   const content = (
     <div className="bm-toast-stack">
-      {visibleToasts.map((t) => (
+      {visibleToasts.map((item) => (
         <ToastCard
-          key={t.id}
-          toast={t}
-          agentName={resolveAgentDisplayName(t.agentId, agents)}
+          key={item.id}
+          toast={item}
+          agentName={resolveAgentDisplayName(item.agentId, agents)}
           onDismiss={dismiss}
         />
       ))}
       {hiddenCount > 0 && (
         <div className="bm-toast-overflow" role="status">
-          <span>另有 {hiddenCount} 个后端文件变更</span>
+          <span>{t('chatx.backendToast.overflowMore', { count: hiddenCount })}</span>
           <button
             type="button"
             className="bm-toast-overflow-clear"
             onClick={clearAll}
           >
-            清空全部
+            {t('chatx.backendToast.clearAll')}
           </button>
         </div>
       )}

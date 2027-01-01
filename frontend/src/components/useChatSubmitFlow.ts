@@ -18,10 +18,11 @@ import type { ChatStreamLikeEvent } from './chatExternalHandle'
 import type { ExecutionPermissionMode } from './chatInputModes'
 import {
   CHAT_SLASH_COMMANDS,
-  CHAT_UI_TEXT,
   formatChatRequestErrorMessage,
   formatChatSessionTitle,
+  getChatSlashCommands,
 } from './chatUiText'
+import { t } from '../i18n'
 import { readSessionChatMessages, writeSessionChatMessages, readSessionMessageMeta } from './useChatSessionRuntime'
 import { registerStream, abortStream, removeStream, hasInFlightStream } from '../lib/streamRegistry'
 import { useAppStore } from '../stores/useAppStore'
@@ -39,8 +40,11 @@ import { getRuntime } from '../runtime'
 import { buildIdeContextBlock } from '../utils/ideContext'
 import { tryInjectLryWorkflow } from '../utils/lryWorkflowContext'
 import { buildUserMessageWithAttachments } from './userAttachmentFooter'
+import { useCanvasStore } from '../stores/canvasStore'
+import { buildStructuredCanvasQuotePrefix } from './canvas/CanvasQuoteChips'
 import { finalizeLastThinkingSegment, isToolChunkNotice } from './chatStreamMessage'
 import { findActivePendingAsk } from './StreamStatusIndicator'
+import { syncTodoWriteResultToTasksStore } from '../stores/tasksStore'
 
 /**
  * 安全生成 v4 UUID。
@@ -378,7 +382,7 @@ export function useChatSubmitFlow({
       // 真有 in-flight 流 → 是正常的「上一条还在跑」，明确告诉用户去点停止。
       if (hasInFlightStream(submitSid)) {
         console.warn(`[Chat] handleSubmit blocked by isSendingRef (sid=${submitSid}, in-flight stream)`)
-        onNotice?.('上一条还在生成中', '想改内容请先点停止，再重新发送')
+        onNotice?.(t('chatx.submit.prevGeneratingTitle'), t('chatx.submit.prevGeneratingDesc'))
         return
       }
       // 没有流却还持锁：只可能是上一轮在拿到锁之后、进 try/finally 之前异常退出。
@@ -424,7 +428,8 @@ export function useChatSubmitFlow({
     }
 
     if (rawText.startsWith('/')) {
-      const command = CHAT_SLASH_COMMANDS.find((item) => rawText === item.command || rawText.startsWith(item.command + ' '))
+      const allSlash = [...getChatSlashCommands(), ...CHAT_SLASH_COMMANDS]
+      const command = allSlash.find((item) => rawText === item.command || rawText.startsWith(item.command + ' '))
       // /goal 为可直接执行的系统命令，不拦截为纯模板填充，直接进入发送流让后端解析执行
       if (command && !rawText.startsWith('/goal')) {
         const argsText = rawText.slice(command.command.length).trim()
@@ -465,9 +470,27 @@ export function useChatSubmitFlow({
     } catch (err) {
       console.warn('[Chat] buildIdeContextBlock failed, sending without IDE context:', err)
     }
-    // 顺序：workflow 块（行为框架）→ IDE 上下文（环境提示）→ 用户剩余文本。
+
+    // 共创画布 V1.1：单聊发送时自动注入已挂载的结构化画布引用（含后端解析的快照与可编辑路径）
+    let canvasQuoteBlock = ''
+    const canvasQuoteScopeKey = isComposerSubmit ? (currentSession?.id || '') : ''
+    const queuedCanvasQuotes = canvasQuoteScopeKey
+      ? [...(useCanvasStore.getState().scopes[canvasQuoteScopeKey]?.composerQuotes ?? [])]
+      : []
+    if (queuedCanvasQuotes.length > 0) {
+      try {
+        canvasQuoteBlock = await buildStructuredCanvasQuotePrefix(
+          canvasQuoteScopeKey,
+          queuedCanvasQuotes,
+        )
+      } catch (err) {
+        console.warn('[Chat] buildStructuredCanvasQuotePrefix failed:', err)
+      }
+    }
+
+    // 顺序：workflow 块（行为框架）→ IDE 上下文（环境提示）→ 共创画布结构化引用 → 用户剩余文本。
     // 三部分全空极端情况不发生：rawText 判空已在本函数顶部拦截。
-    const text = `${workflowBlock}${ideContextBlock}${messageBody}`
+    const text = `${workflowBlock}${ideContextBlock}${canvasQuoteBlock}${messageBody}`
 
     // 如果是底部输入框发送，则清空用户当前输入框（附件仍保留至真正 commit 发送时清空）
     if (isComposerSubmit) {
@@ -496,8 +519,8 @@ export function useChatSubmitFlow({
     const summonMatch = parseLeadingAgentMention(messageBody, agents, effectiveAgentId)
     if (summonMatch && !currentSession?.id && !summonMatch.question && attachmentSnapshot.length === 0) {
       bail(
-        '请补充想问的问题',
-        `当前还没有对话上下文，试试：@${summonMatch.targetAgent.name} 帮我看看这段代码`,
+        t('chatx.submit.needQuestionTitle'),
+        t('chatx.submit.needQuestionDesc', { name: summonMatch.targetAgent.name }),
       )
       return
     }
@@ -506,7 +529,7 @@ export function useChatSubmitFlow({
     let sessionId = currentSession?.id
     if (!sessionId) {
       try {
-        const agentName = currentAgent?.name || CHAT_UI_TEXT.defaultAssistantName
+        const agentName = currentAgent?.name || t('chat.msg.assistantFallback')
         const title = formatChatSessionTitle(effectiveAgentId, agentName)
 
         const session = await createSession(title, effectiveAgentId)
@@ -518,7 +541,7 @@ export function useChatSubmitFlow({
         onSessionCreated?.(session)
       } catch (error) {
         console.error('Failed to create session:', error)
-        bail('新建会话失败', '后端没响应，消息已送回输入框，可直接重试')
+        bail(t('chatx.submit.createSessionFailedTitle'), t('chatx.submit.createSessionFailedDesc'))
         return
       }
     }
@@ -536,7 +559,10 @@ export function useChatSubmitFlow({
         await onBeforeSend()
       } catch (error) {
         console.error('[Chat] onBeforeSend (edit-mark truncation) failed:', error)
-        bail('修改失败', error instanceof Error ? error.message : '截断会话失败，文字已送回输入框')
+        bail(
+          t('chatx.submit.editFailedTitle'),
+          error instanceof Error ? error.message : t('chatx.submit.truncateFailedDesc'),
+        )
         return
       }
     }
@@ -557,7 +583,7 @@ export function useChatSubmitFlow({
       const lastTime = new Date(lastUserMessage.timestamp).getTime()
       if (Date.now() - lastTime < 2000) {
         console.warn(`[Chat] Duplicate content blocked (within 2s): "${rawText.substring(0, 30)}..."`)
-        bail('刚刚已发过相同内容', '2 秒内的重复发送被拦下，文字已送回输入框')
+        bail(t('chatx.submit.duplicateRecentTitle'), t('chatx.submit.duplicateRecentDesc'))
         return
       }
     }
@@ -605,7 +631,7 @@ export function useChatSubmitFlow({
     })()
 
     if (!nextMessages) {
-      bail('这条刚刚发过', '文字已送回输入框，改点内容再发或稍等一下重试')
+      bail(t('chatx.submit.duplicateCacheTitle'), t('chatx.submit.duplicateCacheDesc'))
       return
     }
 
@@ -613,6 +639,9 @@ export function useChatSubmitFlow({
     // 此时才清空底部输入框的附件 chip（既保证发送瞬间 UI 清爽，又杜绝任何拦截路径误删附件）。
     if (isComposerSubmit) {
       onClearAttachments?.()
+      if (canvasQuoteScopeKey && queuedCanvasQuotes.length > 0) {
+        useCanvasStore.getState().clearComposerQuoteChips(canvasQuoteScopeKey)
+      }
     }
 
     // 流式开始前不预 push 任何占位 segment：backend 持久化时会丢掉所有空段，
@@ -824,6 +853,26 @@ export function useChatSubmitFlow({
         return next
       }))
       syncTimelineItems(sid)
+      // 主聊 SSE 流收到 todo_write 终态结果时直接同步到 tasksStore：
+      // 即使短连接 /tasks 拉取失败或 WS 抖动，底部 InlineTasksPanel 仍与正文实时对齐，不卡在旧步骤。
+      const latestSegments = (updatedMessage as MessageType | null)?.segments
+      for (const ev of events) {
+        if (ev.type !== 'tool_result' || ev.name !== 'todo_write' || ev.is_error) continue
+        let isMerge = false
+        if (latestSegments && ev.tool_use_id) {
+          const matchedCall = latestSegments.find(
+            (s) => s.type === 'tool_call' && s.tool_use_id === ev.tool_use_id,
+          )
+          const rawInput = (matchedCall?.input ?? matchedCall?.arguments) as Record<string, unknown> | undefined
+          if (rawInput && rawInput.merge === true) {
+            isMerge = true
+          }
+        }
+        syncTodoWriteResultToTasksStore(sid, ev.result, {
+          agentId: ev.agent_id || responseAgentId || effectiveAgentId || null,
+          merge: isMerge,
+        })
+      }
       // 仅当 TTS 真正启用且仍在当前会话时才扫描提取朗读文本，避免每帧白扫整条长消息
       if (updatedMessage && sessionIdRef.current === sid && isTtsStreamingActive()) {
         try {
@@ -939,7 +988,7 @@ export function useChatSubmitFlow({
           },
         )) {
           if (consultEvent.type === 'error') {
-            throw new Error(consultEvent.error || '召唤伙伴回复失败')
+            throw new Error(consultEvent.error || t('chatx.submit.summonFailed'))
           }
           if (consultEvent.type === 'consult_end') {
             finalConsultSegments = consultEvent.message?.segments
@@ -1101,7 +1150,7 @@ export function useChatSubmitFlow({
   ) => {
     const sid = currentSession?.id || sessionIdRef.current
     if (!sid) {
-      setAskState(askId, { state: 'failed', error: '会话未就绪，无法提交回答' })
+      setAskState(askId, { state: 'failed', error: t('chatx.submit.sessionNotReadyForAsk') })
       return
     }
     setAskState(askId, { state: 'submitting', error: null })
@@ -1134,14 +1183,14 @@ export function useChatSubmitFlow({
         } catch (err2: any) {
           setAskState(askId, {
             state: 'failed',
-            error: String(err2?.message || err2 || '提交失败'),
+            error: String(err2?.message || err2 || t('chatx.submit.submitFailed')),
           })
         }
         return
       }
       setAskState(askId, {
         state: 'failed',
-        error: String(err?.message || err || '提交失败'),
+        error: String(err?.message || err || t('chatx.submit.submitFailed')),
       })
     }
   }, [currentSession?.id, handleSubmit, setAskState])

@@ -5,6 +5,7 @@ import {
   Check,
 } from 'lucide-react'
 import type { ContentSegment } from '../api/chat'
+import { useI18n } from '../i18n'
 
 /**
  * FastContextCard - 高性能语义代码检索与推演流式卡片（黄金平衡版）。
@@ -489,6 +490,7 @@ export function FastContextCard({
   resultSegment,
   onToggle,
 }: FastContextCardProps) {
+  const { t } = useI18n()
   // 解析多轮与汇总数据
   const state = useMemo(() => {
     const defaultQuery = toolCallSegment ? pickFastContextQuery(toolCallSegment) : ''
@@ -960,11 +962,13 @@ export function FastContextCard({
     if (!state.isDone) return ''
     if (state.results.length > 0) {
       return state.totalDuration
-        ? `${state.results.length} 个文件 · ${state.totalDuration}s`
-        : `${state.results.length} 个文件`
+        ? t('chatx.fastContext.filesWithDur', { count: state.results.length, duration: state.totalDuration })
+        : t('chatx.fastContext.filesOnly', { count: state.results.length })
     }
-    return state.totalDuration ? `未命中 · ${state.totalDuration}s` : '未命中'
-  }, [state.isDone, state.results.length, state.totalDuration])
+    return state.totalDuration
+      ? t('chatx.fastContext.missWithDur', { duration: state.totalDuration })
+      : t('chatx.fastContext.missOnly')
+  }, [state.isDone, state.results.length, state.totalDuration, t])
 
   return (
     <div
@@ -977,7 +981,7 @@ export function FastContextCard({
         onClick={handleHeaderClick}
         className="fc-header"
         aria-expanded={isCardExpanded}
-        title="点击展开/收起 Fast Context 检索结果"
+        title={t('chatx.fastContext.headerTitle')}
       >
         <div className="fc-header-left">
           <span className={`fc-icon-chip${!state.isDone ? ' is-searching' : ''}`}>
@@ -986,7 +990,7 @@ export function FastContextCard({
           <span className="fc-brand-title">Fast Context</span>
           <span className="fc-header-sep" aria-hidden="true" />
           <span className="fc-query-badge" title={state.query}>
-            {state.query || '正在检索代码库…'}
+            {state.query || t('chatx.fastContext.searchingCodebase')}
           </span>
         </div>
 
@@ -994,7 +998,7 @@ export function FastContextCard({
           {!state.isDone ? (
             <span className="fc-live-pill">
               <span className="fc-live-dot" aria-hidden="true" />
-              <span>第 {displayedRound ?? state.activeRoundNum} 轮检索</span>
+              <span>{t('chatx.fastContext.roundSearching', { round: displayedRound ?? state.activeRoundNum })}</span>
             </span>
           ) : doneSummaryMeta ? (
             <span className="fc-meta-text">{doneSummaryMeta}</span>
@@ -1061,7 +1065,7 @@ export function FastContextCard({
                   {!activeStageRound && !state.isDone && (
                     <div className="fc-live-placeholder">
                       <span className="fc-step-spinner" aria-hidden="true" />
-                      <span>正在定位相关代码上下文…</span>
+                      <span>{t('chatx.fastContext.locatingContext')}</span>
                     </div>
                   )}
                 </div>
@@ -1097,7 +1101,7 @@ export function FastContextCard({
 
                     let hoverClue = `Directly matched symbol '${symbolToken}' (${finalHits} ${finalHits === 1 ? 'hit' : 'hits'})`
                     if (parsed.cleanDetail) {
-                      hoverClue += `\n详细分析: ${parsed.cleanDetail}`
+                      hoverClue += t('chatx.fastContext.detailAnalysis', { detail: parsed.cleanDetail })
                     }
 
                     return (
@@ -1106,7 +1110,11 @@ export function FastContextCard({
                         className="fc-result-item"
                         style={{ animationDelay: isInitialReplay.current ? '0ms' : `${Math.min(idx * 36, 220)}ms` }}
                         onClick={() => copyToClipboard(copyTarget)}
-                        title={`路径: ${copyTarget}${rangeTooltip ? ` (${rangeTooltip})` : ''}\n匹配线索: ${hoverClue}`}
+                        title={t('chatx.fastContext.resultHoverTitle', {
+                          path: copyTarget,
+                          range: rangeTooltip ? ` (${rangeTooltip})` : '',
+                          clue: hoverClue,
+                        })}
                       >
                         <div className="fc-result-left">
                           {renderFileBadge(res.path)}
@@ -1143,8 +1151,8 @@ export function FastContextCard({
                               copyToClipboard(copyTarget)
                             }}
                             className={`fc-copy-btn${copiedPath === copyTarget ? ' is-copied' : ''}`}
-                            title={copiedPath === copyTarget ? '已复制路径' : '复制文件完整路径'}
-                            aria-label="复制文件完整路径"
+                            title={copiedPath === copyTarget ? t('chatx.fastContext.copiedPath') : t('chatx.fastContext.copyFullPath')}
+                            aria-label={t('chatx.fastContext.copyFullPath')}
                           >
                             {copiedPath === copyTarget ? (
                               <Check size={12} />
@@ -1163,9 +1171,9 @@ export function FastContextCard({
             {/* 未命中时的克制空态 */}
             {showResultsSection && state.results.length === 0 && (
               <div className="fc-empty-state">
-                <div className="fc-empty-header">未定位到直接匹配的代码文件</div>
+                <div className="fc-empty-header">{t('chatx.fastContext.emptyTitle')}</div>
                 <div className="fc-empty-desc">
-                  已完成多轮检索，可尝试提供更精确的文件名、符号名或缩短查询词。
+                  {t('chatx.fastContext.emptyDesc')}
                 </div>
               </div>
             )}
@@ -1177,11 +1185,16 @@ export function FastContextCard({
                   <span className="fc-trace-summary">
                     <Check size={11.5} strokeWidth={2.3} className="fc-trace-check-icon" aria-hidden="true" />
                     <span>
-                      检索过程 · {state.rounds.length} 轮{totalTraceSteps > 0 ? ` ${totalTraceSteps} 步` : ''}
+                      {t('chatx.fastContext.traceSummary', {
+                        rounds: state.rounds.length,
+                        stepsPart: totalTraceSteps > 0
+                          ? t('chatx.fastContext.traceStepsSuffix', { steps: totalTraceSteps })
+                          : '',
+                      })}
                     </span>
                   </span>
 
-                  <div className="fc-round-tabs" role="tablist" aria-label="各轮检索过程">
+                  <div className="fc-round-tabs" role="tablist" aria-label={t('chatx.fastContext.roundTabsAria')}>
                     {roundTraceItems.map(({ round, durationLabel }) => {
                       const isActive = selectedTraceRound === round.round
                       return (
@@ -1192,7 +1205,7 @@ export function FastContextCard({
                           aria-selected={isActive}
                           className={`fc-round-tab${isActive ? ' is-active' : ''}`}
                           onClick={() => handleToggleTraceRound(round.round)}
-                          title={`查看第 ${round.round} 轮检索推演与步骤`}
+                          title={t('chatx.fastContext.roundTabTitle', { round: round.round })}
                         >
                           <span>R{round.round}</span>
                           {durationLabel && (

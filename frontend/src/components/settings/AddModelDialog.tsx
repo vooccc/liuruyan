@@ -11,6 +11,7 @@ import { AlertCircle, Check, Loader2, X } from 'lucide-react'
 import {
   updateProvider, type ModelEntry, type ProviderView,
 } from '../../api/providers'
+import { useI18n } from '../../i18n'
 
 interface AddModelDialogProps {
   provider: ProviderView
@@ -30,6 +31,7 @@ function initialContextMode(model: ModelEntry | null | undefined): string {
 export default function AddModelDialog({
   provider, editingModelId, onClose, onSaved,
 }: AddModelDialogProps) {
+  const { t } = useI18n()
   const editing = Boolean(editingModelId)
   const existing = editing ? provider.models.find((m) => m.id === editingModelId) : null
 
@@ -94,7 +96,7 @@ export default function AddModelDialog({
       onSaved()
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败')
+      setError(e instanceof Error ? e.message : t('addModel.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -116,58 +118,66 @@ export default function AddModelDialog({
         <header className="lr-mm-header">
           <div className="lr-mm-header__text">
             <div className="lr-mm-header__title">
-              {editing ? '编辑模型' : '手动添加模型'}
+              {editing ? t('addModel.editTitle') : t('addModel.addTitle')}
             </div>
             <div className="lr-mm-header__sub">
               {provider.name}{editing && existing ? ` · ${existing.id}` : ''}
             </div>
           </div>
-          <button type="button" className="lr-mm-close" onClick={onClose} title="关闭 (Esc)">
+          <button type="button" className="lr-mm-close" onClick={onClose} title={t('addProvider.closeTitle')}>
             <X size={16} />
           </button>
         </header>
 
         <div className="lr-addform">
           <div className="lr-addform__field">
-            <label className="lr-addform__label">模型 ID <span className="lr-addform__req">*</span></label>
+            <label className="lr-addform__label">
+              {t('addModel.idLabel')} <span className="lr-addform__req">*</span>
+            </label>
             <input
               type="text"
               value={id}
-              placeholder="如 gpt-4o-mini / qwen2.5-coder:7b"
+              placeholder={t('addModel.idPlaceholder')}
               onChange={(e) => setId(e.target.value)}
               autoFocus
             />
-            {idConflict && <div className="lr-addform__err">该 ID 在 {provider.name} 下已存在</div>}
-            <div className="lr-addform__hint">调用时传给 API 的实际模型名</div>
+            {idConflict && (
+              <div className="lr-addform__err">
+                {t('addModel.idConflict', { provider: provider.name })}
+              </div>
+            )}
+            <div className="lr-addform__hint">{t('addModel.idHint')}</div>
           </div>
 
           <div className="lr-addform__field">
-            <label className="lr-addform__label">显示名</label>
+            <label className="lr-addform__label">{t('addModel.displayNameLabel')}</label>
             <input
               type="text"
               value={name}
-              placeholder={id || '留空则使用 ID'}
+              placeholder={id || t('addModel.displayNamePlaceholder')}
               onChange={(e) => setName(e.target.value)}
             />
-            <div className="lr-addform__hint">选择器里显示的名字，可以用中文别名</div>
+            <div className="lr-addform__hint">{t('addModel.displayNameHint')}</div>
           </div>
 
           <div className="lr-addform__field">
-            <label className="lr-addform__label" htmlFor="lr-model-context-window">上下文窗口</label>
+            <label className="lr-addform__label" htmlFor="lr-model-context-window">
+              {t('addModel.contextLabel')}
+            </label>
             <div className="lr-addform__context-row">
               <select
                 id="lr-model-context-window"
                 value={contextMode}
                 onChange={(e) => setContextMode(e.target.value)}
               >
-                <option value="auto">自动识别（推荐）</option>
+                <option value="auto">{t('addModel.contextAuto')}</option>
                 <option value="32000">32K</option>
                 <option value="64000">64K</option>
                 <option value="128000">128K</option>
                 <option value="200000">200K</option>
                 <option value="400000">400K</option>
                 <option value="1000000">1M</option>
-                <option value="custom">自定义</option>
+                <option value="custom">{t('addModel.contextCustom')}</option>
               </select>
               {contextMode === 'custom' && (
                 <input
@@ -177,16 +187,14 @@ export default function AddModelDialog({
                   step={1000}
                   required
                   inputMode="numeric"
-                  aria-label="自定义上下文 token 数"
+                  aria-label={t('addModel.contextCustomAria')}
                   value={customContext}
-                  placeholder="例如 1050000"
+                  placeholder={t('addModel.contextCustomPlaceholder')}
                   onChange={(e) => setCustomContext(e.target.value)}
                 />
               )}
             </div>
-            <div className="lr-addform__hint">
-              自动模式读取服务商数据或官方模型目录；手动设置只影响客户端预算与压缩，不会改变上游能力。
-            </div>
+            <div className="lr-addform__hint">{t('addModel.contextHint')}</div>
           </div>
 
           {error && (
@@ -198,10 +206,12 @@ export default function AddModelDialog({
 
         <footer className="lr-mm-footer">
           <div className="lr-mm-footer__actions">
-            <button type="button" className="lr-mm-btn ghost" onClick={onClose} disabled={saving}>取消</button>
+            <button type="button" className="lr-mm-btn ghost" onClick={onClose} disabled={saving}>
+              {t('common.cancel')}
+            </button>
             <button type="button" className="lr-mm-btn primary" onClick={onSubmit} disabled={!canSubmit}>
               {saving ? <Loader2 size={13} className="spin" /> : <Check size={13} />}
-              {editing ? '保存' : '添加'}
+              {editing ? t('common.save') : t('addModel.addBtn')}
             </button>
           </div>
         </footer>

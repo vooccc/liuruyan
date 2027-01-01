@@ -15,7 +15,7 @@ import {
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, ChevronRight, LocateFixed, Search, Settings2, X } from 'lucide-react'
 import type { Model } from '../api/chat'
-import { CHAT_UI_TEXT } from './chatUiText'
+import { t as translate, useI18n, type Locale } from '../i18n'
 import { getBrandName } from './BrandIcon'
 import { ProviderAvatar, type ProviderLike } from './ProviderAvatar'
 import {
@@ -69,30 +69,39 @@ function formatRateNum(rate: number): string {
   return Number.isInteger(rate) ? String(rate) : String(Number(rate.toFixed(2)))
 }
 
-function getBillingBadge(m: Model): { label: string; promoTag?: string; tone: 'free' | 'low' | 'mid' | 'high'; title: string } | null {
+function getBillingBadge(
+  m: Model,
+  locale?: Locale,
+): { label: string; promoTag?: string; tone: 'free' | 'low' | 'mid' | 'high'; title: string } | null {
   const rate = typeof m.multiplier === 'number' && Number.isFinite(m.multiplier) ? m.multiplier : null
   const orig = typeof m.original_multiplier === 'number' && Number.isFinite(m.original_multiplier) ? m.original_multiplier : null
   const status = m.billing_status || null
   if (status === 'limited_free' || rate === 0) {
-    const origPart = orig !== null && orig > 0 ? `（原价 ${formatRateNum(orig)} 倍）` : ''
+    const origPart = orig !== null && orig > 0
+      ? translate('chatx.modelPicker.billingOrig', { orig: formatRateNum(orig) }, locale)
+      : ''
     const notePart = m.billing_status_note ? ` · ${m.billing_status_note}` : ''
     return {
-      label: '限免中',
+      label: translate('chatx.modelPicker.billingLimitedFree', undefined, locale),
       tone: 'free',
-      title: `当前限时免费（0 倍消耗）${origPart}${notePart}`,
+      title: translate('chatx.modelPicker.billingLimitedFreeTitle', { origPart, notePart }, locale),
     }
   }
   if (rate === null) return null
-  const rateText = `${formatRateNum(rate)} 倍`
-  const promoTag = status === 'discount' ? '限时折扣' : undefined
+  const rateText = translate('chatx.modelPicker.billingRate', { rate: formatRateNum(rate) }, locale)
+  const promoTag = status === 'discount'
+    ? translate('chatx.modelPicker.billingDiscount', undefined, locale)
+    : undefined
   const tone: 'low' | 'mid' | 'high' = rate <= 0.3 ? 'low' : rate < 1 ? 'mid' : 'high'
-  const origPart = orig !== null && orig !== rate ? `（原价 ${formatRateNum(orig)} 倍）` : ''
+  const origPart = orig !== null && orig !== rate
+    ? translate('chatx.modelPicker.billingOrig', { orig: formatRateNum(orig) }, locale)
+    : ''
   const notePart = m.billing_status_note ? ` · ${m.billing_status_note}` : ''
   return {
     label: rateText,
     promoTag,
     tone,
-    title: `积分消耗倍率：${rateText}${origPart}${notePart}`,
+    title: translate('chatx.modelPicker.billingRateTitle', { rateText, origPart, notePart }, locale),
   }
 }
 
@@ -252,18 +261,19 @@ const ModelRow = memo(function ModelRow({
   onHoverRow,
   onOpenSubmenu,
 }: ItemProps) {
+  const { t, locale } = useI18n()
   const caps = useMemo<Capability[]>(() => resolveCapabilities(model), [model.id, model.tags])
   const free = useMemo(() => isFreeModel(model), [model])
-  const billing = useMemo(() => getBillingBadge(model), [model])
-  const reasoningOpts = useMemo(() => getModelReasoningEffortOptions(model), [model])
+  const billing = useMemo(() => getBillingBadge(model, locale), [model, locale])
+  const reasoningOpts = useMemo(() => getModelReasoningEffortOptions(model, undefined, locale), [model, locale])
   const contextOpts = useMemo(() => getModelContextWindowOptions(model), [model])
   const hasConfigurable = reasoningOpts.length >= 2 || contextOpts.length >= 2
 
   const customEffortLabel = useMemo(() => {
     if (savedEffort === 'default') return ''
-    const opt = getReasoningEffortOption(savedEffort, reasoningOpts)
+    const opt = getReasoningEffortOption(savedEffort, reasoningOpts, locale)
     return opt.value !== 'default' ? opt.shortLabel : ''
-  }, [savedEffort, reasoningOpts])
+  }, [savedEffort, reasoningOpts, locale])
 
   const effectiveCtxTokens = savedWindow ?? model.default_context_window ?? model.context_length
   const contextLabel = formatContextLength(effectiveCtxTokens)
@@ -325,7 +335,7 @@ const ModelRow = memo(function ModelRow({
                 <button
                   type="button"
                   className={`lr-model-row__tuning-btn ${isActive ? 'is-active-row' : ''}`}
-                  aria-label={`配置 ${model.name || model.id} 思考强度与窗口`}
+                  aria-label={t('chatx.modelPicker.configureTuningAria', { name: model.name || model.id })}
                   aria-haspopup="menu"
                   aria-expanded={isSubmenuOpen}
                   onMouseEnter={(e) => {
@@ -371,6 +381,7 @@ const ModelRow = memo(function ModelRow({
  * ------------------------------------------------------------------------- */
 
 export default function ChatModelPicker(props: ChatModelPickerProps) {
+  const { t, locale } = useI18n()
   const {
     currentModelMeta, customModels, loadingModels = false, selectedModel, selectedProvider,
     showModelPicker, modelBtnRef, pickerPanelRef,
@@ -422,8 +433,8 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
     currentModelMeta?.provider_name || getBrandName(currentModelMeta?.provider)
 
   const currentReasoningOpts = useMemo(
-    () => getModelReasoningEffortOptions(currentModelMeta, selectedModel),
-    [currentModelMeta, selectedModel],
+    () => getModelReasoningEffortOptions(currentModelMeta, selectedModel, locale),
+    [currentModelMeta, selectedModel, locale],
   )
   const currentContextOpts = useMemo(
     () => getModelContextWindowOptions(currentModelMeta),
@@ -442,9 +453,9 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
 
   const triggerEffortLabel = useMemo(() => {
     if (resolvedTriggerEffort === 'default' || currentReasoningOpts.length === 0) return ''
-    const opt = getReasoningEffortOption(resolvedTriggerEffort, currentReasoningOpts)
+    const opt = getReasoningEffortOption(resolvedTriggerEffort, currentReasoningOpts, locale)
     return opt.value !== 'default' ? opt.shortLabel : ''
-  }, [resolvedTriggerEffort, currentReasoningOpts])
+  }, [resolvedTriggerEffort, currentReasoningOpts, locale])
 
   const effectiveTriggerContextTokens =
     resolvedTriggerWindow ?? currentModelMeta?.default_context_window ?? currentModelMeta?.context_length
@@ -737,17 +748,23 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
         className={`model-selector ${showModelPicker ? 'open' : ''}`}
         onClick={onTogglePicker}
         role="button"
+        title={[
+          currentModelMeta?.name || selectedModel || t('chat.modelPicker.unselected'),
+          triggerEffortLabel,
+          currentContextLabel,
+          currentModelMeta ? currentBrandName : '',
+        ].filter(Boolean).join(' · ')}
         aria-expanded={showModelPicker}
         aria-haspopup="listbox"
       >
         <ProviderAvatar provider={currentProviderLike} size={16} badge={false} className="model-current-brand" />
         <span className="model-current-name">
-          {currentModelMeta?.name || selectedModel || CHAT_UI_TEXT.defaultModelName}
+          {currentModelMeta?.name || selectedModel || t('chat.modelPicker.unselected')}
         </span>
         {triggerEffortLabel && (
           <span
             className="model-current-effort"
-            title={`当前思考强度：${triggerEffortLabel}`}
+            title={t('chatx.modelPicker.currentEffortTitle', { effort: triggerEffortLabel })}
           >
             · {triggerEffortLabel}
           </span>
@@ -755,13 +772,15 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
         {currentContextLabel && (
           <span
             className="model-current-context"
-            title={`上下文窗口：${effectiveTriggerContextTokens?.toLocaleString()} tokens`}
+            title={t('chatx.modelPicker.contextWindowTitle', {
+              tokens: effectiveTriggerContextTokens?.toLocaleString() || '',
+            })}
           >
             {currentContextLabel}
           </span>
         )}
         {currentModelMeta && (
-          <span className="model-current-provider" title={`Provider: ${currentBrandName}`}>
+          <span className="model-current-provider" title={t('chatx.modelPicker.providerTitle', { name: currentBrandName })}>
             · {currentBrandName}
           </span>
         )}
@@ -788,7 +807,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
 
     const flyout = submenuTarget ? (() => {
       const flyoutModel = submenuTarget.model
-      const fReasoningOpts = getModelReasoningEffortOptions(flyoutModel)
+      const fReasoningOpts = getModelReasoningEffortOptions(flyoutModel, undefined, locale)
       const fContextOpts = getModelContextWindowOptions(flyoutModel)
       const showEffortSection = fReasoningOpts.length >= 2
       const showWindowSection = fContextOpts.length >= 2
@@ -839,7 +858,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
             zIndex: 10001,
           }}
           role="menu"
-          aria-label={`${flyoutModel.name || flyoutModel.id} 参数配置`}
+          aria-label={t('chatx.modelPicker.flyoutAria', { name: flyoutModel.name || flyoutModel.id })}
           data-testid="model-tuning-flyout"
           onMouseEnter={clearFlyoutTimer}
           onMouseLeave={() => scheduleCloseFlyout(150)}
@@ -862,14 +881,14 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
                 className="lr-model-flyout__done-btn"
                 onClick={() => onTogglePicker()}
               >
-                完成
+                {t('chatx.modelPicker.done')}
               </button>
             )}
           </div>
 
           {showEffortSection && (
             <div className="lr-model-flyout__section">
-              <div className="lr-model-flyout__section-label">思考强度</div>
+              <div className="lr-model-flyout__section-label">{t('chatx.modelPicker.thoughtStrength')}</div>
               <div className="lr-model-flyout__list">
                 {fReasoningOpts.map((opt) => {
                   const isDefaultLevel = fDefaultEffort === opt.value
@@ -891,7 +910,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
                         <span className="lr-model-flyout__item-label">{opt.label}</span>
                         <span className="lr-model-flyout__item-code">{opt.value}</span>
                         {isDefaultLevel && (
-                          <span className="lr-model-flyout__default-badge">默认</span>
+                          <span className="lr-model-flyout__default-badge">{t('chatx.modelPicker.defaultBadge')}</span>
                         )}
                       </span>
                       {isChecked && (
@@ -910,7 +929,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
 
           {showWindowSection && (
             <div className="lr-model-flyout__section">
-              <div className="lr-model-flyout__section-label">上下文窗口</div>
+              <div className="lr-model-flyout__section-label">{t('chatx.modelPicker.contextWindow')}</div>
               <div className="lr-model-flyout__list">
                 {fContextOpts.map((wopt) => {
                   const isChecked = fSavedWindow === null
@@ -930,7 +949,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
                       <span className="lr-model-flyout__item-main">
                         <span className="lr-model-flyout__item-label">{wopt.label}</span>
                         {wopt.isDefault && (
-                          <span className="lr-model-flyout__default-badge">默认</span>
+                          <span className="lr-model-flyout__default-badge">{t('chatx.modelPicker.defaultBadge')}</span>
                         )}
                       </span>
                       {isChecked && (
@@ -967,7 +986,7 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
           <input
             ref={searchRef}
             type="text"
-            placeholder="搜索模型或服务商（空格分词）..."
+            placeholder={t('chat.modelPicker.searchPlaceholder')}
             value={query}
             onChange={(e) => {
               const next = e.target.value
@@ -990,8 +1009,8 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
                 setQuery('')
                 searchRef.current?.focus({ preventScroll: true })
               }}
-              title="清空搜索"
-              aria-label="清空搜索"
+              title={t('chatx.modelPicker.clearSearch')}
+              aria-label={t('chatx.modelPicker.clearSearch')}
             >
               <X size={13} />
             </button>
@@ -1001,8 +1020,8 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
               type="button"
               className="lr-model-panel__search-action"
               onClick={handleLocateCurrent}
-              title="定位到当前选中模型"
-              aria-label="定位到当前选中模型"
+              title={t('chatx.modelPicker.locateCurrent')}
+              aria-label={t('chatx.modelPicker.locateCurrent')}
             >
               <LocateFixed size={13} />
             </button>
@@ -1023,9 +1042,9 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
             <div className="lr-model-panel__empty">
               {customModels.length === 0
                 ? (loadingModels
-                  ? '正在加载模型列表…'
-                  : '尚未配置任何模型，点下方进入模型设置开始添加')
-                : '没有匹配的模型'}
+                  ? t('chatx.modelPicker.loadingModels')
+                  : t('chatx.modelPicker.noConfiguredModels'))
+                : t('chatx.modelPicker.noMatchingModels')}
             </div>
           )}
 
@@ -1085,10 +1104,10 @@ export default function ChatModelPicker(props: ChatModelPickerProps) {
             type="button"
             className="lr-model-panel__add"
             onClick={onOpenModelSettings}
-            title="去模型设置页添加 / 编辑 / 删除模型"
+            title={t('chat.modelPicker.manageModels')}
           >
             <Settings2 size={14} />
-            <span>管理模型…</span>
+            <span>{t('chat.modelPicker.manageModels')}</span>
           </button>
         </div>
         </div>

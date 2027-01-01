@@ -360,15 +360,22 @@ class SearchConfig(BaseModel):
     """AI 引擎调用优先级顺序（前面的先尝试，失败/无Key自动降级到下一个）。"""
 
 
-def load_search_config() -> SearchConfig:
-    """从 search_config.json 读配置。缺失 / 损坏返默认（不阻断）。"""
+def load_search_config_checked() -> tuple[SearchConfig, bool]:
+    """从 search_config.json 读配置并返回 (config, is_healthy)。
+
+    - 文件不存在：返回 (SearchConfig(), True)（首次未配置属正常默认态）。
+    - 文件存在且合法：返回 (cfg, True)。
+    - 文件存在但读取/JSON解析/Schema校验失败：返回 (SearchConfig(), False)，
+      供对隐私与费用敏感的调用方（如 web_extract 云端降级）走 fail-closed 保守策略。
+    """
     p = paths.search_config_path()
     if not p.exists():
-        return SearchConfig()
+        return SearchConfig(), True
     try:
         raw = json.loads(p.read_text(encoding="utf-8-sig"))
-    except Exception:
-        return SearchConfig()
+    except Exception as e:
+        logger.warning("[SearchConfig] search_config.json 解析失败（%s）: %s", p, e)
+        return SearchConfig(), False
     try:
         cfg = SearchConfig.model_validate(raw)
         # 补齐未包含的引擎（新增 codex 默认插在 devin 之后，保持既有用户排序习惯）
@@ -380,9 +387,16 @@ def load_search_config() -> SearchConfig:
                     cfg.priority_order.insert(cfg.priority_order.index("devin") + 1, eng)
                 else:
                     cfg.priority_order.append(eng)
-        return cfg
-    except Exception:
-        return SearchConfig()
+        return cfg, True
+    except Exception as e:
+        logger.warning("[SearchConfig] search_config.json 校验失败（%s）: %s", p, e)
+        return SearchConfig(), False
+
+
+def load_search_config() -> SearchConfig:
+    """从 search_config.json 读配置。缺失 / 损坏返默认（不阻断）。"""
+    cfg, _ = load_search_config_checked()
+    return cfg
 
 
 def save_search_config(cfg: SearchConfig) -> None:

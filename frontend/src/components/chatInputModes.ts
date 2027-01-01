@@ -4,6 +4,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { t, type Locale, type TranslationKey } from '../i18n'
 
 /** 会话级执行权限档位（与后端 permission_gate.py 严格对齐） */
 export type ExecutionPermissionMode = 'readonly' | 'confirm' | 'auto'
@@ -21,29 +22,58 @@ export interface ExecutionPermissionOption {
 
 export const PERMISSION_MODE_STORAGE_KEY = 'lry_execution_permission_mode'
 
-export const EXECUTION_PERMISSION_OPTIONS: ExecutionPermissionOption[] = [
+const PERMISSION_META: ReadonlyArray<{
+  key: ExecutionPermissionMode
+  labelKey: TranslationKey
+  descKey: TranslationKey
+  accent: 'readonly' | 'confirm' | 'auto'
+  icon: LucideIcon
+}> = [
   {
     key: 'readonly',
-    label: '只读分析',
-    description: '仅读取文件与分析回答，拦截写文件与终端命令',
+    labelKey: 'chat.mode.readonly.label',
+    descKey: 'chat.mode.readonly.desc',
     accent: 'readonly',
     icon: Eye,
   },
   {
     key: 'confirm',
-    label: '变更前确认',
-    description: '修改文件或执行命令前先弹窗征询你的批准',
+    labelKey: 'chat.mode.confirm.label',
+    descKey: 'chat.mode.confirm.desc',
     accent: 'confirm',
     icon: ShieldCheck,
   },
   {
     key: 'auto',
-    label: '自动执行',
-    description: '工作区内直接执行与验证，仍受 Guardian 红区保护',
+    labelKey: 'chat.mode.auto.label',
+    descKey: 'chat.mode.auto.desc',
     accent: 'auto',
     icon: ShieldAlert,
   },
 ]
+
+export function getLocalizedExecutionPermissionOptions(
+  locale?: Locale,
+): ExecutionPermissionOption[] {
+  return PERMISSION_META.map((item) => ({
+    key: item.key,
+    label: t(item.labelKey, undefined, locale),
+    description: t(item.descKey, undefined, locale),
+    accent: item.accent,
+    icon: item.icon,
+  }))
+}
+
+export function getLocalizedExecutionPermissionOption(
+  mode: ExecutionPermissionMode,
+  locale?: Locale,
+): ExecutionPermissionOption {
+  const options = getLocalizedExecutionPermissionOptions(locale)
+  return options.find((option) => option.key === mode) || options[2]
+}
+
+export const EXECUTION_PERMISSION_OPTIONS: ExecutionPermissionOption[] =
+  getLocalizedExecutionPermissionOptions('zh-CN')
 
 export const CHAT_INPUT_MODE_OPTIONS = EXECUTION_PERMISSION_OPTIONS
 
@@ -71,10 +101,7 @@ export function saveStoredPermissionMode(mode: ExecutionPermissionMode): void {
 }
 
 export function getExecutionPermissionOption(mode: ExecutionPermissionMode): ExecutionPermissionOption {
-  return (
-    EXECUTION_PERMISSION_OPTIONS.find((option) => option.key === mode)
-    || EXECUTION_PERMISSION_OPTIONS[2]
-  )
+  return getLocalizedExecutionPermissionOption(mode)
 }
 
 export const getChatInputModeOption = getExecutionPermissionOption
@@ -82,38 +109,40 @@ export const getChatInputModeOption = getExecutionPermissionOption
 export interface ChatInputPlaceholderOptions {
   isEmpty?: boolean
   agentName?: string | null
+  locale?: Locale
 }
 
 export function getChatInputPlaceholder(
   mode: ExecutionPermissionMode,
   options?: ChatInputPlaceholderOptions,
 ) {
+  const locale = options?.locale
   if (options?.isEmpty) {
     const target = options.agentName?.trim()
     switch (mode) {
       case 'readonly':
         return target
-          ? `当前为只读分析，向${target}提问或梳理代码，@ 引用文件或召唤伙伴...`
-          : '当前为只读分析，提问或梳理代码，@ 引用文件或召唤伙伴...'
+          ? t('chat.placeholder.emptyReadonlyTarget', { target }, locale)
+          : t('chat.placeholder.emptyReadonly', undefined, locale)
       case 'confirm':
         return target
-          ? `变更前将征询你的确认，向${target}下达任务，@ 引用文件或召唤伙伴，/ 调用指令...`
-          : '变更前将征询你的确认，输入任务或问题，@ 引用文件或召唤伙伴，/ 调用指令...'
+          ? t('chat.placeholder.emptyConfirmTarget', { target }, locale)
+          : t('chat.placeholder.emptyConfirm', undefined, locale)
       case 'auto':
       default:
         return target
-          ? `向${target}下达任务，输入 @ 引用文件或召唤伙伴，/ 调用指令或工作流...`
-          : '输入任务或问题，@ 引用文件或召唤伙伴，/ 调用指令或工作流...'
+          ? t('chat.placeholder.emptyAutoTarget', { target }, locale)
+          : t('chat.placeholder.emptyAuto', undefined, locale)
     }
   }
 
   switch (mode) {
     case 'readonly':
-      return '继续提问或分析（当前为只读模式，不修改文件）...'
+      return t('chat.placeholder.activeReadonly', undefined, locale)
     case 'confirm':
-      return '继续对话（修改文件或执行命令前会先确认）...'
+      return t('chat.placeholder.activeConfirm', undefined, locale)
     case 'auto':
     default:
-      return '继续在主聊天工作台输入消息...'
+      return t('chat.placeholder.activeAuto', undefined, locale)
   }
 }

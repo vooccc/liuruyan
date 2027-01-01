@@ -41,6 +41,7 @@ import {
   type GatewayTokenEntry,
   type GatewayTokenQuota,
 } from '../../api/gateway'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 interface Props {
   enabled: boolean
@@ -83,6 +84,7 @@ function inputToQuota(q: EditableQuota): Partial<GatewayTokenQuota> {
 }
 
 export default function GatewayTokensPanel({ enabled, aliases }: Props) {
+  const { t: tr } = useI18n()
   const [tokens, setTokens] = useState<GatewayTokenEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -165,7 +167,7 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
   const handleCreate = async () => {
     const name = draftName.trim()
     if (!name) {
-      setError('请填写令牌名字')
+      setError(tr('settingsConnect.gwTokens.errNameRequired'))
       return
     }
     setBusy('create')
@@ -203,10 +205,10 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
   const handleResetKey = async (t: GatewayTokenEntry) => {
     setOpenMenuId(null)
     const ok = await askConfirm(
-      '重置令牌密钥',
-      `重置「${t.name}」的密钥？\n\n旧密钥立即失效，外部客户端需要换上新的。`,
+      tr('settingsConnect.gwTokens.confirmResetTitle'),
+      tr('settingsConnect.gwTokens.confirmResetBody', { name: t.name }),
       'warning',
-      '重置',
+      tr('settingsConnect.gwTokens.confirmResetBtn'),
     )
     if (!ok) return
     setBusy(t.id)
@@ -224,10 +226,10 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
   const handleDelete = async (t: GatewayTokenEntry) => {
     setOpenMenuId(null)
     const ok = await askConfirm(
-      '删除令牌',
-      `删除「${t.name}」？\n\n不可撤销，该令牌立即失效。`,
+      tr('settingsConnect.gwTokens.confirmDeleteTitle'),
+      tr('settingsConnect.gwTokens.confirmDeleteBody', { name: t.name }),
       'danger',
-      '删除',
+      tr('settingsConnect.gwTokens.confirmDeleteBtn'),
     )
     if (!ok) return
     setBusy(t.id)
@@ -280,19 +282,19 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
       {/* 1. 接口地址（双行单卡，去掉双层嵌套边框） */}
       <section className="gw-section">
         <div className="gw-section-head">
-          <span className="gw-section-title">接口地址</span>
-          <span className="gw-section-hint">客户端自动拼接路径后缀</span>
+          <span className="gw-section-title">{tr('settingsConnect.gwTokens.endpointsTitle')}</span>
+          <span className="gw-section-hint">{tr('settingsConnect.gwTokens.endpointsHint')}</span>
         </div>
         <div className="gw-card is-clipped gw-divider-y">
           <EndpointRow
-            label="OpenAI 兼容"
+            label={tr('settingsConnect.gwTokens.endpointOpenAI')}
             badge="POST /v1"
             url={openaiBase}
             copied={copiedKey === 'oa'}
             onCopy={() => copy('oa', openaiBase)}
           />
           <EndpointRow
-            label="Anthropic 原生"
+            label={tr('settingsConnect.gwTokens.endpointAnthropic')}
             badge="POST /messages"
             url={anthropicBase}
             copied={copiedKey === 'ap'}
@@ -305,7 +307,7 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
         <div className="gw-alert is-error">
           <AlertCircle size={14} />
           <span className="gw-alert-text">{error}</span>
-          <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label="关闭错误">
+          <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label={tr('settingsConnect.gateway.closeErrorAria')}>
             ×
           </button>
         </div>
@@ -315,7 +317,7 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
       <section className="gw-section">
         <div className="gw-section-head">
           <div className="gw-section-title-group">
-            <span className="gw-section-title">访问令牌</span>
+            <span className="gw-section-title">{tr('settingsConnect.gwTokens.tokensTitle')}</span>
             {!loading && <span className="gw-count-pill">{tokens.length}</span>}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -324,8 +326,8 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
               className="gw-btn-icon is-bordered"
               onClick={() => void refresh()}
               disabled={loading}
-              title="刷新令牌列表"
-              aria-label="刷新令牌列表"
+              title={tr('settingsConnect.gwTokens.refreshAria')}
+              aria-label={tr('settingsConnect.gwTokens.refreshAria')}
             >
               <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             </button>
@@ -336,7 +338,7 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
               disabled={creating}
             >
               <Plus size={13} />
-              <span>新建令牌</span>
+              <span>{tr('settingsConnect.gwTokens.newToken')}</span>
             </button>
           </div>
         </div>
@@ -344,13 +346,13 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
         {creating && (
           <div className="gw-form-drawer">
             <div className="gw-field-group">
-              <label className="gw-field-label">令牌名称</label>
+              <label className="gw-field-label">{tr('settingsConnect.gwTokens.nameLabel')}</label>
               <input
                 type="text"
                 autoFocus
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
-                placeholder="例如：Cursor 插件、本地脚本、手机客户端"
+                placeholder={tr('settingsConnect.gwTokens.namePlaceholder')}
                 className="gw-input"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && draftName.trim()) void handleCreate()
@@ -361,14 +363,14 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
 
             <div className="gw-field-group">
               <span className="gw-field-label">
-                配额限流 <span className="gw-field-hint">（留空表示不限制）</span>
+                {tr('settingsConnect.gwTokens.quotaLabel')} <span className="gw-field-hint">{tr('settingsConnect.gwTokens.quotaHint')}</span>
               </span>
               <QuotaInputs value={draftQuota} onChange={setDraftQuota} />
             </div>
 
             <div className="gw-field-group">
               <span className="gw-field-label">
-                限定模型 <span className="gw-field-hint">（可选 · 每行一条，写别名或 provider:model）</span>
+                {tr('settingsConnect.gwTokens.modelsLabel')} <span className="gw-field-hint">{tr('settingsConnect.gwTokens.modelsHintCreate')}</span>
               </span>
               <AllowDenyInputs
                 allow={draftAllow}
@@ -380,7 +382,7 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
 
             <div className="gw-field-group">
               <span className="gw-field-label">
-                IP 白名单 <span className="gw-field-hint">（可选 · 留空不限制）</span>
+                {tr('settingsConnect.gwTokens.ipsLabel')} <span className="gw-field-hint">{tr('settingsConnect.gwTokens.ipsHintCreate')}</span>
               </span>
               <AllowIpsInput value={draftAllowIps} onChange={setDraftAllowIps} />
             </div>
@@ -392,7 +394,7 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
                 onClick={resetCreateForm}
                 disabled={busy === 'create'}
               >
-                取消
+                {tr('settingsConnect.gwTokens.cancel')}
               </button>
               <button
                 type="button"
@@ -401,7 +403,7 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
                 disabled={busy === 'create' || !draftName.trim()}
               >
                 {busy === 'create' ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={13} />}
-                <span>创建令牌</span>
+                <span>{tr('settingsConnect.gwTokens.createBtn')}</span>
               </button>
             </div>
           </div>
@@ -410,18 +412,18 @@ export default function GatewayTokensPanel({ enabled, aliases }: Props) {
         {loading ? (
           <div className="gw-card gw-loading">
             <Loader2 size={14} className="spin" />
-            <span>加载令牌中…</span>
+            <span>{tr('settingsConnect.gwTokens.loading')}</span>
           </div>
         ) : tokens.length === 0 && !creating ? (
           <div className="gw-card gw-empty-card">
             <div className="gw-empty-icon">
               <KeyRound size={18} />
             </div>
-            <div className="gw-empty-title">还没有访问令牌</div>
-            <p className="gw-empty-desc">创建一个令牌，填进外部客户端的 API Key 即可开始调用。</p>
+            <div className="gw-empty-title">{tr('settingsConnect.gwTokens.emptyTitle')}</div>
+            <p className="gw-empty-desc">{tr('settingsConnect.gwTokens.emptyDesc')}</p>
             <button type="button" className="gw-btn-primary" onClick={() => setCreating(true)}>
               <Plus size={13} />
-              <span>新建令牌</span>
+              <span>{tr('settingsConnect.gwTokens.newToken')}</span>
             </button>
           </div>
         ) : (
@@ -483,6 +485,7 @@ function EndpointRow({
   copied: boolean
   onCopy: () => void
 }) {
+  const { t: tr } = useI18n()
   return (
     <div className="gw-endpoint-row gw-row-hover">
       <div className="gw-endpoint-meta">
@@ -506,7 +509,7 @@ function EndpointRow({
           onClick={onCopy}
         >
           {copied ? <Check size={12} /> : <Copy size={11.5} />}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? tr('settingsConnect.gwTokens.copied') : tr('settingsConnect.gwTokens.copy')}</span>
         </button>
       </div>
     </div>
@@ -564,15 +567,16 @@ function TokenRow({
   onChangeAllowIps,
   onSaveEdit,
 }: RowProps) {
+  const { t: tr } = useI18n()
   const disabled = t.disabled
   const copyKey = `t:${t.id}`
   const copied = copiedKey === copyKey
   const menuRef = useRef<HTMLDivElement>(null)
 
   const configuredQuotas = [
-    { key: 'rpm', label: '次 / 分钟', cur: t.runtime.calls_last_minute, lim: t.quota.calls_per_minute },
-    { key: 'rpd', label: '今日调用', cur: t.runtime.calls_last_day, lim: t.quota.calls_per_day },
-    { key: 'tpd', label: '今日 Token', cur: t.runtime.tokens_last_day, lim: t.quota.total_tokens_per_day },
+    { key: 'rpm', label: tr('settingsConnect.gwTokens.quotaRpm'), cur: t.runtime.calls_last_minute, lim: t.quota.calls_per_minute },
+    { key: 'rpd', label: tr('settingsConnect.gwTokens.quotaTodayCalls'), cur: t.runtime.calls_last_day, lim: t.quota.calls_per_day },
+    { key: 'tpd', label: tr('settingsConnect.gwTokens.quotaTodayTokens'), cur: t.runtime.tokens_last_day, lim: t.quota.total_tokens_per_day },
   ].filter((q): q is { key: string; label: string; cur: number; lim: number } => q.lim != null)
 
   const hasAnyQuota = configuredQuotas.length > 0
@@ -585,10 +589,10 @@ function TokenRow({
         <div className="gw-token-main">
           <span
             className={`gw-token-dot ${disabled ? 'is-off' : 'is-ok'}`}
-            title={disabled ? '已禁用' : '生效中'}
+            title={disabled ? tr('settingsConnect.gwTokens.statusDisabled') : tr('settingsConnect.gwTokens.statusActive')}
           />
           <span className="gw-token-name">{t.name}</span>
-          {disabled && <span className="gw-pill-danger">已禁用</span>}
+          {disabled && <span className="gw-pill-danger">{tr('settingsConnect.gwTokens.statusDisabled')}</span>}
 
           {/* 实线精修密钥胶囊：readOnly input 原生可水平滚动 + 拖选完整明文 */}
           <div className="gw-key-pill">
@@ -600,15 +604,15 @@ function TokenRow({
               className="gw-key-input"
               onFocus={(e) => e.currentTarget.select()}
               spellCheck={false}
-              aria-label={revealed ? '明文密钥' : '隐藏后的密钥'}
+              aria-label={revealed ? tr('settingsConnect.gwTokens.keyPlainAria') : tr('settingsConnect.gwTokens.keyMaskedAria')}
             />
             <button
               type="button"
               className="gw-btn-icon is-sm"
               onClick={onToggleReveal}
               disabled={busy}
-              title={revealed ? '隐藏密钥' : '显示完整密钥'}
-              aria-label={revealed ? '隐藏密钥' : '显示完整密钥'}
+              title={revealed ? tr('settingsConnect.gwTokens.hideKey') : tr('settingsConnect.gwTokens.revealKey')}
+              aria-label={revealed ? tr('settingsConnect.gwTokens.hideKey') : tr('settingsConnect.gwTokens.revealKey')}
             >
               {revealed ? <Eye size={12.5} /> : <EyeOff size={12.5} />}
             </button>
@@ -617,8 +621,8 @@ function TokenRow({
               className="gw-btn-icon is-sm"
               onClick={() => onCopy(copyKey, t.token)}
               disabled={busy}
-              title={copied ? '已复制' : '复制完整密钥'}
-              aria-label={copied ? '已复制' : '复制完整密钥'}
+              title={copied ? tr('settingsConnect.gwTokens.copied') : tr('settingsConnect.gwTokens.copyKey')}
+              aria-label={copied ? tr('settingsConnect.gwTokens.copied') : tr('settingsConnect.gwTokens.copyKey')}
               style={{ color: copied ? 'var(--gw-ok)' : undefined }}
             >
               {copied ? <Check size={12.5} /> : <Copy size={12} />}
@@ -626,7 +630,7 @@ function TokenRow({
           </div>
 
           <span className="gw-token-time">
-            {t.last_used_at ? `${formatTs(t.last_used_at)}活跃` : '尚未使用'}
+            {t.last_used_at ? tr('settingsConnect.gwTokens.activeAt', { time: formatTs(t.last_used_at) }) : tr('settingsConnect.gwTokens.neverUsed')}
           </span>
         </div>
 
@@ -637,15 +641,15 @@ function TokenRow({
             onClick={onBeginEdit}
             disabled={busy}
           >
-            {editing ? '收起' : '配置策略'}
+            {editing ? tr('settingsConnect.gwTokens.collapse') : tr('settingsConnect.gwTokens.configPolicy')}
           </button>
           <button
             type="button"
             className="gw-btn-icon"
             onClick={onToggleMenu}
             disabled={busy}
-            title="更多操作"
-            aria-label="更多操作"
+            title={tr('settingsConnect.gwTokens.moreActions')}
+            aria-label={tr('settingsConnect.gwTokens.moreActions')}
             aria-expanded={menuOpen}
           >
             {busy ? <Loader2 size={14} className="spin" /> : <MoreHorizontal size={15} />}
@@ -655,16 +659,16 @@ function TokenRow({
             <div className="gw-dropdown" role="menu" onClick={(e) => e.stopPropagation()}>
               <button type="button" role="menuitem" className="gw-dropdown-item" onClick={onToggleDisabled}>
                 {disabled ? <Play size={13} /> : <Pause size={13} />}
-                <span>{disabled ? '启用令牌' : '禁用令牌'}</span>
+                <span>{disabled ? tr('settingsConnect.gwTokens.enableToken') : tr('settingsConnect.gwTokens.disableToken')}</span>
               </button>
               <button type="button" role="menuitem" className="gw-dropdown-item" onClick={onResetKey}>
                 <RefreshCw size={13} />
-                <span>重置密钥</span>
+                <span>{tr('settingsConnect.gwTokens.resetKey')}</span>
               </button>
               <div className="gw-dropdown-sep" />
               <button type="button" role="menuitem" className="gw-dropdown-item is-danger" onClick={onDelete}>
                 <Trash2 size={13} />
-                <span>删除令牌</span>
+                <span>{tr('settingsConnect.gwTokens.confirmDeleteTitle')}</span>
               </button>
             </div>
           )}
@@ -676,13 +680,13 @@ function TokenRow({
         <div className="gw-inline-edit">
           <div className="gw-field-group">
             <span className="gw-field-label">
-              配额限流 <span className="gw-field-hint">（留空表示不限制）</span>
+              {tr('settingsConnect.gwTokens.quotaLabel')} <span className="gw-field-hint">{tr('settingsConnect.gwTokens.quotaHint')}</span>
             </span>
             <QuotaInputs value={editQuota} onChange={onChangeQuota} />
           </div>
           <div className="gw-field-group">
             <span className="gw-field-label">
-              限定模型 <span className="gw-field-hint">（每行一条；写别名或 provider:model）</span>
+              {tr('settingsConnect.gwTokens.modelsLabel')} <span className="gw-field-hint">{tr('settingsConnect.gwTokens.modelsHintEdit')}</span>
             </span>
             <AllowDenyInputs
               allow={editAllow}
@@ -693,17 +697,17 @@ function TokenRow({
           </div>
           <div className="gw-field-group">
             <span className="gw-field-label">
-              IP 白名单 <span className="gw-field-hint">（留空表示不限制）</span>
+              {tr('settingsConnect.gwTokens.ipsLabel')} <span className="gw-field-hint">{tr('settingsConnect.gwTokens.quotaHint')}</span>
             </span>
             <AllowIpsInput value={editAllowIps} onChange={onChangeAllowIps} />
           </div>
           <div className="gw-form-actions">
             <button type="button" className="gw-btn-ghost" onClick={onCancelEdit} disabled={busy}>
-              取消
+              {tr('settingsConnect.gwTokens.cancel')}
             </button>
             <button type="button" className="gw-btn-primary" onClick={onSaveEdit} disabled={busy}>
               {busy ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={13} />}
-              <span>保存策略</span>
+              <span>{tr('settingsConnect.gwTokens.savePolicy')}</span>
             </button>
           </div>
         </div>
@@ -737,14 +741,14 @@ function TokenRow({
 
           {/* 一行克制胶囊：未限制项紧凑合并，限定模型与 IP 用语义标签直观高亮 */}
           <div className="gw-meta-strip">
-            {!hasAnyQuota && <span className="gw-meta-chip">不限频次</span>}
+            {!hasAnyQuota && <span className="gw-meta-chip">{tr('settingsConnect.gwTokens.unlimitedRate')}</span>}
             {!hasAnyQuota && hasTodayRuntime && (
               <span className="gw-meta-chip is-mono">
-                今日 {t.runtime.calls_last_day.toLocaleString()} 次 · {formatCompactNum(t.runtime.tokens_last_day)} tok
+                {tr('settingsConnect.gwTokens.todaySummary', { calls: t.runtime.calls_last_day.toLocaleString(), tokens: formatCompactNum(t.runtime.tokens_last_day) })}
               </span>
             )}
             {t.allow_models.length === 0 && t.deny_models.length === 0 ? (
-              <span className="gw-meta-chip">全部模型</span>
+              <span className="gw-meta-chip">{tr('settingsConnect.gwTokens.allModels')}</span>
             ) : (
               <>
                 {t.allow_models.map((m) => (
@@ -760,7 +764,7 @@ function TokenRow({
               </>
             )}
             {t.allow_ips.length === 0 ? (
-              <span className="gw-meta-chip">不限 IP</span>
+              <span className="gw-meta-chip">{tr('settingsConnect.gwTokens.anyIp')}</span>
             ) : (
               t.allow_ips.map((ip) => (
                 <span key={`ip:${ip}`} className="gw-meta-chip is-mono is-ip">
@@ -782,13 +786,14 @@ function QuotaInputs({
   value: EditableQuota
   onChange: (q: EditableQuota) => void
 }) {
+  const { t: tr } = useI18n()
   const upd = (k: keyof EditableQuota) => (e: React.ChangeEvent<HTMLInputElement>) =>
     onChange({ ...value, [k]: e.target.value })
   return (
     <div className="gw-grid-3">
-      <QuotaField label="次 / 分钟" value={value.calls_per_minute} onChange={upd('calls_per_minute')} />
-      <QuotaField label="次 / 日" value={value.calls_per_day} onChange={upd('calls_per_day')} />
-      <QuotaField label="Token / 日" value={value.total_tokens_per_day} onChange={upd('total_tokens_per_day')} />
+      <QuotaField label={tr('settingsConnect.gwTokens.quotaRpm')} value={value.calls_per_minute} onChange={upd('calls_per_minute')} />
+      <QuotaField label={tr('settingsConnect.gwTokens.quotaCallsPerDay')} value={value.calls_per_day} onChange={upd('calls_per_day')} />
+      <QuotaField label={tr('settingsConnect.gwTokens.quotaTokensPerDay')} value={value.total_tokens_per_day} onChange={upd('total_tokens_per_day')} />
     </div>
   )
 }
@@ -802,6 +807,7 @@ function QuotaField({
   value: string
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void
 }) {
+  const { t: tr } = useI18n()
   return (
     <label className="gw-field-group">
       <span className="gw-field-hint">{label}</span>
@@ -810,7 +816,7 @@ function QuotaField({
         inputMode="numeric"
         value={value}
         onChange={onChange}
-        placeholder="不限"
+        placeholder={tr('settingsConnect.gwTokens.quotaPlaceholder')}
         className="gw-input is-sm gw-mono"
       />
     </label>
@@ -828,10 +834,11 @@ function AllowDenyInputs({
   onAllow: (s: string) => void
   onDeny: (s: string) => void
 }) {
+  const { t: tr } = useI18n()
   return (
     <div className="gw-grid-2">
       <label className="gw-field-group">
-        <span className="gw-field-hint">仅允许（留空 = 全部）</span>
+        <span className="gw-field-hint">{tr('settingsConnect.gwTokens.allowOnlyLabel')}</span>
         <textarea
           value={allow}
           onChange={(e) => onAllow(e.target.value)}
@@ -841,7 +848,7 @@ function AllowDenyInputs({
         />
       </label>
       <label className="gw-field-group">
-        <span className="gw-field-hint">禁止（优先级更高）</span>
+        <span className="gw-field-hint">{tr('settingsConnect.gwTokens.denyLabel')}</span>
         <textarea
           value={deny}
           onChange={(e) => onDeny(e.target.value)}
@@ -855,10 +862,11 @@ function AllowDenyInputs({
 }
 
 function AllowIpsInput({ value, onChange }: { value: string; onChange: (s: string) => void }) {
+  const { t: tr } = useI18n()
   return (
     <label className="gw-field-group">
       <span className="gw-field-hint">
-        每行一条，支持单 IP（<code className="gw-inline-code">10.0.0.5</code>）或 CIDR（
+        {tr('settingsConnect.gwTokens.allowIpsPre')}<code className="gw-inline-code">10.0.0.5</code>{tr('settingsConnect.gwTokens.allowIpsMid')}
         <code className="gw-inline-code">192.168.1.0/24</code>）
       </span>
       <textarea
@@ -875,6 +883,7 @@ function AllowIpsInput({ value, onChange }: { value: string; onChange: (s: strin
 /* ─────────── 模型 ID 速查抽屉 ─────────── */
 
 function ModelHelper({ aliases }: { aliases: GatewayAliasMap }) {
+  const { t: tr } = useI18n()
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -957,12 +966,12 @@ function ModelHelper({ aliases }: { aliases: GatewayAliasMap }) {
       >
         <div className="gw-drawer-title-group">
           {open ? <ChevronDown size={14} style={{ color: 'var(--gw-text-3)' }} /> : <ChevronRight size={14} style={{ color: 'var(--gw-text-3)' }} />}
-          <span style={{ fontSize: 13.5, fontWeight: 600 }}>对外暴露的模型 ID</span>
-          <span className="gw-section-hint">点击任意条目复制外部客户端 model 字段值</span>
+          <span style={{ fontSize: 13.5, fontWeight: 600 }}>{tr('settingsConnect.gwTokens.modelHelperTitle')}</span>
+          <span className="gw-section-hint">{tr('settingsConnect.gwTokens.modelHelperHint')}</span>
         </div>
         {open && totalCount > 0 && (
           <span className="gw-mono" style={{ fontSize: 11.5, color: 'var(--gw-text-3)' }}>
-            {totalCount} 个可用
+            {tr('settingsConnect.gwTokens.modelHelperCount', { count: totalCount })}
           </span>
         )}
       </button>
@@ -976,7 +985,7 @@ function ModelHelper({ aliases }: { aliases: GatewayAliasMap }) {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选别名、模型 ID 或服务商…"
+                placeholder={tr('settingsConnect.gwTokens.modelSearchPlaceholder')}
                 className="gw-input is-sm gw-search-input"
               />
             </div>
@@ -985,8 +994,8 @@ function ModelHelper({ aliases }: { aliases: GatewayAliasMap }) {
               className="gw-btn-icon is-bordered"
               onClick={() => void fetchModels()}
               disabled={loading}
-              title="刷新模型清单"
-              aria-label="刷新模型清单"
+              title={tr('settingsConnect.gwTokens.modelRefreshAria')}
+              aria-label={tr('settingsConnect.gwTokens.modelRefreshAria')}
             >
               <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             </button>
@@ -1001,7 +1010,7 @@ function ModelHelper({ aliases }: { aliases: GatewayAliasMap }) {
 
           {filteredAliases.length > 0 && (
             <div>
-              <div className="gw-model-group-label">我的别名 · {filteredAliases.length}</div>
+              <div className="gw-model-group-label">{tr('settingsConnect.gwTokens.myAliases', { count: filteredAliases.length })}</div>
               <div className="gw-model-grid">
                 {filteredAliases.map(([name, info]) => {
                   const first = info.candidates[0] || ''
@@ -1038,15 +1047,15 @@ function ModelHelper({ aliases }: { aliases: GatewayAliasMap }) {
           {loading && models.length === 0 ? (
             <div className="gw-loading" style={{ padding: '16px 0' }}>
               <Loader2 size={13} className="spin" />
-              <span>正在拉取模型列表…</span>
+              <span>{tr('settingsConnect.gwTokens.loadingModels')}</span>
             </div>
           ) : groupedByProvider.length === 0 && !error ? (
             <div className="gw-foot-note">
-              {q ? '没有匹配该关键字的模型。' : '暂无可用模型，请先在「模型服务」中配置服务商。'}
+              {q ? tr('settingsConnect.gwTokens.noMatchModels') : tr('settingsConnect.gwTokens.noModels')}
             </div>
           ) : (
             <div>
-              <div className="gw-model-group-label">直接调用 · {realModels.length}</div>
+              <div className="gw-model-group-label">{tr('settingsConnect.gwTokens.directModels', { count: realModels.length })}</div>
               {groupedByProvider.map(([providerName, list]) => (
                 <div key={providerName} style={{ marginBottom: 8 }}>
                   <div className="gw-provider-sublabel">{providerName}</div>
@@ -1060,7 +1069,7 @@ function ModelHelper({ aliases }: { aliases: GatewayAliasMap }) {
                           type="button"
                           className="gw-model-chip"
                           onClick={() => copy(ck, m.id)}
-                          title={`复制完整模型 ID：${m.id}`}
+                          title={tr('settingsConnect.gwTokens.copyModelIdTitle', { id: m.id })}
                         >
                           <code className="gw-mono gw-model-chip-text">{extractModelName(m.id)}</code>
                           {isCopied ? (
@@ -1095,9 +1104,9 @@ function formatTs(iso: string): string {
   try {
     const d = new Date(iso)
     const diff = Date.now() - d.getTime()
-    if (diff < 60_000) return '刚刚'
-    if (diff < 3600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-    if (diff < 86_400_000) return `${Math.floor(diff / 3600_000)} 小时前`
+    if (diff < 60_000) return tGlobal('settingsConnect.gwTokens.tsJustNow')
+    if (diff < 3600_000) return tGlobal('settingsConnect.gwTokens.tsMinsAgo', { count: Math.floor(diff / 60_000) })
+    if (diff < 86_400_000) return tGlobal('settingsConnect.gwTokens.tsHoursAgo', { count: Math.floor(diff / 3600_000) })
     return d.toLocaleDateString()
   } catch {
     return iso

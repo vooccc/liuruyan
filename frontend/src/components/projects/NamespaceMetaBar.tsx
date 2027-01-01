@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Archive, ArchiveRestore, FolderOpen, Pencil, Plus, Save, Tag, X } from 'lucide-react'
 import { ProjectNamespace, updateNamespace } from '../../api/chat'
+import { useI18n } from '../../i18n'
 
 interface NamespaceMetaBarProps {
   project: ProjectNamespace
@@ -26,6 +27,7 @@ export default function NamespaceMetaBar({
   const [aliasInput, setAliasInput] = useState('')
   const [workspacePath, setWorkspacePath] = useState(project.workspace_path || '')
   const [summary, setSummary] = useState(project.summary || '')
+  const { t } = useI18n()
 
   useEffect(() => {
     setEditing(false)
@@ -70,7 +72,7 @@ export default function NamespaceMetaBar({
       setEditing(false)
       onUpdated(res.namespace)
     } catch (e) {
-      onError(`更新项目元信息失败: ${(e as Error).message || e}`)
+      onError(t('memory.projects.meta.errorUpdate', { error: (e as Error)?.message || String(e || '') }))
     }
     setSaving(false)
   }
@@ -85,7 +87,7 @@ export default function NamespaceMetaBar({
       })
       onUpdated(res.namespace)
     } catch (e) {
-      onError(`切换归档状态失败: ${(e as Error).message || e}`)
+      onError(t('memory.projects.meta.errorArchive', { error: (e as Error)?.message || String(e || '') }))
     }
     setSaving(false)
   }
@@ -99,29 +101,29 @@ export default function NamespaceMetaBar({
           <div className="ns-meta-head">
             <div className="ns-meta-title-group">
               <h3 className="ns-meta-title">{project.name}</h3>
-              {isArchived && <span className="ns-status-badge">已归档</span>}
+              {isArchived && <span className="ns-status-badge">{t('memory.projects.meta.archivedBadge')}</span>}
             </div>
             <div className="ns-meta-actions">
               <button
                 className="text-btn ns-btn-xs"
                 onClick={() => setEditing(true)}
-                title="编辑项目名称、别名、工作区与摘要"
+                title={t('memory.projects.meta.editTitle')}
               >
-                <Pencil size={11} /> 设置
+                <Pencil size={11} /> {t('memory.projects.meta.editBtn')}
               </button>
               <button
                 className="text-btn ns-btn-xs"
                 onClick={() => void handleToggleArchive()}
                 disabled={saving}
-                title={isArchived ? '恢复为活跃项目（参与自动识别与索引）' : '软归档（暂停自动识别与索引，保留全部记录）'}
+                title={isArchived ? t('memory.projects.meta.restoreTitle') : t('memory.projects.meta.archiveTitle')}
               >
-                {isArchived ? <><ArchiveRestore size={11} /> 恢复</> : <><Archive size={11} /> 归档</>}
+                {isArchived ? <><ArchiveRestore size={11} /> {t('memory.projects.meta.restoreBtn')}</> : <><Archive size={11} /> {t('memory.projects.meta.archiveBtn')}</>}
               </button>
             </div>
           </div>
 
           <div className="ns-meta-row">
-            <span className="ns-meta-item" title="口语别名（对话提及任一别名即可无感识别）">
+            <span className="ns-meta-item" title={t('memory.projects.meta.aliasesTooltip')}>
               <Tag size={12} />
               {project.aliases && project.aliases.length > 0 ? (
                 <span className="ns-alias-list">
@@ -130,12 +132,12 @@ export default function NamespaceMetaBar({
                   ))}
                 </span>
               ) : (
-                <span className="ns-meta-empty">未设别名</span>
+                <span className="ns-meta-empty">{t('memory.projects.meta.noAliases')}</span>
               )}
             </span>
 
             {project.workspace_path && (
-              <span className="ns-meta-item ns-meta-path" title={`工作区锚定：${project.workspace_path}`}>
+              <span className="ns-meta-item ns-meta-path" title={t('memory.projects.meta.workspaceTooltip', { path: project.workspace_path })}>
                 <FolderOpen size={12} />
                 <span>{project.workspace_path}</span>
               </span>
@@ -152,32 +154,32 @@ export default function NamespaceMetaBar({
         <div className="ns-meta-editor">
           <div className="ns-meta-grid">
             <label className="ns-field">
-              <span>项目名称</span>
+              <span>{t('memory.projects.meta.nameLabel')}</span>
               <input
                 className="namespace-new-input"
                 value={name}
                 onChange={e => setName(e.target.value)}
-                placeholder="规范项目名"
+                placeholder={t('memory.projects.meta.namePlaceholder')}
               />
             </label>
             <label className="ns-field">
-              <span>工作区锚定目录（可选）</span>
+              <span>{t('memory.projects.meta.workspaceLabel')}</span>
               <input
                 className="namespace-new-input"
                 value={workspacePath}
                 onChange={e => setWorkspacePath(e.target.value)}
-                placeholder="如：D:\workspace\柳如烟"
+                placeholder={t('memory.projects.meta.workspacePlaceholder')}
               />
             </label>
           </div>
 
           <label className="ns-field">
-            <span>口语别名（回车添加，用于无感识别）</span>
+            <span>{t('memory.projects.meta.aliasesLabel')}</span>
             <div className="ns-alias-editor">
               {aliases.map(a => (
                 <span key={a} className="ns-alias-chip editable">
                   {a}
-                  <button type="button" onClick={() => removeAlias(a)} title="移除别名">
+                  <button type="button" onClick={() => removeAlias(a)} title={t('memory.projects.meta.removeAliasTitle')}>
                     <X size={10} />
                   </button>
                 </span>
@@ -193,9 +195,9 @@ export default function NamespaceMetaBar({
                       addAlias()
                     }
                   }}
-                  placeholder="输入别名后回车"
+                  placeholder={t('memory.projects.meta.aliasPlaceholder')}
                 />
-                <button type="button" className="icon-btn-sm" onClick={addAlias} title="添加别名">
+                <button type="button" className="icon-btn-sm" onClick={addAlias} title={t('memory.projects.meta.addAliasTitle')}>
                   <Plus size={12} />
                 </button>
               </div>
@@ -203,21 +205,21 @@ export default function NamespaceMetaBar({
           </label>
 
           <label className="ns-field">
-            <span>一句话摘要（其他项目索引展示用）</span>
+            <span>{t('memory.projects.meta.summaryLabel')}</span>
             <input
               className="namespace-new-input"
               value={summary}
               onChange={e => setSummary(e.target.value)}
-              placeholder="自动随状态卡同步，也可手动精简"
+              placeholder={t('memory.projects.meta.summaryPlaceholder')}
             />
           </label>
 
           <div className="ns-meta-editor-footer">
             <button className="icon-btn-sm success" onClick={() => void handleSave()} disabled={saving || !name.trim()}>
-              <Save size={12} /> {saving ? '保存中...' : '保存设置'}
+              <Save size={12} /> {saving ? t('memory.projects.meta.saving') : t('memory.projects.meta.saveBtn')}
             </button>
             <button className="icon-btn-sm" onClick={() => setEditing(false)} disabled={saving}>
-              取消
+              {t('memory.projects.meta.cancelBtn')}
             </button>
           </div>
         </div>

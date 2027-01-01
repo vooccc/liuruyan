@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { X, Save, Loader2, AlertTriangle, Info } from 'lucide-react'
 import { saveAgentAsTemplate, SaveAsTemplateError, Template } from '../../api/chat'
+import { useI18n } from '../../i18n'
 
 interface SaveAsTemplateDialogProps {
   open: boolean
@@ -42,6 +43,7 @@ export default function SaveAsTemplateDialog({
   agentName,
   onSaved,
 }: SaveAsTemplateDialogProps) {
+  const { t } = useI18n()
   const [templateId, setTemplateId] = useState('')
   const [includeMemory, setIncludeMemory] = useState(false)
   const [includeUser, setIncludeUser] = useState(false)
@@ -62,10 +64,10 @@ export default function SaveAsTemplateDialog({
   const idLocalError = useMemo(() => {
     if (!templateId) return null
     if (!TEMPLATE_ID_PATTERN.test(templateId)) {
-      return '必须以小写字母开头，仅含小写字母/数字/下划线，长度 2-32 字符'
+      return t('workshop.saveTpl.idFormatError')
     }
     return null
-  }, [templateId])
+  }, [templateId, t])
 
   const canSubmit = !!templateId && !idLocalError && !saving
 
@@ -86,11 +88,11 @@ export default function SaveAsTemplateDialog({
       const err = e as SaveAsTemplateError
       if (err.status === 400 && err.code === 'TEMPLATE_VALIDATION_FAILED' && err.errors?.length) {
         setValidationErrors(err.errors)
-        setError(err.message || '模板校验未通过')
+        setError(err.message || t('workshop.saveTpl.validationFailed'))
       } else if (err.status === 409) {
-        setError(err.message || '该 template_id 已被使用，请换一个名字')
+        setError(err.message || t('workshop.saveTpl.idConflict'))
       } else {
-        setError(err.message || '保存失败')
+        setError(err.message || t('workshop.saveTpl.saveFailed'))
       }
     } finally {
       setSaving(false)
@@ -109,7 +111,7 @@ export default function SaveAsTemplateDialog({
       <div className="workshop-panel save-as-template-panel">
         <header className="workshop-header">
           <div className="workshop-header-left">
-            <h2 className="workshop-title">另存为角色模板</h2>
+            <h2 className="workshop-title">{t('workshop.saveTpl.title')}</h2>
           </div>
           <div className="workshop-header-right">
             <button className="btn-close-workshop" onClick={onClose} disabled={saving} type="button">
@@ -121,16 +123,13 @@ export default function SaveAsTemplateDialog({
         <div className="save-as-template-body">
           <div className="save-as-template-intro">
             <Info size={16} className="save-as-template-intro__icon" />
-            <span>
-              将当前角色冻结为新模板（含 IDENTITY / SOUL / PERSONALITY / 头像），
-              之后可以根据该模板创建新的角色实例。当前角色不受影响。
-            </span>
+            <span>{t('workshop.saveTpl.intro')}</span>
           </div>
 
           {/* template_id 输入 */}
           <div className="form-group">
             <label className="form-label" htmlFor="save-as-template-id">
-              模板ID <span className="form-label-hint">英文小写，作为模板在磁盘上的唯一目录名</span>
+              {t('workshop.saveTpl.idLabel')} <span className="form-label-hint">{t('workshop.saveTpl.idHint')}</span>
             </label>
             <input
               id="save-as-template-id"
@@ -138,7 +137,7 @@ export default function SaveAsTemplateDialog({
               type="text"
               value={templateId}
               onChange={(e) => setTemplateId(e.target.value.trim())}
-              placeholder="例如：my_warrior_v2"
+              placeholder={t('workshop.saveTpl.idPlaceholder')}
               disabled={saving}
               autoFocus
               spellCheck={false}
@@ -148,7 +147,7 @@ export default function SaveAsTemplateDialog({
             ) : (
               templateId && (
                 <span className="save-as-template-hint">
-                  保存目录：<code>agents/templates/{templateId}/</code>
+                  {t('workshop.saveTpl.saveDirPrefix')}<code>agents/templates/{templateId}/</code>
                 </span>
               )
             )}
@@ -164,9 +163,9 @@ export default function SaveAsTemplateDialog({
                 disabled={saving}
               />
               <span>
-                <strong>长期记忆（MEMORY.md）</strong>
+                <strong>{t('workshop.saveTpl.includeMemoryTitle')}</strong>
                 <span className="save-as-template-option__hint">
-                  包含具体场景与用户的个人化内容，默认"带前情"的模板。
+                  {t('workshop.saveTpl.includeMemoryHint')}
                 </span>
               </span>
             </label>
@@ -179,9 +178,9 @@ export default function SaveAsTemplateDialog({
                 disabled={saving}
               />
               <span>
-                <strong>用户档案（USER.md）</strong>
+                <strong>{t('workshop.saveTpl.includeUserTitle')}</strong>
                 <span className="save-as-template-option__hint">
-                  角色对用户的认知，含具体的称呼 / 偏好等信息。
+                  {t('workshop.saveTpl.includeUserHint')}
                 </span>
               </span>
             </label>
@@ -201,7 +200,7 @@ export default function SaveAsTemplateDialog({
                       ))}
                     </ul>
                     <div className="save-as-template-error__hint">
-                      请关闭本弹窗，回到工坊 <strong>档案</strong> / <strong>灵魂</strong> 页签补全这些字段后再保存。
+                      {t('workshop.saveTpl.validationFixPrefix')}<strong>{t('workshop.tab.profile')}</strong> / <strong>{t('workshop.tab.soul')}</strong>{t('workshop.saveTpl.validationFixSuffix')}
                     </div>
                   </>
                 )}
@@ -218,7 +217,7 @@ export default function SaveAsTemplateDialog({
             disabled={saving}
             type="button"
           >
-            取消
+            {t('common.cancel')}
           </button>
           <button
             className={`btn-save${saving ? ' saving' : ''}`}
@@ -229,12 +228,12 @@ export default function SaveAsTemplateDialog({
             {saving ? (
               <>
                 <Loader2 size={15} className="spinning" />
-                保存中...
+                {t('workshop.saving')}
               </>
             ) : (
               <>
                 <Save size={15} />
-                保存为模板
+                {t('workshop.saveTpl.submit')}
               </>
             )}
           </button>

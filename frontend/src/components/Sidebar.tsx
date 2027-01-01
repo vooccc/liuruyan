@@ -1,7 +1,7 @@
 import { memo, useState, useEffect, useMemo, useRef } from 'react'
 import {
   Plus, MessageSquare, Trash2, Edit3,
-  Search, MoreHorizontal, X,
+  Search, MoreHorizontal, X, Check, Copy,
   ChevronDown, ChevronRight, Smile, Upload, FolderOpen, Users, FileArchive, SlidersHorizontal,
 } from 'lucide-react'
 import { deleteAcpRole } from '../api/acp'
@@ -14,7 +14,9 @@ import { useResizableWidth, ResizeHandle } from './useResizableWidth'
 import { useAppStore } from '../stores/useAppStore'
 import { formatSessionFullTime, formatSessionRelativeTime } from '../utils/relativeTime'
 import { scheduleSessionPrefetch, cancelSessionPrefetch, prewarmTopSessions } from '../lib/sessionPrefetch'
+import { copySessionPath, openSessionPathInExplorer, type SessionPathCopyMode } from '../lib/sessionPathActions'
 import { deleteSessionSnapshot } from '../services/sessionSnapshotCache'
+import { useI18n } from '../i18n'
 import ChatOverlayScrollbar from './ChatOverlayScrollbar'
 
 interface SidebarProps {
@@ -54,6 +56,7 @@ function Sidebar({
   runningSessionIds, onOpenWorkshop, onOpenCollab,
   onOpenExportImport,
 }: SidebarProps) {
+  const { locale, t } = useI18n()
   // agents 走 props（state 提升到 App.tsx，见 SidebarProps 注释）
   const setAgents = onAgentsChange
   const [sessions, setSessions] = useState<Session[]>(() => initialSessions ?? [])
@@ -77,6 +80,13 @@ function Sidebar({
   // 下拉菜单状态
   const [openMenuAgentId, setOpenMenuAgentId] = useState<string | null>(null)
   const [menuBtnRect, setMenuBtnRect] = useState<DOMRect | null>(null) // 点击⋯时记录按钮位置
+  // 会话右键菜单与路径复制反馈
+  const [sessionContextMenu, setSessionContextMenu] = useState<{
+    session: Session
+    left: number
+    top: number
+  } | null>(null)
+  const [sessionCopyToast, setSessionCopyToast] = useState<string | null>(null)
   // 头像选择器
   const [showAvatarPicker, setShowAvatarPicker] = useState<string | null>(null) // agentId
   const [pickerPos, setPickerPos] = useState<{ top: number; left: number; bottomUp?: boolean } | null>(null)
@@ -87,7 +97,9 @@ function Sidebar({
     return () => window.clearInterval(timer)
   }, [])
   const menuRef = useRef<HTMLDivElement>(null)
+  const sessionMenuRef = useRef<HTMLDivElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
+  const copyToastTimerRef = useRef<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const sidebarRef = useRef<HTMLDivElement>(null)
   const sessionListWrapperRef = useRef<HTMLDivElement | null>(null)
@@ -173,19 +185,40 @@ function Sidebar({
     }
   }, [currentSession?.id])
 
-  // 点击外部关闭菜单/选择器
+  // 点击外部或按 Escape 关闭菜单/选择器
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setOpenMenuAgentId(null)
+      }
+      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
+        setSessionContextMenu(null)
       }
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setShowAvatarPicker(null)
         setPickerPos(null)
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setOpenMenuAgentId(null)
+        setSessionContextMenu(null)
+        setShowAvatarPicker(null)
+        setPickerPos(null)
+      }
+    }
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (copyToastTimerRef.current !== null) window.clearTimeout(copyToastTimerRef.current)
+    }
   }, [])
 
   async function loadSessions() {
@@ -243,7 +276,7 @@ function Sidebar({
         if (activeSessionIdRef.current === session.id) {
           onSelectSession(null)
         }
-        await alertAction('该会话已失效或无法打开，已从当前列表移除。')
+        await alertAction(t('sidebar.alert.sessionInvalid'))
         void loadSessions()
       })
   }
@@ -256,7 +289,7 @@ function Sidebar({
       setTemplates(data)
     } catch {
       setTemplates([])
-      setTemplateError('无法加载头像模板，请检查后端服务是否已启动')
+      setTemplateError(t('sidebar.avatar.loadFailed'))
     } finally {
       setTemplateLoading(false)
     }
@@ -502,7 +535,7 @@ function Sidebar({
         }
         tryCompress(0.9)
       }
-      img.onerror = () => reject(new Error('图片加载失败'))
+      img.onerror = () => reject(new Error(t('sidebar.avatar.imageLoadFailed')))
       img.src = URL.createObjectURL(file)
     })
   }
@@ -539,10 +572,10 @@ function Sidebar({
     const target = agents.find(a => a.id === agentId)
     const isAcp = target?.runtime?.type === 'acp'
     const ok = await confirmAction(
-      isAcp ? '移除外部智能体' : '删除智能体',
-      isAcp ? '确定移除此外部智能体角色？其下的历史会话不会被删除。' : '确定删除此智能体？其下的会话不会被删除。',
+      isAcp ? t('sidebar.confirm.removeAcpTitle') : t('sidebar.confirm.deleteAgentTitle'),
+      isAcp ? t('sidebar.confirm.removeAcpMsg') : t('sidebar.confirm.deleteAgentMsg'),
       'danger',
-      isAcp ? '移除' : '删除',
+      isAcp ? t('common.remove') : t('common.delete'),
     )
     if (!ok) return
     if (isAcp) {
@@ -579,8 +612,10 @@ function Sidebar({
   async function handleNewSessionForAgent(agentId: string) {
     try {
       const agent = agents.find(a => a.id === agentId)
-      const agentName = agent?.name || '助手'
-      const title = agentId === 'default' ? '新对话' : `与${agentName}的对话`
+      const agentName = agent?.name || t('sidebar.defaultAssistant')
+      const title = agentId === 'default'
+        ? t('sidebar.newChatTitle')
+        : t('sidebar.chatWithAgentTitle', { name: agentName })
       const session = await createSession(title, agentId)
       setSessions(prev => [...prev, session])
       onSelectSession(session)
@@ -591,7 +626,12 @@ function Sidebar({
 
   async function handleDeleteSession(id: string, e: React.MouseEvent) {
     e.stopPropagation()
-    const ok = await confirmAction('删除对话', '确定删除这个对话？此操作不可恢复。', 'danger', '删除')
+    const ok = await confirmAction(
+      t('sidebar.confirm.deleteSessionTitle'),
+      t('sidebar.confirm.deleteSessionMsg'),
+      'danger',
+      t('common.delete'),
+    )
     if (!ok) return
     try {
       await deleteSession(id)
@@ -600,7 +640,9 @@ function Sidebar({
       setSessions(prev => prev.filter(s => s.id !== id))
       if (currentSession?.id === id) onSelectSession(null)
     } catch (err: any) {
-      await alertAction(`删除失败：${err?.message || err || '未知错误'}`)
+      await alertAction(
+        t('sidebar.alert.deleteFailed', { error: err?.message || err || t('common.unknownError') }),
+      )
       try {
         const response = await listSessions()
         setSessions(response.sessions)
@@ -608,8 +650,47 @@ function Sidebar({
     }
   }
 
-  function startEditSession(id: string, title: string, e: React.MouseEvent) {
+  async function handleCopySessionPath(
+    sessionId: string,
+    mode: SessionPathCopyMode = 'primary',
+    e?: React.MouseEvent,
+  ) {
+    e?.stopPropagation()
+    const res = await copySessionPath(sessionId, mode)
+    if (!res.ok || !res.path) return
+    setSessionCopyToast(t('sidebar.pathCopiedToast', { path: res.path }))
+    if (copyToastTimerRef.current !== null) window.clearTimeout(copyToastTimerRef.current)
+    copyToastTimerRef.current = window.setTimeout(() => {
+      copyToastTimerRef.current = null
+      setSessionCopyToast(null)
+    }, 2200)
+  }
+
+  async function handleOpenSessionFolder(sessionId: string, e?: React.MouseEvent) {
+    e?.stopPropagation()
+    const res = await openSessionPathInExplorer(sessionId)
+    if (!res.ok && res.error) {
+      console.warn('[Sidebar] open session folder failed:', sessionId, res.error)
+    }
+  }
+
+  function handleSessionContextMenu(session: Session, e: React.MouseEvent) {
+    e.preventDefault()
     e.stopPropagation()
+    const menuW = 196
+    const menuH = 196
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+    const left = Math.max(8, Math.min(e.clientX, vw - menuW - 8))
+    const top = Math.max(8, Math.min(e.clientY, vh - menuH - 8))
+    setOpenMenuAgentId(null)
+    setMenuBtnRect(null)
+    setShowAvatarPicker(null)
+    setSessionContextMenu({ session, left, top })
+  }
+
+  function startEditSession(id: string, title: string, e?: React.MouseEvent) {
+    e?.stopPropagation()
     setEditingSessionId(id)
     setEditSessionTitle(title)
   }
@@ -642,7 +723,7 @@ function Sidebar({
         <Search size={16} className="search-icon" />
         <input
           type="text"
-          placeholder="搜索"
+          placeholder={t('sidebar.searchPlaceholder')}
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
           onKeyDown={e => {
@@ -658,8 +739,8 @@ function Sidebar({
             type="button"
             className="sidebar-search-clear"
             onClick={() => setSearchQuery('')}
-            aria-label="清空搜索"
-            title="清空搜索"
+            aria-label={t('sidebar.clearSearch')}
+            title={t('sidebar.clearSearch')}
           >
             <X size={13} />
           </button>
@@ -669,7 +750,7 @@ function Sidebar({
       {/* 新建 Agent 按钮 */}
       <button className="new-agent-btn" onClick={() => onOpenWorkshop?.('create')}>
         <Plus size={16} />
-        <span>新建 Agent</span>
+        <span>{t('sidebar.newAgent')}</span>
       </button>
 
       {/* 数据导入/导出 */}
@@ -677,10 +758,10 @@ function Sidebar({
         <button
           className="new-agent-btn eid-trigger-btn"
           onClick={onOpenExportImport}
-          title="导出角色 / 全局记忆 ZIP，或从 ZIP 合并回本机"
+          title={t('sidebar.exportImportTitle')}
         >
           <FileArchive size={14} />
-          <span>数据导入 / 导出</span>
+          <span>{t('sidebar.exportImport')}</span>
         </button>
       )}
 
@@ -690,12 +771,12 @@ function Sidebar({
         {searchQuery.trim() && (searchHits.length > 0 || localTitleMatchSessions.length > 0 || searchingHits) && (
           <div className="sidebar-search-hits">
             <div className="sidebar-search-hits-header">
-              <span>对话与正文命中</span>
-              {searchingHits && <span className="sidebar-search-hits-loading">检索中…</span>}
+              <span>{t('sidebar.searchHitsHeader')}</span>
+              {searchingHits && <span className="sidebar-search-hits-loading">{t('sidebar.searching')}</span>}
             </div>
             {searchHits.map((hit) => {
               const isCollab = hit.collab_type === 'scene' || hit.collab_type === 'quick'
-              const who = isCollab ? '议事厅' : (agentNameLookup.get(hit.agent_id) || hit.agent_id)
+              const who = isCollab ? t('sidebar.roundtable') : (agentNameLookup.get(hit.agent_id) || hit.agent_id)
               const snippet = hit.snippets[0]?.content
               return (
                 <button
@@ -705,7 +786,7 @@ function Sidebar({
                   onClick={() => handleOpenSearchHit(hit)}
                 >
                   <span className="sidebar-search-hit-top">
-                    <span className="sidebar-search-hit-title">{hit.title || '未命名会话'}</span>
+                    <span className="sidebar-search-hit-title">{hit.title || t('sidebar.untitledSession')}</span>
                     <span className="sidebar-search-hit-who">{who}</span>
                   </span>
                   {snippet && <span className="sidebar-search-hit-snippet">{snippet}</span>}
@@ -715,7 +796,7 @@ function Sidebar({
             {localTitleMatchSessions.map((sess) => {
               const meta = (sess.metadata || {}) as Record<string, unknown>
               const isCollab = meta.collab_type === 'scene' || meta.collab_type === 'quick'
-              const who = isCollab ? '议事厅' : (agentNameLookup.get(sess.agent_id || '') || sess.agent_id || '')
+              const who = isCollab ? t('sidebar.roundtable') : (agentNameLookup.get(sess.agent_id || '') || sess.agent_id || '')
               return (
                 <button
                   key={`sl-${sess.id}`}
@@ -728,7 +809,7 @@ function Sidebar({
                   }}
                 >
                   <span className="sidebar-search-hit-top">
-                    <span className="sidebar-search-hit-title">{sess.title || '未命名会话'}</span>
+                    <span className="sidebar-search-hit-title">{sess.title || t('sidebar.untitledSession')}</span>
                     {who && <span className="sidebar-search-hit-who">{who}</span>}
                   </span>
                 </button>
@@ -755,7 +836,7 @@ function Sidebar({
                 onDragOver={(e) => handleAgentDragOver(e, agent.id)}
                 onDrop={(e) => handleAgentDrop(e, agent.id)}
                 onDragEnd={handleAgentDragEnd}
-                title="拖拽调整顺序"
+                title={t('sidebar.dragToReorder')}
               >
                 {/* 头像：纯展示，无交互 */}
                 <div className="agent-avatar-btn">
@@ -772,12 +853,18 @@ function Sidebar({
                   <span className="agent-name">
                     <span className="agent-name-text">{agent.name}</span>
                     {agent.runtime?.type === 'acp' && (
-                      <span className="acp-inline-tag" title={`ACP 原生引擎：${agent.runtime.engine}`}>
+                      <span
+                        className="acp-inline-tag"
+                        title={t('sidebar.acpEngineTitle', { engine: agent.runtime.engine })}
+                      >
                         ACP
                       </span>
                     )}
                     {agentSessions.length > 1 && (
-                      <span className="peer-awareness-badge" title={`${agentSessions.length} 个对话`}>
+                      <span
+                        className="peer-awareness-badge"
+                        title={t('sidebar.sessionCountTitle', { count: agentSessions.length })}
+                      >
                         {agentSessions.length}
                       </span>
                     )}
@@ -802,7 +889,7 @@ function Sidebar({
                         setShowAvatarPicker(null)
                       }
                     }}
-                    title="更多操作"
+                    title={t('sidebar.moreActions')}
                   >
                     <MoreHorizontal size={16} />
                   </button>
@@ -811,7 +898,7 @@ function Sidebar({
                   <button
                     className="agent-expand-btn"
                     onClick={(e) => handleExpandClick(agent.id, e)}
-                    title={isExpanded ? '收起会话' : '展开会话'}
+                    title={isExpanded ? t('sidebar.collapseSessions') : t('sidebar.expandSessions')}
                   >
                     {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   </button>
@@ -827,17 +914,18 @@ function Sidebar({
                     const collabType = session.metadata?.collab_type as string | undefined
                     const isCollab = collabType === 'scene'
                     const sessionTimestamp = session.updatedAt || session.createdAt
-                    const relativeTime = formatSessionRelativeTime(sessionTimestamp, nowTick)
-                    const fullTime = formatSessionFullTime(sessionTimestamp)
+                    const relativeTime = formatSessionRelativeTime(sessionTimestamp, nowTick, locale)
+                    const fullTime = formatSessionFullTime(sessionTimestamp, locale)
                     const handleClick = () => { void handleSessionSelect(session) }
                     return (
                     <div
                       key={session.id}
                       className={`session-item ${(currentSession?.id === session.id || activeCollabSessionId === session.id) ? 'active' : ''} ${isCollab ? `session-item-collab session-item-collab-scene` : ''}`}
                       onClick={handleClick}
+                      onContextMenu={(e) => handleSessionContextMenu(session, e)}
                       onMouseEnter={!isCollab ? () => scheduleSessionPrefetch(session.id, session) : undefined}
                       onMouseLeave={!isCollab ? () => cancelSessionPrefetch(session.id) : undefined}
-                      title={fullTime ? `${session.title}\n更新于 ${fullTime}` : session.title}
+                      title={fullTime ? t('sidebar.updatedAt', { title: session.title, time: fullTime }) : session.title}
                     >
                       {isCollab ? (
                         <Users size={14} className={`session-icon session-icon-collab session-icon-collab-scene`} />
@@ -859,8 +947,8 @@ function Sidebar({
                           <div className="session-main">
                             {isCollab && (
                               <div className="session-collab-meta">
-                                <span className="session-collab-tag scene">协作</span>
-                                <span className="session-collab-open">协作工作台</span>
+                                <span className="session-collab-tag scene">{t('sidebar.collabTag')}</span>
+                                <span className="session-collab-open">{t('sidebar.collabWorkbench')}</span>
                               </div>
                             )}
                             <span className={`session-title ${isCollab ? `session-title-collab session-title-collab-scene` : ''}`}>
@@ -873,10 +961,10 @@ function Sidebar({
                             </span>
                           )}
                           <div className="session-actions" onClick={e => e.stopPropagation()}>
-                            <button className="action-icon" onClick={(e) => startEditSession(session.id, session.title, e)} title="重命名">
+                            <button type="button" className="action-icon" onClick={(e) => startEditSession(session.id, session.title, e)} title={t('sidebar.rename')} aria-label={t('sidebar.rename')}>
                               <Edit3 size={12} />
                             </button>
-                            <button className="action-icon danger" onClick={(e) => handleDeleteSession(session.id, e)} title="删除">
+                            <button type="button" className="action-icon danger" onClick={(e) => handleDeleteSession(session.id, e)} title={t('common.delete')} aria-label={t('common.delete')}>
                               <Trash2 size={12} />
                             </button>
                           </div>
@@ -900,9 +988,9 @@ function Sidebar({
                       }}
                     >
                       {isShowAll ? (
-                        <><ChevronRight size={14} /><span>收起</span></>
+                        <><ChevronRight size={14} /><span>{t('sidebar.collapseMore')}</span></>
                       ) : (
-                        <><MoreHorizontal size={14} /><span>展开更多 ({agentSessions.length - MAX_VISIBLE_SESSIONS})</span></>
+                        <><MoreHorizontal size={14} /><span>{t('sidebar.expandMore', { count: agentSessions.length - MAX_VISIBLE_SESSIONS })}</span></>
                       )}
                     </button>
                   )}
@@ -913,7 +1001,7 @@ function Sidebar({
               {isExpanded && agentSessions.length === 0 && (
                 <div className="agent-empty-hint">
                   <button className="new-session-inline-btn" onClick={(e) => { e.stopPropagation(); handleNewSessionForAgent(agent.id) }}>
-                    <Plus size={14} /> 新建对话
+                    <Plus size={14} /> {t('sidebar.newChat')}
                   </button>
                 </div>
               )}
@@ -921,7 +1009,7 @@ function Sidebar({
               {/* 展开时底部新建会话按钮 */}
               {isExpanded && agentSessions.length > 0 && (
                 <button className="new-session-inline-btn" onClick={(e) => { e.stopPropagation(); handleNewSessionForAgent(agent.id) }}>
-                  <Plus size={14} /> 新建对话
+                  <Plus size={14} /> {t('sidebar.newChat')}
                 </button>
               )}
             </div>
@@ -930,7 +1018,7 @@ function Sidebar({
 
         {filteredAgents.length === 0 && searchHits.length === 0 && localTitleMatchSessions.length === 0 && !searchingHits && searchQuery.trim() && (
           <div className="agents-empty">
-            <p>未找到匹配的智能体或对话</p>
+            <p>{t('sidebar.noMatches')}</p>
           </div>
         )}
       </div>
@@ -974,19 +1062,19 @@ function Sidebar({
                   setMenuBtnRect(null)
                 }}>
                   <Smile size={14} />
-                  <span>更换头像</span>
+                  <span>{t('sidebar.menu.changeAvatar')}</span>
                 </button>
               )}
               <button className="dropdown-item" onClick={() => { onOpenWorkshop?.('edit', agent.id); setOpenMenuAgentId(null); setMenuBtnRect(null) }}>
                 {agent.runtime?.type === 'acp' ? (
                   <>
                     <SlidersHorizontal size={14} />
-                    <span>配置外部智能体</span>
+                    <span>{t('sidebar.menu.configureAcp')}</span>
                   </>
                 ) : (
                   <>
                     <Edit3 size={14} />
-                    <span>人设工坊</span>
+                    <span>{t('sidebar.menu.workshop')}</span>
                   </>
                 )}
               </button>
@@ -999,12 +1087,12 @@ function Sidebar({
                 setOpenMenuAgentId(null); setMenuBtnRect(null)
               }}>
                 <FolderOpen size={14} />
-                <span>打开文件夹</span>
+                <span>{t('sidebar.menu.openFolder')}</span>
               </button>
               {agents.length > 1 && (
                 <button className="dropdown-item danger" onClick={() => handleDeleteAgent(agent.id)}>
                   <Trash2 size={14} />
-                  <span>删除智能体</span>
+                  <span>{t('sidebar.menu.deleteAgent')}</span>
                 </button>
               )}
             </div>
@@ -1035,18 +1123,18 @@ function Sidebar({
               {getAvatarSrc(agent) && (
                 <div className="avatar-current-preview">
                   <img src={getAvatarSrc(agent)!} alt="" className="avatar-preview-img" />
-                  <span className="avatar-preview-label">当前头像</span>
+                  <span className="avatar-preview-label">{t('sidebar.avatar.current')}</span>
                 </div>
               )}
               <div className="avatar-picker-grid">
                 {templateLoading ? (
-                  <div className="template-empty">加载头像模板中...</div>
+                  <div className="template-empty">{t('sidebar.avatar.loading')}</div>
                 ) : templateError ? (
                   <button className="template-error" onClick={loadTemplates}>
-                    {templateError}<br /><small>点击重试</small>
+                    {templateError}<br /><small>{t('sidebar.avatar.clickRetry')}</small>
                   </button>
                 ) : templates.length === 0 ? (
-                  <div className="template-empty">暂无可用头像模板</div>
+                  <div className="template-empty">{t('sidebar.avatar.empty')}</div>
                 ) : (
                   templates.map(tpl => (
                     <button
@@ -1070,7 +1158,7 @@ function Sidebar({
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Upload size={14} />
-                  <span>上传自定义头像</span>
+                  <span>{t('sidebar.avatar.uploadCustom')}</span>
                 </button>
                 <input
                   ref={fileInputRef}
@@ -1092,34 +1180,126 @@ function Sidebar({
         return (
           <div className="new-agent-overlay" onClick={() => setEditingAgentId(null)}>
             <div className="new-agent-dialog" onClick={e => e.stopPropagation()}>
-              <h3 className="dialog-title">编辑智能体</h3>
+              <h3 className="dialog-title">{t('sidebar.editAgent.title')}</h3>
               <div className="dialog-form">
-                <label className="form-label">名称</label>
+                <label className="form-label">{t('sidebar.editAgent.nameLabel')}</label>
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="智能体名称"
+                  placeholder={t('sidebar.editAgent.namePlaceholder')}
                   value={editAgentName}
                   onChange={e => setEditAgentName(e.target.value)}
                   autoFocus
                 />
-                <label className="form-label">描述</label>
+                <label className="form-label">{t('sidebar.editAgent.descLabel')}</label>
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="一句话描述"
+                  placeholder={t('sidebar.editAgent.descPlaceholder')}
                   value={editAgentDesc}
                   onChange={e => setEditAgentDesc(e.target.value)}
                 />
               </div>
               <div className="dialog-buttons">
-                <button className="btn-cancel" onClick={() => setEditingAgentId(null)}>取消</button>
-                <button className="btn-save" onClick={() => confirmEditAgent(agent.id)} disabled={!editAgentName.trim()}>保存</button>
+                <button className="btn-cancel" onClick={() => setEditingAgentId(null)}>{t('common.cancel')}</button>
+                <button className="btn-save" onClick={() => confirmEditAgent(agent.id)} disabled={!editAgentName.trim()}>{t('common.save')}</button>
               </div>
             </div>
           </div>
         )
       })()}
+      {/* ====== 会话右键菜单浮层（fixed 定位，不受列表滚动裁剪） ====== */}
+      {sessionContextMenu && (
+        <div className="agent-menu-overlay" onClick={() => setSessionContextMenu(null)}>
+          <div
+            className="agent-dropdown-fixed session-context-menu"
+            ref={sessionMenuRef}
+            role="menu"
+            style={{
+              position: 'fixed',
+              top: sessionContextMenu.top,
+              left: sessionContextMenu.left,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const sid = sessionContextMenu.session.id
+                setSessionContextMenu(null)
+                void handleCopySessionPath(sid, 'transcript')
+              }}
+            >
+              <Copy size={13.5} />
+              <span>{t('sidebar.copyTranscriptPath')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const sid = sessionContextMenu.session.id
+                setSessionContextMenu(null)
+                void handleCopySessionPath(sid, 'dir')
+              }}
+            >
+              <Copy size={13.5} />
+              <span>{t('sidebar.copyFolderPath')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const sid = sessionContextMenu.session.id
+                setSessionContextMenu(null)
+                void handleOpenSessionFolder(sid)
+              }}
+            >
+              <FolderOpen size={13.5} />
+              <span>{t('sidebar.openSessionFolder')}</span>
+            </button>
+            <div className="dropdown-divider" />
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const target = sessionContextMenu.session
+                setSessionContextMenu(null)
+                startEditSession(target.id, target.title)
+              }}
+            >
+              <Edit3 size={13.5} />
+              <span>{t('sidebar.rename')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item danger"
+              onClick={(e) => {
+                const sid = sessionContextMenu.session.id
+                setSessionContextMenu(null)
+                void handleDeleteSession(sid, e)
+              }}
+            >
+              <Trash2 size={13.5} />
+              <span>{t('common.delete')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 左侧栏底部路径复制回显轻提示 */}
+      {sessionCopyToast && (
+        <div className="sidebar-copy-toast" role="status" aria-live="polite" title={sessionCopyToast}>
+          <Check size={12.5} className="sidebar-copy-toast-ic" />
+          <span className="sidebar-copy-toast-text">{sessionCopyToast}</span>
+        </div>
+      )}
+
       {confirmDialog}
       {alertDialog}
     </div>

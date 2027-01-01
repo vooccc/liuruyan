@@ -20,6 +20,7 @@ import {
   type GitBranchItem,
   type GitRepoStatus,
 } from '../api/git'
+import { useI18n } from '../i18n'
 
 interface GitBranchSwitcherProps {
   workspacePath: string
@@ -45,6 +46,7 @@ function GitBranchSwitcher({
   onBusyBlocked,
   onSwitchWorkspace,
 }: GitBranchSwitcherProps) {
+  const { t } = useI18n()
   const [status, setStatus] = useState<GitRepoStatus | null>(null)
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -182,7 +184,7 @@ function GitBranchSwitcher({
       setStatus(next)
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换分支失败')
+      setError(err instanceof Error ? err.message : t('chatx.git.checkoutFailed'))
     } finally {
       setPending(false)
     }
@@ -198,7 +200,7 @@ function GitBranchSwitcher({
       setStatus(next)
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建分支失败')
+      setError(err instanceof Error ? err.message : t('chatx.git.createBranchFailed'))
     } finally {
       setPending(false)
     }
@@ -214,7 +216,7 @@ function GitBranchSwitcher({
       setStatus(res.status)
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建 Worktree 失败')
+      setError(err instanceof Error ? err.message : t('chatx.git.createWorktreeFailed'))
     } finally {
       setPending(false)
     }
@@ -229,7 +231,7 @@ function GitBranchSwitcher({
       await removeGitWorktree(workspacePath, wtPath, false)
       await refresh(workspacePath)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '移除 Worktree 失败（可能存在未提交改动）')
+      setError(err instanceof Error ? err.message : t('chatx.git.removeWorktreeFailed'))
     } finally {
       setPending(false)
     }
@@ -243,7 +245,7 @@ function GitBranchSwitcher({
       await onSwitchWorkspace(status.main_repo_root)
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换主工作区失败')
+      setError(err instanceof Error ? err.message : t('chatx.git.returnMainFailed'))
     } finally {
       setPending(false)
     }
@@ -270,8 +272,12 @@ function GitBranchSwitcher({
         }}
         title={
           isBusy
-            ? '任务正在执行中，已锁定分支切换以防冲突'
-            : `Git 分支: ${currentBranchLabel}${dirtyCount > 0 ? `（${dirtyCount} 个未提交改动）` : ''}${isWorktree ? '\n当前位于独立 Worktree' : ''}\n点击切换分支或创建 Worktree`
+            ? t('chatx.git.busyLockedTitle')
+            : t('chatx.git.triggerTitle', {
+                branch: currentBranchLabel,
+                dirty: dirtyCount > 0 ? t('chatx.git.dirtySummary', { count: dirtyCount }) : '',
+                wt: isWorktree ? t('chatx.git.inWorktreeLine') : '',
+              })
         }
       >
         {isWorktree ? (
@@ -297,7 +303,7 @@ function GitBranchSwitcher({
               ref={searchInputRef}
               type="text"
               className="git-popover-search-input"
-              placeholder="搜索分支..."
+              placeholder={t('chatx.git.searchPlaceholder')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -306,7 +312,7 @@ function GitBranchSwitcher({
               className="ws-popover-tool-btn"
               onClick={() => void refresh(workspacePath)}
               disabled={pending}
-              title="刷新分支状态"
+              title={t('chatx.git.refreshTitle')}
             >
               <RefreshCw size={13} className={pending ? 'git-spin' : ''} />
             </button>
@@ -325,7 +331,7 @@ function GitBranchSwitcher({
                 onClick={handleReturnMainRepo}
                 disabled={pending}
               >
-                返回主工作区
+                {t('chatx.git.returnMainRepo')}
               </button>
             )}
           </div>
@@ -333,7 +339,7 @@ function GitBranchSwitcher({
           {/* 分支 & Worktree 列表 */}
           <div className="git-popover-list">
             {filteredBranches.length === 0 && detachedOtherWorktrees.length === 0 ? (
-              <div className="git-popover-empty">未找到匹配的分支</div>
+              <div className="git-popover-empty">{t('chatx.git.noMatchingBranch')}</div>
             ) : (
               <>
                 {filteredBranches.map((branch) => {
@@ -347,12 +353,12 @@ function GitBranchSwitcher({
                     )
                   const subtitle = branch.is_current
                     ? dirtyCount > 0
-                      ? `未提交的更改：${dirtyCount} 个文件`
+                      ? t('chatx.git.uncommittedFiles', { count: dirtyCount })
                       : isWorktree
-                        ? '当前位于独立 Worktree'
+                        ? t('chatx.git.inWorktreeSub')
                         : null
                     : isOtherWt
-                      ? `已检出于 ${shortenPath(branch.worktree_path!)}`
+                      ? t('chatx.git.checkedOutAt', { path: shortenPath(branch.worktree_path!) })
                       : null
 
                   return (
@@ -382,7 +388,7 @@ function GitBranchSwitcher({
                         <button
                           type="button"
                           className="git-wt-remove-btn"
-                          title="移除该 Worktree"
+                          title={t('chatx.git.removeWorktreeTitle')}
                           onClick={(e) => void handleRemoveWorktree(e, branch.worktree_path!)}
                           disabled={pending}
                         >
@@ -416,13 +422,13 @@ function GitBranchSwitcher({
                     </span>
                     <span className="git-branch-item-copy">
                       <span className="git-branch-item-name">{wt.head || 'HEAD'} (detached)</span>
-                      <span className="git-branch-item-sub">已检出于 {shortenPath(wt.path)}</span>
+                      <span className="git-branch-item-sub">{t('chatx.git.checkedOutAt', { path: shortenPath(wt.path) })}</span>
                     </span>
                     {!wt.is_main && (
                       <button
                         type="button"
                         className="git-wt-remove-btn"
-                        title="移除该 Worktree"
+                        title={t('chatx.git.removeWorktreeTitle')}
                         onClick={(e) => void handleRemoveWorktree(e, wt.path)}
                         disabled={pending}
                       >
@@ -453,7 +459,7 @@ function GitBranchSwitcher({
                 >
                   <Plus size={14} className="git-footer-action-icon" />
                   <span className="git-footer-action-copy">
-                    <span className="git-footer-action-label">创建并检出新分支…</span>
+                    <span className="git-footer-action-label">{t('chatx.git.newBranchMenu')}</span>
                   </span>
                 </button>
                 <button
@@ -468,15 +474,15 @@ function GitBranchSwitcher({
                 >
                   <GitFork size={14} className="git-footer-action-icon" />
                   <span className="git-footer-action-copy">
-                    <span className="git-footer-action-label">在新 Worktree 中工作</span>
-                    <span className="git-footer-action-sub">隔离分支目录，不改动当前主工作区</span>
+                    <span className="git-footer-action-label">{t('chatx.git.newWorktreeMenu')}</span>
+                    <span className="git-footer-action-sub">{t('chatx.git.newWorktreeSub')}</span>
                   </span>
                 </button>
               </>
             ) : (
               <div className="git-inline-form">
                 <div className="git-inline-form-label">
-                  {footerMode === 'new-branch' ? '创建并检出新分支' : '新建独立 Worktree'}
+                  {footerMode === 'new-branch' ? t('chatx.git.newBranchTitle') : t('chatx.git.newWorktreeTitle')}
                 </div>
                 <div className="git-inline-form-row">
                   <input
@@ -485,8 +491,8 @@ function GitBranchSwitcher({
                     className="ws-popover-manual-input"
                     placeholder={
                       footerMode === 'new-branch'
-                        ? '分支名，如 feat/login'
-                        : '新分支名（留空自动生成）'
+                        ? t('chatx.git.newBranchPlaceholder')
+                        : t('chatx.git.newWorktreePlaceholder')
                     }
                     value={draftName}
                     onChange={(e) => setDraftName(e.target.value)}
@@ -514,7 +520,7 @@ function GitBranchSwitcher({
                     }}
                     disabled={pending || (footerMode === 'new-branch' && !draftName.trim())}
                   >
-                    {pending ? '处理中' : '创建'}
+                    {pending ? t('chatx.git.processing') : t('chatx.git.create')}
                   </button>
                 </div>
               </div>

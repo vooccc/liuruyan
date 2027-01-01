@@ -60,6 +60,12 @@ const webShell: RuntimeShell = {
       console.warn('[runtime/web] window.open failed', err)
     }
   },
+  async openLocalFile() {
+    return false
+  },
+  async revealLocalFile() {
+    return false
+  },
 }
 
 export async function createWebRuntime(): Promise<Runtime> {

@@ -1,3 +1,5 @@
+import { normalizeThinkingContent } from '../components/thinkingFormat'
+
 /**
  * 游戏局（狼人杀 / 谁是卧底）平滑流式调度器与思考正文排版器。
  *
@@ -304,7 +306,7 @@ function breakDenseParagraph(paragraph: string): string {
 
 export function formatGameThinkingMarkdown(raw: string): string {
   if (!raw) return ''
-  const normalized = raw
+  const normalized = normalizeThinkingContent(raw)
     .replace(/\r\n?/g, '\n')
     .replace(/^\n+/, '')
     .replace(/\n+$/, '')

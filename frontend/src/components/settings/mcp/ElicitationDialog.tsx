@@ -17,6 +17,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { X } from 'lucide-react'
 import { respondElicitation } from '../../../api/mcp'
 import './MCPSettings.css'
+import { useI18n } from '../../../i18n'
 
 interface ElicitationParams {
   mode?: string
@@ -40,6 +41,7 @@ interface Props {
 }
 
 export default function ElicitationDialog({ request, onClose }: Props) {
+  const { t } = useI18n()
   const { params, server_id, request_id } = request
   const props = params.requestedSchema?.properties ?? {}
   const required = useMemo(
@@ -73,7 +75,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
             try {
               content = JSON.parse(rawJson)
             } catch (e) {
-              throw new Error(`JSON 格式错误：${e instanceof Error ? e.message : e}`)
+              throw new Error(t('settingsCore.mcp.elicitInvalidJson', { error: String(e instanceof Error ? e.message : e ?? '') }))
             }
           } else {
             content = {}
@@ -82,7 +84,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
           // 校验 required
           for (const k of required) {
             if (values[k] === undefined || values[k] === '') {
-              throw new Error(`字段 "${k}" 为必填`)
+              throw new Error(t('settingsCore.mcp.elicitRequiredField', { field: k }))
             }
           }
           content = values
@@ -101,7 +103,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
     <div className="mcp-modal-backdrop" onClick={() => void send('cancel')}>
       <div className="mcp-modal" onClick={(e) => e.stopPropagation()}>
         <header className="mcp-modal-head">
-          <h3>{server_id} 请求确认</h3>
+          <h3>{t('settingsCore.mcp.elicitTitle', { serverId: server_id })}</h3>
           <button type="button" className="mcp-icon-btn" onClick={() => void send('cancel')}>
             <X size={16} />
           </button>
@@ -111,7 +113,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
 
           {useRaw ? (
             <label className="mcp-form-row">
-              <span>响应（JSON）</span>
+              <span>{t('settingsCore.mcp.elicitRawLabel')}</span>
               <textarea
                 rows={6}
                 value={rawJson}
@@ -134,7 +136,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
                     value={(values[key] as string) ?? ''}
                     onChange={(e) => update(key, e.target.value)}
                   >
-                    <option value="">（请选择）</option>
+                    <option value="">{t('settingsCore.mcp.elicitSelectPlaceholder')}</option>
                     {schema.enum.map((opt) => (
                       <option key={opt} value={opt}>
                         {opt}
@@ -146,7 +148,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
                     value={values[key] === undefined ? '' : String(values[key])}
                     onChange={(e) => update(key, e.target.value === 'true')}
                   >
-                    <option value="">（请选择）</option>
+                    <option value="">{t('settingsCore.mcp.elicitSelectPlaceholder')}</option>
                     <option value="true">true</option>
                     <option value="false">false</option>
                   </select>
@@ -178,7 +180,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
             onClick={() => void send('decline')}
             disabled={submitting}
           >
-            拒绝
+            {t('settingsCore.mcp.elicitDecline')}
           </button>
           <button
             type="button"
@@ -186,7 +188,7 @@ export default function ElicitationDialog({ request, onClose }: Props) {
             onClick={() => void send('accept')}
             disabled={submitting}
           >
-            {submitting ? '提交中…' : '确认'}
+            {submitting ? t('settingsCore.mcp.elicitSubmitting') : t('settingsCore.mcp.elicitAccept')}
           </button>
         </footer>
       </div>

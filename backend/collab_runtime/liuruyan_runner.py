@@ -27,6 +27,7 @@ from .models import (
     SYSTEM_ENDPOINT,
     USER_ENDPOINT,
     AgentTurnRunner,
+    ErrorKind,
     TurnContext,
     TurnResult,
 )
@@ -119,9 +120,10 @@ def _build_acp_static_context(
         ctx_lines.append("其他成员：" + "、".join(peers))
     ctx_lines.append(f"权限边界：{perm_note}")
     ctx_lines.append(
-        "工作方式：请直接运用你原生的读文件、代码搜索与分析工具完成委派任务，并直接输出完整、结构化、附带精确文件路径与行号依据的结论。"
-        "系统会自动把你的长报告归档为共享制品并回传给主理人，无需你调用额外协作工具；"
-        "如果本轮消息无需你补充新结论或行动，请仅回复 `[[NO_REPLY]]`。"
+        "工作方式：请充分发挥你原生的读文件、代码搜索与分析能力完成委派任务（主理人附带的文件路径仅作起点线索，你可以按调用链自由扩展查证），并输出完整、结构化、附带精确文件路径与行号依据的结论。"
+        "首次交付正式报告时，系统会自动将你的报告归档为共享制品并回传给主理人，无需你调用额外协作工具；"
+        "后续若收到主理人或同伴的定向复核/短评追问，请直接给出清晰简短的明确表态（系统会作为协作消息或独立补充制品回传，绝不会覆盖你已产出的正式报告）；若确需修订既有报告正文，请通过协作 CLI `board write-artifact` 显式指定文件名与版本号更新。"
+        "仅当收到无需回应的纯通知消息时，回复 `[[NO_REPLY]]`；收到明确复核提问时请勿静默。"
     )
     if bridge_ctx_path is not None:
         from .bridge import COLLAB_CLI_SCRIPT_PATH
@@ -231,6 +233,12 @@ def _build_acp_turn_prompt(
                 + "\n".join(path_lines)
             )
 
+    # 5. 统一动态运行时上下文（异常恢复说明等，与内部智能体同源消费，永不因有消息而被跳过）
+    for dyn_block in (ctx.dynamic_context_blocks or []):
+        clean_dyn = str(dyn_block or "").strip()
+        if clean_dyn:
+            sections.append(clean_dyn)
+
     return "\n\n".join(s for s in sections if s)
 
 
@@ -273,23 +281,107 @@ def _deliver_acp_turn_result(
     written_refs: List[str] = list(dict.fromkeys(already_written))
     auto_archived_artifact: Optional[str] = None
     store = getattr(rt, "store", None)
-    should_archive = (
-        not written_refs
-        and store is not None
-        and (len(final_text) >= _ACP_ARTIFACT_THRESHOLD_CHARS or bool(owned_open))
+    artifacts_dict = getattr(rt, "artifacts", None) or {}
+    candidate_name = _make_acp_artifact_name(ctx)
+    existing_meta = artifacts_dict.get(candidate_name)
+    cleaned_text = final_text.strip()
+    target_artifact_name: Optional[str] = None
+
+    # ─── 第一步：先按结构化契约裁定本轮任务归属范围（最高优先级，绝不允许正文提及编号突破结构化范围！） ───
+    # 契约优先级：
+    # 1) 全为 purpose='info' 知悉消息 → 本轮不自动改动任何任务状态（也不因存在 open 任务把“收到”归档为报告）；
+    # 2) 存在结构化 `task_ids` → 本轮仅允许在指定 task_ids 范围内处理，回复正文提到的范围外编号绝不扩大归属；
+    # 3) purpose='review' 且未指定 task_ids → 仅限已处于 pending_review 的唯一任务，绝不触碰无关 open 任务；
+    # 4) 无结构化范围（历史兼容路径）→ 单开放任务直接归属；多任务按回复正文显式编号 / 唯一 in_progress 推断；仍不明确则不改状态。
+    completed_task_ids: List[str] = []
+    ambiguous_unassigned_tasks: List[str] = []
+    has_structured_directive = any(
+        bool(getattr(m, "task_ids", None)) or bool(getattr(m, "purpose", None))
+        for m in ctx.incoming_messages
     )
-    if should_archive:
-        candidate_name = _make_acp_artifact_name(ctx)
+    non_info_messages = [
+        m
+        for m in ctx.incoming_messages
+        if (getattr(m, "purpose", None) or "").strip().lower() != "info"
+    ]
+    all_info_only = bool(ctx.incoming_messages) and not non_info_messages
+    all_review_only = bool(non_info_messages) and all(
+        (getattr(m, "purpose", None) or "").strip().lower() == "review"
+        for m in non_info_messages
+    )
+    structured_task_ids = list(
+        dict.fromkeys(
+            str(tid).strip()
+            for m in non_info_messages
+            for tid in (getattr(m, "task_ids", None) or [])
+            if str(tid).strip()
+        )
+    )
+
+    if all_info_only:
+        scoped_tasks = []
+    elif structured_task_ids:
+        allowed_tasks = [t for t in owned_open if t.id in structured_task_ids]
+        if len(allowed_tasks) <= 1:
+            scoped_tasks = allowed_tasks
+        else:
+            reply_narrowed = [
+                t
+                for t in allowed_tasks
+                if re.search(rf"(?<![A-Za-z0-9_]){re.escape(t.id)}(?![A-Za-z0-9_])", final_text)
+            ]
+            scoped_tasks = reply_narrowed or allowed_tasks
+    elif has_structured_directive and all_review_only:
+        pending_only = [t for t in owned_open if getattr(t, "review_state", None) == "pending_review"]
+        scoped_tasks = pending_only if len(pending_only) == 1 else []
+    elif len(owned_open) <= 1:
+        scoped_tasks = list(owned_open)
+    else:
+        reply_matched = [
+            t
+            for t in owned_open
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(t.id)}(?![A-Za-z0-9_])", final_text)
+        ]
+        if reply_matched:
+            scoped_tasks = reply_matched
+        else:
+            in_progress_owned = [t for t in owned_open if t.status == "in_progress"]
+            if len(in_progress_owned) == 1:
+                scoped_tasks = in_progress_owned
+            else:
+                scoped_tasks = []
+                ambiguous_unassigned_tasks = [t.id for t in owned_open]
+
+    # ─── 第二步：仅在达到长文阈值，或本轮确有非纯复核的执行类归属任务时，自动归档共享制品 ───
+    should_auto_archive_for_task = bool(scoped_tasks) and not all_info_only and not all_review_only
+    if not written_refs and store is not None and cleaned_text:
+        if existing_meta is None:
+            if len(cleaned_text) >= _ACP_ARTIFACT_THRESHOLD_CHARS or should_auto_archive_for_task:
+                target_artifact_name = candidate_name
+        else:
+            # 已有同名正式报告时，宿主彻底禁止任何基于字数的自动覆写！
+            # 明确修订原报告必须由成员显式调用 write_artifact；普通长篇补充一律存为独立补充制品。
+            if len(cleaned_text) >= _ACP_ARTIFACT_THRESHOLD_CHARS:
+                base_stem = candidate_name[:-3] if candidate_name.endswith(".md") else candidate_name
+                wake_no = max(1, int(getattr(ctx.member.usage, "wakes", 1) or 1))
+                alt_name = f"{base_stem}_reply_w{wake_no}.md"
+                suffix_i = 2
+                while alt_name in artifacts_dict:
+                    alt_name = f"{base_stem}_reply_w{wake_no}_{suffix_i}.md"
+                    suffix_i += 1
+                target_artifact_name = alt_name
+
+    if target_artifact_name:
         try:
             rt.op_board(
                 agent_id,
                 action="write_artifact",
-                artifact_name=candidate_name,
+                artifact_name=target_artifact_name,
                 artifact_content=final_text,
                 artifact_summary=summary_line,
             )
-            auto_archived_artifact = candidate_name
-            written_refs.append(candidate_name)
+            auto_archived_artifact = target_artifact_name
+            written_refs.append(target_artifact_name)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[collab_runner] auto write_artifact failed run=%s agent=%s: %s",
@@ -311,46 +403,44 @@ def _deliver_acp_turn_result(
     if not reply_targets and ctx.spec.lead_id != agent_id and ctx.spec.lead_id in members_map:
         reply_targets.append(ctx.spec.lead_id)
 
-    # 严禁宿主仅凭「外部成员有文字回复」就盲目替其 complete_task 结单（防止明确报告失败/阻塞却误判为全部完成）：
-    # - 外部成员可显式通过 P1 CLI 调用 `board complete` 自行结单；
-    # - 同成员名下存在多个未完任务时，按本轮收件/正文中明确提及的任务 ID 精准归属（绝不把 T01 的回报错挂到 T02）；
-    # - 宿主仅将本轮关联且仍处于 open 的任务标记为 in_progress，并仅向主理人发验收提醒，由主理人独立核验后决定验收或打回。
-    completed_task_ids: List[str] = []
-    if len(owned_open) <= 1:
-        scoped_tasks = list(owned_open)
-    else:
-        # 优先按外部成员本轮实际回复正文匹配所汇报的任务 ID（避免收件中「先不要动 T02」误命中 T02）；
-        # 若回复正文未显式写出任何任务 ID，再退回到本轮收件消息文本推断关联任务。
-        reply_matched = [
-            t
-            for t in owned_open
-            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(t.id)}(?![A-Za-z0-9_])", final_text)
-        ]
-        if reply_matched:
-            scoped_tasks = reply_matched
-        else:
-            incoming_blob = "\n".join(str(m.content or "") for m in ctx.incoming_messages)
-            scoped_tasks = [
-                t
-                for t in owned_open
-                if re.search(rf"(?<![A-Za-z0-9_]){re.escape(t.id)}(?![A-Za-z0-9_])", incoming_blob)
-            ]
-
     pending_acceptance_ids: List[str] = [t.id for t in scoped_tasks]
     if pending_acceptance_ids and hasattr(rt, "record_wake_reported_tasks"):
         rt.record_wake_reported_tasks(agent_id, pending_acceptance_ids)
+    is_supplemental_reply = bool(
+        auto_archived_artifact
+        and existing_meta is not None
+        and auto_archived_artifact != candidate_name
+    )
+    formal_task_refs: List[str] = (
+        [candidate_name]
+        if is_supplemental_reply and existing_meta is not None
+        else list(written_refs)
+    )
     for task_item in scoped_tasks:
-        if task_item.status == "open":
+        if task_item.status in ("open", "in_progress"):
+            submit_note = (
+                f"已提交本轮复核补充待主理人验收：{summary_line}"
+                if is_supplemental_reply
+                else f"已提交本轮回报待主理人验收：{summary_line}"
+            )
             try:
-                rt.op_board(
-                    agent_id,
-                    action="claim_task",
-                    task_id=task_item.id,
-                    note=f"已提交本轮回报待主理人验收：{summary_line}",
-                )
+                if hasattr(rt, "mark_task_pending_review"):
+                    rt.mark_task_pending_review(
+                        agent_id,
+                        task_item.id,
+                        note=submit_note,
+                        artifact_refs=formal_task_refs or None,
+                    )
+                elif task_item.status == "open":
+                    rt.op_board(
+                        agent_id,
+                        action="claim_task",
+                        task_id=task_item.id,
+                        note=submit_note,
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
-                    "[collab_runner] mark in_progress skipped run=%s agent=%s task=%s: %s",
+                    "[collab_runner] mark pending_review skipped run=%s agent=%s task=%s: %s",
                     ctx.run_id,
                     agent_id,
                     task_item.id,
@@ -366,9 +456,20 @@ def _deliver_acp_turn_result(
         pending_hint = ""
         if pending_acceptance_ids:
             tid_list = "、".join(pending_acceptance_ids)
+            hint_refs = (
+                [candidate_name]
+                if is_supplemental_reply and existing_meta is not None
+                else (written_refs or ([candidate_name] if existing_meta is not None else []))
+            )
             pending_hint = (
-                f"注意：任务 {tid_list} 尚未自动结单，请核实内容是否真正达标后再由主理人调用 "
-                f"`collab_board(action='complete_task', task_id=..., artifact_refs={written_refs or []})` 验收结单，若失败或未完成请打回重试。"
+                f"注意：任务 {tid_list} 已提交待验收（尚未自动结单），请核实内容是否真正达标后再由主理人调用 "
+                f"`collab_board(action='complete_task', task_id=..., artifact_refs={hint_refs})` 验收结单，若失败或未完成请打回重试。"
+            )
+        elif ambiguous_unassigned_tasks:
+            amb_list = "、".join(ambiguous_unassigned_tasks)
+            pending_hint = (
+                f"注意：该成员名下存在多个未完任务（{amb_list}），且本轮未通过结构化 `task_ids` 或回复正文明确归属，"
+                "系统未自动更改任务状态，请主理人核验后显式验收或指定归属任务。"
             )
         if primary_artifact:
             if len(final_text) <= _ACP_HANDOFF_PREVIEW_CHARS:
@@ -376,11 +477,19 @@ def _deliver_acp_turn_result(
             else:
                 preview = final_text[:_ACP_HANDOFF_PREVIEW_CHARS].rstrip() + "\n…（正文较长，已截断）"
             extra_tail = f" {pending_hint}" if pending_hint else ""
-            handoff_body = (
-                f"{preview}\n\n"
-                f"[完整报告已归档至共享制品 `{primary_artifact}`，"
-                f"请通过 `collab_board(action='read_artifact', artifact_name='{primary_artifact}')` 查阅全文并独立核验。{extra_tail}]"
-            )
+            if is_supplemental_reply:
+                handoff_body = (
+                    f"{preview}\n\n"
+                    f"[本轮复核补充已作为过程制品归档至 `{primary_artifact}`（原正式报告 `{candidate_name}` 保持不变）；"
+                    f"如需查阅完整补充请调用 `collab_board(action='read_artifact', artifact_name='{primary_artifact}')`，"
+                    f"最终 `collab_finish.deliverable_artifacts` 一般保留主报告与正式专题报告，无需把此类过程复核记录放入正式交付。{extra_tail}]"
+                )
+            else:
+                handoff_body = (
+                    f"{preview}\n\n"
+                    f"[完整报告已归档至共享制品 `{primary_artifact}`，"
+                    f"请通过 `collab_board(action='read_artifact', artifact_name='{primary_artifact}')` 查阅全文并独立核验。{extra_tail}]"
+                )
         else:
             handoff_body = (
                 f"{final_text}\n\n[系统提示：{pending_hint}]"
@@ -528,6 +637,73 @@ def _compact_member_history_if_needed(history: List[Dict[str, Any]]) -> List[Dic
     return [*head, compacted_block, *tail]
 
 
+_RUNNER_QUOTA_OR_AUTH_CODES = frozenset(
+    {
+        "CODEX_QUOTA_EXCEEDED",
+        "CODEX_PLAN_RESTRICTED",
+        "QODER_QUOTA",
+        "QODER_PAID_CONFIRM",
+        "QODER_MODEL_DISABLED",
+        "AT_EXPIRED",
+        "TRAE_PLAN_RESTRICTED",
+        "AUTHENTICATION",
+    }
+)
+
+_RUNNER_QUOTA_TEXT_MARKERS = (
+    "usage limit",
+    "usage_limit_reached",
+    "freeusagelimit",
+    "insufficient_quota",
+    "quota exhausted",
+    "quota_exhausted",
+    "exceeded your current quota",
+    "resource has been exhausted",
+    "resource_exhausted",
+    "billing",
+    "payment required",
+    "codex_quota_exceeded",
+    "无可用已启用账号",
+    "额度",
+    "配额",
+)
+
+
+def _classify_runner_error_kind(
+    err_text: str,
+    *,
+    ev: Optional[Dict[str, Any]] = None,
+    exc: Optional[BaseException] = None,
+) -> Optional[ErrorKind]:
+    """Translate structured upstream error metadata (`error_code`/`no_retry`/`LLMError`) into ErrorKind."""
+    low = (err_text or "").lower()
+    has_quota_text = any(m in low for m in _RUNNER_QUOTA_TEXT_MARKERS)
+
+    if isinstance(ev, dict):
+        err_code = str(ev.get("error_code") or "").strip().upper()
+        status_code = ev.get("status_code")
+        no_retry = bool(ev.get("no_retry"))
+        if err_code in _RUNNER_QUOTA_OR_AUTH_CODES or status_code in (401, 402, 403):
+            return "global_config"
+        if no_retry:
+            if status_code == 429 or has_quota_text:
+                return "global_config"
+            return "task_blocked"
+
+    if exc is not None:
+        raw_code = getattr(exc, "code", None)
+        exc_code = str(getattr(raw_code, "value", raw_code) or "").strip().lower()
+        exc_retryable = getattr(exc, "retryable", None)
+        if exc_code in ("authentication", "auth", "quota", "billing"):
+            return "global_config"
+        if exc_retryable is False and (exc_code == "rate_limit" or has_quota_text):
+            return "global_config"
+
+    if has_quota_text:
+        return "global_config"
+    return None
+
+
 class LiuruyanAgentRunner(AgentTurnRunner):
     """Bridges `AutonomousRoomRuntime` wakes to native 柳如烟 `Agent.chat()`."""
 
@@ -667,6 +843,21 @@ class LiuruyanAgentRunner(AgentTurnRunner):
         auth_or_verify_notice: Optional[str] = None
         stream_error_text: Optional[str] = None
 
+        def _should_honor_cancel_now() -> bool:
+            if not ctx.cancel_event.is_set():
+                return False
+            # 若 ACP 已收到本轮完整终态（turn_completed=True），仅剩本地记账/保存绑定，
+            # 且取消仅由预算触顶引起（非手动暂停该成员/终止整场协作），让本轮完整结果先正常交付，
+            # 再由引擎主循环暂停后续唤醒，避免“刚写完报告却被自己的账单自杀打断”。
+            if (
+                binding.turn_completed
+                and ctx.yield_requested() == "budget_exhausted"
+                and not ctx.member.paused_by_user
+                and getattr(ctx.runtime_port, "phase", None) != "cancelled"
+            ):
+                return False
+            return True
+
         async def _consume_acp_stream() -> None:
             nonlocal saw_tool_since_last_text, auth_or_verify_notice, stream_error_text
             gen = agent.chat(
@@ -681,7 +872,7 @@ class LiuruyanAgentRunner(AgentTurnRunner):
             )
             try:
                 async for ev in gen:
-                    if ctx.cancel_event.is_set():
+                    if _should_honor_cancel_now():
                         try:
                             await gen.athrow(asyncio.CancelledError("collab external agent wake cancelled"))
                         except StopAsyncIteration:
@@ -782,11 +973,12 @@ class LiuruyanAgentRunner(AgentTurnRunner):
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if cancel_waiter in done and not stream_task.done():
-                        delegated_cancel = True
-                        stream_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await stream_task
-                        raise asyncio.CancelledError("collab external agent wake cancelled")
+                        if _should_honor_cancel_now():
+                            delegated_cancel = True
+                            stream_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await stream_task
+                            raise asyncio.CancelledError("collab external agent wake cancelled")
                     await stream_task
                 except asyncio.CancelledError:
                     if not stream_task.done():
@@ -882,6 +1074,83 @@ class LiuruyanAgentRunner(AgentTurnRunner):
             if binding.seen_models
             else getattr(agent, "display_model_label", None)
         )
+
+        # 校验外部 ACP 真实终态：仅 clean 完成（end_turn / stop / completed，或单测 mock 未设置 stop_reason）
+        # 允许进入正式报告归档与 pending_review；cancelled / max_tokens / max_turn_requests / refusal / missing
+        # 一律禁止冒充正式成果提交，按终态语义保留断点或截断草稿并显式回报。
+        acp_stop_reason = binding.acp_stop_reason
+        if acp_stop_reason is not None and acp_stop_reason not in ("end_turn", "stop", "completed"):
+            draft_name: Optional[str] = None
+            reason_labels = {
+                "cancelled": "外部回合被取消",
+                "max_tokens": "输出长度触发上限截断",
+                "max_turn_requests": "单轮请求次数达到上限",
+                "refusal": "外部模型拒绝回答",
+                "missing": "未收到明确的完成终态",
+            }
+            reason_label = reason_labels.get(acp_stop_reason, f"非正常结束 ({acp_stop_reason})")
+            rt_cur = ctx.runtime_port
+            if (
+                acp_stop_reason in ("max_tokens", "max_turn_requests", "missing")
+                and final_text
+                and getattr(rt_cur, "store", None) is not None
+            ):
+                base_cand = _make_acp_artifact_name(ctx)
+                base_stem = base_cand[:-3] if base_cand.endswith(".md") else base_cand
+                wake_no = max(1, int(getattr(ctx.member.usage, "wakes", 1) or 1))
+                artifacts_dict = getattr(rt_cur, "artifacts", None) or {}
+                cand_draft = f"{base_stem}_draft_w{wake_no}.md"
+                suffix_i = 2
+                while cand_draft in artifacts_dict:
+                    cand_draft = f"{base_stem}_draft_w{wake_no}_{suffix_i}.md"
+                    suffix_i += 1
+                draft_header = (
+                    f"> ⚠️ **[未完成草稿 · {reason_label} (`stop_reason={acp_stop_reason}`)]** "
+                    "本输出未正常收尾，仅供续写或核查，不可视为正式交付。\n\n"
+                )
+                try:
+                    rt_cur.op_board(
+                        agent_id,
+                        action="write_artifact",
+                        artifact_name=cand_draft,
+                        artifact_content=draft_header + final_text,
+                        artifact_summary=f"[草稿·未完成] {reason_label}",
+                    )
+                    draft_name = cand_draft
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[collab_runner] write incomplete draft failed run=%s agent=%s: %s",
+                        ctx.run_id,
+                        agent_id,
+                        exc,
+                    )
+
+            updated_history = list(base_history)
+            updated_history.append({"role": "user", "content": acp_prompt})
+            cp_body = final_text[:2000] if final_text else "（无可见正文输出）"
+            draft_note = f"；截断草稿已存为过程制品 `{draft_name}`" if draft_name else ""
+            updated_history.append(
+                {
+                    "role": "assistant",
+                    "content": (
+                        f"{cp_body}\n\n"
+                        f"[系统断点保存 · stop_reason={acp_stop_reason}] 本轮因「{reason_label}」未正常完成"
+                        f"{draft_note}，未作为正式成果提交。"
+                    ),
+                }
+            )
+            return TurnResult(
+                text="",
+                updated_history=updated_history,
+                error=f"{reason_label}（stop_reason={acp_stop_reason}）{draft_note}，未作为正式成果提交。",
+                error_kind="task_blocked",
+                input_tokens=binding.input_tokens,
+                cached_input_tokens=binding.cached_input_tokens,
+                output_tokens=binding.output_tokens,
+                model=str(resolved_model) if resolved_model else None,
+                made_progress=False,
+                usage_already_recorded=binding.usage_live_synced,
+            )
 
         # [[NO_REPLY]] 静默协议：不写制品、不刷消息、不触发下游唤醒
         if _is_acp_silent_reply(final_text):
@@ -1099,6 +1368,7 @@ class LiuruyanAgentRunner(AgentTurnRunner):
                         err_text = str(ev.get("error") or ev.get("message") or "LLM error")
                         return TurnResult(
                             error=err_text,
+                            error_kind=_classify_runner_error_kind(err_text, ev=ev),
                             input_tokens=binding.input_tokens,
                             cached_input_tokens=binding.cached_input_tokens,
                             output_tokens=binding.output_tokens,
@@ -1108,8 +1378,10 @@ class LiuruyanAgentRunner(AgentTurnRunner):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            err_text = str(exc)
             return TurnResult(
-                error=str(exc),
+                error=err_text,
+                error_kind=_classify_runner_error_kind(err_text, exc=exc),
                 input_tokens=binding.input_tokens,
                 cached_input_tokens=binding.cached_input_tokens,
                 output_tokens=binding.output_tokens,

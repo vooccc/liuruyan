@@ -34,6 +34,31 @@ export async function openExternal(url: string): Promise<void> {
   }
 }
 
+export async function openLocalFile(path: string, opts?: { line?: number }): Promise<boolean> {
+  try {
+    const runtime = await getRuntime()
+    return await runtime.shell.openLocalFile(path, opts)
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[externalLinks] openLocalFile failed', err)
+    return false
+  }
+}
+
+export async function revealLocalFile(path: string): Promise<boolean> {
+  try {
+    const runtime = await getRuntime()
+    if (runtime.shell.revealLocalFile) {
+      return await runtime.shell.revealLocalFile(path)
+    }
+    return false
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[externalLinks] revealLocalFile failed', err)
+    return false
+  }
+}
+
 export function installExternalLinkInterceptor(): void {
   if (installed) return
   installed = true

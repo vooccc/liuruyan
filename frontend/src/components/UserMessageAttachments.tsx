@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { FileAudio, FileText, Play } from 'lucide-react'
+import { useI18n } from '../i18n'
 import ImageLightbox from './ImageLightbox'
 import VideoLightbox from './VideoLightbox'
 import { getUploadedFileUrl, type UserMessageAttachment } from './userAttachmentFooter'
@@ -17,6 +18,7 @@ interface UserMessageAttachmentsProps {
  * thumb URL 走 backend GET /chat/upload/file?path= 端点，后端校验路径必须在 uploads_dir 内。
  */
 export default function UserMessageAttachments({ attachments }: UserMessageAttachmentsProps) {
+  const { t } = useI18n()
   const [previewing, setPreviewing] = useState<UserMessageAttachment | null>(null)
   if (!attachments || attachments.length === 0) return null
 
@@ -31,7 +33,7 @@ export default function UserMessageAttachments({ attachments }: UserMessageAttac
               key={`${att.path}-${i}`}
               className="user-msg-attachment-thumb"
               onClick={() => setPreviewing(att)}
-              aria-label={`查看 ${att.name}`}
+              aria-label={t('chatx.attach.viewAria', { name: att.name })}
             >
               <img src={url} alt={att.name} loading="lazy" />
             </button>
@@ -45,8 +47,8 @@ export default function UserMessageAttachments({ attachments }: UserMessageAttac
               key={`${att.path}-${i}`}
               className="user-msg-attachment-thumb user-msg-attachment-thumb--video"
               onClick={() => setPreviewing(att)}
-              aria-label={`播放 ${att.name}`}
-              title={`${att.name}（点击播放）`}
+              aria-label={t('chatx.attach.playAria', { name: att.name })}
+              title={t('chatx.attach.clickPlayTitle', { name: att.name })}
             >
               <video src={url} muted playsInline preload="metadata" />
               <span className="user-msg-attachment-video-badge" aria-hidden="true">

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Search, ChevronDown, ChevronRight } from 'lucide-react'
 import { TimelineEntry } from '../../api/chat'
+import { useI18n } from '../../i18n'
 
 interface NamespaceTimelineViewProps {
   entries: TimelineEntry[]
@@ -9,12 +10,6 @@ interface NamespaceTimelineViewProps {
   searchQuery: string
   onSearchChange: (q: string) => void
   onLoadMore: () => void
-}
-
-const TEMP_LABEL: Record<string, { text: string; cls: string }> = {
-  burning: { text: '核心', cls: 'is-burning' },
-  warm: { text: '重要', cls: 'is-warm' },
-  cold: { text: '常规', cls: 'is-cold' },
 }
 
 function formatTimelineTime(ts?: string): string {
@@ -35,6 +30,14 @@ export default function NamespaceTimelineView({
   onLoadMore,
 }: NamespaceTimelineViewProps) {
   const [expandedDetails, setExpandedDetails] = useState<Record<number, boolean>>({})
+  const { t } = useI18n()
+
+  function getTempMeta(temp?: string): { text: string; cls: string } | undefined {
+    if (temp === 'burning') return { text: t('memory.projects.timeline.temp.burning'), cls: 'is-burning' }
+    if (temp === 'warm') return { text: t('memory.projects.timeline.temp.warm'), cls: 'is-warm' }
+    if (temp === 'cold') return { text: t('memory.projects.timeline.temp.cold'), cls: 'is-cold' }
+    return undefined
+  }
 
   function toggleDetail(idx: number) {
     setExpandedDetails(prev => ({ ...prev, [idx]: !prev[idx] }))
@@ -49,22 +52,22 @@ export default function NamespaceTimelineView({
             className="namespace-new-input"
             value={searchQuery}
             onChange={e => onSearchChange(e.target.value)}
-            placeholder="搜索时间线事件、决策、认知或标签..."
+            placeholder={t('memory.projects.timeline.searchPlaceholder')}
           />
         </div>
         <span className="ns-timeline-count">
-          已加载 {entries.length} / {total} 条
+          {t('memory.projects.timeline.loadedCount', { loaded: entries.length, total })}
         </span>
       </div>
 
       {entries.length === 0 ? (
         <div className="empty-state" style={{ padding: '28px 16px' }}>
-          <p>{loading ? '时间线加载中...' : searchQuery ? '没有匹配的时间线记录' : '暂无事件溯源记录'}</p>
+          <p>{loading ? t('memory.projects.timeline.loading') : searchQuery ? t('memory.projects.timeline.emptySearch') : t('memory.projects.timeline.empty')}</p>
         </div>
       ) : (
         <div className="reflections-list">
           {entries.map((entry, idx) => {
-            const tempMeta = entry.temperature ? TEMP_LABEL[String(entry.temperature)] : undefined
+            const tempMeta = entry.temperature ? getTempMeta(String(entry.temperature)) : undefined
             const hasDecision = Boolean(entry.decision && String(entry.decision).trim() && entry.decision !== '无')
             const hasCognition = Boolean(entry.cognition && String(entry.cognition).trim())
             const hasDetail = Boolean(entry.detail && String(entry.detail).trim())
@@ -79,25 +82,25 @@ export default function NamespaceTimelineView({
                       <span className={`ns-temp-pill ${tempMeta.cls}`}>{tempMeta.text}</span>
                     )}
                     {entry.topic && (
-                      <span className="ns-topic-badge" title={`归属树叉：${entry.topic}`}>
+                      <span className="ns-topic-badge" title={t('memory.projects.timeline.topicBadgeTitle', { topic: String(entry.topic) })}>
                         {String(entry.topic)}
                       </span>
                     )}
-                    <span className="reflection-item-title">{String(entry.event ?? '（无标题）')}</span>
+                    <span className="reflection-item-title">{String(entry.event ?? t('memory.projects.timeline.untitledEvent'))}</span>
                   </div>
                   <span className="ns-tl-ts">{formatTimelineTime(entry.ts)}</span>
                 </div>
 
                 {hasDecision && (
                   <div className="ns-tl-field">
-                    <span className="ns-tl-label">决策</span>
+                    <span className="ns-tl-label">{t('memory.projects.timeline.decisionLabel')}</span>
                     <span className="ns-tl-val">{String(entry.decision)}</span>
                   </div>
                 )}
 
                 {hasCognition && (
                   <div className="ns-tl-field">
-                    <span className="ns-tl-label">认知</span>
+                    <span className="ns-tl-label">{t('memory.projects.timeline.cognitionLabel')}</span>
                     <span className="ns-tl-val">{String(entry.cognition)}</span>
                   </div>
                 )}
@@ -110,7 +113,7 @@ export default function NamespaceTimelineView({
                       onClick={() => toggleDetail(idx)}
                     >
                       {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                      <span>{isExpanded ? '收起详细上下文' : '展开详细上下文'}</span>
+                      <span>{isExpanded ? t('memory.projects.timeline.collapseDetail') : t('memory.projects.timeline.expandDetail')}</span>
                     </button>
                     {isExpanded && (
                       <pre className="reflection-item-body ns-tl-detail-body">{String(entry.detail)}</pre>
@@ -121,13 +124,13 @@ export default function NamespaceTimelineView({
                 {(tags.length > 0 || entry.session_id) && (
                   <div className="ns-tl-footer">
                     <div className="ns-tl-tags">
-                      {tags.map((t, ti) => (
-                        <span key={ti} className="ns-alias-chip">{String(t)}</span>
+                      {tags.map((tag, ti) => (
+                        <span key={ti} className="ns-alias-chip">{String(tag)}</span>
                       ))}
                     </div>
                     {entry.session_id && (
-                      <span className="ns-tl-session" title={`来源会话：${entry.session_id}`}>
-                        会话 {String(entry.session_id).slice(0, 8)}
+                      <span className="ns-tl-session" title={t('memory.projects.timeline.sessionTitle', { id: String(entry.session_id) })}>
+                        {t('memory.projects.timeline.sessionShort', { id: String(entry.session_id).slice(0, 8) })}
                       </span>
                     )}
                   </div>
@@ -141,7 +144,7 @@ export default function NamespaceTimelineView({
       {entries.length < total && (
         <div className="ns-timeline-more">
           <button className="text-btn" onClick={onLoadMore} disabled={loading}>
-            {loading ? '加载中...' : `加载更早记录（剩余 ${total - entries.length} 条）`}
+            {loading ? t('memory.projects.timeline.loadingMore') : t('memory.projects.timeline.loadMore', { remaining: total - entries.length })}
           </button>
         </div>
       )}

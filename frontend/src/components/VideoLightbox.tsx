@@ -1,6 +1,7 @@
 import { useEffect, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import { useI18n } from '../i18n'
 
 interface VideoLightboxProps {
   src: string
@@ -17,6 +18,7 @@ interface VideoLightboxProps {
  *  - 通过 React portal 挂到 document.body，规避祖先 stacking context
  */
 export default function VideoLightbox({ src, caption, subCaption, onClose }: VideoLightboxProps) {
+  const { t } = useI18n()
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     document.addEventListener('keydown', onKey)
@@ -52,7 +54,7 @@ export default function VideoLightbox({ src, caption, subCaption, onClose }: Vid
             type="button"
             className="lr-image-lightbox-close"
             onClick={onClose}
-            aria-label="关闭预览"
+            aria-label={t('chatx.lightbox.closePreviewAria')}
           >
             <X size={14} />
           </button>

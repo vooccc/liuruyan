@@ -56,6 +56,7 @@ import { TraeSection, TraeLogoIcon } from './TraeSection'
 import { QoderSection, QoderLogoIcon } from './QoderSection'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import './compute-accounts.css'
+import { useI18n, t as tGlobal } from '../i18n'
 
 type ComputeSubTab = 'google' | 'grok' | 'codex' | 'workbuddy' | 'raccoon' | 'devin' | 'trae' | 'qoder'
 const COMPUTE_SUBTAB_KEY = 'lr:settings-compute-subtab'
@@ -88,61 +89,61 @@ const CHANNELS_META: Record<ComputeSubTab, ChannelMeta> = {
     id: 'google',
     name: 'Google',
     fullName: 'Google Antigravity',
-    subtitle: 'OAuth2 实验接入 · 14 款思考分级模型',
-    tag: '实验接入 · 14 款模型',
+    get subtitle() { return tGlobal('compute.panel.chGoogleSub') },
+    get tag() { return tGlobal('compute.panel.chGoogleTag') },
   },
   grok: {
     id: 'grok',
     name: 'Grok',
     fullName: 'xAI Grok',
-    subtitle: 'xAI 账号实验接入 · Grok 2 / 3',
-    tag: '实验接入',
+    get subtitle() { return tGlobal('compute.panel.chGrokSub') },
+    get tag() { return tGlobal('compute.panel.chExperimentalTag') },
   },
   codex: {
     id: 'codex',
     name: 'Codex',
     fullName: 'OpenAI Codex',
-    subtitle: 'OpenAI 代码生成 · 终端智能体推演引擎',
-    tag: '代码智能体引擎',
+    get subtitle() { return tGlobal('compute.panel.chCodexSub') },
+    get tag() { return tGlobal('compute.panel.chCodexTag') },
   },
   // [Optional Plugin: WorkBuddy]
   workbuddy: {
     id: 'workbuddy',
     name: 'WorkBuddy',
-    fullName: '腾讯 WorkBuddy / AI',
-    subtitle: '国服 + 国际版双区 · 实验性接入通道',
-    tag: '实验插件',
+    get fullName() { return tGlobal('compute.panel.chWorkbuddyFull') },
+    get subtitle() { return tGlobal('compute.panel.chWorkbuddySub') },
+    get tag() { return tGlobal('compute.panel.chPluginTag') },
   },
   raccoon: {
     id: 'raccoon',
-    name: '小浣熊',
+    get name() { return tGlobal('compute.panel.chRaccoonName') },
     fullName: 'SenseNova Raccoon',
-    subtitle: '小浣熊账号通道 · 独立额度池',
-    tag: '实验插件',
+    get subtitle() { return tGlobal('compute.panel.chRaccoonSub') },
+    get tag() { return tGlobal('compute.panel.chPluginTag') },
   },
   // [Optional Plugin: Devin]
   devin: {
     id: 'devin',
     name: 'Devin',
     fullName: 'Cognition Devin',
-    subtitle: 'Devin 实验性通道 · 支持 cog_ 自动续签与本机导入',
-    tag: '实验插件',
+    get subtitle() { return tGlobal('compute.panel.chDevinSub') },
+    get tag() { return tGlobal('compute.panel.chPluginTag') },
   },
   // [Optional Plugin: Trae]
   trae: {
     id: 'trae',
     name: 'Trae',
     fullName: 'ByteDance Trae',
-    subtitle: '国内版 + 国际版双区 · 积分配额与可用模型同步',
-    tag: '实验插件',
+    get subtitle() { return tGlobal('compute.panel.chTraeSub') },
+    get tag() { return tGlobal('compute.panel.chPluginTag') },
   },
   // [Optional Plugin: Qoder]
   qoder: {
     id: 'qoder',
     name: 'Qoder',
     fullName: 'Alibaba Qoder',
-    subtitle: '国内版 / 国际版 / 团队版 · 设备授权、PAT、企业 VPC 与每日签到',
-    tag: '实验插件',
+    get subtitle() { return tGlobal('compute.panel.chQoderSub') },
+    get tag() { return tGlobal('compute.panel.chPluginTag') },
   },
 }
 
@@ -209,6 +210,7 @@ function AccountMasterCardItem({
   handleSyncRecommendedModels,
   syncToast,
 }: AccountMasterCardItemProps) {
+  const { t } = useI18n()
   const isPrimary = accIdx === 0
   const isCooling = acc.status === 'cooling'
   const isInPool = acc.enabled !== false
@@ -231,8 +233,8 @@ function AccountMasterCardItem({
   const effectiveValidationUrl = quotaValidationUrl || acc.auth_validation_url || null
   const quotaDisabledTip =
     acc.disabled_reason === 'TOS_VIOLATION'
-      ? '该账号已因 TOS_VIOLATION 停用，禁止发起配额探测'
-      : '该账号已暂停调度，重新启用后可手动查询配额'
+      ? t('compute.panel.quotaDisabledTosTip')
+      : t('compute.quota.disabledPausedTip')
 
   return (
     <article
@@ -257,19 +259,19 @@ function AccountMasterCardItem({
           <div className="ca-account-identity-info">
             <div className="ca-account-title-row">
               <span className="ca-account-display-name">
-                {acc.name || `${activeMeta.name} 账号`}
+                {acc.name || t('compute.panel.accountFallback', { name: activeMeta.name })}
               </span>
               {isInPool ? (
                 isPrimary ? (
-                  <span className="ca-role-badge primary" title="当前主力首选调度节点">
+                  <span className="ca-role-badge primary" title={t('compute.panel.primaryNodeTip')}>
                     <Star size={10} fill="currentColor" />
-                    主力节点
+                    {t('compute.common.primaryNode')}
                   </span>
                 ) : (
                   <button
                     type="button"
                     className="ca-role-badge standby is-clickable"
-                    title="备用容灾节点 · 点击设为主力"
+                    title={t('compute.panel.standbyNodeTip')}
                     onClick={() => handleSetPrimary(subTab, acc.id)}
                     disabled={settingPrimaryId === acc.id}
                   >
@@ -278,17 +280,17 @@ function AccountMasterCardItem({
                     ) : (
                       <Star size={10} />
                     )}
-                    {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
+                    {settingPrimaryId === acc.id ? t('compute.common.setting') : t('compute.common.standbyNode')}
                   </button>
                 )
               ) : (
-                <span className="ca-role-badge paused" title="已从调度池暂停">
-                  已暂停调度
+                <span className="ca-role-badge paused" title={t('compute.panel.pausedTip')}>
+                  {t('compute.common.paused')}
                 </span>
               )}
               {isCooling && (
-                <span className="ca-role-badge cooling" title="由于限流避让中">
-                  ⏳ 冷却避让中
+                <span className="ca-role-badge cooling" title={t('compute.panel.coolingTip')}>
+                  {t('compute.common.coolingWithIcon')}
                 </span>
               )}
             </div>
@@ -300,7 +302,7 @@ function AccountMasterCardItem({
         <div className="ca-account-card-right">
           {/* 配额更新时间 */}
           {lastUpdatedText && (
-            <span className="ca-quota-time-tag" title={`配额快照时间: ${lastUpdatedText}`}>
+            <span className="ca-quota-time-tag" title={t('compute.panel.quotaSnapshotTip', { time: lastUpdatedText })}>
               {lastUpdatedText}
             </span>
           )}
@@ -316,10 +318,10 @@ function AccountMasterCardItem({
                 !isInPool
                   ? quotaDisabledTip
                   : cooldownSec > 0
-                    ? `防频刷冷却中 (${cooldownSec}s)`
+                    ? t('compute.panel.quotaCooldownTip', { sec: cooldownSec })
                     : quota
-                      ? '点击手动拉取最新配额'
-                      : '手动拉取当前配额'
+                      ? t('compute.quota.manualRefreshTip')
+                      : t('compute.panel.quotaFetchTip')
               }
             >
               {quotaRefreshing || quotaLoading ? (
@@ -330,19 +332,19 @@ function AccountMasterCardItem({
                 <Zap size={11} style={{ color: 'var(--primary-color)' }} />
               )}
               {!isInPool
-                ? '已跳过'
+                ? t('compute.common.skipped')
                 : cooldownSec > 0
                   ? `${cooldownSec}s`
                   : quota
-                    ? '刷新'
-                    : '查询配额'}
+                    ? t('compute.common.refresh')
+                    : t('compute.common.queryQuota')}
             </button>
           )}
 
           {/* 启用状态切换开关 */}
           <label
             className="ca-pool-switch-wrap"
-            title={isInPool ? '已启用：参与对话分流与容灾调度' : '未启用：该账号暂不参与对话调度'}
+            title={isInPool ? t('compute.panel.poolSwitchOnTip') : t('compute.panel.poolSwitchOffTip')}
           >
             <input
               type="checkbox"
@@ -355,7 +357,7 @@ function AccountMasterCardItem({
               <span className="ca-pool-switch-knob" />
             </span>
             <span className={`ca-pool-switch-label ${isInPool ? 'on' : 'off'}`}>
-              {isInPool ? '启用' : '未启用'}
+              {isInPool ? t('compute.common.enabled') : t('compute.common.disabled')}
             </span>
           </label>
 
@@ -365,7 +367,7 @@ function AccountMasterCardItem({
             onClick={() => handleDeleteAccount(subTab, acc.id, acc.email)}
             disabled={deletingAccountId === acc.id}
             className="ca-icon-btn-danger"
-            title="解除此账号与算力池的绑定"
+            title={t('compute.panel.unbindAccountTip')}
           >
             {deletingAccountId === acc.id ? (
               <Loader2 size={13} className="animate-spin" />
@@ -390,7 +392,7 @@ function AccountMasterCardItem({
                   rel="noopener noreferrer"
                   style={{ marginLeft: 'auto', textDecoration: 'underline', flexShrink: 0 }}
                 >
-                  前往验证
+                  {t('compute.common.goVerify')}
                 </a>
               )}
             </div>
@@ -409,9 +411,9 @@ function AccountMasterCardItem({
           >
             <div className="ca-card-models-title">
               <Sparkles size={13} style={{ color: 'var(--primary-color)' }} />
-              <span>思考分级模型配置</span>
+              <span>{t('compute.panel.thinkingModelsTitle')}</span>
               <span className="ca-card-models-count-tag">
-                已启用 {enabledModelKeys.size} / {googleModels.length || 14} 款
+                {t('compute.common.enabledModelsCount', { enabled: enabledModelKeys.size, total: googleModels.length || 14 })}
               </span>
               {modelsLoading && (
                 <Loader2 size={11} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
@@ -422,7 +424,7 @@ function AccountMasterCardItem({
             </div>
 
             <div className="ca-card-models-toggle-btn">
-              <span>{expandedCardModels[acc.id] ? '收起配置' : `展开微调 ${googleModels.length || 14} 款模型`}</span>
+              <span>{expandedCardModels[acc.id] ? t('compute.panel.collapseConfig') : t('compute.panel.expandModels', { count: googleModels.length || 14 })}</span>
               <ChevronDown
                 size={14}
                 className={`ca-chevron-icon ${expandedCardModels[acc.id] ? 'expanded' : ''}`}
@@ -435,14 +437,14 @@ function AccountMasterCardItem({
             <div
               className="ca-models-chip-preview"
               onClick={() => toggleCardModelsExpanded(acc.id)}
-              title="点击展开完整模型与思考分级微调"
+              title={t('compute.panel.expandModelsTip')}
             >
               <span className="ca-model-chip">Gemini 3.8 Flash High</span>
               <span className="ca-model-chip">3.8 Flash Med</span>
               <span className="ca-model-chip tag-pro-chip">3.1 Pro High/Low</span>
               <span className="ca-model-chip tag-claude-chip">Claude 4.6 Thinking</span>
               <span className="ca-model-chip">GPT-OSS 120B</span>
-              <span className="ca-model-chip-hint">+ 点击展开微调</span>
+              <span className="ca-model-chip-hint">{t('compute.panel.clickToExpand')}</span>
             </div>
           )}
 
@@ -456,7 +458,7 @@ function AccountMasterCardItem({
                     type="text"
                     value={modelSearch}
                     onChange={(e) => setModelSearch(e.target.value)}
-                    placeholder="按模型名过滤（3.8, flash, pro, claude, high...）"
+                    placeholder={t('compute.panel.modelSearchPlaceholder')}
                     className="ca-model-search-field"
                   />
                   {modelSearch && (
@@ -475,31 +477,31 @@ function AccountMasterCardItem({
                     onClick={handleSyncRecommendedModels}
                     disabled={syncingModels}
                     className="ca-btn ca-btn-primary ca-btn-xs"
-                    title="拉取最新 Recommended 推荐模型列表"
+                    title={t('compute.panel.syncRecTip')}
                   >
                     <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
-                    {syncingModels ? '正在同步云端...' : '🔄 同步最新模型'}
+                    {syncingModels ? t('compute.panel.syncingCloud') : t('compute.panel.syncLatestModels')}
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectRecommendedOnly}
                     className="ca-btn ca-btn-ghost ca-btn-xs"
                   >
-                    ⭐ 推荐 9 款
+                    {t('compute.panel.recommended9')}
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectAll}
                     className="ca-btn ca-btn-ghost ca-btn-xs"
                   >
-                    全选
+                    {t('compute.common.selectAll')}
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectNone}
                     className="ca-btn ca-btn-ghost ca-btn-xs"
                   >
-                    全不选
+                    {t('compute.common.selectNone')}
                   </button>
                 </div>
               </div>
@@ -536,27 +538,27 @@ function AccountMasterCardItem({
                             <span className="ca-model-main-name">{m.name}</span>
                             {isRecommended && (
                               <span className="ca-tier-tag tag-pro">
-                                <Sparkles size={9} /> 推荐
+                                <Sparkles size={9} /> {t('compute.panel.tierRec')}
                               </span>
                             )}
                             {isHigh && (
                               <span className="ca-tier-tag tag-high">
-                                <Flame size={9} /> High 深度思考
+                                <Flame size={9} /> {t('compute.panel.tierHigh')}
                               </span>
                             )}
                             {isMed && (
                               <span className="ca-tier-tag tag-med">
-                                <Cpu size={9} /> Med 均衡思考
+                                <Cpu size={9} /> {t('compute.panel.tierMed')}
                               </span>
                             )}
                             {isLow && (
                               <span className="ca-tier-tag tag-low">
-                                <Zap size={9} /> Low 轻量思考
+                                <Zap size={9} /> {t('compute.panel.tierLow')}
                               </span>
                             )}
                             {isClaudeThinking && (
                               <span className="ca-tier-tag tag-claude">
-                                <Sparkles size={9} /> Thinking 深度推演
+                                <Sparkles size={9} /> {t('compute.panel.tierThinking')}
                               </span>
                             )}
                           </div>
@@ -565,10 +567,10 @@ function AccountMasterCardItem({
                       </div>
                       <div className="ca-model-row-right">
                         <span className="ca-spec-pill">
-                          {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
+                          {m.context_window ? `${Math.round(m.context_window / 1024)}k` : t('compute.common.default')}
                         </span>
-                        {m.vision && <span className="ca-spec-pill">多模态</span>}
-                        {m.tools && <span className="ca-spec-pill">工具</span>}
+                        {m.vision && <span className="ca-spec-pill">{t('compute.common.multimodal')}</span>}
+                        {m.tools && <span className="ca-spec-pill">{t('compute.common.tools')}</span>}
                       </div>
                     </div>
                   )
@@ -583,6 +585,7 @@ function AccountMasterCardItem({
 }
 
 export function ComputeAccountsPanel() {
+  const { t } = useI18n()
   const [subTab, setSubTab] = useState<ComputeSubTab>(() => {
     try {
       const saved = localStorage.getItem(COMPUTE_SUBTAB_KEY)
@@ -832,7 +835,7 @@ export function ComputeAccountsPanel() {
       }
     } catch (e: any) {
       console.error('[ComputeAccounts] 获取授权地址失败', e)
-      alert(`获取授权地址失败: ${e.message}`)
+      alert(t('compute.panel.errAuthUrl', { msg: e.message }))
     } finally {
       setOpeningAuthId(null)
     }
@@ -877,7 +880,7 @@ export function ComputeAccountsPanel() {
         setManualInput('')
       }, 1000)
     } catch (e: any) {
-      setManualError(e.message || '兑换 Token 失败')
+      setManualError(e.message || t('compute.panel.errExchangeToken'))
     } finally {
       setManualSubmitting(false)
     }
@@ -909,7 +912,7 @@ export function ComputeAccountsPanel() {
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       await fetchOverview(true)
     } catch (err: any) {
-      alert(err?.message || '切换账号入池状态失败')
+      alert(err?.message || t('compute.panel.errTogglePool'))
       await fetchCurrentTabAccounts(subTab)
     } finally {
       setTogglingPoolId(null)
@@ -927,7 +930,7 @@ export function ComputeAccountsPanel() {
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       }
     } catch (e: any) {
-      alert(`设为主力账号失败: ${e.message}`)
+      alert(t('compute.panel.errSetPrimary', { msg: e.message }))
     } finally {
       setSettingPrimaryId(null)
     }
@@ -935,7 +938,7 @@ export function ComputeAccountsPanel() {
 
   // 移除指定账号
   const handleDeleteAccount = async (channelId: string, accountId: string, email?: string) => {
-    if (!window.confirm(`确定要解除账号【${email || accountId}】的关联吗？`)) return
+    if (!window.confirm(t('compute.panel.confirmDelete', { target: email || accountId }))) return
     setDeletingAccountId(accountId)
     try {
       await deleteAccount(channelId, accountId)
@@ -943,7 +946,7 @@ export function ComputeAccountsPanel() {
       await fetchOverview(true)
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
     } catch (e: any) {
-      alert(`移除账号失败: ${e.message}`)
+      alert(t('compute.panel.errDeleteAccount', { msg: e.message }))
     } finally {
       setDeletingAccountId(null)
     }
@@ -958,7 +961,7 @@ export function ComputeAccountsPanel() {
     } catch (e: any) {
       setTestResults((prev) => ({
         ...prev,
-        [channelId]: { ok: false, error: e.message || '测试连接异常' },
+        [channelId]: { ok: false, error: e.message || t('compute.modal.errTestException') },
       }))
     } finally {
       setTestingChannel(null)
@@ -971,11 +974,11 @@ export function ComputeAccountsPanel() {
     try {
       await setEnabledModels('google', Array.from(nextSet))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      setSaveStatus('已自动同步生效')
+      setSaveStatus(t('compute.common.autoSaved'))
       setTimeout(() => setSaveStatus(null), 2500)
     } catch (err: any) {
       console.error('保存模型配置失败', err)
-      setSaveStatus('保存失败')
+      setSaveStatus(t('compute.common.saveFailed'))
     }
   }
 
@@ -990,13 +993,13 @@ export function ComputeAccountsPanel() {
       if (res.ok && Array.isArray(res.models)) {
         setGoogleModels(res.models)
         setEnabledModelKeys(new Set(res.models.map((m) => m.id)))
-        setSyncToast(`已成功同步 ${res.count} 款 Recommended 模型！`)
+        setSyncToast(t('compute.panel.syncRecSuccess', { count: res.count }))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
         setTimeout(() => setSyncToast(null), 3500)
       }
     } catch (e: any) {
       console.error('[ComputeAccounts] 同步可用模型失败', e)
-      alert(`同步可用模型失败: ${e.message}`)
+      alert(t('compute.panel.errSyncModels', { msg: e.message }))
     } finally {
       setSyncingModels(false)
     }
@@ -1043,22 +1046,22 @@ export function ComputeAccountsPanel() {
   return (
     <div className="ca-split-layout">
       {/* ── 左侧：二级侧栏导航列表 ─────────────────────────────────── */}
-      <aside className="ca-subnav-sidebar" aria-label="算力平台分类导航">
+      <aside className="ca-subnav-sidebar" aria-label={t('compute.panel.sidebarAria')}>
         <div className="ca-subnav-top">
           <div className="ca-subnav-header">
             <div className="ca-subnav-title-group">
-              <span className="ca-subnav-title">算力账号</span>
+              <span className="ca-subnav-title">{t('compute.panel.title')}</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 {overviewLoading && (
                   <Loader2 size={11} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
                 )}
                 <span className="ca-pro-tag">
                   <Sparkles size={9} />
-                  实验
+                  {t('compute.panel.experimentalBadge')}
                 </span>
               </div>
             </div>
-            <p className="ca-subnav-desc">非官方实验性账号通道</p>
+            <p className="ca-subnav-desc">{t('compute.panel.sidebarDesc')}</p>
           </div>
 
           <nav className="ca-subnav-nav">
@@ -1098,13 +1101,13 @@ export function ComputeAccountsPanel() {
                       <span className="ca-subnav-item-name">{meta.name}</span>
                       <span
                         className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
-                        title={hasAccounts ? '已配置活跃' : '未配置'}
+                        title={hasAccounts ? t('compute.panel.statusActiveTip') : t('compute.common.unconfigured')}
                       />
                     </div>
                     <span className="ca-subnav-item-sub">
                       {hasAccounts
-                        ? `${ov?.account_count || 1} 个账号`
-                        : '未配置'}
+                        ? t('compute.panel.accountCount', { count: ov?.account_count || 1 })
+                        : t('compute.common.unconfigured')}
                     </span>
                   </div>
                 </button>
@@ -1125,14 +1128,14 @@ export function ComputeAccountsPanel() {
                   </div>
                   <div className="ca-subnav-item-content">
                     <div className="ca-subnav-item-row">
-                      <span className="ca-subnav-item-name">小浣熊</span>
+                      <span className="ca-subnav-item-name">{t('compute.panel.chRaccoonName')}</span>
                       <span
                         className={`ca-subnav-status-dot ${rcConfigured ? 'configured' : ''}`}
-                        title={rcConfigured ? '已配置活跃' : '未配置'}
+                        title={rcConfigured ? t('compute.panel.statusActiveTip') : t('compute.common.unconfigured')}
                       />
                     </div>
                     <span className="ca-subnav-item-sub">
-                      {rcConfigured ? `${rcCount} 个账号` : '实验接入'}
+                      {rcConfigured ? t('compute.panel.accountCount', { count: rcCount }) : t('compute.panel.chExperimentalTag')}
                     </span>
                   </div>
                 </button>
@@ -1160,11 +1163,11 @@ export function ComputeAccountsPanel() {
                       <span className="ca-subnav-item-name">WorkBuddy</span>
                       <span
                         className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
-                        title={hasAccounts ? '已配置活跃' : '未配置'}
+                        title={hasAccounts ? t('compute.panel.statusActiveTip') : t('compute.common.unconfigured')}
                       />
                     </div>
                     <span className="ca-subnav-item-sub">
-                      {hasAccounts ? `${totalCount} 个账号` : '实验接入'}
+                      {hasAccounts ? t('compute.panel.accountCount', { count: totalCount }) : t('compute.panel.chExperimentalTag')}
                     </span>
                   </div>
                 </button>
@@ -1190,11 +1193,11 @@ export function ComputeAccountsPanel() {
                       <span className="ca-subnav-item-name">Devin</span>
                       <span
                         className={`ca-subnav-status-dot ${dvConfigured ? 'configured' : ''}`}
-                        title={dvConfigured ? '已配置活跃' : '未配置'}
+                        title={dvConfigured ? t('compute.panel.statusActiveTip') : t('compute.common.unconfigured')}
                       />
                     </div>
                     <span className="ca-subnav-item-sub">
-                      {dvConfigured ? `${dvCount} 个账号` : '实验接入'}
+                      {dvConfigured ? t('compute.panel.accountCount', { count: dvCount }) : t('compute.panel.chExperimentalTag')}
                     </span>
                   </div>
                 </button>
@@ -1221,11 +1224,11 @@ export function ComputeAccountsPanel() {
                       <span className="ca-subnav-item-name">Trae</span>
                       <span
                         className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
-                        title={hasAccounts ? '已配置活跃' : '未配置'}
+                        title={hasAccounts ? t('compute.panel.statusActiveTip') : t('compute.common.unconfigured')}
                       />
                     </div>
                     <span className="ca-subnav-item-sub">
-                      {hasAccounts ? `${totalCount} 个账号` : '实验接入'}
+                      {hasAccounts ? t('compute.panel.accountCount', { count: totalCount }) : t('compute.panel.chExperimentalTag')}
                     </span>
                   </div>
                 </button>
@@ -1254,11 +1257,11 @@ export function ComputeAccountsPanel() {
                       <span className="ca-subnav-item-name">Qoder</span>
                       <span
                         className={`ca-subnav-status-dot ${hasAccounts ? 'configured' : ''}`}
-                        title={hasAccounts ? '已配置活跃' : '未配置'}
+                        title={hasAccounts ? t('compute.panel.statusActiveTip') : t('compute.common.unconfigured')}
                       />
                     </div>
                     <span className="ca-subnav-item-sub">
-                      {hasAccounts ? `${totalCount} 个账号` : '实验接入'}
+                      {hasAccounts ? t('compute.panel.accountCount', { count: totalCount }) : t('compute.panel.chExperimentalTag')}
                     </span>
                   </div>
                 </button>
@@ -1269,7 +1272,7 @@ export function ComputeAccountsPanel() {
       </aside>
 
       {/* ── 右侧：平台子页面（高度紧凑、独立流畅滚动区） ───────────── */}
-      <main className="ca-subnav-pane" aria-label="算力平台详情配置">
+      <main className="ca-subnav-pane" aria-label={t('compute.panel.paneAria')}>
         {subTab === 'codex' ? (
           <CodexSection onAccountsChanged={refreshComputeOverview} />
         ) : subTab === 'raccoon' ? (
@@ -1313,11 +1316,11 @@ export function ComputeAccountsPanel() {
                     <h1 className="ca-compact-title">{activeMeta.fullName}</h1>
                     <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                       <span className="ca-pulse-dot" />
-                      {isConfigured ? '已就绪 · 运行中' : '未配置'}
+                      {isConfigured ? t('compute.panel.statusReadyRunning') : t('compute.common.unconfigured')}
                     </span>
                     {currentTestResult?.ok && (
                       <span className="ca-latency-pill">
-                        <Zap size={11} /> {currentTestResult.latency_ms}ms 极速
+                        <Zap size={11} /> {t('compute.panel.latencyFast', { ms: currentTestResult.latency_ms })}
                       </span>
                     )}
                   </div>
@@ -1335,12 +1338,12 @@ export function ComputeAccountsPanel() {
                   {openingAuthId === subTab ? (
                     <>
                       <Loader2 size={13} className="animate-spin" />
-                      正在拉起授权...
+                      {t('compute.panel.openingAuth')}
                     </>
                   ) : (
                     <>
                       <UserPlus size={13} />
-                      关联 {activeMeta.name} 账号
+                      {t('compute.panel.linkAccount', { name: activeMeta.name })}
                     </>
                   )}
                 </button>
@@ -1351,10 +1354,10 @@ export function ComputeAccountsPanel() {
                     onClick={() => handleTestConnection(subTab)}
                     disabled={testingChannel === subTab}
                     className="ca-btn ca-btn-secondary ca-btn-sm"
-                    title="向远端接口发起轻量测速探测"
+                    title={t('compute.panel.gatewaySpeedTestTip')}
                   >
                     <Zap size={13} style={{ color: 'var(--primary-color)' }} />
-                    {testingChannel === subTab ? '测速中...' : '网关测速'}
+                    {testingChannel === subTab ? t('compute.common.testingDots') : t('compute.panel.gatewaySpeedTest')}
                   </button>
                 )}
 
@@ -1367,7 +1370,7 @@ export function ComputeAccountsPanel() {
                   }}
                   disabled={accountsLoading}
                   className="ca-btn ca-btn-secondary ca-btn-sm ca-icon-only-btn"
-                  title="刷新当前算力平台状态"
+                  title={t('compute.panel.refreshPlatformTip')}
                 >
                   <RefreshCw size={13} className={accountsLoading ? 'animate-spin' : ''} />
                 </button>
@@ -1381,14 +1384,14 @@ export function ComputeAccountsPanel() {
                 <span className="ca-test-alert-text">
                   {currentTestResult.ok ? (
                     <>
-                      <strong>网关连通性测试通过！</strong>往返延迟{' '}
-                      <strong>{currentTestResult.latency_ms}ms</strong>，生效可用模型:{' '}
-                      <strong>{currentTestResult.model_count || 14}</strong> 款。
+                      <strong>{t('compute.panel.testPassedTitle')}</strong>{t('compute.panel.testPassedLatency')}{' '}
+                      <strong>{currentTestResult.latency_ms}ms</strong>{t('compute.panel.testPassedModels')}{' '}
+                      <strong>{currentTestResult.model_count || 14}</strong> {t('compute.panel.testPassedUnit')}
                     </>
                   ) : (
                     <>
-                      <strong>测试连接异常：</strong>
-                      {currentTestResult.error}。请检查本地科学上网客户端分流规则是否包含{' '}
+                      <strong>{t('compute.panel.testErrTitle')}</strong>
+                      {currentTestResult.error}{t('compute.panel.testErrProxyHintPrefix')}{' '}
                       <code>*.googleapis.com</code>。
                     </>
                   )}
@@ -1400,7 +1403,7 @@ export function ComputeAccountsPanel() {
             {!accountsLoading && currentAccounts.length > 0 && (
               <div className="ca-section-head">
                 <span className="ca-section-head-title">
-                  账号节点
+                  {t('compute.panel.accountNodes')}
                   <span className="ca-section-head-count">{currentAccounts.length}</span>
                 </span>
               </div>
@@ -1409,7 +1412,7 @@ export function ComputeAccountsPanel() {
               {accountsLoading ? (
                 <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
                   <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-                  <span>正在加载 {activeMeta.name} 算力账号池...</span>
+                  <span>{t('compute.panel.loadingPool', { name: activeMeta.name })}</span>
                 </div>
               ) : currentAccounts.length === 0 ? (
                 <div className="ca-card-section ca-empty-account-card">
@@ -1418,8 +1421,8 @@ export function ComputeAccountsPanel() {
                       <UserPlus size={24} />
                     </div>
                     <div className="ca-empty-card-text">
-                      <h3>尚未关联 {activeMeta.name} 账号</h3>
-                      <p>通过浏览器授权关联账号，使用账号登录态接入思考分级模型并查看配额。</p>
+                      <h3>{t('compute.panel.emptyTitle', { name: activeMeta.name })}</h3>
+                      <p>{t('compute.panel.emptyDesc')}</p>
                     </div>
                     <button
                       type="button"
@@ -1428,7 +1431,7 @@ export function ComputeAccountsPanel() {
                       className="ca-btn ca-btn-primary ca-btn-md"
                     >
                       <UserPlus size={14} />
-                      立即去浏览器绑定账号
+                      {t('compute.panel.emptyAction')}
                     </button>
                   </div>
                 </div>
@@ -1473,7 +1476,7 @@ export function ComputeAccountsPanel() {
               {currentAccounts.length > 0 && (
                 <div className="ca-cards-stack-footer">
                   <span className="ca-stack-footer-hint">
-                    💡 多账号调度机制：开启「启用」的账号自动参与会话负载，遇 429 配额耗尽时秒级自动熔断切换至下一就绪账号。
+                    {t('compute.panel.poolFooterHint')}
                   </span>
                   <button
                     type="button"
@@ -1482,7 +1485,7 @@ export function ComputeAccountsPanel() {
                     className="ca-btn ca-btn-secondary ca-btn-sm"
                   >
                     <UserPlus size={13} />
-                    <span>+ 关联更多 {activeMeta.name} 账号</span>
+                    <span>{t('compute.panel.linkMoreAccounts', { name: activeMeta.name })}</span>
                   </button>
                 </div>
               )}
@@ -1493,9 +1496,9 @@ export function ComputeAccountsPanel() {
               <section className="ca-card-section">
                 <div className="ca-card-section-header">
                   <div className="ca-card-title-group">
-                    <span className="ca-card-section-title">{activeMeta.name} 平台架构能力</span>
+                    <span className="ca-card-section-title">{t('compute.panel.grokCapTitle', { name: activeMeta.name })}</span>
                   </div>
-                  <span className="ca-card-section-hint">账号通道与调度</span>
+                  <span className="ca-card-section-hint">{t('compute.panel.grokCapHint')}</span>
                 </div>
 
                 <div className="ca-card-section-content">
@@ -1505,9 +1508,9 @@ export function ComputeAccountsPanel() {
                         <Flame size={18} />
                       </div>
                       <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">Grok 3 深度推演</span>
+                        <span className="ca-feature-item-title">{t('compute.panel.grokFeat1Title')}</span>
                         <p className="ca-feature-item-desc">
-                          xAI 最新超大规模长上下文推理架构，在复杂前沿数学逻辑与程序推演中表现顶尖。
+                          {t('compute.panel.grokFeat1Desc')}
                         </p>
                       </div>
                     </div>
@@ -1517,9 +1520,9 @@ export function ComputeAccountsPanel() {
                         <Globe size={18} />
                       </div>
                       <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">全球动态实时情报</span>
+                        <span className="ca-feature-item-title">{t('compute.panel.grokFeat2Title')}</span>
                         <p className="ca-feature-item-desc">
-                          整合 xAI 独家全球动态实时情报源与联网搜索，有效弥补模型静态训练集知识截断。
+                          {t('compute.panel.grokFeat2Desc')}
                         </p>
                       </div>
                     </div>
@@ -1529,9 +1532,9 @@ export function ComputeAccountsPanel() {
                         <ShieldCheck size={18} />
                       </div>
                       <div className="ca-feature-meta">
-                        <span className="ca-feature-item-title">订阅额度复用</span>
+                        <span className="ca-feature-item-title">{t('compute.panel.grokFeat3Title')}</span>
                         <p className="ca-feature-item-desc">
-                          使用个人或团队账号凭证发起调用（非官方接入，存在风控风险）。
+                          {t('compute.panel.grokFeat3Desc')}
                         </p>
                       </div>
                     </div>
@@ -1554,7 +1557,7 @@ export function ComputeAccountsPanel() {
                   style={{ background: '#3fb950', width: '8px', height: '8px' }}
                 />
                 <h3 className="ca-modal-title">
-                  正在进行 {authGuidance.providerName} 授权
+                  {t('compute.panel.authModalTitle', { providerName: authGuidance.providerName })}
                 </h3>
               </div>
               <button
@@ -1570,10 +1573,10 @@ export function ComputeAccountsPanel() {
               <div className="ca-auth-step-box">
                 <div className="ca-auth-step-title">
                   <Loader2 size={15} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-                  已在系统默认浏览器中打开登录授权页
+                  {t('compute.panel.authModalOpened')}
                 </div>
                 <p className="ca-auth-step-desc">
-                  请在打开的网页中登录并同意授权。完成后，柳如烟将自动接收本地回调并激活。
+                  {t('compute.panel.authModalDesc')}
                 </p>
                 <div className="ca-auth-step-actions">
                   <button
@@ -1582,7 +1585,7 @@ export function ComputeAccountsPanel() {
                     className="ca-btn ca-btn-secondary ca-btn-sm"
                   >
                     <ExternalLink size={12} />
-                    重新在浏览器打开
+                    {t('compute.panel.reopenInBrowser')}
                   </button>
                   <button
                     type="button"
@@ -1594,7 +1597,7 @@ export function ComputeAccountsPanel() {
                     ) : (
                       <Copy size={12} />
                     )}
-                    {copied ? '已复制链接！' : '复制授权链接'}
+                    {copied ? t('compute.panel.linkCopied') : t('compute.common.copyAuthLink')}
                   </button>
                 </div>
               </div>
@@ -1602,19 +1605,19 @@ export function ComputeAccountsPanel() {
               {manualSuccess ? (
                 <div className="ca-auth-success-alert">
                   <CheckCircle2 size={16} />
-                  账号授权成功！正在刷新算力池...
+                  {t('compute.panel.authSuccess')}
                 </div>
               ) : (
                 <div className="ca-manual-paste-box">
                   <div className="ca-manual-paste-label">
                     <KeyRound size={12} />
-                    <span>若浏览器未自动跳回，请在此粘贴授权完成后的完整地址或 Code：</span>
+                    <span>{t('compute.panel.manualPasteLabel')}</span>
                   </div>
                   <textarea
                     rows={2}
                     value={manualInput}
                     onChange={(e) => setManualInput(e.target.value)}
-                    placeholder="http://127.0.0.1:.../callback?code=4/0A... 或直接粘贴 code"
+                    placeholder={t('compute.panel.manualPastePlaceholder')}
                     className="ca-manual-textarea"
                   />
 
@@ -1631,7 +1634,7 @@ export function ComputeAccountsPanel() {
                       disabled={manualSubmitting || !manualInput.trim()}
                       className="ca-btn ca-btn-primary ca-btn-sm"
                     >
-                      {manualSubmitting ? '正在兑换...' : '手动确认绑定'}
+                      {manualSubmitting ? t('compute.panel.exchanging') : t('compute.panel.manualBind')}
                     </button>
                   </div>
                 </div>
@@ -1644,7 +1647,7 @@ export function ComputeAccountsPanel() {
                 onClick={() => setAuthGuidance(null)}
                 className="ca-btn ca-btn-ghost ca-btn-sm"
               >
-                关闭
+                {t('compute.common.close')}
               </button>
             </div>
           </div>

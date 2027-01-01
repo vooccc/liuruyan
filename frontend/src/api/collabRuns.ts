@@ -27,6 +27,8 @@ export interface CollabRunUsageCounters {
   wakes: number
 }
 
+export type CollabExhaustedLimit = 'budget_tokens' | 'wakes' | 'wall_seconds'
+
 export interface CollabRunUsage {
   limits: {
     max_budget_tokens: number
@@ -39,6 +41,7 @@ export interface CollabRunUsage {
   started_at: number
   warn_emitted: boolean
   exhausted_reason: string | null
+  exhausted_limits?: CollabExhaustedLimit[]
   elapsed_seconds: number
 }
 
@@ -48,6 +51,8 @@ export interface CollabMemberActiveTool {
   tool_use_id?: string
   started_at?: number
 }
+
+export type CollabTaskReviewState = 'pending_review' | 'accepted' | 'takeover'
 
 export interface CollabRunMember {
   agent_id: string
@@ -70,7 +75,12 @@ export interface CollabRunMember {
     mode: 'all' | 'any'
     reason: string
   } | null
-  tasks: Array<{ id: string; title: string; status: string }>
+  tasks: Array<{
+    id: string
+    title: string
+    status: string
+    review_state?: CollabTaskReviewState | null
+  }>
   usage: CollabRunUsageCounters
   last_active_at: number
 }
@@ -113,11 +123,25 @@ export interface CollabActiveWait {
 
 export interface CollabExchangeItem {
   id: string
+  round_index?: number
   kind: 'peer' | 'report' | 'lead_sync'
+  is_group?: boolean
   from_id: string
   from_name: string
   to_id: string
   to_name: string
+  to_ids?: string[]
+  to_names?: string[]
+  participant_ids?: string[]
+  participant_names?: string[]
+  messages?: Array<{
+    seq: number
+    ts: number
+    from_id: string
+    from_name: string
+    preview: string
+    artifact_refs: string[]
+  }>
   seq: number
   latest_seq: number
   ts: number
@@ -152,8 +176,10 @@ export interface CollabRunCollaborations {
   active_waits: CollabActiveWait[]
   exchanges: CollabExchangeItem[]
   peer_count: number
+  visible_peer_count?: number
   revisions: CollabArtifactRevision[]
   total_exchanges: number
+  visible_exchanges?: number
 }
 
 export interface CollabMemberTraceEntry {
@@ -209,7 +235,21 @@ export interface CollabRunTask {
   owner_name?: string
   completed_by?: string | null
   completed_by_name?: string | null
+  review_state?: CollabTaskReviewState | null
+  submitted_at?: number | null
   created_by: string
+  created_by_name?: string
+  downstream_ids?: string[]
+  downstream_names?: string[]
+  downstream_tasks?: Array<{
+    id: string
+    title: string
+    owner_id: string | null
+    owner_name?: string
+    status: 'open' | 'in_progress' | 'completed' | 'blocked'
+    waiting_on: string[]
+  }>
+  reopened_count?: number
   depends_on: string[]
   waiting_on?: string[]
   artifact_refs: string[]
@@ -221,6 +261,7 @@ export interface CollabRunTask {
   }>
   required: boolean
   note: string
+  round_index?: number
   updated_at: number
 }
 
@@ -240,6 +281,7 @@ export interface CollabRunDecision {
   asked_by: string
   question: string
   options: string[]
+  task_id?: string | null
   created_at: number
   answered_at?: number | null
   answer?: string | null
@@ -270,6 +312,83 @@ export interface CollabRunCounts {
   failed: number
 }
 
+export interface CollabRoundDelivery {
+  round_index: number
+  seq: number
+  ts: number
+  summary: string
+  deliverable_artifacts: string[]
+  deliverable_versions?: Record<string, number>
+  written_artifacts?: Array<{ name: string; version: number }>
+  completion_kind?: 'full' | 'partial' | null
+  incomplete_required_tasks?: CollabRunIncompleteTask[]
+  trigger?: {
+    seq: number
+    ts: number
+    content: string
+    target_id?: string | null
+    target_name?: string
+  } | null
+}
+
+export interface CollabRoundMemberSummary {
+  seq: number
+  ts: number
+  preview: string
+  artifact_refs: string[]
+  source?: string
+}
+
+export interface CollabRoundMidInterjection {
+  seq: number
+  ts: number
+  title: string
+  content: string
+  target_id?: string | null
+  target_name?: string
+}
+
+export interface CollabRoundView {
+  round_index: number
+  start_seq: number
+  end_seq?: number | null
+  start_ts: number
+  end_ts?: number | null
+  status: 'running' | 'completed'
+  trigger?: {
+    seq: number
+    ts: number
+    content: string
+    target_id?: string | null
+    target_name?: string
+  } | null
+  participant_ids: string[]
+  task_ids: string[]
+  written_artifacts: Array<{ name: string; version: number }>
+  member_summaries: Record<string, CollabRoundMemberSummary>
+  mid_interjections: CollabRoundMidInterjection[]
+  delivery?: CollabRoundDelivery | null
+  peer_collab_count?: number
+}
+
+export interface CollabPausedBlockingMember {
+  agent_id: string
+  name: string
+  reasons?: string[]
+}
+
+export interface CollabStalledMember {
+  agent_id: string
+  name: string
+  wake: number
+  stall_generation?: number
+  idle_seconds: number
+  pending_tools_count: number
+  pending_tool_names?: string[]
+  has_text_output: boolean
+  reason: string
+}
+
 export interface CollabRunView {
   run_id: string
   scene_id: string | null
@@ -283,9 +402,13 @@ export interface CollabRunView {
   incomplete_required_tasks?: CollabRunIncompleteTask[]
   headline: string
   needs_user_attention: boolean
+  paused_blocking_members?: CollabPausedBlockingMember[]
+  stalled_members?: CollabStalledMember[]
   pause_reason: string | null
   final_summary: string | null
   deliverable_artifacts: string[]
+  rounds?: CollabRoundView[]
+  round_deliveries?: CollabRoundDelivery[]
   last_seq: number
   last_seen_seq: number
   unread_milestones: number
@@ -391,10 +514,61 @@ export function getCollabArtifactUrl(runId: string, artifactName: string): strin
   return `${API_BASE}/social/collab-runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactName)}`
 }
 
+export interface CollabHandoffArtifact {
+  name: string
+  version: number
+  latest_version: number
+  owner_id: string
+  owner_name: string
+  summary: string
+  size_bytes: number
+  path: string | null
+  tier?: 'primary' | 'formal_supporting' | 'process_reference'
+  content?: string
+  truncated?: boolean
+}
+
+export interface CollabHandoffBundle {
+  run_id: string
+  round_index: number
+  goal: string
+  lead_id: string
+  lead_name: string
+  summary: string
+  completion_kind: 'full' | 'partial'
+  incomplete_required_tasks: CollabRunIncompleteTask[]
+  primary_artifact: CollabHandoffArtifact | null
+  supporting_artifacts: CollabHandoffArtifact[]
+  deliverable_artifacts: string[]
+}
+
 export async function getCollabRunArtifactText(runId: string, artifactName: string): Promise<string> {
   const res = await fetch(getCollabArtifactUrl(runId, artifactName), { cache: 'no-store' })
   if (!res.ok) throw new Error(`读取制品失败 (${res.status})`)
   return res.text()
+}
+
+export async function getCollabRunHandoffBundle(
+  runId: string,
+  options?: { roundIndex?: number | null; maxPrimaryChars?: number },
+): Promise<CollabHandoffBundle> {
+  const qs = new URLSearchParams()
+  if (typeof options?.roundIndex === 'number' && options.roundIndex >= 1) {
+    qs.set('round_index', String(options.roundIndex))
+  }
+  if (typeof options?.maxPrimaryChars === 'number' && options.maxPrimaryChars >= 1000) {
+    qs.set('max_primary_chars', String(options.maxPrimaryChars))
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const res = await fetch(
+    `${API_BASE}/social/collab-runs/${encodeURIComponent(runId)}/handoff-bundle${suffix}`,
+    { cache: 'no-store' },
+  )
+  const data = await parseJsonOrThrow<{ bundle: CollabHandoffBundle }>(
+    res,
+    '获取交付交接包失败',
+  )
+  return data.bundle
 }
 
 export async function pauseCollabRun(runId: string, reason?: string): Promise<CollabRunView> {
@@ -409,7 +583,10 @@ export async function pauseCollabRun(runId: string, reason?: string): Promise<Co
 
 export interface ResumeCollabRunOptions {
   add_budget_tokens?: number
+  add_wall_seconds?: number
+  add_wakes?: number
   unlimited_budget?: boolean
+  unlimited_tokens?: boolean
 }
 
 export async function resumeCollabRun(
@@ -447,10 +624,18 @@ export async function stopCollabRun(runId: string, reason?: string): Promise<Col
   return data.run
 }
 
-export async function pauseCollabMember(runId: string, agentId: string): Promise<CollabRunView> {
+export async function pauseCollabMember(
+  runId: string,
+  agentId: string,
+  options?: { save_draft?: boolean },
+): Promise<CollabRunView> {
   const res = await fetch(
     `${API_BASE}/social/collab-runs/${encodeURIComponent(runId)}/members/${encodeURIComponent(agentId)}/pause`,
-    { method: 'POST' },
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options?.save_draft ? { save_draft: true } : {}),
+    },
   )
   const data = await parseJsonOrThrow<{ run: CollabRunView }>(res, '暂停成员失败')
   return data.run
@@ -465,18 +650,32 @@ export async function resumeCollabMember(runId: string, agentId: string): Promis
   return data.run
 }
 
+export interface InterjectCollabRunResult {
+  run: CollabRunView
+  queued_while_paused: boolean
+  pause_reason?: string | null
+}
+
 export async function interjectCollabRun(
   runId: string,
   content: string,
   targetId?: string | null,
-): Promise<CollabRunView> {
+): Promise<InterjectCollabRunResult> {
   const res = await fetch(`${API_BASE}/social/collab-runs/${encodeURIComponent(runId)}/message`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, target_id: targetId || null }),
   })
-  const data = await parseJsonOrThrow<{ run: CollabRunView }>(res, '发送插话失败')
-  return data.run
+  const data = await parseJsonOrThrow<{
+    run: CollabRunView
+    queued_while_paused?: boolean
+    pause_reason?: string | null
+  }>(res, '发送插话失败')
+  return {
+    run: data.run,
+    queued_while_paused: Boolean(data.queued_while_paused),
+    pause_reason: data.pause_reason ?? null,
+  }
 }
 
 export async function answerCollabDecision(

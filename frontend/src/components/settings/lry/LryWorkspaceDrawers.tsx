@@ -22,6 +22,7 @@ import {
   type LryAuditRecord,
   type LryCompiledPromptResponse,
 } from '../../../api/lry'
+import { useI18n, t as tGlobal } from '../../../i18n'
 
 /* ============================================================================
    1. 编译后 System Prompt 透视抽屉
@@ -36,6 +37,7 @@ export function CompiledPromptDrawer({
   workspace: string | null
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [data, setData] = useState<LryCompiledPromptResponse | null>(null)
@@ -92,17 +94,17 @@ export function CompiledPromptDrawer({
       <aside
         className="lry-drawer"
         role="dialog"
-        aria-label="Prompt 注入预览"
+        aria-label={t('settingsOps.lry.prompt.aria')}
         onClick={(e) => e.stopPropagation()}
       >
         <header className="lry-drawer-head">
           <div>
-            <h3 className="lry-drawer-title">注入上下文透视</h3>
+            <h3 className="lry-drawer-title">{t('settingsOps.lry.prompt.title')}</h3>
             <p className="lry-drawer-sub">
-              查看下一轮对话实际拼装进 System Prompt 的真实内容与缓存分层
+              {t('settingsOps.lry.prompt.sub')}
             </p>
           </div>
-          <button type="button" className="lry-icon-btn" onClick={onClose} title="关闭">
+          <button type="button" className="lry-icon-btn" onClick={onClose} title={t('settingsOps.common.close')}>
             <X size={16} />
           </button>
         </header>
@@ -111,7 +113,7 @@ export function CompiledPromptDrawer({
           {loading ? (
             <div className="lry-empty">
               <Loader2 size={18} className="spin" />
-              <span style={{ fontSize: 12.5 }}>正在编译当前工作区上下文…</span>
+              <span style={{ fontSize: 12.5 }}>{t('settingsOps.lry.prompt.compiling')}</span>
             </div>
           ) : err ? (
             <div className="lry-inline-alert is-danger" style={{ margin: 0 }}>
@@ -135,14 +137,14 @@ export function CompiledPromptDrawer({
                     className={`lry-seg-btn ${section === 'static' ? 'is-active' : ''}`}
                     onClick={() => setSection('static')}
                   >
-                    静态缓存段 · {formatChars(data.static_chars)}
+                    {t('settingsOps.lry.prompt.staticTab', { chars: formatChars(data.static_chars) })}
                   </button>
                   <button
                     type="button"
                     className={`lry-seg-btn ${section === 'dynamic' ? 'is-active' : ''}`}
                     onClick={() => setSection('dynamic')}
                   >
-                    动态进度段 · {formatChars(data.dynamic_chars)}
+                    {t('settingsOps.lry.prompt.dynamicTab', { chars: formatChars(data.dynamic_chars) })}
                   </button>
                 </div>
 
@@ -157,7 +159,7 @@ export function CompiledPromptDrawer({
                     disabled={!activeText}
                   >
                     {copied ? <Check size={13} /> : <Copy size={13} />}
-                    {copied ? '已复制' : '复制原文'}
+                    {copied ? t('settingsOps.common.copied') : t('settingsOps.lry.prompt.copyRaw')}
                   </button>
                 </div>
               </div>
@@ -166,7 +168,7 @@ export function CompiledPromptDrawer({
                 <div className="lry-inline-alert is-danger" style={{ margin: '12px 0 0' }}>
                   <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
                   <span>
-                    检测到截断标记（<code>WARNING: exceeded</code>）。部分尾部内容未能进入模型视野，建议精简或归档低优先级条目。
+                    {t('settingsOps.lry.prompt.truncWarnLead')}<code>WARNING: exceeded</code>{t('settingsOps.lry.prompt.truncWarnTail')}
                   </span>
                 </div>
               )}
@@ -180,8 +182,8 @@ export function CompiledPromptDrawer({
                 }}
               >
                 {section === 'static'
-                  ? '静态段包含所有启用规则（按字典序稳定拼接）、工作流索引与代码地图指针，置于 Prompt Cache 稳定前缀内。'
-                  : '动态段即 PROJECT_NOTES.md，紧贴用户本轮消息前注入，不缓存，保持精炼可获得最高注意力权重。'}
+                  ? t('settingsOps.lry.prompt.staticDesc')
+                  : t('settingsOps.lry.prompt.dynamicDesc')}
               </div>
 
               {activeText ? (
@@ -189,7 +191,7 @@ export function CompiledPromptDrawer({
               ) : (
                 <div className="lry-empty" style={{ padding: '48px 16px' }}>
                   <FileCode2 size={20} style={{ color: 'var(--text-muted)' }} />
-                  <span style={{ fontSize: 12.5 }}>该分段当前为空，不会占用任何上下文预算。</span>
+                  <span style={{ fontSize: 12.5 }}>{t('settingsOps.lry.prompt.emptySection')}</span>
                 </div>
               )}
             </>
@@ -205,12 +207,12 @@ export function CompiledPromptDrawer({
    ============================================================================ */
 
 const ACTION_LABEL: Record<string, { text: string; tone: string }> = {
-  created: { text: '新建', tone: 'lry-badge-ok' },
-  updated: { text: '更新', tone: 'lry-badge-indigo' },
-  appended: { text: '追加', tone: 'lry-badge-indigo' },
-  auto_archived: { text: '满额归档', tone: 'lry-badge-warn' },
-  archived: { text: '归档', tone: 'lry-badge-high' },
-  restored: { text: '恢复', tone: 'lry-badge-ok' },
+  created: { get text() { return tGlobal('settingsOps.lry.audit.action.created') }, tone: 'lry-badge-ok' },
+  updated: { get text() { return tGlobal('settingsOps.lry.audit.action.updated') }, tone: 'lry-badge-indigo' },
+  appended: { get text() { return tGlobal('settingsOps.lry.audit.action.appended') }, tone: 'lry-badge-indigo' },
+  auto_archived: { get text() { return tGlobal('settingsOps.lry.audit.action.auto_archived') }, tone: 'lry-badge-warn' },
+  archived: { get text() { return tGlobal('settingsOps.lry.audit.action.archived') }, tone: 'lry-badge-high' },
+  restored: { get text() { return tGlobal('settingsOps.lry.audit.action.restored') }, tone: 'lry-badge-ok' },
 }
 
 export function AuditTimelineDrawer({
@@ -222,6 +224,7 @@ export function AuditTimelineDrawer({
   workspace: string | null
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const [loading, setLoading] = useState(false)
   const [items, setItems] = useState<LryAuditRecord[]>([])
   const [err, setErr] = useState<string | null>(null)
@@ -262,17 +265,17 @@ export function AuditTimelineDrawer({
       <aside
         className="lry-drawer"
         role="dialog"
-        aria-label="工作区变更审计日志"
+        aria-label={t('settingsOps.lry.audit.aria')}
         onClick={(e) => e.stopPropagation()}
       >
         <header className="lry-drawer-head">
           <div>
-            <h3 className="lry-drawer-title">变更记录</h3>
+            <h3 className="lry-drawer-title">{t('settingsOps.lry.audit.title')}</h3>
             <p className="lry-drawer-sub">
-              追踪 AI 角色与手动编辑对当前工作区知识资产的每次写入与归档
+              {t('settingsOps.lry.audit.sub')}
             </p>
           </div>
-          <button type="button" className="lry-icon-btn" onClick={onClose} title="关闭">
+          <button type="button" className="lry-icon-btn" onClick={onClose} title={t('settingsOps.common.close')}>
             <X size={16} />
           </button>
         </header>
@@ -292,9 +295,9 @@ export function AuditTimelineDrawer({
               <div className="lry-empty-icon">
                 <Clock size={18} />
               </div>
-              <p className="lry-empty-title">暂无写入记录</p>
+              <p className="lry-empty-title">{t('settingsOps.lry.audit.emptyTitle')}</p>
               <p className="lry-empty-desc">
-                当 AI 调用工作区工具或你在此界面编辑、归档文件时，变更轨迹会自动沉淀在此处。
+                {t('settingsOps.lry.audit.emptyDesc')}
               </p>
             </div>
           ) : (
@@ -306,9 +309,9 @@ export function AuditTimelineDrawer({
                 }
                 const actorLabel =
                   rec.agent_id === 'user-ui'
-                    ? '工作区面板'
+                    ? t('settingsOps.lry.audit.actorUi')
                     : rec.agent_id === 'unknown'
-                      ? '系统 / AI'
+                      ? t('settingsOps.lry.audit.actorSystem')
                       : rec.agent_id
                 return (
                   <div key={`${rec.ts ?? idx}-${rec.path}-${idx}`} className="lry-timeline-item">
@@ -372,6 +375,7 @@ export function CreateAssetModal({
   onClose: () => void
   onCreated: (createdId: string, isPrivate?: boolean) => void
 }) {
+  const { t } = useI18n()
   const [slug, setSlug] = useState('')
   const [topic, setTopic] = useState('')
   const [severity, setSeverity] = useState<'critical' | 'high' | 'warning' | 'info'>('critical')
@@ -406,9 +410,9 @@ export function CreateAssetModal({
   if (!kind) return null
 
   const titleMap: Record<CreateAssetKind, string> = {
-    rule: '新建项目规则',
-    workflow: '新建项目工作流',
-    memory: '沉淀项目记忆',
+    rule: t('settingsOps.lry.create.titleRule'),
+    workflow: t('settingsOps.lry.create.titleWorkflow'),
+    memory: t('settingsOps.lry.create.titleMemory'),
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -418,7 +422,7 @@ export function CreateAssetModal({
     const cleanSlug = slugifyHint(slug)
 
     if (!cleanSlug) {
-      setErr('请填写合法的文件标识（支持英文短横线或中文，不含斜杠）')
+      setErr(t('settingsOps.lry.create.invalidSlug'))
       return
     }
 
@@ -487,17 +491,17 @@ export function CreateAssetModal({
             <>
               <div className="lry-field-row">
                 <div className="lry-field">
-                  <label>文件标识（决定加载顺序）</label>
+                  <label>{t('settingsOps.lry.create.ruleSlugLabel')}</label>
                   <input
                     className="lry-input"
                     value={slug}
                     onChange={(e) => setSlug(e.target.value)}
-                    placeholder="例如 11-api-error-contract"
+                    placeholder={t('settingsOps.lry.create.ruleSlugPlaceholder')}
                     autoFocus
                   />
                 </div>
                 <div className="lry-field">
-                  <label>约束级别</label>
+                  <label>{t('settingsOps.lry.create.severityLabel')}</label>
                   <select
                     className="lry-input"
                     value={severity}
@@ -505,20 +509,20 @@ export function CreateAssetModal({
                       setSeverity(e.target.value as 'critical' | 'high' | 'warning' | 'info')
                     }
                   >
-                    <option value="critical">红线 (critical)</option>
-                    <option value="high">高优 (high)</option>
-                    <option value="warning">提醒 (warning)</option>
-                    <option value="info">说明 (info)</option>
+                    <option value="critical">{t('settingsOps.lry.create.sevCritical')}</option>
+                    <option value="high">{t('settingsOps.lry.create.sevHigh')}</option>
+                    <option value="warning">{t('settingsOps.lry.create.sevWarning')}</option>
+                    <option value="info">{t('settingsOps.lry.create.sevInfo')}</option>
                   </select>
                 </div>
               </div>
               <div className="lry-field">
-                <label>中文主题摘要</label>
+                <label>{t('settingsOps.lry.create.ruleTopicLabel')}</label>
                 <input
                   className="lry-input"
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
-                  placeholder="例如 API 错误码统一契约"
+                  placeholder={t('settingsOps.lry.create.ruleTopicPlaceholder')}
                 />
               </div>
             </>
@@ -527,22 +531,22 @@ export function CreateAssetModal({
           {kind === 'workflow' && (
             <>
               <div className="lry-field">
-                <label>工作流命令名（聊天时通过 /{slugifyHint(slug) || 'name'} 触发）</label>
+                <label>{t('settingsOps.lry.create.wfSlugLabel', { name: slugifyHint(slug) || 'name' })}</label>
                 <input
                   className="lry-input"
                   value={slug}
                   onChange={(e) => setSlug(e.target.value)}
-                  placeholder="例如 release-checklist"
+                  placeholder={t('settingsOps.lry.create.wfSlugPlaceholder')}
                   autoFocus
                 />
               </div>
               <div className="lry-field">
-                <label>一句话描述（仅此行常驻 System Prompt 索引）</label>
+                <label>{t('settingsOps.lry.create.wfDescLabel')}</label>
                 <input
                   className="lry-input"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="例如 发版前构建、测试与打包的标准核对步骤"
+                  placeholder={t('settingsOps.lry.create.wfDescPlaceholder')}
                 />
               </div>
             </>
@@ -552,17 +556,17 @@ export function CreateAssetModal({
             <>
               <div className="lry-field-row">
                 <div className="lry-field">
-                  <label>记忆标识</label>
+                  <label>{t('settingsOps.lry.create.memSlugLabel')}</label>
                   <input
                     className="lry-input"
                     value={slug}
                     onChange={(e) => setSlug(e.target.value)}
-                    placeholder="例如 auth-refactor"
+                    placeholder={t('settingsOps.lry.create.memSlugPlaceholder')}
                     autoFocus
                   />
                 </div>
                 <div className="lry-field">
-                  <label>类型</label>
+                  <label>{t('settingsOps.lry.create.memKindLabel')}</label>
                   <select
                     className="lry-input"
                     value={memKind}
@@ -570,20 +574,20 @@ export function CreateAssetModal({
                       setMemKind(e.target.value as 'adr' | 'insight' | 'handover' | 'note')
                     }
                   >
-                    <option value="adr">架构决策 (adr)</option>
-                    <option value="insight">经验洞察 (insight)</option>
-                    <option value="handover">阶段交接 (handover)</option>
-                    <option value="note">普通备忘 (note)</option>
+                    <option value="adr">{t('settingsOps.lry.create.memKindAdr')}</option>
+                    <option value="insight">{t('settingsOps.lry.create.memKindInsight')}</option>
+                    <option value="handover">{t('settingsOps.lry.create.memKindHandover')}</option>
+                    <option value="note">{t('settingsOps.lry.create.memKindNote')}</option>
                   </select>
                 </div>
               </div>
               <div className="lry-field">
-                <label>中文主题</label>
+                <label>{t('settingsOps.lry.create.memTopicLabel')}</label>
                 <input
                   className="lry-input"
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
-                  placeholder="例如 为什么最终选择静态/动态双段缓存"
+                  placeholder={t('settingsOps.lry.create.memTopicPlaceholder')}
                 />
               </div>
               <label
@@ -602,19 +606,19 @@ export function CreateAssetModal({
                   onChange={(e) => setIsPrivate(e.target.checked)}
                 />
                 <Lock size={12} />
-                存为私密记忆（写入 .lry/private/memory/，自动加入 .gitignore 不入库）
+                {t('settingsOps.lry.create.memPrivateLabel')}
               </label>
             </>
           )}
 
           <div className="lry-field">
-            <label>正文内容（可选，留空将生成结构化模板）</label>
+            <label>{t('settingsOps.lry.create.bodyLabel')}</label>
             <textarea
               className="lry-editor-textarea"
               style={{ minHeight: 130 }}
               value={body}
               onChange={(e) => setBody(e.target.value)}
-              placeholder="支持完整 Markdown 语法…"
+              placeholder={t('settingsOps.lry.create.bodyPlaceholder')}
             />
           </div>
 
@@ -625,11 +629,11 @@ export function CreateAssetModal({
 
         <div className="lry-modal-foot">
           <button type="button" className="lry-btn-ghost" onClick={onClose}>
-            取消
+            {t('settingsOps.common.cancel')}
           </button>
           <button type="submit" className="lry-btn-ink" disabled={saving}>
             {saving ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
-            创建并打开
+            {t('settingsOps.lry.create.submit')}
           </button>
         </div>
       </form>

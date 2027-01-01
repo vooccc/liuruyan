@@ -74,18 +74,26 @@ def register(registry):
     registry.register(
         name="web_extract",
         description=(
-            "抓取一个或多个网页 URL，返回其文本/Markdown 内容。"
-            "`compress=true`（默认）会用 LLM 压缩内容，减少 80-90% token 用量同时保留关键信息。"
-            "中文内容会自动使用中文提示词压缩，避免语义丢失。\n\n"
+            "抓取一个或多个网页 URL，返回结构化 Markdown 正文与元信息（标题/作者/发布时间/图片位置与链接/是否截断/部分缺失警告/实际抓取方式）。"
+            "内置微信公众号、GitHub（仓库首页/指定分支与子目录/Issue/PR/源码文件）、X/Twitter、B 站视频专属解析器，"
+            "普通网页使用 trafilatura 提纯 Markdown（自动去除导航栏与评论，保留表格与代码块），"
+            "并自动识别反爬/验证页/登录墙，严格遵守已启用引擎开关，对可恢复失败逐条降级（仅对 JS/SPA 空壳触发 Jina Reader 兜底）。\n"
+            "小于 20,000 字符的文章原样无损返回；超过 20,000 字符时 `compress=true`（默认）会做结构化摘要；"
+            "超长原文保留至 500,000 字符（单次默认返回前 80,000 字符并附 `has_more`/`next_offset`），"
+            "如需逐字核对或续读后文可传 `compress=false` 并配合 `offset`/`limit` 分页读取。"
+            "若结果带 `partial: true` 或 `warnings`，请如实向用户说明缺失范围。\n"
+            "按需读图：默认仅返回正文 `[图N]` 位置与 `images` 链接（零视觉 Token 消耗）。如需查看文章关键图表，"
+            "可传 `include_images=[1, 3]` 按 1-based 图号精准加载（单次最多 4 张），或直接将图片 URL 传入 `urls` 单独读取"
+            "（自动适配微信/知乎/B站/小红书等防盗链 Referer，通过视觉通道内联返回，非视觉模型自动降级）。\n\n"
             "何时使用：\n"
-            "✓ 已有 URL 需要获取完整内容（文章/文档/发布说明）\n"
+            "✓ 已有 URL 需要获取完整内容（公众号文章/技术文档/GitHub/X/新闻/博客）\n"
+            "✓ 需要查看网页配图或远端图片 URL（传 `include_images` 或直接传图片 URL）\n"
             "✓ 配合 `web_search` 使用：搜索→拿 URL→提取正文\n"
             "✓ 用户贴了链接让你读取\n\n"
             "何时不用：\n"
             "✗ 还不知道 URL——先用 `web_search`\n"
-            "✗ GitHub PR/Issue/Release——如果有 `execute_command`，`gh` CLI 给出更干净的结构化数据\n"
-            "✗ 读本地文件——用 `read_file`\n\n"
-            "每次最多5个 URL。"
+            "✗ 读本地文件或本地图片——用 `read_file`\n\n"
+            "每次最多 5 个 URL。"
         ),
         input_schema={
             "type": "object",
@@ -93,12 +101,12 @@ def register(registry):
                 "urls": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "要提取内容的 URL 列表（最多5个）",
+                    "description": "要提取内容的 URL 列表（最多 5 个；支持网页链接或远端图片直链）",
                     "maxItems": 5
                 },
                 "compress": {
                     "type": "boolean",
-                    "description": "使用 LLM 压缩内容（默认 true）。减少 80-90% token 用量同时保留关键信息。中文内容自动用中文提示词。",
+                    "description": "超过 20,000 字符时是否使用 LLM 压缩摘要（默认 true）。普通文章（<20,000 字符）原样无损返回；分页读取自动跳过压缩。",
                     "default": True
                 },
                 "offset": {
@@ -109,9 +117,15 @@ def register(registry):
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "每个 URL 内容最大字符数（默认 0 = 不切片）。大于 0 时，返回包含 content_length / has_more / next_offset。",
+                    "description": "每个 URL 内容最大字符数（默认 0 = 不切片，单次最多返回 80,000 字符）。大于 0 时，返回包含 content_length / has_more / next_offset。",
                     "default": 0,
                     "minimum": 0
+                },
+                "include_images": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1},
+                    "description": "可选：按 1-based 图号精准拉取网页配图供视觉模型查看（如 [1, 3] 对应正文中的 [图1]、[图3]，单次最多 4 张）。默认不传则不下载图片。",
+                    "maxItems": 4
                 }
             },
             "required": ["urls"]
@@ -229,6 +243,83 @@ def register(registry):
             "required": ["url"],
         },
         handler=_handle_browser_preview,
+        is_async=True,
+    )
+
+
+    # canvas_present：在右侧共创画布展示多图卡片、HTML/SVG 实时预览、网页调试或文档
+    from ..canvas_present_tool import _handle_canvas_present
+
+    registry.register(
+        name="canvas_present",
+        description=(
+            "Present visual deliverables on the user's right-side Co-Creation Canvas (works in both "
+            "single-agent Chat and Council / Roundtable rooms). Use this so the user can inspect, "
+            "zoom, switch viewports, compare versions (v1→v2→v3), and quote specific items back "
+            "into the chat without scrolling through chat bubbles.\n\n"
+            "WHEN TO USE:\n"
+            "✓ Multi-image / card decks (e.g. 9 diary cards, posters, UI mockups) → kind='gallery'\n"
+            "✓ Interactive HTML / CSS / JS prototypes, charts, or SVG illustrations → kind='html' or 'svg'\n"
+            "✓ Local dev servers (localhost:5173 etc.) or web pages to debug with desktop/mobile viewports → kind='web'\n"
+            "✓ Long structured reports or specs better read side-by-side → kind='markdown'\n\n"
+            "VERSIONING TIP:\n"
+            "- Reuse the same `artifact_id` (e.g. 'diary-cards', 'landing-page') on subsequent revisions "
+            "so the canvas stacks v1 → v2 → v3 in place and lets the user do Before/After comparison."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["gallery", "html", "svg", "web", "markdown"],
+                    "description": "Type of deliverable to present on the Co-Creation Canvas.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Short display title (e.g. 'AI 年终日记 · 第 4~9 张').",
+                },
+                "artifact_id": {
+                    "type": "string",
+                    "description": "Optional stable slug for in-place version stacking (v1 → v2 → v3).",
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Optional 1-line summary shown on the compact card in chat.",
+                },
+                "viewport": {
+                    "type": "string",
+                    "enum": ["desktop", "tablet", "mobile", "card"],
+                    "description": "Optional default viewport preset for html/svg/web.",
+                },
+                "images": {
+                    "type": "array",
+                    "description": "For kind='gallery': list of image objects ({path/url, title, caption}). Supports /mnt/user-data/outputs/*, workspace-relative paths, and http(s) URLs.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Local file path in /mnt/user-data/outputs/ or bound workspace."},
+                            "url": {"type": "string", "description": "Remote http(s) image URL."},
+                            "title": {"type": "string", "description": "Short card title (e.g. '04 / 09')."},
+                            "caption": {"type": "string", "description": "Optional card description."},
+                        },
+                    },
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Inline HTML, SVG, or Markdown source (when not loading from file_path).",
+                },
+                "file_path": {
+                    "type": "string",
+                    "description": "Path to a local HTML/SVG/Markdown/image file inside /mnt/user-data/outputs/ or bound workspace (preserves relative assets like ./style.css and ./img.png).",
+                },
+                "url": {
+                    "type": "string",
+                    "description": "For kind='web': full http(s) URL (e.g. 'http://localhost:5173').",
+                },
+            },
+            "required": ["kind"],
+        },
+        handler=_handle_canvas_present,
         is_async=True,
     )
 

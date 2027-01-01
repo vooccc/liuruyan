@@ -2,6 +2,9 @@ import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback, useMem
 import { createPortal } from 'react-dom'
 import { Message as MessageType, Session, getAgents, respondToolPermission, type Agent, type ToolPermissionDecision, type ToolPermissionRequestEvent } from '../api/chat'
 import { useAppStore } from '../stores/useAppStore'
+import { useCanvasStore } from '../stores/canvasStore'
+import { extractCanvasArtifactsFromChatMessages } from './canvas/canvasExtractor'
+import { CanvasQuoteChips } from './canvas/CanvasQuoteChips'
 import InlineTasksPanel from './InlineTasksPanel'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import { useChatModelManager } from './useChatModelManager'
@@ -42,9 +45,11 @@ import {
   type RitualMarker,
 } from './chatExternalHandle'
 import {
-  CHAT_SLASH_COMMANDS,
-  CHAT_UI_TEXT,
+  formatChatSessionTitle,
+  getChatSlashCommands,
 } from './chatUiText'
+import { API_HOST_PORT } from '../api/base'
+import { useI18n } from '../i18n'
 import { listLryWorkflows, type LryWorkflowListItem } from '../api/lry'
 import { useChatSessionLoader } from './useChatSessionLoader'
 import { useChatSubmitFlow } from './useChatSubmitFlow'
@@ -117,6 +122,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   { currentSession, currentAgentId, backendOnline = true, agents: agentsProp, userTitle, onSessionCreated, onLoadingChange, pendingHandoff, onConsumeHandoff }: ChatProps,
   ref,
 ) {
+  const { locale, t } = useI18n()
   // Stage B-1 / C-2 / D：messages & timelineMarkers 均直连 store，timelineItems 用 useMemo
   // 单次派生，避免写 store + setTimelineItems 造成流式每帧两次重渲染。
   const activeSessionId = currentSession?.id || ''
@@ -253,14 +259,14 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     (message: string) => {
       addToast({
         type: 'info',
-        title: '语音输入',
+        title: t('chatx.chat.voiceInputTitle'),
         desc: message,
         icon: '🎙️',
         urgency: 'medium',
         color: '#f59e0b',
       })
     },
-    [addToast],
+    [addToast, t],
   )
 
   // Ctrl+Shift+M 全局快捷键：与麦克风按钮 toggleRecording 等价。
@@ -363,8 +369,8 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     } catch (error: any) {
       addToast({
         type: 'info',
-        title: '权限审批提交失败',
-        desc: error?.message || '请重试或停止当前回合',
+        title: t('chatx.chat.permSubmitFailedTitle'),
+        desc: error?.message || t('chatx.chat.permSubmitFailedDesc'),
         icon: '⚠️',
         urgency: 'medium',
         color: '#ef4444',
@@ -372,7 +378,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     } finally {
       setPermissionSubmitting(false)
     }
-  }, [activePermissionRequest, permissionSubmitting, setPermissionMode, addToast])
+  }, [activePermissionRequest, permissionSubmitting, setPermissionMode, addToast, t])
 
   const handleOpenPermissionSettings = useCallback(() => {
     try {
@@ -419,9 +425,9 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     () => (
       currentAgent?.runtime?.type === 'acp'
         ? []
-        : getModelReasoningEffortOptions(currentModelMeta, selectedModel)
+        : getModelReasoningEffortOptions(currentModelMeta, selectedModel, locale)
     ),
-    [currentAgent?.runtime?.type, currentModelMeta, selectedModel],
+    [currentAgent?.runtime?.type, currentModelMeta, selectedModel, locale],
   )
   const contextWindowOptions = useMemo(
     () => (
@@ -850,20 +856,20 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   // 清标记并抛错，编辑器保持打开、错误上屏，用户可直接重试（截断没发生）。
   // 截断成功但后续发送失败的情况：标记已清，重试时 idx<0 自动跳过截断。
   const handleInlineEditSend = useCallback(async (message: MessageType, newText: string) => {
-    if (!currentSession?.id || isLoading) throw new Error('当前会话繁忙，无法发送')
+    if (!currentSession?.id || isLoading) throw new Error(t('chatx.chat.busyCannotSend'))
     editingMessageRef.current = message
     setEditingMessage(message)
     try {
       await handleSubmitBase(undefined, newText)
       if (editingMessageRef.current?.id === message.id) {
         clearEditMark()
-        throw new Error('发送被拦下，请稍后重试')
+        throw new Error(t('chatx.chat.sendBlockedRetry'))
       }
     } catch (e) {
       if (editingMessageRef.current?.id === message.id) clearEditMark()
       throw e
     }
-  }, [currentSession?.id, isLoading, handleSubmitBase, clearEditMark])
+  }, [currentSession?.id, isLoading, handleSubmitBase, clearEditMark, t])
 
   // 标记目标被回滚 / 删除 / 清历史等操作移走后，标记态残留会让高亮指向空——
   // 监听 messages 变化兜底清除（发送流程内的清除已在 performMarkedTruncate 做）。
@@ -901,7 +907,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   const handleSubmit = useCallback((event?: FormEvent, messageOverride?: string) => {
     const isComposerSubmit = messageOverride === undefined
     if (isComposerSubmit && hasUploadingRef.current) {
-      handleSubmitNotice('附件正在上传中', '请等待上传完成后再发送')
+      handleSubmitNotice(t('chatx.chat.uploadingTitle'), t('chatx.chat.uploadingDesc'))
       return
     }
     // 底部输入框发送时，若有上方残留的原地编辑状态，自动收起退出
@@ -923,7 +929,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       wasRecording ? text : messageOverride,
       { fromComposer: isComposerSubmit },
     )
-  }, [handleSubmitBase, clearEditMark, handleSubmitNotice])
+  }, [handleSubmitBase, clearEditMark, handleSubmitNotice, t])
 
   const activePendingAsk = useMemo(
     () => findActivePendingAsk(messages, askStatesByAskId),
@@ -999,12 +1005,12 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   const handleEnsureSession = useCallback(async (): Promise<string> => {
     if (currentSession?.id) return currentSession.id
     const effectiveAid = currentSession?.agent_id || currentAgentId || 'default'
-    const agentName = agents?.find((a) => a.id === effectiveAid)?.name || '助手'
-    const title = effectiveAid === 'default' ? '新对话' : `与${agentName}的对话`
+    const agentName = agents?.find((a) => a.id === effectiveAid)?.name || t('chat.msg.assistantFallback')
+    const title = formatChatSessionTitle(effectiveAid, agentName, locale)
     const session = await createSession(title, effectiveAid)
     onSessionCreated?.(session)
     return session.id
-  }, [currentSession?.id, currentSession?.agent_id, currentAgentId, agents, onSessionCreated])
+  }, [currentSession?.id, currentSession?.agent_id, currentAgentId, agents, onSessionCreated, t, locale])
 
   const handleMentionSelect = useCallback((item: ScopeItem) => {
     mention.handleSelect(item)
@@ -1047,7 +1053,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     } catch (err) {
       addToast({
         type: 'info',
-        title: '插话未送达',
+        title: t('chatx.chat.steerNotDelivered'),
         desc: err instanceof Error ? err.message : String(err),
         icon: '⚠️',
         urgency: 'medium',
@@ -1056,7 +1062,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     } finally {
       setAcpSteering(false)
     }
-  }, [currentSession?.id, currentAgent?.id, currentAgent?.runtime?.type, input, acpSteering, setInput, addToast])
+  }, [currentSession?.id, currentAgent?.id, currentAgent?.runtime?.type, input, acpSteering, setInput, addToast, t])
 
   // 包一层：mention dropdown 打开时拦截方向键/回车交给它；ACP 运行中按回车直接实时插话引导。
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1081,11 +1087,11 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
   const handleInplaceEditMessage = useCallback(async (message: MessageType, payload: EditMessagePayload) => {
     const sid = currentSession?.id
     if (!sid || isLoading) {
-      throw new Error('当前会话繁忙，无法编辑')
+      throw new Error(t('chatx.chat.busyCannotEdit'))
     }
     const idx = messages.findIndex((m) => m.id === message.id)
     if (idx < 0) {
-      throw new Error('未找到该消息')
+      throw new Error(t('chatx.chat.messageNotFound'))
     }
     const result = await editSessionMessage(sid, loadedStartOffset + idx, payload)
     // refreshSessionState 会重拉 messages 并刷新 store，保证编辑后立即可见
@@ -1094,14 +1100,14 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       // 后端认为没改（内容相同 / 越界等）—— 不当错，但给用户一个轻提示
       addToast({
         type: 'info',
-        title: '未修改',
-        desc: result.reason || '内容无变化',
+        title: t('chatx.chat.notModifiedTitle'),
+        desc: result.reason || t('chatx.chat.noContentChange'),
         icon: '✏️',
         urgency: 'low',
         color: '#6b7280',
       })
     }
-  }, [currentSession?.id, isLoading, messages, loadedStartOffset, refreshSessionState, addToast])
+  }, [currentSession?.id, isLoading, messages, loadedStartOffset, refreshSessionState, addToast, t])
 
   const handleRollbackToMessage = useCallback(async (message: MessageType) => {
     const sid = currentSession?.id
@@ -1109,10 +1115,10 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     const idx = messages.findIndex((m) => m.id === message.id)
     if (idx < 0) return
     const confirmed = await confirmAction(
-      '回滚到此处',
-      '该消息及之后的所有对话内容将被永久删除，无法恢复。确定要继续吗？',
+      t('chatx.chat.rollbackConfirmTitle'),
+      t('chatx.chat.rollbackConfirmBody'),
       'danger',
-      '确定回滚',
+      t('chatx.chat.rollbackConfirmAction'),
     )
     if (!confirmed) return
     try {
@@ -1131,14 +1137,14 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     } catch (error: any) {
       addToast({
         type: 'info',
-        title: '回滚失败',
-        desc: error?.message || '截断会话失败',
+        title: t('chatx.chat.rollbackFailedTitle'),
+        desc: error?.message || t('chatx.chat.rollbackFailedDesc'),
         icon: '⚠️',
         urgency: 'medium',
         color: '#ef4444',
       })
     }
-  }, [currentSession?.id, isLoading, messages, loadedStartOffset, confirmAction, refreshSessionState, addToast, syncTimelineItems, clearEditMark])
+  }, [currentSession?.id, isLoading, messages, loadedStartOffset, confirmAction, refreshSessionState, addToast, syncTimelineItems, clearEditMark, t])
 
   // v5 (2026-05-26) 单条删除：对齐 Cherry "选哪条删哪条"。
   // - user 普通消息：仅删该行
@@ -1151,9 +1157,14 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     if (idx < 0) return
     const isAssistant = message.role === 'assistant'
     const desc = isAssistant
-      ? '将永久删除这条助手回复（含其工具调用结果），不影响之后的对话。确定继续？'
-      : '将永久删除这条消息，不影响之后的对话。确定继续？'
-    const confirmed = await confirmAction('删除此条消息', desc, 'danger', '确定删除')
+      ? t('chatx.chat.deleteAssistantBody')
+      : t('chatx.chat.deleteUserBody')
+    const confirmed = await confirmAction(
+      t('chatx.chat.deleteConfirmTitle'),
+      desc,
+      'danger',
+      t('chatx.chat.deleteConfirmAction'),
+    )
     if (!confirmed) return
     try {
       const result = await deleteSessionMessage(sid, loadedStartOffset + idx)
@@ -1161,8 +1172,8 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       if (result.status === 'noop') {
         addToast({
           type: 'info',
-          title: '未删除',
-          desc: result.reason || '后端未删除任何消息',
+          title: t('chatx.chat.notDeletedTitle'),
+          desc: result.reason || t('chatx.chat.notDeletedDesc'),
           icon: '⚠️',
           urgency: 'medium',
           color: '#ef4444',
@@ -1174,18 +1185,62 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
     } catch (error: any) {
       addToast({
         type: 'info',
-        title: '删除失败',
-        desc: error?.message || '删除消息失败',
+        title: t('chatx.chat.deleteFailedTitle'),
+        desc: error?.message || t('chatx.chat.deleteFailedDesc'),
         icon: '⚠️',
         urgency: 'medium',
         color: '#ef4444',
       })
     }
-  }, [currentSession?.id, isLoading, messages, loadedStartOffset, confirmAction, refreshSessionState, addToast, clearEditMark])
+  }, [currentSession?.id, isLoading, messages, loadedStartOffset, confirmAction, refreshSessionState, addToast, clearEditMark, t])
+
+  const slashCommands = useMemo(() => getChatSlashCommands(locale), [locale])
+
+  // 共创画布 V1：把当前单聊会话的工具产出/多图/HTML 代码块同步至右侧画布仓库
+  // 历史加载阶段静默水合（autoOpenNewLive=false），流式新产出时自动滑出画布。
+  useEffect(() => {
+    if (!activeSessionId || isSessionLoading) return
+    const { items, signature } = extractCanvasArtifactsFromChatMessages(messages, {
+      sessionId: activeSessionId,
+      agents,
+      defaultAgent: currentAgent,
+    })
+    useCanvasStore.getState().syncExtractedArtifacts(activeSessionId, items, {
+      autoOpenNewLive: isLoading && !isLoadingOlderHistory,
+      signature,
+    })
+  }, [activeSessionId, agents, currentAgent, isLoading, isLoadingOlderHistory, isSessionLoading, messages])
+
+  // 共创画布反向引用：结构化引用已作为简洁胶囊挂在输入框上方，这里仅聚焦输入框；纯文本兜底才写回正文
+  const pendingCanvasQuote = useCanvasStore((s) => s.pendingQuote)
+  useEffect(() => {
+    if (!pendingCanvasQuote || !activeSessionId || pendingCanvasQuote.scopeKey !== activeSessionId) {
+      return
+    }
+    const { nonce, text, ref } = pendingCanvasQuote
+    useCanvasStore.getState().consumeComposerQuote(activeSessionId, nonce)
+    if (!ref) {
+      setInput((prev) => {
+        const trimmed = prev.trim()
+        if (!trimmed) return text
+        if (prev.includes(text.trim())) return prev
+        return `${text}\n${prev}`
+      })
+    }
+    requestAnimationFrame(() => {
+      const el = inputRef.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    })
+  }, [activeSessionId, pendingCanvasQuote, setInput])
 
   return (
     <div
       className={`chat-container${isEmptyStage ? ' chat-container--empty' : ''}`}
+      data-canvas-scope={activeSessionId || ''}
+      data-canvas-session={activeSessionId || ''}
       onDragOver={(e) => {
         if (hasDraggedFiles(e.dataTransfer)) {
           e.preventDefault()
@@ -1200,7 +1255,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
       {!backendOnline && (
         <div className="offline-banner">
           <span className="offline-dot"></span>
-          {CHAT_UI_TEXT.offlineBanner}
+          {t('chat.offlineBanner', { hostPort: API_HOST_PORT })}
         </div>
       )}
 
@@ -1272,7 +1327,7 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         )}
         commandsPanel={showCommands ? (
             <ChatCommandsPanel
-              commands={CHAT_SLASH_COMMANDS}
+              commands={slashCommands}
               filter={input}
               onClose={() => setShowCommands(false)}
               onSelect={selectCommand}
@@ -1290,7 +1345,10 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
             />
           ) : null}
         attachmentsSlot={(
-          <ChatAttachmentChips attachments={attachments} onRemove={removeAttachment} />
+          <>
+            <CanvasQuoteChips scopeKey={activeSessionId} />
+            <ChatAttachmentChips attachments={attachments} onRemove={removeAttachment} />
+          </>
         )}
         onPasteFiles={handleChooseFiles}
         onDropFiles={handleChooseFiles}
@@ -1300,12 +1358,13 @@ const Chat = forwardRef<ChatHandle, ChatProps>(function Chat(
         onKeyDown={handleKeyDown}
         placeholder={
           isWaitingAskChoice
-            ? '可直接输入或发图回复，发送将跳过上方选择卡…'
+            ? t('chat.placeholder.askChoice')
             : currentAgent?.runtime?.type === 'acp' && isLoading
-            ? `运行中，继续输入并按 Enter 可实时插话引导 ${currentAgentName}…`
+            ? t('chat.placeholder.acpSteer', { name: currentAgentName || '' })
             : getChatInputPlaceholder(permissionMode, {
               isEmpty: isEmptyStage,
               agentName: currentAgentName,
+              locale,
             })
         }
         bottomToolbar={(

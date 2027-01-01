@@ -133,6 +133,22 @@ class MailboxHub:
             return count
         return 0
 
+    def demote_matching_urgent(
+        self,
+        member_id: str,
+        predicate: Any,
+    ) -> int:
+        """Demote matching urgent messages to urgent=False without dropping them."""
+        q = self._queues.get(member_id)
+        if not q:
+            return 0
+        demoted = 0
+        for msg in q:
+            if msg.urgent and predicate(msg):
+                msg.urgent = False
+                demoted += 1
+        return demoted
+
     def snapshot(self) -> Dict[str, Any]:
         return {
             "queues": {

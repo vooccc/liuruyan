@@ -48,6 +48,7 @@ import type {
   ConnectionTestResult,
   ModelCatalogItem,
 } from './types'
+import { useI18n, t as tGlobal } from '../i18n'
 
 const PREFIX = `${API_BASE}/api/compute-accounts`
 const DEVIN_KEYS_URL = 'https://app.devin.ai/settings/api-keys'
@@ -109,7 +110,7 @@ async function parseApiError(res: Response, fallback: string): Promise<string> {
 async function fetchDevinPluginStatus(): Promise<DevinLocalStatus> {
   const res = await fetch(`${PREFIX}/devin-plugin/status`)
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '获取 Devin 插件状态失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errStatus')))
   }
   return res.json()
 }
@@ -124,7 +125,7 @@ async function importDevinCredentialApi(
     body: JSON.stringify({ credential, label }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '导入 Devin 凭据失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errImportCred')))
   }
   return res.json()
 }
@@ -139,7 +140,7 @@ async function importLocalDevinApi(
     body: JSON.stringify({ source, label }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '导入本机 Devin 登录态失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errImportLocal')))
   }
   return res.json()
 }
@@ -155,7 +156,7 @@ async function batchActionDevinApi(action: 'remove_invalid' | 'enable_all' | 'di
     body: JSON.stringify({ action }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '批量操作失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errBatch')))
   }
   return res.json()
 }
@@ -170,7 +171,7 @@ async function startDevinBrowserLoginApi(): Promise<{
 }> {
   const res = await fetch(`${PREFIX}/devin-plugin/login/start`, { method: 'POST' })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '无法启动 Devin 浏览器登录'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errStartLogin')))
   }
   return res.json()
 }
@@ -185,7 +186,7 @@ async function completeDevinCallbackApi(
     body: JSON.stringify({ login_id: loginId, callback_input: callbackInput }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '提交浏览器回调失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errCallback')))
   }
   return res.json()
 }
@@ -200,7 +201,7 @@ async function exchangeDevinAuthCodeApi(
     body: JSON.stringify({ code, label }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '兑换 Devin 授权码失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errExchangeCode')))
   }
   return res.json()
 }
@@ -216,7 +217,7 @@ async function loginDevinPasswordApi(
     body: JSON.stringify({ email, password, label }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, 'Devin 邮箱密码登录失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.devin.errPasswordLogin')))
   }
   return res.json()
 }
@@ -231,27 +232,27 @@ function getQuotaLevel(pct: number | null | undefined): 'ok' | 'warn' | 'danger'
 function authTypeBadgeText(authType?: string, hasRefresh?: boolean): string {
   switch (authType) {
     case 'browser_oauth':
-      return '浏览器授权'
+      return tGlobal('compute.common.browserAuth')
     case 'browser_code':
-      return hasRefresh ? '授权码 · 自动续签' : '浏览器授权码'
+      return hasRefresh ? tGlobal('compute.devin.authCodeAutoRefresh') : tGlobal('compute.devin.authBrowserCode')
     case 'auth1_login':
-      return '邮密 · Auth1 续签'
+      return tGlobal('compute.devin.authPwdRefresh')
     case 'auth1_token':
-      return 'Auth1 自动续签'
+      return tGlobal('compute.devin.auth1AutoRefresh')
     case 'api_key':
-      return 'cog_ 自动续签'
+      return tGlobal('compute.devin.authCogAutoRefresh')
     case 'local_cli':
-      return 'CLI 自动跟随'
+      return tGlobal('compute.devin.authCliFollow')
     case 'local_desktop':
-      return '本机桌面端'
+      return tGlobal('compute.devin.authLocalDesktop')
     case 'fast_context':
-      return 'Fast Context 复用'
+      return tGlobal('compute.devin.authFastContext')
     case 'wf_bridge':
-      return hasRefresh ? 'Auth1 自动续签' : 'Session Token'
+      return hasRefresh ? tGlobal('compute.devin.auth1AutoRefresh') : 'Session Token'
     case 'session_token':
       return 'Session Token'
     default:
-      return hasRefresh ? '自动续签' : 'Session Token'
+      return hasRefresh ? tGlobal('compute.devin.authAutoRefresh') : 'Session Token'
   }
 }
 
@@ -261,22 +262,22 @@ function renderDevinCostBadge(m: ModelCatalogItem) {
   const tier = m.cost_tier
   if (tier === 'low') {
     return (
-      <span className="ca-tier-tag tag-med" title={m.billing_status_note || '低消耗档'}>
-        低消耗
+      <span className="ca-tier-tag tag-med" title={m.billing_status_note || tGlobal('compute.devin.costLowTip')}>
+        {tGlobal('compute.devin.costLow')}
       </span>
     )
   }
   if (tier === 'medium') {
     return (
-      <span className="ca-tier-tag tag-high" title={m.billing_status_note || '标准消耗档'}>
-        标准档
+      <span className="ca-tier-tag tag-high" title={m.billing_status_note || tGlobal('compute.devin.costMedTip')}>
+        {tGlobal('compute.devin.costMed')}
       </span>
     )
   }
   if (tier === 'high') {
     return (
-      <span className="ca-tier-tag tag-claude" title={m.billing_status_note || '高消耗档'}>
-        高消耗
+      <span className="ca-tier-tag tag-claude" title={m.billing_status_note || tGlobal('compute.devin.costHighTip')}>
+        {tGlobal('compute.devin.costHigh')}
       </span>
     )
   }
@@ -288,6 +289,7 @@ interface Props {
 }
 
 export function DevinSection({ onAccountsChanged }: Props) {
+  const { t } = useI18n()
   const [accounts, setAccounts] = useState<ComputeAccountItem[]>([])
   const [models, setModels] = useState<ModelCatalogItem[]>([])
   const [enabledKeys, setEnabledKeys] = useState<Set<string>>(new Set())
@@ -381,7 +383,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
 
   const afterAccountBound = useCallback(
     async (baseMessage: string, syncedModels?: number) => {
-      const countTip = syncedModels ? `，已自动同步 ${syncedModels} 款可用模型` : ''
+      const countTip = syncedModels ? t('compute.devin.syncedModelsSuffix', { count: syncedModels }) : ''
       flashNotice(`${baseMessage}${countTip}`)
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged()
@@ -396,7 +398,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
       setCopiedUrlKey(key)
       window.setTimeout(() => setCopiedUrlKey((prev) => (prev === key ? null : prev)), 1800)
     } catch {
-      setError('复制到剪贴板失败，请手动选中复制')
+      setError(t('compute.devin.errCopy'))
     }
   }, [])
 
@@ -413,9 +415,9 @@ export function DevinSection({ onAccountsChanged }: Props) {
           setLoginSession(null)
           setShowManualCallback(false)
           setCallbackInput('')
-          await afterAccountBound('Devin 浏览器授权成功', result.synced_models)
+          await afterAccountBound(t('compute.devin.loginSuccess'), result.synced_models)
         } else if (result.status === 'error' || result.status === 'timeout' || result.status === 'cancelled') {
-          setError(result.error || 'Devin 浏览器授权超时或已取消，请重新发起')
+          setError(result.error || t('compute.devin.errLoginTimeout'))
           setLoginSession(null)
         }
       } catch (err) {
@@ -469,7 +471,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
     if (!loginSession) return
     const trimmed = callbackInput.trim()
     if (!trimmed) {
-      setError('请粘贴浏览器回调链接（含 code=...）或授权码')
+      setError(t('compute.devin.errEmptyCallback'))
       return
     }
     setSubmittingCallback(true)
@@ -479,7 +481,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
       setLoginSession(null)
       setShowManualCallback(false)
       setCallbackInput('')
-      await afterAccountBound('Devin 浏览器授权成功', res.synced_models)
+      await afterAccountBound(t('compute.devin.loginSuccess'), res.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -490,7 +492,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
   const handleExchangeCode = async () => {
     const trimmed = authCodeInput.trim()
     if (!trimmed) {
-      setError('请粘贴从 Devin 授权页面复制的授权码')
+      setError(t('compute.devin.errEmptyCode'))
       return
     }
     setSubmittingCode(true)
@@ -500,7 +502,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
       setAuthCodeInput('')
       setLabelInput('')
       setShowAddBox(false)
-      await afterAccountBound('Devin 浏览器授权码绑定成功', res.synced_models)
+      await afterAccountBound(t('compute.devin.codeSuccess'), res.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -511,7 +513,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
   const handlePasswordLogin = async () => {
     const email = emailInput.trim()
     if (!email || !passwordInput) {
-      setError('请输入 Devin  / Cursor 账号邮箱和密码')
+      setError(t('compute.devin.errEmptyPwd'))
       return
     }
     setSubmittingPassword(true)
@@ -521,7 +523,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
       setPasswordInput('')
       setLabelInput('')
       setShowAddBox(false)
-      await afterAccountBound('Devin 邮箱密码登录成功', res.synced_models)
+      await afterAccountBound(t('compute.devin.pwdSuccess'), res.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -532,7 +534,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
   const handleImportKey = async () => {
     const trimmed = credentialInput.trim()
     if (!trimmed) {
-      setError('请粘贴 cog_ API Key、auth1_ 长期令牌或 devin-session-token$ 令牌')
+      setError(t('compute.devin.errEmptyCred'))
       return
     }
     setImportingKey(true)
@@ -542,7 +544,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
       setCredentialInput('')
       setLabelInput('')
       setShowAddBox(false)
-      await afterAccountBound('Devin 账号已接入', res.synced_models)
+      await afterAccountBound(t('compute.devin.keySuccess'), res.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -555,7 +557,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
     setError(null)
     try {
       const res = await importLocalDevinApi(source)
-      await afterAccountBound('已从本机导入 Devin 登录态', res.synced_models)
+      await afterAccountBound(t('compute.devin.localSuccess'), res.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -569,11 +571,11 @@ export function DevinSection({ onAccountsChanged }: Props) {
     try {
       const res = await batchActionDevinApi(action)
       if (action === 'remove_invalid') {
-        flashNotice(res.affected > 0 ? `已清理 ${res.affected} 个失效账号` : '当前无失效账号')
+        flashNotice(res.affected > 0 ? t('compute.devin.batchRemoved', { count: res.affected }) : t('compute.devin.batchNoneInvalid'))
       } else if (action === 'enable_all') {
-        flashNotice(`已启用 ${res.affected} 个账号`)
+        flashNotice(t('compute.devin.batchEnabled', { count: res.affected }))
       } else {
-        flashNotice(`已停用 ${res.affected} 个账号`)
+        flashNotice(t('compute.devin.batchDisabled', { count: res.affected }))
       }
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged()
@@ -598,7 +600,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
         } else {
           setEnabledKeys(new Set(result.models.map((m) => m.id)))
         }
-        flashNotice(`已同步 ${result.count} 款 Devin 授权模型`)
+        flashNotice(t('compute.devin.syncedModels', { count: result.count }))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
         onAccountsChanged()
       }
@@ -623,7 +625,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
   }
 
   const handleDelete = async (accountId: string, label?: string) => {
-    if (!window.confirm(`确定要解除 Devin 账号【${label || accountId}】的关联吗？`)) return
+    if (!window.confirm(t('compute.devin.confirmDelete', { target: label || accountId }))) return
     setDeletingId(accountId)
     setError(null)
     try {
@@ -692,7 +694,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
     try {
       await setEnabledModels('devin', Array.from(next))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      flashNotice('模型配置已生效')
+      flashNotice(t('compute.common.modelsApplied'))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -754,11 +756,11 @@ export function DevinSection({ onAccountsChanged }: Props) {
     if (!localStatus) return ''
     const found: string[] = []
     if (localStatus.cli_credentials_exists) found.push('CLI credentials.toml')
-    if (localStatus.desktop_session_exists) found.push('Devin 桌面端')
+    if (localStatus.desktop_session_exists) found.push(t('compute.devin.localDesktopName'))
     if (localStatus.fast_context_token_exists) found.push('Fast Context')
     return found.length > 0
-      ? `已检测到本机：${found.join(' / ')}（未安装也可直接浏览器登录）`
-      : '无需安装 Devin 客户端，支持浏览器一键登录、授权码、邮箱密码或 cog_ Key'
+      ? t('compute.devin.localDetectedHint', { items: found.join(' / ') })
+      : t('compute.devin.localNotDetectedHint')
   }, [localStatus])
 
   const isConfigured = accounts.length > 0
@@ -772,10 +774,10 @@ export function DevinSection({ onAccountsChanged }: Props) {
           </div>
           <div className="ca-compact-header-info">
             <div className="ca-compact-title-row">
-              <h1 className="ca-compact-title">Devin 算力账号</h1>
+              <h1 className="ca-compact-title">{t('compute.devin.title')}</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已接入 · Connect-RPC' : '未配置'}
+                {isConfigured ? t('compute.devin.statusConnected') : t('compute.common.unconfigured')}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -789,7 +791,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
               )}
             </div>
             <span className="ca-compact-subtitle">
-              Cognition Devin 实验通道 · 支持浏览器登录、持久 Key 与多号故障转移
+              {t('compute.devin.subtitle')}
             </span>
           </div>
         </div>
@@ -802,7 +804,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
             disabled={startingLogin || !!loginSession}
           >
             {startingLogin ? <Loader2 size={13} className="animate-spin" /> : <Globe size={13} />}
-            {loginSession ? '等待授权…' : '浏览器登录'}
+            {loginSession ? t('compute.common.waitingAuth') : t('compute.common.browserLogin')}
           </button>
           <button
             type="button"
@@ -816,17 +818,17 @@ export function DevinSection({ onAccountsChanged }: Props) {
             }}
           >
             <KeyRound size={13} />
-            授权码 / Key
+            {t('compute.devin.codeOrKeyBtn')}
           </button>
           <button
             type="button"
             className="ca-btn ca-btn-secondary ca-btn-sm"
-            title={localHintText || '自动读取本机 Devin CLI / 桌面端 / Fast Context 登录态'}
+            title={localHintText || t('compute.devin.importLocalFallbackTip')}
             onClick={() => void handleImportLocal('auto')}
             disabled={importingLocal}
           >
             {importingLocal ? <Loader2 size={13} className="animate-spin" /> : <FolderDown size={13} />}
-            {importingLocal ? '导入中…' : '本机导入'}
+            {importingLocal ? t('compute.common.importingEllipsis') : t('compute.common.importLocal')}
           </button>
           <button
             type="button"
@@ -835,7 +837,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
             disabled={syncing || !isConfigured}
           >
             <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
-            {syncing ? '同步中…' : '同步模型'}
+            {syncing ? t('compute.common.syncingEllipsis') : t('compute.common.syncModels')}
           </button>
           <button
             type="button"
@@ -844,7 +846,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
             disabled={testing || !isConfigured}
           >
             <Zap size={13} />
-            {testing ? '测速中…' : '测速'}
+            {testing ? t('compute.common.testingEllipsis') : t('compute.common.speedTest')}
           </button>
         </div>
       </header>
@@ -854,19 +856,18 @@ export function DevinSection({ onAccountsChanged }: Props) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
-              <span>等待浏览器完成 Devin 授权（无需安装本机客户端）…</span>
+              <span>{t('compute.devin.waitingAuthTitle')}</span>
             </div>
             <button
               type="button"
               className="ca-btn ca-btn-ghost ca-btn-xs"
               onClick={() => void cancelBrowserLogin()}
             >
-              取消
+              {t('compute.common.cancel')}
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            已在系统浏览器打开 <code>app.devin.ai</code> 登录页（支持 Google / GitHub / 企业 SSO / 邮箱登录）。
-            授权完成后会自动通过本机 <code>127.0.0.1</code> loopback 回调换取 Token 并同步可用模型。
+            {t('compute.devin.waitingAuthDesc1')} <code>app.devin.ai</code> {t('compute.devin.waitingAuthDesc2')} <code>127.0.0.1</code> {t('compute.devin.waitingAuthDesc3')}
           </p>
           <div className="ca-auth-step-actions" style={{ flexWrap: 'wrap' }}>
             <button
@@ -875,7 +876,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
               onClick={() => void openExternal(loginSession.authUrl)}
             >
               <ExternalLink size={12} />
-              重新打开授权页
+              {t('compute.common.reopenAuthPage')}
             </button>
             <button
               type="button"
@@ -883,14 +884,14 @@ export function DevinSection({ onAccountsChanged }: Props) {
               onClick={() => void copyToClipboard('pkce', loginSession.authUrl)}
             >
               {copiedUrlKey === 'pkce' ? <Check size={12} /> : <Copy size={12} />}
-              {copiedUrlKey === 'pkce' ? '已复制' : '复制授权链接'}
+              {copiedUrlKey === 'pkce' ? t('compute.common.copied') : t('compute.common.copyAuthLink')}
             </button>
             <button
               type="button"
               className="ca-btn ca-btn-ghost ca-btn-xs"
               onClick={() => setShowManualCallback((v) => !v)}
             >
-              {showManualCallback ? '收起手动回调' : '未自动跳转？手动粘贴回调'}
+              {showManualCallback ? t('compute.common.collapseManualCallback') : t('compute.common.expandManualCallback')}
             </button>
             <button
               type="button"
@@ -903,7 +904,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
               }}
             >
               <Ticket size={12} />
-              改用浏览器授权码模式
+              {t('compute.devin.switchToCodeMode')}
             </button>
           </div>
 
@@ -914,7 +915,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                 className="ca-wb-text-input"
                 value={callbackInput}
                 onChange={(e) => setCallbackInput(e.target.value)}
-                placeholder="粘贴浏览器地址栏的 http://127.0.0.1:.../callback?code=...&state=..."
+                placeholder={t('compute.devin.callbackPlaceholder')}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleSubmitCallbackFallback()
                 }}
@@ -926,7 +927,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                 disabled={submittingCallback || !callbackInput.trim()}
               >
                 {submittingCallback ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                {submittingCallback ? '交换中…' : '提交回调'}
+                {submittingCallback ? t('compute.common.exchangingCallback') : t('compute.common.submitCallback')}
               </button>
             </div>
           )}
@@ -945,7 +946,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                 onClick={() => setAddTab('code')}
               >
                 <Ticket size={12} />
-                浏览器授权码
+                {t('compute.devin.authBrowserCode')}
               </button>
               <button
                 type="button"
@@ -953,7 +954,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                 onClick={() => setAddTab('password')}
               >
                 <Mail size={12} />
-                邮箱密码登录
+                {t('compute.devin.tabPassword')}
               </button>
               <button
                 type="button"
@@ -972,7 +973,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   onClick={() => void openExternal(DEVIN_KEYS_URL)}
                 >
                   <ExternalLink size={11} />
-                  获取 cog_ Key
+                  {t('compute.devin.getCogKey')}
                 </button>
               )}
               <button
@@ -980,7 +981,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                 className="ca-btn ca-btn-ghost ca-btn-xs"
                 onClick={() => setShowAddBox(false)}
               >
-                收起
+                {t('compute.common.collapse')}
               </button>
             </div>
           </div>
@@ -988,7 +989,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
           {addTab === 'code' && (
             <>
               <p className="ca-wb-inline-sub">
-                适合远程浏览器或本机 loopback 受限场景：第 1 步在浏览器打开授权码页并登录复制授权码，第 2 步粘贴到下方完成兑换（若返回 <code>auth1_</code> 将自动启用长期续签）。
+                {t('compute.devin.codeTabDesc1')} <code>auth1_</code> {t('compute.devin.codeTabDesc2')}
               </p>
               <div className="ca-auth-step-actions" style={{ marginBottom: '6px' }}>
                 <button
@@ -997,7 +998,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   onClick={() => void openExternal(showCodeUrl)}
                 >
                   <ExternalLink size={12} />
-                  1. 打开 Devin 授权码页
+                  {t('compute.devin.openCodePage')}
                 </button>
                 <button
                   type="button"
@@ -1005,7 +1006,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   onClick={() => void copyToClipboard('show-code', showCodeUrl)}
                 >
                   {copiedUrlKey === 'show-code' ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedUrlKey === 'show-code' ? '已复制链接' : '复制授权码页链接'}
+                  {copiedUrlKey === 'show-code' ? t('compute.devin.copiedCodeLink') : t('compute.devin.copyCodeLink')}
                 </button>
               </div>
               <div className="ca-wb-inline-row">
@@ -1014,7 +1015,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   className="ca-wb-text-input"
                   value={authCodeInput}
                   onChange={(e) => setAuthCodeInput(e.target.value)}
-                  placeholder="2. 粘贴浏览器页面显示的授权码"
+                  placeholder={t('compute.devin.codePlaceholder')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleExchangeCode()
                   }}
@@ -1025,7 +1026,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   style={{ maxWidth: '150px', fontFamily: 'inherit' }}
                   value={labelInput}
                   onChange={(e) => setLabelInput(e.target.value)}
-                  placeholder="备注名（可选）"
+                  placeholder={t('compute.common.remarkShortOptional')}
                 />
                 <button
                   type="button"
@@ -1034,7 +1035,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   disabled={submittingCode || !authCodeInput.trim()}
                 >
                   {submittingCode ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                  {submittingCode ? '兑换中…' : '兑换并绑定'}
+                  {submittingCode ? t('compute.devin.exchanging') : t('compute.devin.exchangeAndBind')}
                 </button>
               </div>
             </>
@@ -1043,7 +1044,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
           {addTab === 'password' && (
             <>
               <p className="ca-wb-inline-sub">
-                适用于使用邮箱和密码注册的 Devin  / Cursor 账号，登录后自动保留 <code>auth1_</code> 长期凭据以支持会话自动续签。若账号通过 Google / GitHub / 企业 SSO 注册，请点击上方「浏览器登录」。
+                {t('compute.devin.pwdTabDesc1')} <code>auth1_</code> {t('compute.devin.pwdTabDesc2')}
               </p>
               <div className="ca-wb-inline-row" style={{ flexWrap: 'wrap' }}>
                 <input
@@ -1052,7 +1053,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   style={{ minWidth: '180px', fontFamily: 'inherit' }}
                   value={emailInput}
                   onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="Devin  / Cursor 邮箱"
+                  placeholder={t('compute.devin.emailPlaceholder')}
                 />
                 <input
                   type="password"
@@ -1060,7 +1061,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   style={{ minWidth: '160px' }}
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="账号密码"
+                  placeholder={t('compute.devin.pwdPlaceholder')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handlePasswordLogin()
                   }}
@@ -1071,7 +1072,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   style={{ maxWidth: '140px', fontFamily: 'inherit' }}
                   value={labelInput}
                   onChange={(e) => setLabelInput(e.target.value)}
-                  placeholder="备注名（可选）"
+                  placeholder={t('compute.common.remarkShortOptional')}
                 />
                 <button
                   type="button"
@@ -1080,7 +1081,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   disabled={submittingPassword || !emailInput.trim() || !passwordInput}
                 >
                   {submittingPassword ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                  {submittingPassword ? '登录中…' : '登录并绑定'}
+                  {submittingPassword ? t('compute.devin.loggingIn') : t('compute.devin.loginAndBind')}
                 </button>
               </div>
             </>
@@ -1089,8 +1090,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
           {addTab === 'key' && (
             <>
               <p className="ca-wb-inline-sub">
-                支持粘贴 <code>cog_...</code> 持久 API Key（零过期自动铸币）、<code>auth1_...</code> 长期凭证（自动续签）
-                或 <code>devin-session-token$...</code> 会话令牌；凭据仅保存在本地算力池配置中。
+                {t('compute.devin.keyTabDesc1')} <code>cog_...</code> {t('compute.devin.keyTabDesc2')}<code>auth1_...</code> {t('compute.devin.keyTabDesc3')} <code>devin-session-token$...</code> {t('compute.devin.keyTabDesc4')}
               </p>
 
               <div className="ca-wb-inline-row">
@@ -1099,7 +1099,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   className="ca-wb-text-input"
                   value={credentialInput}
                   onChange={(e) => setCredentialInput(e.target.value)}
-                  placeholder="粘贴 cog_... / auth1_... / devin-session-token$..."
+                  placeholder={t('compute.devin.credPlaceholder')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleImportKey()
                   }}
@@ -1110,7 +1110,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   style={{ maxWidth: '150px', fontFamily: 'inherit' }}
                   value={labelInput}
                   onChange={(e) => setLabelInput(e.target.value)}
-                  placeholder="备注名（可选）"
+                  placeholder={t('compute.common.remarkShortOptional')}
                 />
                 <button
                   type="button"
@@ -1119,7 +1119,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   disabled={importingKey || !credentialInput.trim()}
                 >
                   {importingKey ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                  {importingKey ? '验证中…' : '验证并加入'}
+                  {importingKey ? t('compute.devin.verifying') : t('compute.devin.verifyAndAdd')}
                 </button>
               </div>
 
@@ -1133,7 +1133,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                       disabled={importingLocal}
                     >
                       <FolderDown size={11} />
-                      导入 CLI credentials.toml
+                      {t('compute.devin.importCliBtn')}
                     </button>
                   )}
                   {localStatus.desktop_session_exists && (
@@ -1144,7 +1144,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                       disabled={importingLocal}
                     >
                       <FolderDown size={11} />
-                      导入本机 Devin 桌面端
+                      {t('compute.devin.importDesktopBtn')}
                       {localStatus.desktop_version ? ` (${localStatus.desktop_version})` : ''}
                     </button>
                   )}
@@ -1156,7 +1156,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                       disabled={importingLocal}
                     >
                       <FolderDown size={11} />
-                      复用 Fast Context 凭据
+                      {t('compute.devin.importFastContextBtn')}
                     </button>
                   )}
                 </div>
@@ -1179,13 +1179,13 @@ export function DevinSection({ onAccountsChanged }: Props) {
           <span className="ca-test-alert-text">
             {testResult.ok ? (
               <>
-                <strong>连通性测试通过：</strong>延迟 <strong>{testResult.latency_ms}ms</strong>
-                {testResult.email ? <>（{testResult.email}）</> : null}，当前目录{' '}
-                <strong>{models.length}</strong> 款可用模型。
+                <strong>{t('compute.common.testPassedPrefix')}</strong>{t('compute.common.testLatencyPrefix')} <strong>{testResult.latency_ms}ms</strong>
+                {testResult.email ? <>（{testResult.email}）</> : null}{t('compute.common.testModelsDevinMid')}{' '}
+                <strong>{models.length}</strong> {t('compute.common.testModelsSuffix')}
               </>
             ) : (
               <>
-                <strong>测速异常：</strong>
+                <strong>{t('compute.common.testErrorPrefix')}</strong>
                 {testResult.error}
               </>
             )}
@@ -1196,7 +1196,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
       {!loading && accounts.length > 0 && (
         <div className="ca-section-head ca-devin-pool-head">
           <span className="ca-section-head-title">
-            Devin 账号节点
+            {t('compute.devin.nodesTitle')}
             <span className="ca-section-head-count">
               {filteredAccounts.length === accounts.length
                 ? accounts.length
@@ -1212,7 +1212,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                     type="text"
                     value={accountSearch}
                     onChange={(e) => setAccountSearch(e.target.value)}
-                    placeholder="搜索账号…"
+                    placeholder={t('compute.devin.searchAccountPlaceholder')}
                     className="ca-model-search-field"
                   />
                 </div>
@@ -1224,14 +1224,14 @@ export function DevinSection({ onAccountsChanged }: Props) {
                     className={`ca-btn ${accountFilter === 'all' ? 'ca-btn-secondary' : 'ca-btn-ghost'} ca-btn-xs`}
                     onClick={() => setAccountFilter('all')}
                   >
-                    全部
+                    {t('compute.devin.filterAll')}
                   </button>
                   <button
                     type="button"
                     className={`ca-btn ${accountFilter === 'enabled' ? 'ca-btn-secondary' : 'ca-btn-ghost'} ca-btn-xs`}
                     onClick={() => setAccountFilter('enabled')}
                   >
-                    已启用 ({enabledAccountsCount})
+                    {t('compute.devin.filterEnabled', { count: enabledAccountsCount })}
                   </button>
                   {disabledAccountsCount > 0 && (
                     <button
@@ -1239,7 +1239,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                       className={`ca-btn ${accountFilter === 'disabled' ? 'ca-btn-secondary' : 'ca-btn-ghost'} ca-btn-xs`}
                       onClick={() => setAccountFilter('disabled')}
                     >
-                      已停用 ({disabledAccountsCount})
+                      {t('compute.devin.filterDisabled', { count: disabledAccountsCount })}
                     </button>
                   )}
                 </>
@@ -1251,7 +1251,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   onClick={() => void handleBatchAction('enable_all')}
                   disabled={batchActing}
                 >
-                  全部启用
+                  {t('compute.devin.enableAll')}
                 </button>
               )}
               {enabledAccountsCount > 0 && (
@@ -1261,7 +1261,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   onClick={() => void handleBatchAction('disable_all')}
                   disabled={batchActing}
                 >
-                  全部停用
+                  {t('compute.devin.disableAll')}
                 </button>
               )}
               {invalidAccountsCount > 0 && (
@@ -1273,7 +1273,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   disabled={batchActing}
                 >
                   <Trash2 size={11} />
-                  清理失效 ({invalidAccountsCount})
+                  {t('compute.devin.cleanInvalid', { count: invalidAccountsCount })}
                 </button>
               )}
             </div>
@@ -1285,7 +1285,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
         {loading && accounts.length === 0 ? (
           <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-            <span>正在加载 Devin 算力池…</span>
+            <span>{t('compute.devin.loadingPool')}</span>
           </div>
         ) : accounts.length === 0 ? (
           <div className="ca-card-section ca-empty-account-card">
@@ -1294,11 +1294,11 @@ export function DevinSection({ onAccountsChanged }: Props) {
                 <DevinLogoIcon size={44} />
               </div>
               <div className="ca-empty-card-text">
-                <h3>尚未绑定 Devin 账号</h3>
+                <h3>{t('compute.devin.emptyTitle')}</h3>
                 <p>
-                  点击「浏览器一键登录」即可直接调出系统浏览器完成授权并自动获取可用 Token，
-                  <strong>无需在本机安装 Devin 客户端或 CLI</strong>；同时也支持浏览器授权码、邮箱密码、
-                  <code>cog_</code> 持久 API Key 与本机登录态导入。
+                  {t('compute.devin.emptyDesc1')}
+                  <strong>{t('compute.devin.emptyDescStrong')}</strong>{t('compute.devin.emptyDesc2')}
+                  <code>cog_</code> {t('compute.devin.emptyDesc3')}
                 </p>
                 {localHintText && (
                   <p style={{ marginTop: '6px', fontSize: '11.5px', color: 'var(--ca-accent-deep)' }}>
@@ -1314,7 +1314,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   disabled={startingLogin || !!loginSession}
                 >
                   {startingLogin ? <Loader2 size={14} className="animate-spin" /> : <Globe size={14} />}
-                  {loginSession ? '等待浏览器授权…' : '浏览器一键登录'}
+                  {loginSession ? t('compute.devin.waitingBrowserAuth') : t('compute.devin.oneClickLogin')}
                 </button>
                 {localStatus?.any_local_available && (
                   <button
@@ -1324,7 +1324,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                     disabled={importingLocal}
                   >
                     {importingLocal ? <Loader2 size={14} className="animate-spin" /> : <FolderDown size={14} />}
-                    一键导入本机 Devin
+                    {t('compute.devin.oneClickImportLocal')}
                   </button>
                 )}
                 <button
@@ -1333,7 +1333,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   onClick={() => openAddTab('code')}
                 >
                   <KeyRound size={14} />
-                  授权码 / 密码 / Key
+                  {t('compute.devin.codePwdKeyBtn')}
                 </button>
               </div>
             </div>
@@ -1366,13 +1366,13 @@ export function DevinSection({ onAccountsChanged }: Props) {
                         {isInPool ? (
                           isPrimary ? (
                             <span className="ca-role-badge primary">
-                              <Star size={10} fill="currentColor" /> 主力节点
+                              <Star size={10} fill="currentColor" /> {t('compute.common.primaryNode')}
                             </span>
                           ) : (
                             <button
                               type="button"
                               className="ca-role-badge standby is-clickable"
-                              title="点击设为主力节点"
+                              title={t('compute.common.clickToSetPrimary')}
                               onClick={() => void handleSetPrimary(acc.id)}
                               disabled={settingPrimaryId === acc.id}
                             >
@@ -1381,19 +1381,19 @@ export function DevinSection({ onAccountsChanged }: Props) {
                               ) : (
                                 <Star size={10} />
                               )}
-                              {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
+                              {settingPrimaryId === acc.id ? t('compute.common.setting') : t('compute.common.standbyNode')}
                             </button>
                           )
                         ) : (
-                          <span className="ca-role-badge paused">已暂停调度</span>
+                          <span className="ca-role-badge paused">{t('compute.common.paused')}</span>
                         )}
                         <span className="ca-spec-pill">
                           {authTypeBadgeText(acc.auth_type, acc.has_refresh_token)}
                         </span>
-                        {isCooling && <span className="ca-role-badge cooling">冷却避让中</span>}
+                        {isCooling && <span className="ca-role-badge cooling">{t('compute.common.cooling')}</span>}
                         {isExpired && (
                           <span className="ca-role-badge cooling" style={{ color: 'var(--ca-danger)' }}>
-                            已失效
+                            {t('compute.devin.expiredBadge')}
                           </span>
                         )}
                       </div>
@@ -1412,11 +1412,11 @@ export function DevinSection({ onAccountsChanged }: Props) {
                       disabled={quotaLoadingId === acc.id}
                     >
                       <RefreshCw size={11} className={quotaLoadingId === acc.id ? 'animate-spin' : ''} />
-                      刷新配额
+                      {t('compute.common.refreshQuota')}
                     </button>
                     <label
                       className="ca-pool-switch-wrap"
-                      title={isInPool ? '已启用：参与模型调度' : '未启用：暂停调度'}
+                      title={isInPool ? t('compute.common.poolSwitchOnTip') : t('compute.common.poolSwitchOffTip')}
                     >
                       <input
                         type="checkbox"
@@ -1429,14 +1429,14 @@ export function DevinSection({ onAccountsChanged }: Props) {
                         <span className="ca-pool-switch-knob" />
                       </span>
                       <span className={`ca-pool-switch-label ${isInPool ? 'on' : 'off'}`}>
-                        {isInPool ? '启用' : '停用'}
+                        {isInPool ? t('compute.common.enabled') : t('compute.common.stopped')}
                       </span>
                     </label>
                     <button
                       type="button"
                       className="ca-icon-btn-danger"
-                      aria-label="删除 Devin 账号"
-                      title="解除账号关联"
+                      aria-label={t('compute.devin.deleteAria')}
+                      title={t('compute.common.unlinkAccount')}
                       disabled={deletingId === acc.id}
                       onClick={() => void handleDelete(acc.id, acc.email || acc.name)}
                     >
@@ -1509,13 +1509,13 @@ export function DevinSection({ onAccountsChanged }: Props) {
         <div className="ca-card-models-header" onClick={() => setModelsExpanded((v) => !v)}>
           <div className="ca-card-models-title">
             <Sparkles size={13} style={{ color: 'var(--ca-accent)' }} />
-            <span>Devin 模型目录</span>
+            <span>{t('compute.devin.modelsTitle')}</span>
             <span className="ca-card-models-count-tag">
-              已启用 {enabledKeys.size} / {models.length} 款
+              {t('compute.common.enabledModelsCount', { enabled: enabledKeys.size, total: models.length })}
             </span>
           </div>
           <div className="ca-card-models-toggle-btn">
-            <span>{modelsExpanded ? '收起' : '展开选择模型'}</span>
+            <span>{modelsExpanded ? t('compute.common.collapse') : t('compute.common.expandSelectModels')}</span>
             <ChevronDown size={14} className={`ca-chevron-icon ${modelsExpanded ? 'expanded' : ''}`} />
           </div>
         </div>
@@ -1529,7 +1529,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="搜索 Devin 模型（如 swe, claude, gpt, gemini, glm...）"
+                  placeholder={t('compute.devin.searchModelsPlaceholder')}
                   className="ca-model-search-field"
                 />
               </div>
@@ -1548,7 +1548,7 @@ export function DevinSection({ onAccountsChanged }: Props) {
                     }
                     className="ca-btn ca-btn-ghost ca-btn-xs"
                   >
-                    仅免费档 ({freeModelsCount})
+                    {t('compute.devin.freeOnlyBtn', { count: freeModelsCount })}
                   </button>
                 )}
                 <button
@@ -1556,14 +1556,14 @@ export function DevinSection({ onAccountsChanged }: Props) {
                   onClick={() => void saveModelSelection(new Set(models.map((m) => m.id)))}
                   className="ca-btn ca-btn-ghost ca-btn-xs"
                 >
-                  全选
+                  {t('compute.common.selectAll')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set())}
                   className="ca-btn ca-btn-ghost ca-btn-xs"
                 >
-                  清空
+                  {t('compute.common.clearAll')}
                 </button>
               </div>
             </div>
@@ -1606,11 +1606,11 @@ export function DevinSection({ onAccountsChanged }: Props) {
                     </div>
                     <div className="ca-model-row-right">
                       <span className="ca-spec-pill">
-                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
+                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : t('compute.common.default')}
                       </span>
-                      {m.vision && <span className="ca-spec-pill">多模态</span>}
-                      {m.reasoning && <span className="ca-spec-pill">推理</span>}
-                      {m.tools && <span className="ca-spec-pill">工具</span>}
+                      {m.vision && <span className="ca-spec-pill">{t('compute.common.multimodal')}</span>}
+                      {m.reasoning && <span className="ca-spec-pill">{t('compute.common.reasoning')}</span>}
+                      {m.tools && <span className="ca-spec-pill">{t('compute.common.tools')}</span>}
                     </div>
                   </div>
                 )

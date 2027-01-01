@@ -642,11 +642,34 @@ class AcpRoleAgent:
                     from backend.llm_stream_utils import UsageSettler
 
                     usage_settler = UsageSettler()
+                    deferred_collab_entries: List[Dict[str, Any]] = []
+
+                    def _flush_deferred_collab_usage() -> None:
+                        if not deferred_collab_entries:
+                            return
+                        pending_entries = list(deferred_collab_entries)
+                        deferred_collab_entries.clear()
+                        try:
+                            from backend.collab_runtime.tools import record_collab_turn_usage
+                        except Exception:
+                            return
+                        for entry in pending_entries:
+                            try:
+                                record_collab_turn_usage(
+                                    uncached_input_tokens=entry["input_tokens"],
+                                    cache_read_tokens=entry["cache_read"],
+                                    cache_create_tokens=entry["cache_create"],
+                                    output_tokens=entry["output_tokens"],
+                                    model=entry["model"],
+                                )
+                            except Exception:
+                                pass
 
                     async def _record_acp_turn_usage(
                         prompt_resp: Any,
                         *,
                         interrupted: bool = False,
+                        defer_collab_sync: bool = False,
                     ) -> None:
                         fallback_model = (
                             translator.last_usage_model
@@ -688,17 +711,20 @@ class AcpRoleAgent:
                             cr_tok = entry["cache_read"]
                             cc_tok = entry["cache_create"]
                             entry_model = entry["model"]
-                            try:
-                                from backend.collab_runtime.tools import record_collab_turn_usage
-                                record_collab_turn_usage(
-                                    uncached_input_tokens=in_tok,
-                                    cache_read_tokens=cr_tok,
-                                    cache_create_tokens=cc_tok,
-                                    output_tokens=out_tok,
-                                    model=entry_model,
-                                )
-                            except Exception:
-                                pass
+                            if defer_collab_sync:
+                                deferred_collab_entries.append(entry)
+                            else:
+                                try:
+                                    from backend.collab_runtime.tools import record_collab_turn_usage
+                                    record_collab_turn_usage(
+                                        uncached_input_tokens=in_tok,
+                                        cache_read_tokens=cr_tok,
+                                        cache_create_tokens=cc_tok,
+                                        output_tokens=out_tok,
+                                        model=entry_model,
+                                    )
+                                except Exception:
+                                    pass
                             try:
                                 await mgr.record_token_usage(
                                     effective_sid,
@@ -853,6 +879,13 @@ class AcpRoleAgent:
                                     },
                                 }
                                 continue
+                            if kind == "approval_state":
+                                try:
+                                    from backend.collab_runtime.tools import set_collab_turn_approval_waiting
+                                    set_collab_turn_approval_waiting(bool(item))
+                                except Exception:
+                                    pass
+                                continue
                             if kind == "steer_error":
                                 yield {
                                     "type": "system_notice",
@@ -895,17 +928,29 @@ class AcpRoleAgent:
                                     synced_todos_in_turn = True
                                 yield ev
 
+                            stop_reason_val = str(
+                                getattr(prompt_response, "stop_reason", None)
+                                or (prompt_response.get("stopReason") if isinstance(prompt_response, dict) else "")
+                                or (prompt_response.get("stop_reason") if isinstance(prompt_response, dict) else "")
+                                or ""
+                            ).strip().lower()
+                            is_cancelled_stop = stop_reason_val == "cancelled"
+
+                            # 按真实 ACP stopReason 登记终态：仅 end_turn/stop/completed 视为完整收尾，
+                            # cancelled / max_tokens / max_turn_requests / refusal / missing 绝不误标已完成。
+                            try:
+                                from backend.collab_runtime.tools import set_collab_acp_stop_reason
+                                set_collab_acp_stop_reason(stop_reason_val or "missing")
+                            except Exception:
+                                pass
+
                             # 统一结算本轮 ACP 真实 Token 消耗（受 shield 保护单次结算，防取消漏记/双算）
                             if prompt_response is not None or translator.last_turn_usage is not None:
-                                stop_reason_val = str(
-                                    getattr(prompt_response, "stop_reason", None)
-                                    or (prompt_response.get("stopReason") if isinstance(prompt_response, dict) else "")
-                                    or ""
-                                ).lower()
                                 await usage_settler.settle(
                                     lambda: _record_acp_turn_usage(
                                         prompt_response,
-                                        interrupted=(stop_reason_val == "cancelled"),
+                                        interrupted=is_cancelled_stop,
+                                        defer_collab_sync=True,
                                     )
                                 )
 
@@ -952,12 +997,19 @@ class AcpRoleAgent:
                                     logger.debug("[ACP-RUNNER] on_save_binding failed sid=%s agent=%s: %s", session_id, self.agent_id, exc)
                             else:
                                 await _save_binding(session_id, self.agent_id, binding_payload)
+
+                            # 所有异步收尾（会话账本与绑定保存）均已完成后，再同步上报协作预算，
+                            # 避免预算触顶事件在 await 间隙反向打断本轮已完成的输出交付。
+                            _flush_deferred_collab_usage()
                     except GeneratorExit:
+                        _flush_deferred_collab_usage()
                         raise
                     except asyncio.CancelledError:
                         await _settle_aborted_turn_usage(send_cancel=True)
+                        _flush_deferred_collab_usage()
                         raise
                     finally:
+                        _flush_deferred_collab_usage()
                         if synced_todos_in_turn and session_id:
                             try:
                                 from backend.tools.builtin.task_tools import (

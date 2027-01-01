@@ -37,6 +37,7 @@ import { toggleDevMode } from '../api/toolsInventory'
 import { getAvatarSrc } from './avatarUtils'
 import { useConfirmDialog } from './ConfirmDialog'
 import SkillPackPanel from './SkillPackPanel'
+import { useI18n, t as tGlobal } from '../i18n'
 
 // dev mode 手势与 ToolsInventory 保持一致：连点 5 下 / 1.5s 间隔重置
 const DEV_GESTURE_CLICKS = 5
@@ -74,14 +75,14 @@ function parsePackSkillName(name: string): { pack: string | null; shortName: str
 }
 
 function formatCategoryLabel(category: string | undefined): string {
-  if (!category || category === '未分类') return '通用技能'
-  if (category === 'discipline') return '工作纪律'
+  if (!category || category === '未分类') return tGlobal('settingsCore.skills.catGeneral')
+  if (category === 'discipline') return tGlobal('settingsCore.skills.catDiscipline')
   return category
 }
 
 function getSkillGroup(skill: { name: string; category?: string }): SkillGroupDescriptor {
   if (skill.category === 'discipline') {
-    return { key: 'cat:discipline', label: '工作纪律', isPack: false, isDiscipline: true }
+    return { key: 'cat:discipline', label: tGlobal('settingsCore.skills.catDiscipline'), isPack: false, isDiscipline: true }
   }
   const { pack } = parsePackSkillName(skill.name)
   if (pack) {
@@ -129,6 +130,7 @@ function DisciplineBadge({
   onClick?: () => void
   isDev?: boolean
 }) {
+  const { t } = useI18n()
   if (category !== 'discipline') return null
   const clickable = !!onClick && !isDev
   return (
@@ -144,19 +146,20 @@ function DisciplineBadge({
       }
       title={
         isDev
-          ? '开发者模式已开启——点击右侧编辑按钮可编辑纪律全文'
+          ? t('settingsCore.skills.disciplineTipDev')
           : clickable
-            ? '连续点击 5 下进入开发者模式，可编辑纪律全文'
-            : '装备后只在工作模式（写代码/排 bug 等）触发时生效'
+            ? t('settingsCore.skills.disciplineTipClick')
+            : t('settingsCore.skills.disciplineTipDefault')
       }
     >
       <Shield size={10} />
-      {isDev ? '可编辑纪律' : '工作模式专用'}
+      {isDev ? t('settingsCore.skills.disciplineEditable') : t('settingsCore.skills.disciplineWorkOnly')}
     </span>
   )
 }
 
 export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps) {
+  const { t } = useI18n()
   const [viewMode, setViewMode] = useState<ViewMode>(currentAgentId ? 'agent' : 'global')
   const [selectedAgentId, setSelectedAgentId] = useState<string>(currentAgentId || '')
   const [agents, setAgents] = useState<AgentOption[]>([])
@@ -257,7 +260,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
       try {
         await toggleDevMode(true)
         await refreshDevStatus()
-        setDevFlash('已进入开发者模式，可编辑纪律全文')
+        setDevFlash(t('settingsCore.skills.enteredDevFlash'))
         window.setTimeout(() => setDevFlash(null), 2500)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
@@ -275,10 +278,10 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
   async function handleExitDev() {
     if (!canToggleOff) return
     const ok = await askConfirm(
-      '退出开发者模式',
-      '退出开发者模式？已保存的纪律编辑仍然生效。',
+      t('settingsCore.skills.exitDevTitle'),
+      t('settingsCore.skills.exitDevMessage'),
       'warning',
-      '退出',
+      t('settingsCore.skills.exitDevConfirm'),
     )
     if (!ok) return
     setDevToggleErr(null)
@@ -288,7 +291,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
     try {
       await toggleDevMode(false)
       await refreshDevStatus()
-      setDevFlash('已退出开发者模式')
+      setDevFlash(t('settingsCore.skills.exitedDevFlash'))
       window.setTimeout(() => setDevFlash(null), 2500)
     } catch (err) {
       setDevToggleErr(err instanceof Error ? err.message : String(err))
@@ -328,7 +331,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
       const savedName = editingSkill
       setEditingSkill(null)
       setEditContent('')
-      setDevFlash(`已保存 ${savedName}`)
+      setDevFlash(t('settingsCore.skills.savedSkillFlash', { name: savedName }))
       window.setTimeout(() => setDevFlash(null), 2500)
     } catch (err) {
       setEditError(err instanceof Error ? err.message : String(err))
@@ -499,7 +502,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
     return (
       <div className="sk-discipline-note">
         <Shield size={11} />
-        <span>工作模式触发时全文挂载 · 行为护栏装备即生效</span>
+        <span>{t('settingsCore.skills.disciplineNote')}</span>
       </div>
     )
   }
@@ -513,26 +516,26 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
 
     return (
       <div className="sk-view">
-        <section className="sk-section" aria-label="全局技能池">
+        <section className="sk-section" aria-label={t('settingsCore.skills.globalPool')}>
           <div className="sk-section-head">
             <div className="sk-section-title">
-              <span>全局技能池</span>
+              <span>{t('settingsCore.skills.globalPool')}</span>
               <span className="sk-count-pill">{filtered.length}</span>
               {filtered.length !== globalSkills.length && (
-                <span className="sk-section-note">/ 共 {globalSkills.length} 项</span>
+                <span className="sk-section-note">{t('settingsCore.skills.ofTotal', { total: globalSkills.length })}</span>
               )}
             </div>
-            <span className="sk-section-note">包含内置技能、工作纪律与已安装插件包技能</span>
+            <span className="sk-section-note">{t('settingsCore.skills.globalPoolNote')}</span>
           </div>
 
           {globalGroups.length > 1 && (
-            <div className="sk-filter-row" role="tablist" aria-label="按分类筛选">
+            <div className="sk-filter-row" role="tablist" aria-label={t('settingsCore.skills.filterByCategoryAria')}>
               <button
                 type="button"
                 className={`sk-chip${globalGroupFilter === 'all' ? ' is-active' : ''}`}
                 onClick={() => setGlobalGroupFilter('all')}
               >
-                <span>全部</span>
+                <span>{t('settingsCore.common.all')}</span>
                 <span className="sk-chip-count">{globalSkills.length}</span>
               </button>
               {globalGroups.map(({ meta, count }) => (
@@ -563,9 +566,9 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
               <div className="sk-empty-emblem">
                 <Search size={18} />
               </div>
-              <p className="sk-empty-title">没有匹配的技能</p>
+              <p className="sk-empty-title">{t('settingsCore.skills.noMatchTitle')}</p>
               <p className="sk-empty-sub">
-                试试更换搜索关键词或切回「全部」分类查看可用技能。
+                {t('settingsCore.skills.noMatchGlobalSub')}
               </p>
             </div>
           ) : (
@@ -606,9 +609,9 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                               onClick={() => void handleDisciplineClick(skill.name)}
                               isDev={isDev}
                             />
-                            {skill.disabled && <span className="sk-pill is-muted">已禁用</span>}
+                            {skill.disabled && <span className="sk-pill is-muted">{t('settingsCore.skills.statusDisabled')}</span>}
                           </div>
-                          <p className="sk-card-desc">{skill.description || '暂无描述'}</p>
+                          <p className="sk-card-desc">{skill.description || t('settingsCore.skills.noDescription')}</p>
                         </div>
 
                         <div className="sk-card-actions">
@@ -619,7 +622,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                 className="sk-icon-btn is-save"
                                 onClick={() => void handleSaveEdit()}
                                 disabled={editLoading || overBudget}
-                                title={overBudget ? '超过字节上限' : '保存'}
+                                title={overBudget ? t('settingsCore.skills.overByteLimit') : t('settingsCore.common.save')}
                               >
                                 {editLoading ? (
                                   <Loader2 size={14} className="spin" />
@@ -632,7 +635,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                 className="sk-icon-btn is-danger"
                                 onClick={handleCancelEdit}
                                 disabled={editLoading}
-                                title="取消"
+                                title={t('settingsCore.common.cancel')}
                               >
                                 <X size={14} />
                               </button>
@@ -644,7 +647,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                   type="button"
                                   className="sk-icon-btn"
                                   onClick={() => void handleStartEdit(skill.name)}
-                                  title="编辑此纪律全文"
+                                  title={t('settingsCore.skills.editDisciplineTitle')}
                                 >
                                   <Edit3 size={14} />
                                 </button>
@@ -653,10 +656,10 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                 type="button"
                                 className="sk-btn sk-btn-ghost"
                                 onClick={() => setSelectedSkillDetail(skill)}
-                                title="查看技能详情"
+                                title={t('settingsCore.skills.viewDetailTitle')}
                               >
                                 <Info size={13} />
-                                <span>详情</span>
+                                <span>{t('settingsCore.skills.detailBtn')}</span>
                               </button>
                             </>
                           )}
@@ -688,25 +691,24 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                         )}
                         {editLoading && !editContent && (
                           <div className="sk-edit-loading">
-                            <Loader2 size={13} className="spin" /> 载入中…
+                            <Loader2 size={13} className="spin" /> {t('settingsCore.skills.loadingContent')}
                           </div>
                         )}
                         <textarea
                           className="sk-edit-textarea"
                           value={editContent}
                           onChange={(e) => setEditContent(e.target.value)}
-                          placeholder="纪律全文（Markdown）…"
+                          placeholder={t('settingsCore.skills.editPlaceholder')}
                           spellCheck={false}
                           disabled={editLoading && !editContent}
                           rows={16}
                         />
                         <div className="sk-edit-meta">
                           <span className={overBudget ? 'is-over' : undefined}>
-                            {editContent.length.toLocaleString()} 字 · 上限{' '}
-                            {SKILL_CONTENT_MAX_BYTES.toLocaleString()} 字节
+                            {t('settingsCore.skills.editByteCount', { chars: editContent.length.toLocaleString(), max: SKILL_CONTENT_MAX_BYTES.toLocaleString() })}
                           </span>
                           <span className="sk-edit-warn">
-                            保存后纪律全文将同步注入所有装备此纪律的角色 system prompt
+                            {t('settingsCore.skills.editSyncWarn')}
                           </span>
                         </div>
                       </div>
@@ -742,7 +744,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
     return (
       <div className="sk-view">
         {/* ===== 角色选择与状态条 ===== */}
-        <section className="sk-agent-bar" aria-label="当前配置角色">
+        <section className="sk-agent-bar" aria-label={t('settingsCore.skills.activeAgentAria')}>
           <div className="sk-agent-bar-left">
             <div className="sk-agent-picker" ref={agentSelectorRef}>
               <button
@@ -752,7 +754,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                 aria-expanded={agentDropdownOpen}
               >
                 {renderAgentAvatar(selectedAgent)}
-                <span>{selectedAgent ? selectedAgent.name : '选择角色'}</span>
+                <span>{selectedAgent ? selectedAgent.name : t('settingsCore.skills.selectAgent')}</span>
                 <ChevronDown
                   size={14}
                   className={`sk-agent-chevron${agentDropdownOpen ? ' is-open' : ''}`}
@@ -762,7 +764,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
               {agentDropdownOpen && (
                 <div className="sk-agent-menu" role="listbox">
                   {agents.length === 0 ? (
-                    <div className="sk-agent-option">暂无角色</div>
+                    <div className="sk-agent-option">{t('settingsCore.skills.noAgents')}</div>
                   ) : (
                     agents.map((agent) => (
                       <button
@@ -789,19 +791,19 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             </div>
 
             <span className="sk-agent-caption">
-              为该角色单独配置专属技能与工作纪律，未装备时继续使用共享技能池
+              {t('settingsCore.skills.agentCaption')}
             </span>
           </div>
 
           {agentSkillData && (
-            <div className="sk-telemetry" aria-label="装备统计">
+            <div className="sk-telemetry" aria-label={t('settingsCore.skills.equipStatsAria')}>
               <span className="sk-telemetry-item">
                 <span className={`sk-dot ${equippedCount > 0 ? 'is-ok' : 'is-idle'}`} />
-                已装备 <strong className="sk-telemetry-num">{equippedCount}</strong>
+                {t('settingsCore.skills.statusEquipped')} <strong className="sk-telemetry-num">{equippedCount}</strong>
               </span>
               <span className="sk-telemetry-sep" aria-hidden="true" />
               <span className="sk-telemetry-item">
-                可用 <strong className="sk-telemetry-num">{agentSkillData.total_available}</strong>
+                {t('settingsCore.skills.availableLabel')} <strong className="sk-telemetry-num">{agentSkillData.total_available}</strong>
               </span>
             </div>
           )}
@@ -812,8 +814,8 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             <div className="sk-empty-emblem">
               <User size={19} />
             </div>
-            <p className="sk-empty-title">请先选择一个角色</p>
-            <p className="sk-empty-sub">选择角色后即可查看并调整其专属技能装备与工作纪律。</p>
+            <p className="sk-empty-title">{t('settingsCore.skills.selectAgentPromptTitle')}</p>
+            <p className="sk-empty-sub">{t('settingsCore.skills.selectAgentPromptSub')}</p>
           </div>
         ) : agentLoading && !agentSkillData ? (
           <div className="sk-skeleton-grid" aria-busy="true">
@@ -825,10 +827,10 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
         ) : !agentSkillData ? null : (
           <>
             {/* ===== 当前装备 ===== */}
-            <section className="sk-section" aria-label="当前装备">
+            <section className="sk-section" aria-label={t('settingsCore.skills.currentlyEquipped')}>
               <div className="sk-section-head">
                 <div className="sk-section-title">
-                  <span>当前装备</span>
+                  <span>{t('settingsCore.skills.currentlyEquipped')}</span>
                   <span className="sk-count-pill">{equippedCount}</span>
                 </div>
               </div>
@@ -860,8 +862,8 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                             className="sk-icon-btn is-danger"
                             onClick={() => void handleUnequip(skill.name)}
                             disabled={equippingId === skill.name}
-                            title="卸载此技能"
-                            aria-label={`卸载 ${titleText}`}
+                            title={t('settingsCore.skills.unequipTitle')}
+                            aria-label={t('settingsCore.skills.unequipAria', { name: titleText })}
                           >
                             {equippingId === skill.name ? (
                               <Loader2 size={13} className="spin" />
@@ -889,9 +891,9 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                     <Shield size={17} />
                   </div>
                   <div>
-                    <p className="sk-empty-title">当前未装备专属技能</p>
+                    <p className="sk-empty-title">{t('settingsCore.skills.noEquippedTitle')}</p>
                     <p className="sk-empty-sub">
-                      角色会继续使用全局共享技能池；也可以从下方推荐或技能仓库按需装备。
+                      {t('settingsCore.skills.noEquippedSub')}
                     </p>
                   </div>
                 </div>
@@ -900,14 +902,14 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
 
             {/* ===== 推荐装备 ===== */}
             {recommended.length > 0 && (
-              <section className="sk-section" aria-label="推荐装备">
+              <section className="sk-section" aria-label={t('settingsCore.skills.recommended')}>
                 <div className="sk-section-head">
                   <div className="sk-section-title">
                     <Sparkles size={13} />
-                    <span>推荐装备</span>
+                    <span>{t('settingsCore.skills.recommended')}</span>
                     <span className="sk-count-pill">{recommended.length}</span>
                   </div>
-                  <span className="sk-section-note">根据角色定位推荐</span>
+                  <span className="sk-section-note">{t('settingsCore.skills.recommendedNote')}</span>
                 </div>
 
                 <div className="sk-grid is-compact">
@@ -926,7 +928,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                               {pack && <span className="sk-pill is-mono">{pack}</span>}
                               <DisciplineBadge category={skill.category} isDev={isDev} />
                             </div>
-                            <p className="sk-card-desc">{skill.description || '暂无描述'}</p>
+                            <p className="sk-card-desc">{skill.description || t('settingsCore.skills.noDescription')}</p>
                           </div>
 
                           <button
@@ -940,7 +942,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                             ) : (
                               <>
                                 <Plus size={13} />
-                                <span>装备</span>
+                                <span>{t('settingsCore.skills.equipBtn')}</span>
                               </>
                             )}
                           </button>
@@ -955,27 +957,27 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             )}
 
             {/* ===== 技能仓库 ===== */}
-            <section className="sk-section" aria-label="技能仓库">
+            <section className="sk-section" aria-label={t('settingsCore.skills.skillRepo')}>
               <div className="sk-section-head">
                 <div className="sk-section-title">
-                  <span>技能仓库</span>
+                  <span>{t('settingsCore.skills.skillRepo')}</span>
                   <span className="sk-count-pill">{visibleRepoCount}</span>
                   {visibleRepoCount !== agentSkillData.total_available && (
                     <span className="sk-section-note">
-                      / 共 {agentSkillData.total_available} 项可用
+                      {t('settingsCore.skills.ofTotalAvailable', { total: agentSkillData.total_available })}
                     </span>
                   )}
                 </div>
               </div>
 
               {agentRepoGroups.length > 1 && (
-                <div className="sk-filter-row" role="tablist" aria-label="按来源筛选仓库">
+                <div className="sk-filter-row" role="tablist" aria-label={t('settingsCore.skills.filterRepoAria')}>
                   <button
                     type="button"
                     className={`sk-chip${agentGroupFilter === 'all' ? ' is-active' : ''}`}
                     onClick={() => setAgentGroupFilter('all')}
                   >
-                    <span>全部</span>
+                    <span>{t('settingsCore.common.all')}</span>
                     <span className="sk-chip-count">{agentSkillData.total_available}</span>
                   </button>
                   {agentRepoGroups.map(({ meta, skills }) => (
@@ -999,9 +1001,9 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                   <div className="sk-empty-emblem">
                     <Search size={18} />
                   </div>
-                  <p className="sk-empty-title">没有匹配的技能</p>
+                  <p className="sk-empty-title">{t('settingsCore.skills.noMatchTitle')}</p>
                   <p className="sk-empty-sub">
-                    试试调整搜索词或切换分类筛选查看可装备技能。
+                    {t('settingsCore.skills.noMatchAgentSub')}
                   </p>
                 </div>
               ) : (
@@ -1032,7 +1034,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                   {skill.equipped && (
                                     <span className="sk-pill is-ok">
                                       <span className="sk-pill-dot" />
-                                      已装备
+                                      {t('settingsCore.skills.statusEquipped')}
                                     </span>
                                   )}
                                   {pack && agentGroupFilter === 'all' && (
@@ -1040,7 +1042,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                   )}
                                   <DisciplineBadge category={skill.category} isDev={isDev} />
                                 </div>
-                                <p className="sk-card-desc">{skill.description || '暂无描述'}</p>
+                                <p className="sk-card-desc">{skill.description || t('settingsCore.skills.noDescription')}</p>
                               </div>
 
                               <div className="sk-card-actions">
@@ -1050,14 +1052,14 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                     className="sk-btn sk-btn-danger-quiet"
                                     onClick={() => void handleUnequip(skill.name)}
                                     disabled={equippingId === skill.name}
-                                    title="卸载技能"
+                                    title={t('settingsCore.skills.unequipBtnTitle')}
                                   >
                                     {equippingId === skill.name ? (
                                       <Loader2 size={13} className="spin" />
                                     ) : (
                                       <>
                                         <Minus size={13} />
-                                        <span>卸载</span>
+                                        <span>{t('settingsCore.skills.unequipBtn')}</span>
                                       </>
                                     )}
                                   </button>
@@ -1073,7 +1075,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                                     ) : (
                                       <>
                                         <Plus size={13} />
-                                        <span>装备</span>
+                                        <span>{t('settingsCore.skills.equipBtn')}</span>
                                       </>
                                     )}
                                   </button>
@@ -1101,14 +1103,14 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
       <div className="panel-header">
         <h2>
           <Wrench size={17} className="sk-header-icon" />
-          <span>技能管理</span>
+          <span>{t('settingsCore.skills.title')}</span>
         </h2>
         <div className="panel-header-actions">
           <button
             type="button"
             className="sk-header-btn"
             onClick={() => void handleReload()}
-            title={viewMode === 'marketplace' ? '刷新插件包与技能' : '重新加载技能'}
+            title={viewMode === 'marketplace' ? t('settingsCore.skills.reloadPacksTitle') : t('settingsCore.skills.reloadSkillsTitle')}
             disabled={globalLoading || agentLoading || packLoading}
           >
             <RefreshCw
@@ -1121,7 +1123,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
               type="button"
               className="sk-header-btn"
               onClick={onClose}
-              title="关闭"
+              title={t('settingsCore.common.close')}
             >
               <X size={16} />
             </button>
@@ -1148,9 +1150,9 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             <div className="sk-dev-notice is-warn">
               <ShieldAlert size={13} />
               <span>
-                <strong>开发者模式已开启</strong>
-                {devStatus?.via_env ? '（env LIURUYAN_DEV_MODE）' : '（手势激活）'}
-                ：可编辑工作纪律全文。
+                <strong>{t('settingsCore.tools.devModeActive')}</strong>
+                {devStatus?.via_env ? '（env LIURUYAN_DEV_MODE）' : t('settingsCore.tools.devModeViaGesture')}
+                {t('settingsCore.skills.devModeHint')}
               </span>
               {canToggleOff && (
                 <button
@@ -1158,7 +1160,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                   className="sk-dev-exit-btn"
                   onClick={() => void handleExitDev()}
                 >
-                  退出开发者模式
+                  {t('settingsCore.skills.exitDevTitle')}
                 </button>
               )}
             </div>
@@ -1167,7 +1169,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
       )}
 
       <div className="panel-toolbar">
-        <div className="view-mode-switch" role="tablist" aria-label="技能视图切换">
+        <div className="view-mode-switch" role="tablist" aria-label={t('settingsCore.skills.viewSwitchAria')}>
           <button
             type="button"
             role="tab"
@@ -1176,7 +1178,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             onClick={() => setViewMode('global')}
           >
             <Shield size={14} />
-            <span>全局技能池</span>
+            <span>{t('settingsCore.skills.globalPool')}</span>
             {globalSkills.length > 0 && (
               <span className="sk-seg-count">{globalSkills.length}</span>
             )}
@@ -1189,7 +1191,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             onClick={() => setViewMode('agent')}
           >
             <User size={14} />
-            <span>角色装备</span>
+            <span>{t('settingsCore.skills.tabAgent')}</span>
           </button>
           <button
             type="button"
@@ -1199,7 +1201,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
             onClick={() => setViewMode('marketplace')}
           >
             <Package size={14} />
-            <span>技能市场</span>
+            <span>{t('settingsCore.skills.tabMarketplace')}</span>
           </button>
         </div>
 
@@ -1207,7 +1209,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
           <Search size={14} />
           <input
             type="text"
-            placeholder={viewMode === 'marketplace' ? '搜索插件包…' : '搜索技能…'}
+            placeholder={viewMode === 'marketplace' ? t('settingsCore.skills.searchPacksPlaceholder') : t('settingsCore.skills.searchSkillsPlaceholder')}
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
           />
@@ -1216,8 +1218,8 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
               type="button"
               className="skill-search-clear"
               onClick={() => setSearchQuery('')}
-              aria-label="清空搜索"
-              title="清空搜索"
+              aria-label={t('settingsCore.common.clearSearch')}
+              title={t('settingsCore.common.clearSearch')}
             >
               <X size={12} />
             </button>
@@ -1248,7 +1250,7 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
           onClick={() => setSelectedSkillDetail(null)}
           role="dialog"
           aria-modal="true"
-          aria-label="技能详情"
+          aria-label={t('settingsCore.skills.detailModalAria')}
         >
           <div className="sk-modal" onClick={(event) => event.stopPropagation()}>
             <div className="sk-modal-head">
@@ -1266,8 +1268,8 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
                 type="button"
                 className="sk-icon-btn"
                 onClick={() => setSelectedSkillDetail(null)}
-                title="关闭"
-                aria-label="关闭技能详情"
+                title={t('settingsCore.common.close')}
+                aria-label={t('settingsCore.skills.closeDetailAria')}
               >
                 <X size={16} />
               </button>
@@ -1275,35 +1277,35 @@ export default function SkillPanel({ onClose, currentAgentId }: SkillPanelProps)
 
             <div className="sk-modal-body">
               <p className="sk-modal-desc">
-                {selectedSkillDetail.description || '暂无描述'}
+                {selectedSkillDetail.description || t('settingsCore.skills.noDescription')}
               </p>
 
               <div className="sk-modal-meta-grid">
                 <div className="sk-modal-meta-item">
-                  <span>分类</span>
+                  <span>{t('settingsCore.skills.metaCategory')}</span>
                   <strong>{formatCategoryLabel(selectedSkillDetail.category)}</strong>
                 </div>
                 <div className="sk-modal-meta-item">
-                  <span>状态</span>
+                  <span>{t('settingsCore.skills.metaStatus')}</span>
                   <strong>
                     {'equipped' in selectedSkillDetail
                       ? selectedSkillDetail.equipped
-                        ? '已装备'
-                        : '未装备'
+                        ? t('settingsCore.skills.statusEquipped')
+                        : t('settingsCore.skills.statusUnequipped')
                       : selectedSkillDetail.disabled
-                        ? '已禁用'
-                        : '可装备'}
+                        ? t('settingsCore.skills.statusDisabled')
+                        : t('settingsCore.skills.statusEquippable')}
                   </strong>
                 </div>
                 {parsePackSkillName(selectedSkillDetail.name).pack && (
                   <div className="sk-modal-meta-item is-wide is-mono">
-                    <span>所属插件包</span>
+                    <span>{t('settingsCore.skills.metaPack')}</span>
                     <strong>{parsePackSkillName(selectedSkillDetail.name).pack}</strong>
                   </div>
                 )}
                 {'path' in selectedSkillDetail && selectedSkillDetail.path && (
                   <div className="sk-modal-meta-item is-wide is-mono">
-                    <span>文件路径</span>
+                    <span>{t('settingsCore.skills.metaPath')}</span>
                     <strong>{selectedSkillDetail.path}</strong>
                   </div>
                 )}

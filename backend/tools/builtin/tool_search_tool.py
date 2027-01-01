@@ -47,6 +47,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset({
     "spawn_subagent",
     "ask_user_question",
     "todo_write",
+    "canvas_present",
     # 扩展工具发现器自身
     "tool_search",
 })
@@ -61,8 +62,13 @@ _ZH_SYNONYMS: Dict[str, Tuple[str, ...]] = {
     "定时": ("cron", "schedule", "sleep"),
     "闹钟": ("cron", "schedule"),
     "日志": ("log", "logs", "frontend_events"),
-    "前端": ("frontend", "browser", "preview"),
-    "浏览器": ("browser", "preview", "web"),
+    "前端": ("frontend", "browser", "preview", "canvas"),
+    "浏览器": ("browser", "preview", "web", "canvas"),
+    "画布": ("canvas_present", "browser_preview", "canvas"),
+    "展示": ("canvas_present", "browser_preview"),
+    "预览": ("canvas_present", "browser_preview", "preview"),
+    "图集": ("canvas_present", "gallery"),
+    "卡片": ("canvas_present", "gallery"),
     "桌面": ("computer_use", "screen", "mouse"),
     "屏幕": ("computer_use", "screen"),
     "音频": ("transcribe", "audio"),

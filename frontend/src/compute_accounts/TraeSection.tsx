@@ -46,6 +46,7 @@ import type {
   ConnectionTestResult,
   ModelCatalogItem,
 } from './types'
+import { useI18n, t as tGlobal } from '../i18n'
 
 type TraeSiteId = 'trae-cn' | 'trae-global'
 
@@ -75,17 +76,17 @@ interface TraeSiteMeta {
 const SITES: Record<TraeSiteId, TraeSiteMeta> = {
   'trae-cn': {
     id: 'trae-cn',
-    label: '国内版',
+    get label() { return tGlobal('compute.site.cn') },
     domain: 'trae.cn',
-    subtitle: 'Trae CN · DeepSeek / GLM / Kimi / Qwen / 豆包 · 积分配额与每日签到',
-    quotaLabel: '积分',
+    get subtitle() { return tGlobal('compute.trae.siteCnSub') },
+    get quotaLabel() { return tGlobal('compute.trae.quotaCredits') },
   },
   'trae-global': {
     id: 'trae-global',
-    label: '国际版',
+    get label() { return tGlobal('compute.site.global') },
     domain: 'trae.ai',
-    subtitle: 'Trae Global · GPT / Gemini / Kimi / MiniMax / DeepSeek · SG / US 自动识别',
-    quotaLabel: '额度',
+    get subtitle() { return tGlobal('compute.trae.siteGlobalSub') },
+    get quotaLabel() { return tGlobal('compute.trae.quotaAllowance') },
   },
 }
 
@@ -115,7 +116,7 @@ async function startTraeLogin(providerId: TraeSiteId): Promise<{
     headers: { 'Content-Type': 'application/json' },
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '发起 Trae 登录失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.trae.errStartLogin')))
   }
   return res.json()
 }
@@ -127,7 +128,7 @@ async function pollTraeLogin(loginId: string): Promise<{
 }> {
   const res = await fetch(`${PREFIX}/trae-plugin/login/poll/${encodeURIComponent(loginId)}`)
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '查询授权状态失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.common.errPollAuth')))
   }
   return res.json()
 }
@@ -149,7 +150,7 @@ async function submitManualCallback(
     body: JSON.stringify({ callback_url: callbackUrl, login_id: loginId || null }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '解析回调链接失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.trae.errParseCallback')))
   }
   return res.json()
 }
@@ -164,7 +165,7 @@ async function fetchTraeQuota(
   if (forceRefresh) params.set('force_refresh', 'true')
   const res = await fetch(`${PREFIX}/${providerId}/quota?${params.toString()}`)
   if (!res.ok) {
-    throw new Error(`查询配额失败 (${res.status})`)
+    throw new Error(tGlobal('compute.trae.errQuotaStatus', { status: res.status }))
   }
   return res.json()
 }
@@ -189,7 +190,7 @@ async function checkinTraeAccount(
     headers: { 'Content-Type': 'application/json' },
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '每日签到失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.common.errCheckin')))
   }
   return res.json()
 }
@@ -206,6 +207,7 @@ export interface TraeSectionProps {
 }
 
 export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
+  const { t } = useI18n()
   const [site, setSite] = useState<TraeSiteId>('trae-cn')
   const siteMeta = SITES[site]
 
@@ -322,7 +324,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
           setLoginSession(null)
           setShowManualInput(false)
           setManualCallbackUrl('')
-          flashNotice(`${SITES[loginSession.providerId].label} 授权成功，账号已入池`)
+          flashNotice(t('compute.common.siteAuthSuccess', { label: SITES[loginSession.providerId].label }))
           window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
           onAccountsChanged?.()
           await loadSiteData(loginSession.providerId)
@@ -333,8 +335,8 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                   ...prev,
                   error:
                     res.status === 'timeout'
-                      ? '授权超时，请重新点击「浏览器授权」'
-                      : res.error || '授权失败',
+                      ? t('compute.common.errAuthTimeoutBrowser')
+                      : res.error || t('compute.common.errAuthFailed'),
                 }
               : null
           )
@@ -344,7 +346,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
       } catch (err: any) {
         if (!cancelled) {
           setLoginSession((prev) =>
-            prev ? { ...prev, error: err?.message || '轮询状态失败' } : null
+            prev ? { ...prev, error: err?.message || t('compute.common.errPollFailed') } : null
           )
         }
       }
@@ -371,7 +373,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
         setShowManualInput(false)
       }
     } catch (e: any) {
-      setActionError(e?.message || '发起 Trae 浏览器授权失败')
+      setActionError(e?.message || t('compute.trae.errStartBrowserAuth'))
     } finally {
       setStartingLogin(false)
     }
@@ -396,12 +398,12 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
       setLoginSession(null)
       setShowManualInput(false)
       setManualCallbackUrl('')
-      flashNotice(`${siteMeta.label} 回调解析成功，账号已入池`)
+      flashNotice(t('compute.trae.manualCallbackSuccess', { label: siteMeta.label }))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setActionError(e?.message || '解析回调链接失败')
+      setActionError(e?.message || t('compute.trae.errParseCallback'))
     } finally {
       setSubmittingManual(false)
     }
@@ -415,7 +417,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged?.()
     } catch (e: any) {
-      setActionError(e?.message || '切换账号状态失败')
+      setActionError(e?.message || t('compute.common.errToggleStatus'))
       await loadSiteData(site)
     } finally {
       setTogglingId(null)
@@ -430,14 +432,14 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setActionError(e?.message || '设置主力节点失败')
+      setActionError(e?.message || t('compute.common.errSetPrimaryNode'))
     } finally {
       setSettingPrimaryId(null)
     }
   }
 
   const handleDelete = async (acc: ComputeAccountItem) => {
-    if (!window.confirm(`确定解除 Trae 账号【${acc.name || acc.email || acc.id}】的关联吗？`)) return
+    if (!window.confirm(t('compute.trae.confirmDelete', { target: acc.name || acc.email || acc.id }))) return
     setDeletingId(acc.id)
     try {
       await deleteAccount(site, acc.id)
@@ -445,7 +447,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setActionError(e?.message || '移除账号失败')
+      setActionError(e?.message || t('compute.common.errRemoveAccount'))
     } finally {
       setDeletingId(null)
     }
@@ -459,7 +461,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
     } catch (e: any) {
       setQuotaMap((prev) => ({
         ...prev,
-        [accId]: { ok: false, error: e?.message || `查询${siteMeta.quotaLabel}失败` },
+        [accId]: { ok: false, error: e?.message || t('compute.trae.errLoadQuota', { quotaLabel: siteMeta.quotaLabel }) },
       }))
     } finally {
       setQuotaLoadingId(null)
@@ -476,7 +478,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
         setQuotaMap((prev) => ({ ...prev, [accId]: res.quota! }))
       }
     } catch (e: any) {
-      setCheckinBanner({ ok: false, message: e?.message || '每日签到失败' })
+      setCheckinBanner({ ok: false, message: e?.message || t('compute.common.errCheckin') })
     } finally {
       setCheckingInId(null)
     }
@@ -488,7 +490,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
       const res = await testConnection(site)
       setTestResult(res)
     } catch (e: any) {
-      setTestResult({ ok: false, error: e?.message || '测速异常' })
+      setTestResult({ ok: false, error: e?.message || t('compute.common.errTest') })
     } finally {
       setTesting(false)
     }
@@ -499,9 +501,9 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
     try {
       await setEnabledModels(site, Array.from(next))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      flashNotice('模型配置已生效')
+      flashNotice(t('compute.common.modelsApplied'))
     } catch (e: any) {
-      setActionError(e?.message || '保存模型配置失败')
+      setActionError(e?.message || t('compute.common.errSaveModels'))
     }
   }
 
@@ -514,10 +516,10 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
         setModels(res.models)
         setEnabledKeys(new Set(res.models.map((m) => m.id)))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-        flashNotice(`已同步 ${res.count} 款可用模型`)
+        flashNotice(t('compute.common.syncedAvailableModels', { count: res.count }))
       }
     } catch (e: any) {
-      setActionError(e?.message || '同步可用模型失败')
+      setActionError(e?.message || t('compute.common.errSyncModels'))
     } finally {
       setSyncingModels(false)
     }
@@ -543,7 +545,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
               <h1 className="ca-compact-title">Trae ({siteMeta.label})</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已就绪 · 实验通道' : '未配置'}
+                {isConfigured ? t('compute.common.readyExperimental') : t('compute.common.unconfigured')}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -570,12 +572,12 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
             {startingLogin ? (
               <>
                 <Loader2 size={13} className="animate-spin" />
-                拉起授权...
+                {t('compute.common.launchingAuth')}
               </>
             ) : (
               <>
                 <UserPlus size={13} />
-                浏览器授权
+                {t('compute.common.browserAuth')}
               </>
             )}
           </button>
@@ -588,7 +590,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-sm"
             >
               <Zap size={13} style={{ color: 'var(--primary-color)' }} />
-              {testing ? '测速中...' : '测速'}
+              {testing ? t('compute.common.testingDots') : t('compute.common.speedTest')}
             </button>
           )}
 
@@ -597,7 +599,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
             onClick={() => void loadSiteData(site)}
             disabled={accountsLoading}
             className="ca-btn ca-btn-secondary ca-btn-sm ca-icon-only-btn"
-            title="刷新当前站点状态"
+            title={t('compute.common.refreshSiteTip')}
           >
             <RefreshCw size={13} className={accountsLoading ? 'animate-spin' : ''} />
           </button>
@@ -606,7 +608,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
 
       {/* 站点切换栏：国内版 vs 国际版 */}
       <div className="ca-wb-site-switcher">
-        <div className="ca-wb-site-tabs" role="tablist" aria-label="Trae 站点选择">
+        <div className="ca-wb-site-tabs" role="tablist" aria-label={t('compute.trae.siteTabsAria')}>
           {(['trae-cn', 'trae-global'] as TraeSiteId[]).map((sid) => {
             const meta = SITES[sid]
             const active = site === sid
@@ -631,7 +633,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
             )
           })}
         </div>
-        <span className="ca-wb-site-hint">设 LIURUYAN_DISABLE_TRAE=1 可停用</span>
+        <span className="ca-wb-site-hint">{t('compute.trae.disableEnvHint')}</span>
       </div>
 
       {/* 浏览器 Loopback 授权等待卡 */}
@@ -640,18 +642,18 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
-              <span>等待浏览器完成 Trae {SITES[loginSession.providerId].label} 授权...</span>
+              <span>{t('compute.trae.waitingAuthTitle', { label: SITES[loginSession.providerId].label })}</span>
             </div>
             <button
               type="button"
               className="ca-btn ca-btn-ghost ca-btn-xs"
               onClick={() => void handleCancelLogin()}
             >
-              取消
+              {t('compute.common.cancel')}
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            已在默认浏览器打开 {SITES[loginSession.providerId].domain} 授权页，登录后点击确认授权，页面回调本机后将自动入池并同步模型目录。
+            {t('compute.trae.waitingAuthDesc', { domain: SITES[loginSession.providerId].domain })}
           </p>
           <div className="ca-auth-step-actions">
             <button
@@ -660,7 +662,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-xs"
             >
               <ExternalLink size={12} />
-              重新打开授权页
+              {t('compute.common.reopenAuthPage')}
             </button>
             <button
               type="button"
@@ -672,7 +674,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-xs"
             >
               {copiedAuthUrl ? <Check size={12} /> : <Copy size={12} />}
-              {copiedAuthUrl ? '已复制' : '复制授权链接'}
+              {copiedAuthUrl ? t('compute.common.copied') : t('compute.common.copyAuthLink')}
             </button>
             <button
               type="button"
@@ -680,7 +682,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-xs"
             >
               <Link2 size={12} />
-              手动粘贴回调链接
+              {t('compute.trae.manualCallbackBtn')}
             </button>
           </div>
 
@@ -690,7 +692,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                 type="text"
                 value={manualCallbackUrl}
                 onChange={(e) => setManualCallbackUrl(e.target.value)}
-                placeholder="粘贴浏览器跳转后的 http://127.0.0.1:.../authorize?... 完整地址"
+                placeholder={t('compute.trae.manualCallbackPlaceholder')}
                 className="ca-wb-text-input"
               />
               <button
@@ -699,7 +701,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                 disabled={submittingManual || !manualCallbackUrl.trim()}
                 className="ca-btn ca-btn-primary ca-btn-sm"
               >
-                {submittingManual ? '解析中...' : '确认入池'}
+                {submittingManual ? t('compute.trae.parsing') : t('compute.trae.confirmAdd')}
               </button>
             </div>
           )}
@@ -721,13 +723,13 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
           <span className="ca-test-alert-text">
             {testResult.ok ? (
               <>
-                <strong>连通性测试通过：</strong>延迟{' '}
-                <strong>{testResult.latency_ms}ms</strong>，当前可用模型{' '}
-                <strong>{testResult.model_count || models.length}</strong> 款。
+                <strong>{t('compute.common.testPassedPrefix')}</strong>{t('compute.common.testLatencyPrefix')}{' '}
+                <strong>{testResult.latency_ms}ms</strong>{t('compute.common.testModelsAvailableMid')}{' '}
+                <strong>{testResult.model_count || models.length}</strong> {t('compute.common.testModelsShortSuffix')}
               </>
             ) : (
               <>
-                <strong>测速异常：</strong>
+                <strong>{t('compute.common.testErrorPrefix')}</strong>
                 {testResult.error}
               </>
             )}
@@ -746,7 +748,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
       {!accountsLoading && accounts.length > 0 && (
         <div className="ca-section-head">
           <span className="ca-section-head-title">
-            Trae {siteMeta.label} 账号节点
+            Trae {siteMeta.label} {t('compute.panel.accountNodes')}
             <span className="ca-section-head-count">{accounts.length}</span>
           </span>
         </div>
@@ -756,7 +758,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
         {accountsLoading ? (
           <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-            <span>正在加载 Trae {siteMeta.label} 算力池…</span>
+            <span>{t('compute.trae.loadingPool', { label: siteMeta.label })}</span>
           </div>
         ) : accounts.length === 0 ? (
           <div className="ca-card-section ca-empty-account-card">
@@ -765,12 +767,12 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                 <TraeLogoIcon size={28} />
               </div>
               <div className="ca-empty-card-text">
-                <h3>尚未关联 Trae {siteMeta.label} 账号</h3>
+                <h3>{t('compute.trae.emptyTitle', { label: siteMeta.label })}</h3>
                 <p>
                   点击「浏览器授权」完成 {siteMeta.domain} 登录即可使用账号登录态调用套餐模型（含 Free 额度），无需安装 Trae 客户端。
                   {site === 'trae-cn'
-                    ? ' 注意：Token 续签可能令本机 Trae IDE 需重新登录；若个别账号遇 4011 风控拦截，系统将自动冷却提示。'
-                    : ' 国际版将自动按账号区域路由至新加坡（SG）或美东（US）节点。'}
+                    ? t('compute.trae.emptyDescCnNote')
+                    : t('compute.trae.emptyDescGlobalNote')}
                 </p>
               </div>
               <button
@@ -780,7 +782,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                 className="ca-btn ca-btn-primary ca-btn-md"
               >
                 <UserPlus size={14} />
-                立即关联 Trae {siteMeta.label}
+                {t('compute.trae.emptyAction', { label: siteMeta.label })}
               </button>
             </div>
           </div>
@@ -809,7 +811,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                           isPrimary ? (
                             <span className="ca-role-badge primary">
                               <Star size={10} fill="currentColor" />
-                              主力节点
+                              {t('compute.common.primaryNode')}
                             </span>
                           ) : (
                             <button
@@ -823,13 +825,13 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                               ) : (
                                 <Star size={10} />
                               )}
-                              {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
+                              {settingPrimaryId === acc.id ? t('compute.common.setting') : t('compute.common.standbyNode')}
                             </button>
                           )
                         ) : (
-                          <span className="ca-role-badge paused">已暂停调度</span>
+                          <span className="ca-role-badge paused">{t('compute.common.paused')}</span>
                         )}
-                        {isCooling && <span className="ca-role-badge cooling">冷却避让中</span>}
+                        {isCooling && <span className="ca-role-badge cooling">{t('compute.common.cooling')}</span>}
                       </div>
                       <span className="ca-account-email-sub">
                         {acc.email}
@@ -845,14 +847,14 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                         onClick={() => void handleCheckin(acc.id)}
                         disabled={checkingInId === acc.id}
                         className="ca-btn ca-btn-secondary ca-btn-xs"
-                        title="执行 Trae CN 每日签到（每设备每日限签 1 次）"
+                        title={t('compute.trae.checkinTip')}
                       >
                         {checkingInId === acc.id ? (
                           <Loader2 size={11} className="animate-spin" />
                         ) : (
                           <CalendarCheck size={11} />
                         )}
-                        {checkingInId === acc.id ? '签到中…' : '每日签到'}
+                        {checkingInId === acc.id ? t('compute.common.checkingIn') : t('compute.common.dailyCheckin')}
                       </button>
                     )}
 
@@ -861,14 +863,14 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                       onClick={() => void handleLoadQuota(acc.id, Boolean(q))}
                       disabled={!isInPool || quotaLoadingId === acc.id}
                       className="ca-btn ca-btn-secondary ca-btn-xs"
-                      title={`从官网计费接口查询当前${siteMeta.quotaLabel}余量`}
+                      title={t('compute.trae.quotaBtnTip', { quotaLabel: siteMeta.quotaLabel })}
                     >
                       {quotaLoadingId === acc.id ? (
                         <Loader2 size={11} className="animate-spin" />
                       ) : (
                         <RefreshCw size={11} />
                       )}
-                      {q ? `刷新${siteMeta.quotaLabel}` : `查${siteMeta.quotaLabel}`}
+                      {q ? t('compute.trae.refreshQuotaLabel', { quotaLabel: siteMeta.quotaLabel }) : t('compute.trae.checkQuotaLabel', { quotaLabel: siteMeta.quotaLabel })}
                     </button>
 
                     <label className="ca-pool-switch-wrap">
@@ -883,7 +885,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                         <span className="ca-pool-switch-knob" />
                       </span>
                       <span className={`ca-pool-switch-label ${isInPool ? 'on' : 'off'}`}>
-                        {isInPool ? '启用' : '未启用'}
+                        {isInPool ? t('compute.common.enabled') : t('compute.common.disabled')}
                       </span>
                     </label>
 
@@ -892,7 +894,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                       onClick={() => void handleDelete(acc)}
                       disabled={deletingId === acc.id}
                       className="ca-icon-btn-danger"
-                      title="移除账号"
+                      title={t('compute.common.removeAccount')}
                     >
                       {deletingId === acc.id ? (
                         <Loader2 size={13} className="animate-spin" />
@@ -975,16 +977,16 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
         >
           <div className="ca-card-models-title">
             <Sparkles size={13} style={{ color: 'var(--ca-accent)' }} />
-            <span>Trae {siteMeta.label} 模型目录配置</span>
+            <span>{t('compute.trae.modelsTitle', { label: siteMeta.label })}</span>
             <span className="ca-card-models-count-tag">
-              已启用 {enabledKeys.size} / {models.length} 款
+              {t('compute.common.enabledModelsCount', { enabled: enabledKeys.size, total: models.length })}
             </span>
             {modelsLoading && (
               <Loader2 size={11} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
             )}
           </div>
           <div className="ca-card-models-toggle-btn">
-            <span>{modelsExpanded ? '收起' : '展开选择模型'}</span>
+            <span>{modelsExpanded ? t('compute.common.collapse') : t('compute.common.expandSelectModels')}</span>
             <ChevronDown
               size={14}
               className={`ca-chevron-icon ${modelsExpanded ? 'expanded' : ''}`}
@@ -1001,7 +1003,7 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="搜索模型（deepseek, glm, kimi, qwen, gpt, gemini, max...）"
+                  placeholder={t('compute.trae.searchModelsPlaceholder')}
                   className="ca-model-search-field"
                 />
               </div>
@@ -1011,24 +1013,24 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                   onClick={() => void handleSyncModels()}
                   disabled={syncingModels || !isConfigured}
                   className="ca-btn ca-btn-primary ca-btn-xs"
-                  title={!isConfigured ? '请先关联账号后再同步可用模型' : '按当前账号套餐实时同步可用模型'}
+                  title={!isConfigured ? t('compute.common.syncModelsNeedAccountTip') : t('compute.trae.syncModelsTip')}
                 >
                   <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
-                  {syncingModels ? '同步中...' : '同步可用模型'}
+                  {syncingModels ? t('compute.common.syncingDots') : t('compute.common.syncAvailableModels')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set(models.map((m) => m.id)))}
                   className="ca-btn ca-btn-secondary ca-btn-xs"
                 >
-                  全选
+                  {t('compute.common.selectAll')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set())}
                   className="ca-btn ca-btn-secondary ca-btn-xs"
                 >
-                  清空
+                  {t('compute.common.clearAll')}
                 </button>
               </div>
             </div>
@@ -1071,11 +1073,11 @@ export function TraeSection({ onAccountsChanged }: TraeSectionProps) {
                     </div>
                     <div className="ca-model-row-right">
                       <span className="ca-spec-pill">
-                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
+                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : t('compute.common.default')}
                       </span>
-                      {m.vision && <span className="ca-spec-pill">多模态</span>}
-                      {m.reasoning && <span className="ca-spec-pill">推理</span>}
-                      {m.tools && <span className="ca-spec-pill">工具</span>}
+                      {m.vision && <span className="ca-spec-pill">{t('compute.common.multimodal')}</span>}
+                      {m.reasoning && <span className="ca-spec-pill">{t('compute.common.reasoning')}</span>}
+                      {m.tools && <span className="ca-spec-pill">{t('compute.common.tools')}</span>}
                     </div>
                   </div>
                 )

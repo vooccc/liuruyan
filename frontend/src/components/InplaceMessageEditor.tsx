@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Brain, MessageSquareText, Loader2, X, FileAudio, FileText, FileVideo } from 'lucide-react'
 import type { ContentSegment, EditMessagePayload, Message as MessageType } from '../api/chat'
+import { useI18n } from '../i18n'
 import { SendGlyph } from './conversationUi'
 import ImageLightbox from './ImageLightbox'
 import {
@@ -52,6 +53,7 @@ export default function InplaceMessageEditor({
   onSend,
   onCancel,
 }: InplaceMessageEditorProps) {
+  const { t } = useI18n()
   const isUserStringMessage = useMemo(() => (
     message.role === 'user' && typeof message.content === 'string'
   ), [message.role, message.content])
@@ -176,7 +178,7 @@ export default function InplaceMessageEditor({
       const full = getFullUserContent()
       await onSend(full)
     } catch (e: any) {
-      setError(e?.message || '发送失败')
+      setError(e?.message || t('chatx.editor.sendFailed'))
     } finally {
       setSaving(false)
     }
@@ -202,11 +204,11 @@ export default function InplaceMessageEditor({
           }))
         payload = { block_patches: patches }
       } else {
-        throw new Error(`不支持编辑 role=${message.role} 的消息`)
+        throw new Error(t('chatx.editor.unsupportedRole', { role: message.role }))
       }
       await onSave(payload)
     } catch (e: any) {
-      setError(e?.message || '保存失败')
+      setError(e?.message || t('chatx.editor.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -231,8 +233,8 @@ export default function InplaceMessageEditor({
   if (!isUserStringMessage && message.role !== 'assistant') {
     return (
       <div className="inplace-editor inplace-editor-error">
-        <span>该消息不支持原地编辑</span>
-        <button className="inplace-btn inplace-btn-ghost" onClick={onCancel}>关闭</button>
+        <span>{t('chatx.editor.unsupportedMsg')}</span>
+        <button className="inplace-btn inplace-btn-ghost" onClick={onCancel}>{t('chatx.editor.close')}</button>
       </div>
     )
   }
@@ -240,8 +242,8 @@ export default function InplaceMessageEditor({
   if (message.role === 'assistant' && slots.length === 0) {
     return (
       <div className="inplace-editor inplace-editor-error">
-        <span>该 assistant 消息没有可编辑的文本段（可能只含工具调用，或为旧版数据缺少 block_index）。</span>
-        <button className="inplace-btn inplace-btn-ghost" onClick={onCancel}>关闭</button>
+        <span>{t('chatx.editor.noEditableAssistantSlots')}</span>
+        <button className="inplace-btn inplace-btn-ghost" onClick={onCancel}>{t('chatx.editor.close')}</button>
       </div>
     )
   }
@@ -259,7 +261,7 @@ export default function InplaceMessageEditor({
                     {att.isImage ? (
                       <div
                         className="inplace-attachment-thumb"
-                        title={`${att.name}（点击放大预览）`}
+                        title={t('chatx.editor.previewZoomTitle', { name: att.name })}
                         onClick={() => setPreviewingAtt(att)}
                       >
                         <img src={getUploadedFileUrl(att.path)} alt={att.name} loading="lazy" />
@@ -277,8 +279,8 @@ export default function InplaceMessageEditor({
                         e.stopPropagation()
                         setUserAttachments(prev => prev.filter((_, idx) => idx !== i))
                       }}
-                      title="移除附件"
-                      aria-label="移除附件"
+                      title={t('chatx.editor.removeAttachment')}
+                      aria-label={t('chatx.editor.removeAttachment')}
                     >
                       <X size={11} />
                     </button>
@@ -293,7 +295,7 @@ export default function InplaceMessageEditor({
               onChange={e => setUserText(e.target.value)}
               onKeyDown={handleEditorKeyDown}
               rows={Math.min(14, Math.max(2, userText.split('\n').length))}
-              placeholder="输入消息内容..."
+              placeholder={t('chatx.editor.messagePlaceholder')}
             />
           </div>
         ) : (
@@ -302,7 +304,9 @@ export default function InplaceMessageEditor({
               {slots.length > 1 && (
                 <label className="inplace-editor-label">
                   {slot.type === 'thinking' ? <Brain size={12} /> : <MessageSquareText size={12} />}
-                  {slot.type === 'thinking' ? `思考过程 #${slot.blockIndex}` : `正文回复 #${slot.blockIndex}`}
+                  {slot.type === 'thinking'
+                    ? t('chatx.editor.thinkingLabel', { index: slot.blockIndex })
+                    : t('chatx.editor.replyLabel', { index: slot.blockIndex })}
                 </label>
               )}
               <textarea
@@ -315,7 +319,9 @@ export default function InplaceMessageEditor({
                 }}
                 onKeyDown={handleEditorKeyDown}
                 rows={Math.min(12, Math.max(2, slot.content.split('\n').length))}
-                placeholder={slot.type === 'thinking' ? '思考内容...' : '回复内容...'}
+                placeholder={slot.type === 'thinking'
+                  ? t('chatx.editor.thinkingPlaceholder')
+                  : t('chatx.editor.replyPlaceholder')}
               />
             </div>
           ))
@@ -324,7 +330,7 @@ export default function InplaceMessageEditor({
 
       {hasToolSegments && message.role === 'assistant' && (
         <div className="inplace-editor-notice">
-          ⚠️ 该轮包含工具调用，工具部分不可编辑。若需修改工具执行，建议使用“回滚到此处”。
+          {t('chatx.editor.toolNotice')}
         </div>
       )}
 
@@ -341,17 +347,19 @@ export default function InplaceMessageEditor({
             onClick={onCancel}
             disabled={saving}
           >
-            取消
+            {t('chatx.editor.cancel')}
           </button>
           <button
             type="button"
             className={`inplace-btn ${isUserStringMessage && onSend ? 'inplace-btn-text' : 'inplace-btn-pill-primary'} ${isDirty ? 'is-dirty' : ''}`}
             onClick={handleSave}
             disabled={!canSave}
-            title={!isDirty ? '内容无变化' : (saving ? '保存中...' : '只保存文字，不重发、不影响之后对话')}
+            title={!isDirty
+              ? t('chatx.editor.noChange')
+              : (saving ? t('chatx.editor.saving') : t('chatx.editor.saveOnlyTitle'))}
           >
             {saving && !(isUserStringMessage && onSend) ? <Loader2 size={13} className="spin" /> : null}
-            <span>{saving && !(isUserStringMessage && onSend) ? '保存中...' : '保存'}</span>
+            <span>{saving && !(isUserStringMessage && onSend) ? t('chatx.editor.saving') : t('chatx.editor.save')}</span>
           </button>
           {isUserStringMessage && onSend && (
             <button
@@ -360,9 +368,9 @@ export default function InplaceMessageEditor({
               onClick={handleSend}
               disabled={!canSend}
               title={saving
-                ? '发送中...'
-                : '替换此条之后的所有对话并重新向AI提问'}
-              aria-label="发送"
+                ? t('chatx.editor.sending')
+                : t('chatx.editor.resendTitle')}
+              aria-label={t('chatx.editor.send')}
             >
               {saving ? <Loader2 size={14} className="spin" /> : <SendGlyph />}
             </button>

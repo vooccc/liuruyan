@@ -38,6 +38,7 @@ import type {
   ConnectionTestResult,
   ModelCatalogItem,
 } from './types'
+import { useI18n } from '../i18n'
 
 const PREFIX = `${API_BASE}/api/compute-accounts/raccoon`
 const RACCOON_PORTAL_URL = 'https://xiaohuanxiong.com'
@@ -81,6 +82,7 @@ function getQuotaLevel(pct: number | null | undefined): 'ok' | 'warn' | 'danger'
 }
 
 export function RaccoonSection({ onAccountsChanged }: Props) {
+  const { t } = useI18n()
   const [accounts, setAccounts] = useState<ComputeAccountItem[]>([])
   const [models, setModels] = useState<ModelCatalogItem[]>([])
   const [enabledKeys, setEnabledKeys] = useState<Set<string>>(new Set())
@@ -155,12 +157,12 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
         if (cancelled) return
         if (result.status === 'success') {
           setLoginSession(null)
-          flashNotice('小浣熊账号已绑定并同步模型')
+          flashNotice(t('compute.raccoon.authSuccess'))
           window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
           await refresh()
           onAccountsChanged()
         } else if (result.status === 'error' || result.status === 'timeout' || result.status === 'cancelled') {
-          setError(result.error || '小浣熊授权超时或已取消，请重新发起')
+          setError(result.error || t('compute.raccoon.errAuthTimeout'))
           setLoginSession(null)
         }
       } catch (err) {
@@ -181,7 +183,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
     try {
       const response = await fetch(`${PREFIX}/login/start`, { method: 'POST' })
       const result = await response.json()
-      if (!response.ok) throw new Error(result.detail || '无法启动授权')
+      if (!response.ok) throw new Error(result.detail || t('compute.raccoon.errStartLogin'))
       setLoginSession({ loginId: result.login_id, authUrl: result.auth_url })
       setCopiedAuthUrl(false)
       await openExternal(result.auth_url)
@@ -200,7 +202,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
       setModels(result.models)
       const enabledList = await getEnabledModels('raccoon')
       setEnabledKeys(new Set(enabledList ?? result.models.map((m) => m.id)))
-      flashNotice(result.message || `已同步 ${result.count} 款小浣熊模型`)
+      flashNotice(result.message || t('compute.raccoon.syncedModels', { count: result.count }))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged()
     } catch (err) {
@@ -231,13 +233,13 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
         method: 'POST',
       })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || `续期检查失败 (${res.status})`)
+      if (!res.ok) throw new Error(data.detail || t('compute.raccoon.errCheckinStatus', { status: res.status }))
       if (data.quota) {
         setQuotaMap((prev) => ({ ...prev, [accountId]: data.quota }))
       }
       setCheckinBanner({
         ok: Boolean(data.seven_day_active || data.claim_status === 'claimed'),
-        message: data.message || '已同步今日积分状态',
+        message: data.message || t('compute.raccoon.checkinDefaultMsg'),
         showPortal: Boolean(data.claimable || !data.seven_day_active),
       })
     } catch (err) {
@@ -311,7 +313,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
     try {
       await setEnabledModels('raccoon', Array.from(next))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      flashNotice('模型配置已保存')
+      flashNotice(t('compute.common.modelsSaved'))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -334,10 +336,10 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
           </div>
           <div className="ca-compact-header-info">
             <div className="ca-compact-title-row">
-              <h1 className="ca-compact-title">小浣熊算力账号</h1>
+              <h1 className="ca-compact-title">{t('compute.raccoon.title')}</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已就绪 · 实验通道' : '未配置'}
+                {isConfigured ? t('compute.common.readyExperimental') : t('compute.common.unconfigured')}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -351,7 +353,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
               )}
             </div>
             <span className="ca-compact-subtitle">
-              商汤小浣熊账号通道 · 独立积分池 · 12/9 起每日 24:00 前需在官网或客户端手动领取（领后 7 天有效）
+              {t('compute.raccoon.subtitle')}
             </span>
           </div>
         </div>
@@ -364,7 +366,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
             disabled={startingLogin || !!loginSession}
           >
             {startingLogin ? <Loader2 size={13} className="animate-spin" /> : <UserRound size={13} />}
-            {loginSession ? '等待授权…' : '浏览器登录'}
+            {loginSession ? t('compute.common.waitingAuth') : t('compute.common.browserLogin')}
           </button>
           <button
             type="button"
@@ -373,7 +375,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
             disabled={syncing || !isConfigured}
           >
             <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
-            {syncing ? '同步中…' : '同步模型'}
+            {syncing ? t('compute.common.syncingEllipsis') : t('compute.common.syncModels')}
           </button>
           <button
             type="button"
@@ -382,16 +384,16 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
             disabled={testing || !isConfigured}
           >
             <Zap size={13} />
-            {testing ? '测速中…' : '测速'}
+            {testing ? t('compute.common.testingEllipsis') : t('compute.common.speedTest')}
           </button>
           <button
             type="button"
             className="ca-btn ca-btn-secondary ca-btn-sm"
-            title="打开小浣熊网页端，在每日弹窗或「资源用量 → 积分明细」手动领取每日积分"
+            title={t('compute.raccoon.portalBtnTip')}
             onClick={() => void openExternal(RACCOON_PORTAL_URL)}
           >
             <ExternalLink size={13} />
-            官网领积分
+            {t('compute.raccoon.portalBtn')}
           </button>
         </div>
       </header>
@@ -401,14 +403,14 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
-              <span>等待浏览器完成小浣熊授权…</span>
+              <span>{t('compute.raccoon.waitingAuthTitle')}</span>
             </div>
             <button type="button" className="ca-btn ca-btn-ghost ca-btn-xs" onClick={() => setLoginSession(null)}>
-              取消
+              {t('compute.common.cancel')}
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            已在浏览器打开登录授权页，授权码仅通过本机 loopback 回调交换，不显示或写入日志。
+            {t('compute.raccoon.waitingAuthDesc')}
           </p>
           <div className="ca-auth-step-actions">
             <button
@@ -417,7 +419,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
               onClick={() => void openExternal(loginSession.authUrl)}
             >
               <ExternalLink size={12} />
-              重新打开授权页
+              {t('compute.common.reopenAuthPage')}
             </button>
             <button
               type="button"
@@ -429,7 +431,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
               }}
             >
               {copiedAuthUrl ? <Check size={12} /> : <Copy size={12} />}
-              {copiedAuthUrl ? '已复制' : '复制授权链接'}
+              {copiedAuthUrl ? t('compute.common.copied') : t('compute.common.copyAuthLink')}
             </button>
           </div>
           {loginSession.error && <div className="ca-wb-inline-error">{loginSession.error}</div>}
@@ -454,7 +456,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
               onClick={() => void openExternal(RACCOON_PORTAL_URL)}
             >
               <ExternalLink size={11} />
-              前往官网领积分
+              {t('compute.raccoon.goPortalBtn')}
             </button>
           )}
         </div>
@@ -466,12 +468,12 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
           <span className="ca-test-alert-text">
             {testResult.ok ? (
               <>
-                <strong>连通性测试通过：</strong>延迟 <strong>{testResult.latency_ms}ms</strong>，上游目录{' '}
-                <strong>{testResult.model_count ?? models.length}</strong> 款可用模型。
+                <strong>{t('compute.common.testPassedPrefix')}</strong>{t('compute.common.testLatencyPrefix')} <strong>{testResult.latency_ms}ms</strong>{t('compute.common.testModelsUpstreamMid')}{' '}
+                <strong>{testResult.model_count ?? models.length}</strong> {t('compute.common.testModelsSuffix')}
               </>
             ) : (
               <>
-                <strong>测速异常：</strong>
+                <strong>{t('compute.common.testErrorPrefix')}</strong>
                 {testResult.error}
               </>
             )}
@@ -482,7 +484,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
       {!loading && accounts.length > 0 && (
         <div className="ca-section-head">
           <span className="ca-section-head-title">
-            小浣熊账号节点
+            {t('compute.raccoon.nodesTitle')}
             <span className="ca-section-head-count">{accounts.length}</span>
           </span>
         </div>
@@ -492,7 +494,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
         {loading && accounts.length === 0 ? (
           <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-            <span>正在加载小浣熊算力池…</span>
+            <span>{t('compute.raccoon.loadingPool')}</span>
           </div>
         ) : accounts.length === 0 ? (
           <div className="ca-card-section ca-empty-account-card">
@@ -501,8 +503,8 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                 <RaccoonLogoIcon size={28} />
               </div>
               <div className="ca-empty-card-text">
-                <h3>尚未绑定小浣熊账号</h3>
-                <p>点击「浏览器登录」完成小浣熊官网授权后，会自动拉取实时模型、消耗倍率与积分余额。</p>
+                <h3>{t('compute.raccoon.emptyTitle')}</h3>
+                <p>{t('compute.raccoon.emptyDesc')}</p>
               </div>
               <button
                 type="button"
@@ -511,7 +513,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                 disabled={startingLogin || !!loginSession}
               >
                 <UserRound size={14} />
-                立即关联小浣熊账号
+                {t('compute.raccoon.emptyAction')}
               </button>
             </div>
           </div>
@@ -537,24 +539,24 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                         {isInPool ? (
                           isPrimary ? (
                             <span className="ca-role-badge primary">
-                              <Star size={10} fill="currentColor" /> 主力节点
+                              <Star size={10} fill="currentColor" /> {t('compute.common.primaryNode')}
                             </span>
                           ) : (
                             <button
                               type="button"
                               className="ca-role-badge standby is-clickable"
-                              title="点击设为主力节点"
+                              title={t('compute.common.clickToSetPrimary')}
                               onClick={() => void handleSetPrimary(acc.id)}
                               disabled={settingPrimaryId === acc.id}
                             >
                               {settingPrimaryId === acc.id ? <Loader2 size={10} className="animate-spin" /> : <Star size={10} />}
-                              {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
+                              {settingPrimaryId === acc.id ? t('compute.common.setting') : t('compute.common.standbyNode')}
                             </button>
                           )
                         ) : (
-                          <span className="ca-role-badge paused">已暂停调度</span>
+                          <span className="ca-role-badge paused">{t('compute.common.paused')}</span>
                         )}
-                        {isCooling && <span className="ca-role-badge cooling">冷却避让中</span>}
+                        {isCooling && <span className="ca-role-badge cooling">{t('compute.common.cooling')}</span>}
                       </div>
                       <span className="ca-account-email-sub">{acc.email}</span>
                     </div>
@@ -564,12 +566,12 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                     <button
                       type="button"
                       className="ca-btn ca-btn-secondary ca-btn-xs"
-                      title="检查今日 300 积分待领取状态与 7 天有效期"
+                      title={t('compute.raccoon.checkinBtnTip')}
                       onClick={() => void handleCheckin(acc.id)}
                       disabled={checkingInId === acc.id}
                     >
                       {checkingInId === acc.id ? <Loader2 size={11} className="animate-spin" /> : <CalendarCheck size={11} />}
-                      {checkingInId === acc.id ? '检查中…' : '今日积分状态'}
+                      {checkingInId === acc.id ? t('compute.raccoon.checking') : t('compute.raccoon.todayCreditsBtn')}
                     </button>
                     <button
                       type="button"
@@ -578,9 +580,9 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                       disabled={quotaLoadingId === acc.id}
                     >
                       <RefreshCw size={11} className={quotaLoadingId === acc.id ? 'animate-spin' : ''} />
-                      刷新积分
+                      {t('compute.common.refreshCredits')}
                     </button>
-                    <label className="ca-pool-switch-wrap" title={isInPool ? '已启用：参与模型调度' : '未启用：暂停调度'}>
+                    <label className="ca-pool-switch-wrap" title={isInPool ? t('compute.common.poolSwitchOnTip') : t('compute.common.poolSwitchOffTip')}>
                       <input
                         type="checkbox"
                         checked={isInPool}
@@ -592,14 +594,14 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                         <span className="ca-pool-switch-knob" />
                       </span>
                       <span className={`ca-pool-switch-label ${isInPool ? 'on' : 'off'}`}>
-                        {isInPool ? '启用' : '停用'}
+                        {isInPool ? t('compute.common.enabled') : t('compute.common.stopped')}
                       </span>
                     </label>
                     <button
                       type="button"
                       className="ca-icon-btn-danger"
-                      aria-label="删除小浣熊账号"
-                      title="解除账号关联"
+                      aria-label={t('compute.raccoon.deleteAria')}
+                      title={t('compute.common.unlinkAccount')}
                       disabled={deletingId === acc.id}
                       onClick={() => void handleDelete(acc.id)}
                     >
@@ -663,13 +665,13 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
         <div className="ca-card-models-header" onClick={() => setModelsExpanded((v) => !v)}>
           <div className="ca-card-models-title">
             <Sparkles size={13} style={{ color: 'var(--ca-accent)' }} />
-            <span>小浣熊模型目录</span>
+            <span>{t('compute.raccoon.modelsTitle')}</span>
             <span className="ca-card-models-count-tag">
-              已启用 {enabledKeys.size} / {models.length} 款
+              {t('compute.common.enabledModelsCount', { enabled: enabledKeys.size, total: models.length })}
             </span>
           </div>
           <div className="ca-card-models-toggle-btn">
-            <span>{modelsExpanded ? '收起' : '展开选择模型'}</span>
+            <span>{modelsExpanded ? t('compute.common.collapse') : t('compute.common.expandSelectModels')}</span>
             <ChevronDown size={14} className={`ca-chevron-icon ${modelsExpanded ? 'expanded' : ''}`} />
           </div>
         </div>
@@ -683,7 +685,7 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="搜索小浣熊模型（如 flash, glm, qwen, kimi...）"
+                  placeholder={t('compute.raccoon.searchModelsPlaceholder')}
                   className="ca-model-search-field"
                 />
               </div>
@@ -693,14 +695,14 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                   onClick={() => void saveModelSelection(new Set(models.map((m) => m.id)))}
                   className="ca-btn ca-btn-ghost ca-btn-xs"
                 >
-                  全选
+                  {t('compute.common.selectAll')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set())}
                   className="ca-btn ca-btn-ghost ca-btn-xs"
                 >
-                  清空
+                  {t('compute.common.clearAll')}
                 </button>
               </div>
             </div>
@@ -743,11 +745,11 @@ export function RaccoonSection({ onAccountsChanged }: Props) {
                     </div>
                     <div className="ca-model-row-right">
                       <span className="ca-spec-pill">
-                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
+                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : t('compute.common.default')}
                       </span>
-                      {m.vision && <span className="ca-spec-pill">多模态</span>}
-                      {m.reasoning && <span className="ca-spec-pill">推理</span>}
-                      {m.tools && <span className="ca-spec-pill">工具</span>}
+                      {m.vision && <span className="ca-spec-pill">{t('compute.common.multimodal')}</span>}
+                      {m.reasoning && <span className="ca-spec-pill">{t('compute.common.reasoning')}</span>}
+                      {m.tools && <span className="ca-spec-pill">{t('compute.common.tools')}</span>}
                     </div>
                   </div>
                 )

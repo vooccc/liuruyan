@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { Moon, Settings, Sun } from 'lucide-react'
 import type { Theme } from '../theme'
+import { useI18n } from '../i18n'
 import FeedbackModal from './FeedbackModal'
 
 /**
@@ -40,6 +41,7 @@ function PrimaryRail({
   onToggleTheme,
   onTopMouseDown,
 }: PrimaryRailProps) {
+  const { t } = useI18n()
   // 悬浮提示气泡（自实现、轻盈，不依赖 title 默认延迟）
   const [hovered, setHovered] = useState<PrimaryView | 'theme' | 'feedback' | null>(null)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
@@ -76,7 +78,7 @@ function PrimaryRail({
   }, [onChange, view])
 
   return (
-    <aside className="primary-rail" aria-label="主视图切换">
+    <aside className="primary-rail" aria-label={t('rail.ariaLabel')}>
       {/* ===== 顶部 Logo 槽（高度对齐全局顶栏，整块可拖拽窗口） ===== */}
       <div
         className="rail-top"
@@ -88,13 +90,13 @@ function PrimaryRail({
       </div>
 
       {/* ===== 视图按钮区 ===== */}
-      <nav className="rail-nav" aria-label="视图导航">
+      <nav className="rail-nav" aria-label={t('rail.navAriaLabel')}>
         <RailButton
           active={view === 'companions'}
           onClick={() => onChange('companions')}
           onHover={(h) => setHovered(h ? 'companions' : null)}
           showTip={hovered === 'companions'}
-          label="伙伴"
+          label={t('rail.companions')}
           shortcut="Ctrl+1"
           icon={<CompanionsIcon active={view === 'companions'} />}
         />
@@ -103,9 +105,14 @@ function PrimaryRail({
           onClick={() => onChange('roundtable')}
           onHover={(h) => setHovered(h ? 'roundtable' : null)}
           showTip={hovered === 'roundtable'}
-          label="议事厅"
+          label={t('rail.roundtable')}
           shortcut="Ctrl+2"
           badge={roundtableRunningCount > 0 ? roundtableRunningCount : undefined}
+          badgeAriaLabel={
+            roundtableRunningCount > 0
+              ? t('rail.runningBadge', { count: roundtableRunningCount })
+              : undefined
+          }
           icon={<RoundtableIcon active={view === 'roundtable'} />}
         />
       </nav>
@@ -117,7 +124,7 @@ function PrimaryRail({
             onClick={onToggleTheme}
             onHover={(h) => setHovered(h ? 'theme' : null)}
             showTip={hovered === 'theme'}
-            label={theme === 'dark' ? '切换亮色模式' : '切换暗色模式'}
+            label={theme === 'dark' ? t('rail.switchToLight') : t('rail.switchToDark')}
             icon={<ThemeIcon theme={theme} />}
           />
         )}
@@ -126,7 +133,7 @@ function PrimaryRail({
           onClick={() => setFeedbackOpen(true)}
           onHover={(h) => setHovered(h ? 'feedback' : null)}
           showTip={hovered === 'feedback' && !feedbackOpen}
-          label="交流与反馈"
+          label={t('rail.feedback')}
           icon={<FeedbackIcon active={feedbackOpen} />}
         />
         <RailButton
@@ -134,7 +141,7 @@ function PrimaryRail({
           onClick={handleToggleSettings}
           onHover={(h) => setHovered(h ? 'settings' : null)}
           showTip={hovered === 'settings'}
-          label={view === 'settings' ? '关闭设置' : '设置'}
+          label={view === 'settings' ? t('rail.closeSettings') : t('rail.settings')}
           shortcut="Ctrl+,"
           icon={<SettingsIcon active={view === 'settings'} />}
         />
@@ -155,6 +162,7 @@ interface RailButtonProps {
   shortcut?: string
   icon: React.ReactNode
   badge?: number
+  badgeAriaLabel?: string
 }
 
 function RailButton({
@@ -166,6 +174,7 @@ function RailButton({
   shortcut,
   icon,
   badge,
+  badgeAriaLabel,
 }: RailButtonProps) {
   return (
     <div className="rail-slot">
@@ -183,7 +192,7 @@ function RailButton({
         <span className="rail-btn-accent" aria-hidden="true" />
         <span className="rail-btn-icon">{icon}</span>
         {typeof badge === 'number' && badge > 0 && (
-          <span className="rail-btn-badge" aria-label={`${badge} 项进行中`}>
+          <span className="rail-btn-badge" aria-label={badgeAriaLabel}>
             {badge > 99 ? '99+' : badge}
           </span>
         )}

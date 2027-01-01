@@ -10,6 +10,7 @@ import { Loader2, Mic } from 'lucide-react'
 
 import { useVoiceStream, type VoiceStreamPhase } from './useVoiceStream'
 import type { VoiceStreamButtonRef } from './types'
+import { useI18n } from '../i18n'
 
 interface VoiceStreamButtonProps {
   disabled?: boolean
@@ -37,6 +38,7 @@ function RecordingWaves() {
 
 const VoiceStreamButton = forwardRef<VoiceStreamButtonRef, VoiceStreamButtonProps>(
   ({ disabled, onTranscription, onError, maxSeconds = 600, onDraftChange, onPolished }, ref) => {
+  const { t } = useI18n()
     const { phase, level, toggle, cancel } = useVoiceStream({
       onTranscription,
       onError,
@@ -65,11 +67,11 @@ const VoiceStreamButton = forwardRef<VoiceStreamButtonRef, VoiceStreamButtonProp
     const title =
       busy
         ? phase === 'connecting'
-          ? '连接语音服务… 点击取消'
-          : '等待最终结果… 点击取消'
+          ? t('settingsOps.vstream.btnConnecting')
+          : t('settingsOps.vstream.btnFinishing')
         : phase === 'recording'
-          ? '点击停止 · Esc 取消'
-          : '流式语音输入 (Ctrl+Shift+M)'
+          ? t('settingsOps.vstream.btnRecording')
+          : t('settingsOps.vstream.btnIdle')
 
     const toggleWithGuard = useCallback(() => {
       if (isDisabled) return

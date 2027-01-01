@@ -13,6 +13,7 @@ import {
 } from '../api/chat'
 import { Agent } from '../api/chat'
 import { useAlertDialog } from './ConfirmDialog'
+import { useI18n, type TranslationKey, type TranslationParams } from '../i18n'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
 import UserProfileView from './UserProfileView'
@@ -62,6 +63,7 @@ export default function MemoryPanel({
   const [selectedSessionMessages, setSelectedSessionMessages] = useState<Message[]>([])
   const [selectedSessionLoading, setSelectedSessionLoading] = useState(false)
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
+  const { t } = useI18n()
 
   // 当 App 侧切换角色或指定跳转页签时同步
   useEffect(() => {
@@ -130,7 +132,7 @@ export default function MemoryPanel({
       await setSessionProject(sessionId, projectNs, viewAgentId)
       await refreshSessions()
     } catch (e) {
-      await alertAction(`切换项目绑定失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.panel.sessions.bindError', { error: (e as Error)?.message || String(e || '') }))
     }
     setBindingSession(false)
   }
@@ -171,12 +173,12 @@ export default function MemoryPanel({
   }
 
   const tabs: { key: Tab; label: string; icon: typeof MessageSquare; badge?: number; accent?: boolean }[] = [
-    { key: 'user', label: '用户画像', icon: User },
-    { key: 'peers', label: '伙伴印象', icon: Users, badge: knownPeersCount > 0 ? knownPeersCount : undefined },
-    { key: 'sessions', label: '会话', icon: MessageSquare, badge: sessionList.length > 0 ? sessionList.length : undefined },
-    { key: 'projects', label: '项目档案', icon: FolderKanban, badge: activeNamespaces.length > 0 ? activeNamespaces.length : undefined },
-    { key: 'reflections', label: '行为准则', icon: Eye, badge: lessonsCount > 0 ? lessonsCount : undefined },
-    { key: 'hub', label: '记忆中枢', icon: Sparkles, accent: true },
+    { key: 'user', label: t('memory.panel.tab.user'), icon: User },
+    { key: 'peers', label: t('memory.panel.tab.peers'), icon: Users, badge: knownPeersCount > 0 ? knownPeersCount : undefined },
+    { key: 'sessions', label: t('memory.panel.tab.sessions'), icon: MessageSquare, badge: sessionList.length > 0 ? sessionList.length : undefined },
+    { key: 'projects', label: t('memory.panel.tab.projects'), icon: FolderKanban, badge: activeNamespaces.length > 0 ? activeNamespaces.length : undefined },
+    { key: 'reflections', label: t('memory.panel.tab.reflections'), icon: Eye, badge: lessonsCount > 0 ? lessonsCount : undefined },
+    { key: 'hub', label: t('memory.panel.tab.hub'), icon: Sparkles, accent: true },
   ]
 
   return (
@@ -187,8 +189,8 @@ export default function MemoryPanel({
             <span className="memory-panel-emblem">
               <BookOpen size={15} />
             </span>
-            <h2>记忆浏览器</h2>
-            <span className="memory-panel-edition">知识图谱 · 睡眠整理</span>
+            <h2>{t('memory.panel.title')}</h2>
+            <span className="memory-panel-edition">{t('memory.panel.edition')}</span>
           </div>
           <div className="panel-header-actions" data-tauri-drag-region={false}>
             {/* 角色下拉选择器 */}
@@ -240,7 +242,7 @@ export default function MemoryPanel({
                 )}
               </div>
             )}
-            <button className="icon-btn" onClick={onClose} title="关闭"><X size={18} /></button>
+            <button className="icon-btn" onClick={onClose} title={t('memory.panel.close')}><X size={18} /></button>
           </div>
         </div>
 
@@ -282,8 +284,8 @@ export default function MemoryPanel({
               {/* 会话列表 */}
               <div className="diary-list">
                 <div className="section-toolbar" style={{ padding: 0, marginBottom: 6 }}>
-                  <h4 style={{ margin: 0 }}>会话</h4>
-                  <button className="text-btn" onClick={refreshSessions} title="刷新" disabled={sessionListLoading}>
+                  <h4 style={{ margin: 0 }}>{t('memory.panel.sessions.title')}</h4>
+                  <button className="text-btn" onClick={refreshSessions} title={t('memory.panel.sessions.refresh')} disabled={sessionListLoading}>
                     <RefreshCw size={12} style={{ display: 'inline', marginRight: 3 }} />
                   </button>
                 </div>
@@ -292,13 +294,13 @@ export default function MemoryPanel({
                     className="session-project-filter"
                     value={sessionProjectFilter}
                     onChange={e => setSessionProjectFilter(e.target.value)}
-                    title="按项目归属筛选会话"
+                    title={t('memory.panel.sessions.filterTitle')}
                   >
-                    <option value="all">全部会话 ({sessionList.length})</option>
-                    <option value="unbound">未绑定项目</option>
+                    <option value="all">{t('memory.panel.sessions.filterAll', { count: sessionList.length })}</option>
+                    <option value="unbound">{t('memory.panel.sessions.filterUnbound')}</option>
                     {namespaces.map(ns => (
                       <option key={ns.id} value={ns.id}>
-                        {ns.name}{ns.status === 'archived' ? '（已归档）' : ''}
+                        {ns.name}{ns.status === 'archived' ? t('memory.panel.sessions.archivedSuffix') : ''}
                       </option>
                     ))}
                   </select>
@@ -308,25 +310,27 @@ export default function MemoryPanel({
                     ? (namespaceNameMap.get(s.project_namespace) || s.project_namespace)
                     : null
                   const isCurrent = Boolean(currentSessionId && s.id === currentSessionId)
+                  const sessionTitle = s.title || t('memory.panel.sessions.untitled')
+                  const sessionTime = formatTimeStamp(s.updatedAt)
                   return (
                     <button
                       key={s.id}
                       className={`diary-item ${selectedSessionId === s.id ? 'active' : ''} ${isCurrent ? 'is-current' : ''}`}
                       onClick={() => loadSession(s.id)}
-                      title={`${s.title} · ${s.messageCount} 条 · ${formatTimeStamp(s.updatedAt)}`}
+                      title={t('memory.panel.sessions.itemTooltip', { title: s.title || '', count: s.messageCount ?? 0, time: sessionTime })}
                     >
                       <ChevronRight size={14} className="chevron" />
                       <div className="session-item-meta" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, overflow: 'hidden', width: '100%' }}>
                         <div className="session-item-title-row">
-                          <span className="session-item-title">{s.title || '无标题'}</span>
-                          {isCurrent && <span className="session-current-tag">当前</span>}
+                          <span className="session-item-title">{sessionTitle}</span>
+                          {isCurrent && <span className="session-current-tag">{t('memory.panel.sessions.currentTag')}</span>}
                         </div>
                         <div className="session-item-sub-row">
                           <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                            {s.messageCount} 条 · {formatTimeStamp(s.updatedAt)}
+                            {t('memory.panel.sessions.itemMeta', { count: s.messageCount ?? 0, time: sessionTime })}
                           </span>
                           {boundName && (
-                            <span className="session-project-pill" title={`归属项目：${boundName}`}>
+                            <span className="session-project-pill" title={t('memory.panel.sessions.projectPillTitle', { name: boundName })}>
                               {boundName}
                             </span>
                           )}
@@ -335,8 +339,8 @@ export default function MemoryPanel({
                     </button>
                   )
                 })}
-                {filteredSessions.length === 0 && !sessionListLoading && <p className="empty-hint">暂无匹配会话</p>}
-                {sessionListLoading && <p className="empty-hint">加载中…</p>}
+                {filteredSessions.length === 0 && !sessionListLoading && <p className="empty-hint">{t('memory.panel.sessions.empty')}</p>}
+                {sessionListLoading && <p className="empty-hint">{t('memory.panel.sessions.loading')}</p>}
               </div>
 
               {/* 会话内容 */}
@@ -346,23 +350,23 @@ export default function MemoryPanel({
                     {nsActive && selectedSessionMeta && (
                       <div className="session-detail-project-bar">
                         <span className="session-detail-title" title={selectedSessionMeta.title || selectedSessionMeta.id}>
-                          {selectedSessionMeta.title || '无标题会话'}
+                          {selectedSessionMeta.title || t('memory.panel.sessions.untitledSession')}
                         </span>
                         <label className="session-detail-bind">
-                          <span>归属项目：</span>
+                          <span>{t('memory.panel.sessions.bindLabel')}</span>
                           <select
                             value={selectedSessionMeta.project_namespace || ''}
                             disabled={bindingSession}
                             onChange={e => void handleChangeSessionProject(selectedSessionId, e.target.value || null)}
                           >
-                            <option value="">未绑定（全局视角）</option>
+                            <option value="">{t('memory.panel.sessions.unboundGlobal')}</option>
                             {activeNamespaces.map(ns => (
                               <option key={ns.id} value={ns.id}>{ns.name}</option>
                             ))}
                             {selectedSessionMeta.project_namespace &&
                               !activeNamespaces.some(ns => ns.id === selectedSessionMeta.project_namespace) && (
                                 <option value={selectedSessionMeta.project_namespace}>
-                                  {namespaceNameMap.get(selectedSessionMeta.project_namespace) || selectedSessionMeta.project_namespace}（已归档）
+                                  {namespaceNameMap.get(selectedSessionMeta.project_namespace) || selectedSessionMeta.project_namespace}{t('memory.panel.sessions.archivedSuffix')}
                                 </option>
                               )}
                           </select>
@@ -370,9 +374,9 @@ export default function MemoryPanel({
                       </div>
                     )}
                     {selectedSessionLoading ? (
-                      <div className="empty-state"><MessageSquare size={32} /><p>加载中…</p></div>
+                      <div className="empty-state"><MessageSquare size={32} /><p>{t('memory.panel.sessions.loading')}</p></div>
                     ) : selectedSessionMessages.length === 0 ? (
-                      <div className="empty-state"><MessageSquare size={32} /><p>该会话无消息</p></div>
+                      <div className="empty-state"><MessageSquare size={32} /><p>{t('memory.panel.sessions.noMessages')}</p></div>
                     ) : (
                       <div className="session-transcript">
                         {selectedSessionMessages.map((m, idx) => (
@@ -384,8 +388,8 @@ export default function MemoryPanel({
                 ) : (
                   <div className="empty-state">
                     <MessageSquare size={32} />
-                    <p>选择一个会话查看完整对话</p>
-                    <p className="hint">点击左侧任意会话可回溯完整记录，并支持一键调整归属项目</p>
+                    <p>{t('memory.panel.sessions.selectPrompt')}</p>
+                    <p className="hint">{t('memory.panel.sessions.selectHint')}</p>
                   </div>
                 )}
               </div>
@@ -441,7 +445,10 @@ function formatTimeStamp(iso?: string): string {
 /** 从 Message 抽出可读文本：优先用 segments 里的 text/thinking 段拼接，
  *  没有 segments 时退回 content 字段（兼容老纯文本 user 消息）。
  *  跳过 tool_call / tool_result / system_notice（浏览器不展开工具调用细节）。 */
-function extractReadableText(message: Message): string {
+function extractReadableText(
+  message: Message,
+  t: (key: TranslationKey, params?: TranslationParams) => string,
+): string {
   const segs = message.segments
   if (Array.isArray(segs) && segs.length > 0) {
     const parts: string[] = []
@@ -452,7 +459,7 @@ function extractReadableText(message: Message): string {
         parts.push(`💭 ${seg.content.trim()}`)
       } else if (seg.type === 'tool_call') {
         const name = seg.tool_name || seg.name || '?'
-        parts.push(`🔧 调用 ${name}`)
+        parts.push(t('memory.panel.sessions.toolCall', { name }))
       }
     }
     if (parts.length > 0) return parts.join('\n\n')
@@ -476,12 +483,13 @@ interface SessionTranscriptRowProps {
 }
 
 function SessionTranscriptRow({ message, agents }: SessionTranscriptRowProps) {
+  const { t } = useI18n()
   const role = message.role
-  const text = extractReadableText(message)
+  const text = extractReadableText(message, t)
   const agentId = role === 'assistant' ? getMessageAgentId(message) : undefined
   const agentName = role === 'user'
-    ? '我'
-    : (agents?.find(a => a.id === agentId)?.name || '助手')
+    ? t('memory.panel.sessions.roleUser')
+    : (agents?.find(a => a.id === agentId)?.name || t('memory.panel.sessions.roleAssistant'))
   const ts = formatTimeStamp(message.timestamp)
   const isUser = role === 'user'
   return (
@@ -490,7 +498,7 @@ function SessionTranscriptRow({ message, agents }: SessionTranscriptRowProps) {
         <span className="session-transcript-author">{agentName}</span>
         {ts && <span className="session-transcript-time">{ts}</span>}
       </div>
-      <pre className="session-transcript-text">{text || '（空消息）'}</pre>
+      <pre className="session-transcript-text">{text || t('memory.panel.sessions.emptyMessage')}</pre>
     </div>
   )
 }

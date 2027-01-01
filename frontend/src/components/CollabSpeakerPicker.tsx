@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { ChevronUp, ChevronDown, X, Users, Plus } from 'lucide-react'
 import type { Agent } from '../api/chat'
+import { useI18n } from '../i18n'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 
@@ -36,6 +37,7 @@ export default function CollabSpeakerPicker({
   onClose,
   anchorEl,
 }: CollabSpeakerPickerProps) {
+  const { t } = useI18n()
   const popoverRef = useRef<HTMLDivElement>(null)
 
   // ── 点外部关闭 ──
@@ -77,15 +79,15 @@ export default function CollabSpeakerPicker({
   const clear = () => onChange([])
 
   return (
-    <div ref={popoverRef} className="collab-speaker-popover" role="dialog" aria-label="指定发言顺序">
+    <div ref={popoverRef} className="collab-speaker-popover" role="dialog" aria-label={t('collab.speaker.title')}>
       <header className="collab-speaker-popover-header">
         <Users size={14} />
-        <span className="collab-speaker-popover-title">指定发言顺序</span>
+        <span className="collab-speaker-popover-title">{t('collab.speaker.title')}</span>
         <button
           type="button"
           className="collab-speaker-popover-close"
           onClick={onClose}
-          aria-label="关闭"
+          aria-label={t('collab.ui.closeLabel')}
         >
           <X size={14} />
         </button>
@@ -94,16 +96,16 @@ export default function CollabSpeakerPicker({
       {/* 序列区 */}
       <section className="collab-speaker-section">
         <div className="collab-speaker-section-label">
-          <span>发言序列</span>
+          <span>{t('collab.speaker.sequenceLabel')}</span>
           {value.length > 0 && (
             <button type="button" className="collab-speaker-clear-btn" onClick={clear}>
-              清空
+              {t('collab.speaker.clear')}
             </button>
           )}
         </div>
         {value.length === 0 ? (
           <div className="collab-speaker-empty-hint">
-            未指定 · 全员按默认顺序发言
+            {t('collab.speaker.emptyHint')}
           </div>
         ) : (
           <ol className="collab-speaker-sequence">
@@ -129,8 +131,8 @@ export default function CollabSpeakerPicker({
                       className="collab-speaker-chip-btn"
                       onClick={() => moveUp(idx)}
                       disabled={idx === 0}
-                      aria-label="上移"
-                      title="上移"
+                      aria-label={t('collab.speaker.moveUp')}
+                      title={t('collab.speaker.moveUp')}
                     >
                       <ChevronUp size={12} />
                     </button>
@@ -139,8 +141,8 @@ export default function CollabSpeakerPicker({
                       className="collab-speaker-chip-btn"
                       onClick={() => moveDown(idx)}
                       disabled={idx === value.length - 1}
-                      aria-label="下移"
-                      title="下移"
+                      aria-label={t('collab.speaker.moveDown')}
+                      title={t('collab.speaker.moveDown')}
                     >
                       <ChevronDown size={12} />
                     </button>
@@ -148,8 +150,8 @@ export default function CollabSpeakerPicker({
                       type="button"
                       className="collab-speaker-chip-btn collab-speaker-chip-remove"
                       onClick={() => removeAt(idx)}
-                      aria-label="移除"
-                      title="移除"
+                      aria-label={t('collab.speaker.remove')}
+                      title={t('collab.speaker.remove')}
                     >
                       <X size={12} />
                     </button>
@@ -164,8 +166,8 @@ export default function CollabSpeakerPicker({
       {/* 候选区 */}
       <section className="collab-speaker-section">
         <div className="collab-speaker-section-label">
-          <span>添加角色</span>
-          <span className="collab-speaker-section-hint">点击追加 · 可重复</span>
+          <span>{t('collab.speaker.addAgent')}</span>
+          <span className="collab-speaker-section-hint">{t('collab.speaker.addHint')}</span>
         </div>
         <ul className="collab-speaker-candidates">
           {participants.map((id) => {
@@ -178,7 +180,9 @@ export default function CollabSpeakerPicker({
                   type="button"
                   className="collab-speaker-candidate"
                   onClick={() => append(id)}
-                  title={countInSequence > 0 ? `已选 ${countInSequence} 次` : '添加到序列'}
+                  title={countInSequence > 0
+                    ? t('collab.speaker.selectedTimes', { count: countInSequence })
+                    : t('collab.speaker.addToSequence')}
                 >
                   <AgentAvatar
                     name={agent?.name || name}
@@ -223,6 +227,7 @@ export function CollabSpeakerTrigger({
   onToggle,
   buttonRef,
 }: CollabSpeakerTriggerProps) {
+  const { t } = useI18n()
   const lookup = (id: string) => agents.find((a) => a.id === id)
   const hasSelection = value.length > 0
 
@@ -233,7 +238,7 @@ export function CollabSpeakerTrigger({
       className={`collab-speaker-trigger${hasSelection ? ' has-selection' : ''}${isOpen ? ' is-open' : ''}`}
       data-toolbar-item="true"
       onClick={onToggle}
-      title={hasSelection ? '点击修改发言顺序' : '点击指定发言顺序（默认全员）'}
+      title={hasSelection ? t('collab.speaker.triggerTitleSelected') : t('collab.speaker.triggerTitleEmpty')}
     >
       {hasSelection ? (
         <span className="collab-speaker-trigger-chips">
@@ -246,12 +251,12 @@ export function CollabSpeakerTrigger({
               </span>
             )
           })}
-          <span className="collab-speaker-trigger-edit-hint">编辑</span>
+          <span className="collab-speaker-trigger-edit-hint">{t('collab.speaker.editHint')}</span>
         </span>
       ) : (
         <span className="collab-speaker-trigger-empty">
           <Users size={13} />
-          <span>指定发言</span>
+          <span>{t('collab.speaker.triggerLabel')}</span>
         </span>
       )}
     </button>

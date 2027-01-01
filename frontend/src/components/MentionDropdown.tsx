@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { File, Folder, ScrollText, Map as MapIcon, Code2, ChevronRight, ArrowLeft, Users } from 'lucide-react'
 import './MentionDropdown.css'
 import { matchScopeItems, type Agent, type ScopeItem, type ScopeItemType } from '../api/chat'
+import { useI18n } from '../i18n'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
 import { getOtherMentionableAgents, matchMentionAgents } from './chatMentionSummon'
@@ -84,6 +85,7 @@ export default function MentionDropdown({
   currentAgentId,
   onSelectAgent,
 }: MentionDropdownProps) {
+  const { t } = useI18n()
   const [items, setItems] = useState<ScopeItem[]>([])
   const [loading, setLoading] = useState(false)
   const [activeIdx, setActiveIdx] = useState(0)
@@ -179,7 +181,7 @@ export default function MentionDropdown({
 
   const selectRow = useCallback((row: Row) => {
     if (row.kind === 'agent_category') {
-      setPage({ kind: 'agents', label: '召唤伙伴' })
+      setPage({ kind: 'agents', label: t('chatx.mention.summonAgent') })
     } else if (row.kind === 'agent') {
       onSelectAgent?.(row.agent)
     } else if (row.kind === 'category') {
@@ -187,7 +189,7 @@ export default function MentionDropdown({
     } else {
       onSelect(row.item)
     }
-  }, [onSelect, onSelectAgent])
+  }, [onSelect, onSelectAgent, t])
 
   const goBackToCategories = useCallback(() => {
     setPage({ kind: 'categories' })
@@ -242,12 +244,12 @@ export default function MentionDropdown({
   if (!anchor || !style) return null
 
   const headerText = showCategories
-    ? (otherAgents.length > 0 ? '引用上下文或召唤伙伴' : 'Pin context')
+    ? (otherAgents.length > 0 ? t('chatx.mention.headerContextOrAgent') : t('chatx.mention.headerPinContext'))
     : page.kind === 'agents'
-      ? (query ? `召唤伙伴 · "${query}"` : '召唤伙伴（补充一句建议）')
+      ? (query ? t('chatx.mention.headerSummonQuery', { query }) : t('chatx.mention.headerSummonHint'))
       : page.kind === 'category'
         ? (query ? `${page.label} · "${query}"` : page.label)
-        : (query ? `匹配 "${query}"` : '推荐')
+        : (query ? t('chatx.mention.headerMatch', { query }) : t('chatx.mention.headerRecommended'))
 
   return (
     <div ref={containerRef} className="mention-dropdown" style={style}>
@@ -258,7 +260,7 @@ export default function MentionDropdown({
               type="button"
               className="mention-back-btn"
               onMouseDown={(e) => { e.preventDefault(); goBackToCategories() }}
-              aria-label="返回"
+              aria-label={t('chatx.mention.backAria')}
             >
               <ArrowLeft size={12} />
             </button>
@@ -269,17 +271,17 @@ export default function MentionDropdown({
       </div>
       <div className="mention-dropdown-list">
         {loading && rows.length === 0 && (
-          <div className="mention-dropdown-empty">加载中…</div>
+          <div className="mention-dropdown-empty">{t('chatx.mention.loading')}</div>
         )}
         {!loading && rows.length === 0 && (
           <div className="mention-dropdown-empty">
             {query
-              ? '未匹配到候选'
+              ? t('chatx.mention.emptyMatch')
               : page.kind === 'agents'
-                ? '暂无其他可召唤伙伴'
+                ? t('chatx.mention.emptyAgents')
                 : page.kind === 'category' && page.type === 'code_context'
-                  ? '键入要查找的符号名（类 / 函数）…'
-                  : '开始打字搜索…'}
+                  ? t('chatx.mention.emptySymbol')
+                  : t('chatx.mention.emptyStartTyping')}
           </div>
         )}
         {rows.map((row, idx) => {
@@ -296,8 +298,8 @@ export default function MentionDropdown({
               >
                 <span className="mention-row-icon"><Users size={14} /></span>
                 <span className="mention-category-label">
-                  召唤伙伴
-                  <span className="mention-category-hint">@{otherAgents.length} 位可喊来补充意见</span>
+                  {t('chatx.mention.summonAgent')}
+                  <span className="mention-category-hint">{t('chatx.mention.summonCountHint', { count: otherAgents.length })}</span>
                 </span>
                 <span className="mention-category-chevron" aria-hidden="true">
                   <ChevronRight size={14} />
@@ -353,6 +355,7 @@ function AgentMentionRow({
   onMouseEnter: () => void
   onSelect: () => void
 }) {
+  const { t } = useI18n()
   return (
     <div
       className={`mention-row mention-row--agent ${active ? 'mention-row--active' : ''}`}
@@ -372,7 +375,7 @@ function AgentMentionRow({
         />
       </span>
       <span className="mention-row-name mention-agent-name">@{agent.name}</span>
-      <span className="mention-row-type mention-agent-badge">召唤</span>
+      <span className="mention-row-type mention-agent-badge">{t('chatx.mention.summonBadge')}</span>
       {agent.description && (
         <span className="mention-row-subtitle">{agent.description}</span>
       )}
@@ -414,11 +417,6 @@ const LARGE_DIR_THRESHOLD = 200
 // 后端 _count_dir_entries 的上限（DIR_ENTRIES_COUNT_CAP）；命中即显示 "≥N"
 const DIR_ENTRIES_COUNT_CAP = 2000
 
-function formatDirEntriesHint(count: number): string {
-  if (count >= DIR_ENTRIES_COUNT_CAP) return `≥${count} 项`
-  return `${count} 项`
-}
-
 function MentionRow({
   item,
   active,
@@ -430,14 +428,19 @@ function MentionRow({
   onMouseEnter: () => void
   onSelect: () => void
 }) {
+  const { t } = useI18n()
   const label = item.label || (item.type === 'code_context' ? item.path : item.path.split(/[\\/]/).pop() || item.path)
   const baseSubtitle = item.type === 'code_context' ? item.label || '' : item.path
   const isDirWithCount = item.type === 'directory' && typeof item.entries_count === 'number'
   const isLargeDir = isDirWithCount && (item.entries_count as number) >= LARGE_DIR_THRESHOLD
-  const dirHint = isDirWithCount ? formatDirEntriesHint(item.entries_count as number) : null
+  const dirHint = isDirWithCount
+    ? ((item.entries_count as number) >= DIR_ENTRIES_COUNT_CAP
+        ? t('chatx.mention.dirEntriesCap', { count: item.entries_count as number })
+        : t('chatx.mention.dirEntries', { count: item.entries_count as number }))
+    : null
   const subtitle = dirHint ? (baseSubtitle ? `${baseSubtitle} · ${dirHint}` : dirHint) : baseSubtitle
   const subtitleTitle = isLargeDir
-    ? `较大目录，pin 后只列前 ${LARGE_DIR_THRESHOLD} 个一级条目`
+    ? t('chatx.mention.largeDirTitle', { threshold: LARGE_DIR_THRESHOLD })
     : undefined
   return (
     <div

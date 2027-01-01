@@ -1,4 +1,5 @@
 import type { Model } from '../api/chat'
+import { t, type Locale } from '../i18n'
 import { resolveCapabilities } from '../utils/inferModelCapabilities'
 
 export type ReasoningEffortLevel =
@@ -37,49 +38,23 @@ const VALID_LEVELS_ORDER: readonly ReasoningEffortLevel[] = [
 
 const VALID_LEVEL_SET = new Set<string>(VALID_LEVELS_ORDER)
 
+function buildReasoningOption(
+  value: ReasoningEffortSelection,
+  locale?: Locale,
+): ReasoningEffortOption {
+  return {
+    value,
+    label: t(`chatx.effort.${value}.label`, undefined, locale),
+    shortLabel: t(`chatx.effort.${value}.shortLabel`, undefined, locale),
+    description: t(`chatx.effort.${value}.desc`, undefined, locale),
+  }
+}
+
 export const DEFAULT_REASONING_OPTION: ReasoningEffortOption = {
   value: 'default',
   label: '默认',
   shortLabel: '默认',
   description: '遵循模型默认思考策略',
-}
-
-const LEVEL_META: Record<ReasoningEffortLevel, Omit<ReasoningEffortOption, 'value'>> = {
-  none: {
-    label: '关闭',
-    shortLabel: '关闭',
-    description: '跳过深度思考，最快直出回复',
-  },
-  minimal: {
-    label: '极轻',
-    shortLabel: '极轻',
-    description: '极少量思考，兼顾响应速度',
-  },
-  low: {
-    label: '轻度',
-    shortLabel: '轻度',
-    description: '快速响应，适合轻量问答与日常任务',
-  },
-  medium: {
-    label: '中',
-    shortLabel: '中',
-    description: '均衡思考深度与响应速度',
-  },
-  high: {
-    label: '高',
-    shortLabel: '高',
-    description: '深入分析复杂逻辑与代码架构',
-  },
-  xhigh: {
-    label: '极高',
-    shortLabel: '极高',
-    description: '极限深度推演，耗时相对更长',
-  },
-  max: {
-    label: '极限',
-    shortLabel: '极限',
-    description: '开启模型最高可用思考预算',
-  },
 }
 
 const REASONING_STORAGE_KEY = 'lr:reasoning-effort:v1'
@@ -105,6 +80,7 @@ export function formatContextWindowShort(tokens?: number | null): string {
 export function getModelReasoningEffortOptions(
   modelMeta: Model | null | undefined,
   fallbackModelId?: string,
+  locale?: Locale,
 ): ReasoningEffortOption[] {
   const modelId = (modelMeta?.id || fallbackModelId || '').trim()
   if (!modelId) return []
@@ -117,7 +93,7 @@ export function getModelReasoningEffortOptions(
     const unique = new Set<ReasoningEffortLevel>(explicit)
     return VALID_LEVELS_ORDER
       .filter((lvl) => unique.has(lvl))
-      .map((lvl) => ({ value: lvl, ...LEVEL_META[lvl] }))
+      .map((lvl) => buildReasoningOption(lvl, locale))
   }
 
   const caps = modelMeta
@@ -137,7 +113,7 @@ export function getModelReasoningEffortOptions(
     ? ['low', 'medium', 'high', 'xhigh']
     : ['low', 'medium', 'high']
 
-  return inferredLevels.map((lvl) => ({ value: lvl, ...LEVEL_META[lvl] }))
+  return inferredLevels.map((lvl) => buildReasoningOption(lvl, locale))
 }
 
 export function getDefaultReasoningEffort(
@@ -194,9 +170,10 @@ export function getModelContextWindowOptions(
 export function getReasoningEffortOption(
   value: ReasoningEffortSelection,
   options: ReasoningEffortOption[],
+  locale?: Locale,
 ): ReasoningEffortOption {
-  if (value === 'default') return DEFAULT_REASONING_OPTION
-  return options.find((opt) => opt.value === value) || DEFAULT_REASONING_OPTION
+  if (value === 'default') return buildReasoningOption('default', locale)
+  return options.find((opt) => opt.value === value) || buildReasoningOption('default', locale)
 }
 
 export function normalizeStoredReasoningEffort(

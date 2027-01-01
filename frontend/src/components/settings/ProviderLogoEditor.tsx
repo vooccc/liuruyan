@@ -23,6 +23,7 @@ import {
   notifyProviderLogoChanged,
 } from '../ProviderAvatar'
 import { BrandIcon, type BrandId } from '../BrandIcon'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 /** 内置图库可选项：用户可挑这些 brand logo 套到自己的 custom provider 上。 */
 const LOGO_GALLERY: Array<{ brand: BrandId; label: string }> = [
@@ -32,21 +33,21 @@ const LOGO_GALLERY: Array<{ brand: BrandId; label: string }> = [
   { brand: 'deepseek', label: 'DeepSeek' },
   { brand: 'gemini', label: 'Gemini' },
   { brand: 'kimi', label: 'Kimi' },
-  { brand: 'zhipu', label: '智谱' },
-  { brand: 'siliconflow', label: '硅基流动' },
-  { brand: 'dashscope', label: '通义千问' },
-  { brand: 'modelscope', label: '魔搭' },
+  { brand: 'zhipu', get label() { return tGlobal('settingsCore.logo.brandZhipu') } },
+  { brand: 'siliconflow', get label() { return tGlobal('settingsCore.logo.brandSiliconflow') } },
+  { brand: 'dashscope', get label() { return tGlobal('settingsCore.logo.brandDashscope') } },
+  { brand: 'modelscope', get label() { return tGlobal('settingsCore.logo.brandModelscope') } },
   { brand: 'minimax', label: 'MiniMax' },
-  { brand: 'doubao', label: '豆包' },
-  { brand: 'spark', label: '讯飞星火' },
+  { brand: 'doubao', get label() { return tGlobal('settingsCore.logo.brandDoubao') } },
+  { brand: 'spark', get label() { return tGlobal('settingsCore.logo.brandSpark') } },
   { brand: 'mistral', label: 'Mistral' },
   { brand: 'cohere', label: 'Cohere' },
   { brand: 'groq', label: 'Groq' },
   { brand: 'together', label: 'Together' },
-  { brand: 'baidu', label: '百度' },
-  { brand: 'qianfan', label: '百度千帆' },
+  { brand: 'baidu', get label() { return tGlobal('settingsCore.logo.brandBaidu') } },
+  { brand: 'qianfan', get label() { return tGlobal('settingsCore.logo.brandQianfan') } },
   { brand: 'xai', label: 'xAI' },
-  { brand: 'mimo', label: '小米 MiMo' },
+  { brand: 'mimo', get label() { return tGlobal('settingsCore.logo.brandMimo') } },
   { brand: 'google', label: 'Google' },
   { brand: 'ollama', label: 'Ollama' },
   { brand: 'lmstudio', label: 'LM Studio' },
@@ -60,6 +61,7 @@ interface Props {
 }
 
 export default function ProviderLogoEditor({ provider, onClose, onChanged }: Props) {
+  const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -87,7 +89,7 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
     setError(null)
     try {
       if (file.size > 5 * 1024 * 1024) {
-        throw new Error('图片不能超过 5MB')
+        throw new Error(t('settingsCore.logo.errTooLarge'))
       }
       const base64 = await compressImageToBase64(file, { maxSize: 256, quality: 0.85 })
       await providerLogoStorage.set(provider.id, base64)
@@ -99,7 +101,7 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
       notifyProviderLogoChanged(provider.id)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '上传失败')
+      setError(e instanceof Error ? e.message : t('settingsCore.logo.errUploadFailed'))
     } finally {
       setBusy(null)
     }
@@ -116,7 +118,7 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
       notifyProviderLogoChanged(provider.id)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败')
+      setError(e instanceof Error ? e.message : t('settingsCore.logo.errSaveFailed'))
     } finally {
       setBusy(null)
     }
@@ -134,7 +136,7 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
       notifyProviderLogoChanged(provider.id)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '重置失败')
+      setError(e instanceof Error ? e.message : t('settingsCore.logo.errResetFailed'))
     } finally {
       setBusy(null)
     }
@@ -158,10 +160,10 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
         <header className="lr-mm-header">
           <ProviderAvatar provider={provider} size={28} />
           <div className="lr-mm-header__text">
-            <div className="lr-mm-header__title">设置图标 · {provider.name}</div>
-            <div className="lr-mm-header__sub">上传图片、选择内置图标，或重置为自动生成</div>
+            <div className="lr-mm-header__title">{t('settingsCore.logo.title', { name: provider.name })}</div>
+            <div className="lr-mm-header__sub">{t('settingsCore.logo.subtitle')}</div>
           </div>
-          <button type="button" className="lr-mm-close" onClick={onClose} title="关闭 (Esc)">
+          <button type="button" className="lr-mm-close" onClick={onClose} title={t('settingsCore.logo.closeEsc')}>
             <X size={16} />
           </button>
         </header>
@@ -174,7 +176,7 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
             disabled={busy === 'upload'}
           >
             <ImagePlus size={14} />
-            上传图片
+            {t('settingsCore.logo.uploadBtn')}
           </button>
           <input
             ref={fileInputRef}
@@ -194,14 +196,14 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
             disabled={busy === 'reset'}
           >
             <RotateCcw size={14} />
-            重置图标
+            {t('settingsCore.logo.resetBtn')}
           </button>
         </div>
 
         <div className="lr-logo-editor__search">
           <input
             type="text"
-            placeholder="搜索内置图标"
+            placeholder={t('settingsCore.logo.searchPlaceholder')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -227,7 +229,7 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
             )
           })}
           {filtered.length === 0 && (
-            <div className="lr-logo-editor__empty">没有匹配的 logo</div>
+            <div className="lr-logo-editor__empty">{t('settingsCore.logo.noMatch')}</div>
           )}
         </div>
 
@@ -237,10 +239,10 @@ export default function ProviderLogoEditor({ provider, onClose, onChanged }: Pro
 
         <footer className="lr-mm-footer">
           <div className="lr-mm-footer__hint">
-            提示：图片在本地浏览器存储，不会同步到服务端
+            {t('settingsCore.logo.localHint')}
           </div>
           <div className="lr-mm-footer__actions">
-            <button type="button" className="lr-mm-btn ghost" onClick={onClose}>关闭</button>
+            <button type="button" className="lr-mm-btn ghost" onClick={onClose}>{t('settingsCore.common.close')}</button>
           </div>
         </footer>
       </div>

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { ArrowUpRight, BookOpen, Bug, Check, Copy, Github, Lightbulb, Users, X } from 'lucide-react'
 import { version as buildVersion } from '../../package.json'
 import { useUpdaterContext } from '../context/UpdaterContext'
+import { useI18n } from '../i18n'
 import { openExternal } from '../lib/externalLinks'
 import qqCode from '../assets/community/qq.png'
 import wechatCode from '../assets/community/wechat.png'
@@ -12,6 +13,7 @@ const repository = 'https://github.com/vooccc/liuruyan'
 const group = { number: '607362188', invite: 'https://qm.qq.com/q/K4vJX8Eaci' }
 
 export default function FeedbackModal({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const [wechat, setWechat] = useState(false)
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -45,57 +47,62 @@ export default function FeedbackModal({ onClose }: { onClose: () => void }) {
     >
       <div className="feedback-body">
         <header>
-          <h2 id="feedback-title">交流与反馈</h2>
-          <button type="button" aria-label="关闭交流与反馈" onClick={onClose}><X size={18} /></button>
+          <h2 id="feedback-title">{t('feedback.title')}</h2>
+          <button type="button" aria-label={t('feedback.closeAria')} onClick={onClose}><X size={18} /></button>
         </header>
-        <p className="feedback-note">你和柳如烟一起做过什么？好用的地方，卡住的那一步，我都想听听。</p>
-        <div className="feedback-channels" role="group" aria-label="交流渠道">
+        <p className="feedback-note">{t('feedback.note')}</p>
+        <div className="feedback-channels" role="group" aria-label={t('feedback.channelsAria')}>
           <button type="button" aria-pressed={!wechat} onClick={() => setWechat(false)}>
-            <Users size={15} /> QQ 交流群
+            <Users size={15} /> {t('feedback.qqTab')}
           </button>
           <button type="button" aria-pressed={wechat} onClick={() => setWechat(true)}>
-            <BookOpen size={15} /> 开发者公众号
+            <BookOpen size={15} /> {t('feedback.wechatTab')}
           </button>
         </div>
         <section className="feedback-contact" aria-live="polite">
-          <img key={wechat ? 'wechat' : 'qq'} src={wechat ? wechatCode : qqCode} width="176" height="176"
-            alt={wechat ? '赛博合伙人微信公众号二维码' : '柳如烟 QQ 群二维码'} />
+          <img
+            key={wechat ? 'wechat' : 'qq'}
+            src={wechat ? wechatCode : qqCode}
+            width="176"
+            height="176"
+            alt={wechat ? t('feedback.wechatQrAlt') : t('feedback.qqQrAlt')}
+          />
           {wechat ? (
             <div>
-              <h3>赛博合伙人</h3>
-              <p>想看看开发者平时在写什么？</p>
-              <p>用微信扫一扫，或在公众号里搜索「赛博合伙人」。</p>
+              <h3>{t('feedback.wechatName')}</h3>
+              <p>{t('feedback.wechatDesc1')}</p>
+              <p>{t('feedback.wechatDesc2')}</p>
             </div>
           ) : (
             <div>
-              <h3>柳如烟 · 用户交流001</h3>
-              <p>用 QQ 扫码，聊聊你的用法和想法。</p>
+              <h3>{t('feedback.qqGroupName')}</h3>
+              <p>{t('feedback.qqGroupDesc')}</p>
               <div className="feedback-number">
                 <span>{group.number}</span>
-                <button type="button" onClick={copyNumber} aria-label="复制群号">
+                <button type="button" onClick={copyNumber} aria-label={t('feedback.copyGroupNumberAria')}>
                   {copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}
-                  {copyState === 'copied' ? '已复制' : '复制'}
+                  {copyState === 'copied' ? t('feedback.copied') : t('feedback.copy')}
                 </button>
               </div>
-              {copyState === 'failed' && <p role="status">请选中群号手动复制</p>}
+              {copyState === 'failed' && <p role="status">{t('feedback.copyFailed')}</p>}
               <button type="button" className="feedback-join" onClick={() => void openExternal(group.invite)}>
-                加入 QQ 群 <ArrowUpRight size={15} />
+                {t('feedback.joinQq')} <ArrowUpRight size={15} />
               </button>
             </div>
           )}
         </section>
         <div className="feedback-actions">
           <button type="button" onClick={() => void openExternal(`${issue}bug.yml&version=${encodeURIComponent(version)}`)}>
-            <Bug size={16} /> 反馈问题 <ArrowUpRight size={14} />
+            <Bug size={16} /> {t('feedback.reportBug')} <ArrowUpRight size={14} />
           </button>
           <button type="button" onClick={() => void openExternal(`${issue}feature.yml`)}>
-            <Lightbulb size={16} /> 功能建议 <ArrowUpRight size={14} />
+            <Lightbulb size={16} /> {t('feedback.featureRequest')} <ArrowUpRight size={14} />
           </button>
         </div>
-        <p className="feedback-privacy">在 GitHub 上公开提交，请勿填写密钥或私人对话。</p>
+        <p className="feedback-privacy">{t('feedback.privacy')}</p>
         <footer>
           <button type="button" onClick={() => void openExternal(repository)}><Github size={14} /> GitHub</button>
-          <button type="button" onClick={() => void openExternal(`${repository}#community`)}>最新联系方式</button>
+          <button type="button" onClick={() => void openExternal(`${repository}#community`)}>{t('feedback.latestContact')}</button>
           <span>v{version}</span>
         </footer>
       </div>

@@ -1,0 +1,50 @@
+import type { settingsZhCN } from '../zh-CN/settings'
+
+export const settingsEnUS: Record<keyof typeof settingsZhCN, string> = {
+  'settings.tabsAria': 'Settings categories',
+  'settings.contentAria': 'Settings content',
+  'settings.loadingPanel': 'Loading panel…',
+
+  'settings.group.models': 'Models & Compute',
+  'settings.group.capabilities': 'Capabilities & Safety',
+  'settings.group.connect': 'Connect & Collaborate',
+  'settings.group.system': 'Memory & System',
+
+  'settings.tab.providers.label': 'Model Providers',
+  'settings.tab.providers.desc': 'Manage models by provider with one-click free model discovery',
+  'settings.tab.compute_accounts.label': 'Compute Accounts',
+  'settings.tab.compute_accounts.desc': 'Sign in with Google / Codex / Grok accounts directly without managing API keys',
+  'settings.tab.gateway.label': 'Model Gateway',
+  'settings.tab.gateway.desc': 'Expose Ruyan AI as a local LLM gateway for Cursor, CLI tools, and external clients',
+
+  'settings.tab.tools.label': 'Tools',
+  'settings.tab.tools.desc': 'Inspect built-in, MCP, and IDE tool schemas and configure per-agent allowlists',
+  'settings.tab.skills.label': 'Skills',
+  'settings.tab.skills.desc': 'Global skill pool, agent loadouts, and skill marketplace',
+  'settings.tab.mcp.label': 'MCP',
+  'settings.tab.mcp.desc': 'Connect third-party tools via Model Context Protocol',
+  'settings.tab.permissions.label': 'Permissions',
+  'settings.tab.permissions.desc': 'Configure file, command, and backend code permissions per agent',
+  'settings.tab.computer_use.label': 'Computer Use',
+  'settings.tab.computer_use.desc': 'Let agents capture screens, click, and type — master switch, blocklist, rate limits, emergency stop',
+
+  'settings.tab.acp.label': 'External Agents',
+  'settings.tab.acp.desc': 'Attach Antigravity / Codex / Claude Code / Gemini CLI via ACP or native CLI',
+  'settings.tab.channels.label': 'Channels',
+  'settings.tab.channels.desc': 'IM bot integrations and external messaging channels',
+  'settings.tab.remote.label': 'Remote Access',
+  'settings.tab.remote.desc': 'Access full UI and PWA on phones or laptops over Tailscale or private networks',
+
+  'settings.tab.appearance.label': 'Appearance',
+  'settings.tab.appearance.desc': 'Interface language, color theme, chat typography, and overall UI zoom',
+  'settings.tab.embedding.label': 'Long-Term Memory',
+  'settings.tab.embedding.desc': 'Optional vector semantic search (embeddings) for recall_memory',
+  'settings.tab.lry.label': 'Workspace',
+  'settings.tab.lry.desc': 'Browse project rules, workflows, memories, and notes stored in .lry/',
+  'settings.tab.aux.label': 'Utilities',
+  'settings.tab.aux.desc': 'Translation, streaming voice, speech-to-text, TTS, web search, and fast code exploration',
+  'settings.tab.observability.label': 'Observability',
+  'settings.tab.observability.desc': 'Daily token usage, tool call stats, health insights, and prompt cache hit rates',
+  'settings.tab.updates.label': 'Updates',
+  'settings.tab.updates.desc': 'Check for new releases, apply online updates, and read release notes',
+}

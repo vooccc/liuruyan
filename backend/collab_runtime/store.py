@@ -77,12 +77,22 @@ class CollabRunStore:
         self.events_path = self.run_dir / "events.jsonl"
         self.state_path = self.run_dir / "state.json"
         self.artifacts_dir = self.run_dir / "artifacts"
+        self.artifacts_history_dir = self.artifacts_dir / ".history"
         self.traces_dir = self.run_dir / "traces"
 
     def ensure_dirs(self) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self.traces_dir.mkdir(parents=True, exist_ok=True)
+
+    def _ensure_history_dir(self) -> None:
+        try:
+            self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+            self.artifacts_history_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ArtifactError(
+                f"Artifact history directory is not writable: {exc}"
+            ) from exc
 
     # ─── Events (append-only JSONL) ───
 
@@ -189,8 +199,43 @@ class CollabRunStore:
             next_version = 1
             owner_id = author_id
 
-        path = self.resolve_artifact_path(safe)
-        _atomic_write_bytes(path, data)
+        try:
+            path = self.resolve_artifact_path(safe)
+        except OSError as exc:
+            raise ArtifactError(
+                f"Failed to prepare artifact path for {safe!r}: {exc}"
+            ) from exc
+        try:
+            # 1) Preserve previous live version before overwriting the sole live file
+            if existing is not None and path.is_file():
+                prev_snap = self._artifact_version_path(safe, existing.version)
+                if not prev_snap.is_file():
+                    _atomic_write_bytes(prev_snap, path.read_bytes())
+
+            # 2) Write immutable snapshot for next_version BEFORE swapping live pointer
+            next_snap = self._artifact_version_path(safe, next_version)
+            if next_snap.is_file():
+                if next_snap.read_bytes() != data:
+                    raise ArtifactError(
+                        f"Immutable history conflict on {safe!r} v{next_version}: "
+                        "existing version snapshot has different content."
+                    )
+            else:
+                _atomic_write_bytes(next_snap, data)
+        except ArtifactError:
+            raise
+        except OSError as exc:
+            raise ArtifactError(
+                f"Failed to persist artifact history snapshot for {safe!r} v{next_version}: {exc}"
+            ) from exc
+
+        # 3) Only after history snapshots are safely committed, atomically update live file
+        try:
+            _atomic_write_bytes(path, data)
+        except OSError as exc:
+            raise ArtifactError(
+                f"Failed to write artifact {safe!r} v{next_version}: {exc}"
+            ) from exc
 
         guessed_type, _ = mimetypes.guess_type(safe)
         content_type = guessed_type or (
@@ -214,6 +259,37 @@ class CollabRunStore:
             updated_at=time.time(),
             updated_by=author_id,
         )
+
+    def _artifact_version_path(self, safe_name: str, version: int) -> Path:
+        self._ensure_history_dir()
+        ver = max(1, int(version))
+        candidate = (self.artifacts_history_dir / f"{safe_name}.v{ver}").resolve()
+        jail = self.artifacts_history_dir.resolve()
+        if candidate.parent != jail:
+            raise ArtifactError(f"Artifact version path escapes sandbox: {safe_name!r} v{ver}")
+        return candidate
+
+    def list_artifact_versions(self, name: str) -> List[int]:
+        safe = validate_artifact_name(name)
+        if not self.artifacts_history_dir.is_dir():
+            return []
+        prefix = f"{safe}.v"
+        versions: List[int] = []
+        for child in self.artifacts_history_dir.iterdir():
+            if not child.is_file() or not child.name.startswith(prefix):
+                continue
+            raw_ver = child.name[len(prefix):]
+            if raw_ver.isdigit():
+                versions.append(int(raw_ver))
+        versions.sort()
+        return versions
+
+    def read_artifact_version(self, name: str, version: int) -> Tuple[str, Path]:
+        safe = validate_artifact_name(name)
+        snap = self._artifact_version_path(safe, version)
+        if not snap.is_file():
+            raise ArtifactError(f"Artifact version not found: {name!r} v{version}")
+        return snap.read_text(encoding="utf-8", errors="replace"), snap
 
     def read_artifact(self, name: str) -> Tuple[str, Path]:
         path = self.resolve_artifact_path(name)

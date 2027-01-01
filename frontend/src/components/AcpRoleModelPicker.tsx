@@ -36,6 +36,7 @@ import {
   Settings2,
 } from 'lucide-react'
 import { openExternal } from '../lib/externalLinks'
+import { t as translate, useI18n, type Locale } from '../i18n'
 import AntigravityColor from '@lobehub/icons/es/Antigravity/components/Color'
 import ClaudeColor from '@lobehub/icons/es/Claude/components/Color'
 import DeepSeekColor from '@lobehub/icons/es/DeepSeek/components/Color'
@@ -101,76 +102,96 @@ export function invalidateAcpOptionsCache(engineId?: string): void {
   }
 }
 
-const THOUGHT_LABEL_MAP: Record<string, { label: string; shortLabel: string }> = {
-  none: { label: '关闭', shortLabel: '关闭' },
-  off: { label: '关闭', shortLabel: '关闭' },
-  minimal: { label: '极轻', shortLabel: '极轻' },
-  low: { label: '轻度', shortLabel: '轻度' },
-  medium: { label: '中', shortLabel: '中' },
-  high: { label: '高', shortLabel: '高' },
-  xhigh: { label: '极高', shortLabel: '极高' },
-  extra_high: { label: '极高', shortLabel: '极高' },
-  'extra-high': { label: '极高', shortLabel: '极高' },
-  max: { label: '极限', shortLabel: '极限' },
+const THOUGHT_KEY_MAP: Record<string, 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'> = {
+  none: 'none',
+  off: 'none',
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  extra_high: 'xhigh',
+  'extra-high': 'xhigh',
+  max: 'max',
 }
 
 function normalizeThoughtKey(val?: string | null): string {
   return String(val || '').trim().toLowerCase().replace(/\s+/g, '_')
 }
 
-function formatThoughtLabel(val?: string | null, fallbackName?: string): string {
+function formatThoughtLabel(val?: string | null, fallbackName?: string, locale?: Locale): string {
   const key = normalizeThoughtKey(val)
-  if (!key || key === 'default' || key === 'auto') return '默认'
-  const hit = THOUGHT_LABEL_MAP[key]
-  if (hit) return hit.label
+  if (!key || key === 'default' || key === 'auto') return translate('chatx.effort.default.label', undefined, locale)
+  const hit = THOUGHT_KEY_MAP[key]
+  if (hit) return translate(`chatx.effort.${hit}.label`, undefined, locale)
   const nameKey = normalizeThoughtKey(fallbackName)
-  if (nameKey && THOUGHT_LABEL_MAP[nameKey]) return THOUGHT_LABEL_MAP[nameKey].label
+  if (nameKey && THOUGHT_KEY_MAP[nameKey]) {
+    return translate(`chatx.effort.${THOUGHT_KEY_MAP[nameKey]}.label`, undefined, locale)
+  }
   return fallbackName || String(val || '')
 }
 
-function formatThoughtShort(val?: string | null, fallbackName?: string): string {
+function formatThoughtShort(val?: string | null, fallbackName?: string, locale?: Locale): string {
   const key = normalizeThoughtKey(val)
   if (!key || key === 'default' || key === 'auto') return ''
-  const hit = THOUGHT_LABEL_MAP[key]
-  if (hit) return hit.shortLabel
+  const hit = THOUGHT_KEY_MAP[key]
+  if (hit) return translate(`chatx.effort.${hit}.shortLabel`, undefined, locale)
   return fallbackName || String(val || '')
 }
 
-function formatCompactQuotaWindow(b: { id?: string; window?: string; label?: string }): string {
+function formatCompactQuotaWindow(
+  b: { id?: string; window?: string; label?: string },
+  locale?: Locale,
+): string {
   const win = String(b.window || b.id || b.label || '').toLowerCase()
   if (win.includes('5h') || win === 'pt5h') return '5h'
-  if (win.includes('week') || win === 'p7d' || win.includes('周')) return '周'
-  return String(b.label || b.window || '额度').slice(0, 6)
+  if (win.includes('week') || win === 'p7d' || win.includes('周')) {
+    return translate('chatx.acpPicker.quotaWinWeek', undefined, locale)
+  }
+  return String(b.label || b.window || translate('chatx.acpPicker.quotaWinDefault', undefined, locale)).slice(0, 6)
 }
 
 function formatCompactQuotaTitle(
   b: { id?: string; window?: string; label?: string },
   groupTag?: string | null,
+  locale?: Locale,
 ): string {
-  const shortWin = formatCompactQuotaWindow(b)
+  const shortWin = formatCompactQuotaWindow(b, locale)
   if (groupTag) {
     return `${groupTag} ${shortWin}`
   }
-  if (shortWin === '5h') return '5h 限额'
-  if (shortWin === '周') return '周限额'
+  if (shortWin === '5h') return translate('chatx.acpPicker.quota5hTitle', undefined, locale)
+  if (shortWin === translate('chatx.acpPicker.quotaWinWeek', undefined, locale)) {
+    return translate('chatx.acpPicker.quotaWeekTitle', undefined, locale)
+  }
   return String(b.label || shortWin)
 }
 
-function formatCompactResetShort(resetTime?: string, percent?: number): string {
+function formatCompactResetShort(resetTime?: string, percent?: number, locale?: Locale): string {
   if (!resetTime) {
-    return percent !== undefined && percent >= 100 ? '满额可用' : ''
+    return percent !== undefined && percent >= 100
+      ? translate('chatx.acpPicker.quotaFull', undefined, locale)
+      : ''
   }
   const ts = Date.parse(resetTime)
   if (!Number.isFinite(ts)) return ''
   const diffMs = ts - Date.now()
-  if (diffMs <= 0) return '即将重置'
+  if (diffMs <= 0) return translate('chatx.acpPicker.resetSoon', undefined, locale)
   const totalMins = Math.floor(diffMs / 60000)
   const days = Math.floor(totalMins / (60 * 24))
   const hours = Math.floor((totalMins % (60 * 24)) / 60)
   const mins = totalMins % 60
-  if (days >= 1) return hours > 0 ? `${days}天 ${hours}h 后重置` : `${days}天 后重置`
-  if (hours >= 1) return mins > 0 ? `${hours}h ${mins}m 后重置` : `${hours}h 后重置`
-  return `${Math.max(1, mins)}m 后重置`
+  if (days >= 1) {
+    return hours > 0
+      ? translate('chatx.acpPicker.resetDaysHours', { days, hours }, locale)
+      : translate('chatx.acpPicker.resetDays', { days }, locale)
+  }
+  if (hours >= 1) {
+    return mins > 0
+      ? translate('chatx.acpPicker.resetHoursMins', { hours, mins }, locale)
+      : translate('chatx.acpPicker.resetHours', { hours }, locale)
+  }
+  return translate('chatx.acpPicker.resetMins', { mins: Math.max(1, mins) }, locale)
 }
 
 type AcpQuotaBucketItem = NonNullable<AcpRoleOptionsResponse['status']['quota_buckets']>[number]
@@ -248,9 +269,10 @@ function MiniQuotaRing({ percent }: { percent: number }) {
 function resolveFriendlyModelName(
   modelValue: string | null | undefined,
   models: AcpConfigOptionItem[],
+  locale?: Locale,
 ): string {
   const raw = String(modelValue || '').trim()
-  if (!raw || raw === 'default') return '默认模型'
+  if (!raw || raw === 'default') return translate('chatx.acpPicker.defaultModel', undefined, locale)
   const found = models.find((m) => m.value === raw)
   if (found?.name) return found.name
   return raw
@@ -331,6 +353,7 @@ export function AcpModelOptionPanel({
   onOpenAcpSettings,
   onDataLoaded,
 }: AcpModelOptionPanelProps) {
+  const { t, locale } = useI18n()
   const cached = OPTIONS_CACHE.get(agentId) || null
   const [data, setData] = useState<AcpRoleOptionsResponse | null>(cached)
   const [loading, setLoading] = useState(!cached)
@@ -473,7 +496,7 @@ export function AcpModelOptionPanel({
         if (stopped) return
         if (res.status.connected) {
           setAwaitingAccountLogin(null)
-          setAccountNotice(`账号「${label}」登录成功，可直接点击切换`)
+          setAccountNotice(translate('chatx.acpPicker.loginSuccessNotice', { label }))
           invalidateAcpOptionsCache(targetEngineId)
           await fetchOptions(false)
         }
@@ -542,7 +565,7 @@ export function AcpModelOptionPanel({
         label: acc.label,
         startedAt: Date.now(),
       })
-      setAccountNotice(`已打开「${acc.label}」官方登录终端，授权完成后切回窗口自动就绪`)
+      setAccountNotice(translate('chatx.acpPicker.loginOpenedNotice', { label: acc.label }))
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
     }
@@ -568,10 +591,10 @@ export function AcpModelOptionPanel({
           label: created.account.label,
           startedAt: Date.now(),
         })
-        setAccountNotice(`已创建「${created.account.label}」并打开官方登录终端，授权完成后自动刷新`)
+        setAccountNotice(translate('chatx.acpPicker.createdAndOpenedNotice', { label: created.account.label }))
       } catch (loginExc) {
         const msg = loginExc instanceof Error ? loginExc.message : String(loginExc)
-        setAccountNotice(`已创建「${created.account.label}」，请点击右侧「登录」完成授权（${msg}）`)
+        setAccountNotice(translate('chatx.acpPicker.createdManualLoginNotice', { label: created.account.label, msg }))
       }
       await fetchOptions(false)
     } catch (exc) {
@@ -607,8 +630,8 @@ export function AcpModelOptionPanel({
   }, [data?.account, data?.status?.account_label, data?.status?.account_tier])
 
   const cliDefaultModelDisplay = useMemo(
-    () => (cliDefaultModelId ? resolveFriendlyModelName(cliDefaultModelId, models) : null),
-    [cliDefaultModelId, models],
+    () => (cliDefaultModelId ? resolveFriendlyModelName(cliDefaultModelId, models, locale) : null),
+    [cliDefaultModelId, models, locale],
   )
 
   const cliDefaultThoughtMatched = useMemo(() => {
@@ -703,10 +726,10 @@ export function AcpModelOptionPanel({
   // 键盘导航：上下选行、右键展开二级浮窗、左键/Esc 先收起浮窗再关闭面板
   const selectableRows = useMemo(
     () => [
-      { value: null as string | null, name: '跟随 CLI 默认' },
+      { value: null as string | null, name: t('chatx.acpPicker.followCliDefault') },
       ...models.map((m) => ({ value: m.value as string | null, name: m.name })),
     ],
-    [models],
+    [models, t],
   )
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -761,16 +784,16 @@ export function AcpModelOptionPanel({
   const activeEffortDisplay = useMemo(() => {
     if (activeThought) {
       const matched = thoughtLevels.find((t) => t.value === activeThought)
-      return { text: formatThoughtShort(activeThought, matched?.name), isCustom: true }
+      return { text: formatThoughtShort(activeThought, matched?.name, locale), isCustom: true }
     }
     if (cliDefaultThought) {
       return {
-        text: formatThoughtShort(cliDefaultThought, cliDefaultThoughtMatched?.name),
+        text: formatThoughtShort(cliDefaultThought, cliDefaultThoughtMatched?.name, locale),
         isCustom: false,
       }
     }
     return null
-  }, [activeThought, cliDefaultThought, cliDefaultThoughtMatched?.name, thoughtLevels])
+  }, [activeThought, cliDefaultThought, cliDefaultThoughtMatched?.name, thoughtLevels, locale])
 
   const renderFlyout = () => {
     if (!flyoutTarget || !hasThoughts || !rootRef.current) return null
@@ -804,7 +827,7 @@ export function AcpModelOptionPanel({
           zIndex: 10005,
         }}
         role="menu"
-        aria-label={`${flyoutTarget.modelName} 思考强度`}
+        aria-label={t('chatx.acpPicker.flyoutAria', { modelName: flyoutTarget.modelName })}
         onMouseEnter={clearFlyoutTimers}
         onMouseLeave={() => scheduleCloseFlyout(150)}
         onMouseDown={(e) => e.stopPropagation()}
@@ -827,7 +850,7 @@ export function AcpModelOptionPanel({
         </div>
 
         <div className="lr-model-flyout__section">
-          <div className="lr-model-flyout__section-label">思考强度</div>
+          <div className="lr-model-flyout__section-label">{t('chatx.acpPicker.thoughtStrength')}</div>
           <div className="lr-model-flyout__list">
             {needsExplicitDefaultRow && (
               <button
@@ -839,8 +862,8 @@ export function AcpModelOptionPanel({
                 onClick={() => void persistSelection(flyoutTarget.modelValue, null, true)}
               >
                 <span className="lr-model-flyout__item-main">
-                  <span className="lr-model-flyout__item-label">跟随默认</span>
-                  <span className="lr-model-flyout__default-badge">默认</span>
+                  <span className="lr-model-flyout__item-label">{t('chatx.acpPicker.followDefault')}</span>
+                  <span className="lr-model-flyout__default-badge">{t('chatx.acpPicker.defaultBadge')}</span>
                 </span>
                 {isTargetActiveModel && !activeThought && (
                   <Check size={13.5} className="lr-model-flyout__check" />
@@ -848,20 +871,20 @@ export function AcpModelOptionPanel({
               </button>
             )}
 
-            {thoughtLevels.map((t) => {
+            {thoughtLevels.map((item) => {
               const isDefaultOpt = Boolean(
-                cliDefaultThoughtMatched && cliDefaultThoughtMatched.value === t.value,
+                cliDefaultThoughtMatched && cliDefaultThoughtMatched.value === item.value,
               )
               const isChecked = isTargetActiveModel && (
                 activeThought
-                  ? activeThought === t.value
+                  ? activeThought === item.value
                   : isDefaultOpt
               )
-              const label = formatThoughtLabel(t.value, t.name)
-              const showCode = t.value.toLowerCase() !== label.toLowerCase()
+              const label = formatThoughtLabel(item.value, item.name, locale)
+              const showCode = item.value.toLowerCase() !== label.toLowerCase()
               return (
                 <button
-                  key={t.value}
+                  key={item.value}
                   type="button"
                   role="menuitemradio"
                   aria-checked={isChecked}
@@ -870,16 +893,16 @@ export function AcpModelOptionPanel({
                   onClick={() =>
                     void persistSelection(
                       flyoutTarget.modelValue,
-                      isDefaultOpt ? null : t.value,
+                      isDefaultOpt ? null : item.value,
                       true,
                     )
                   }
                 >
                   <span className="lr-model-flyout__item-main">
                     <span className="lr-model-flyout__item-label">{label}</span>
-                    {showCode && <span className="lr-model-flyout__item-code">{t.value}</span>}
+                    {showCode && <span className="lr-model-flyout__item-code">{item.value}</span>}
                     {isDefaultOpt && (
-                      <span className="lr-model-flyout__default-badge">默认</span>
+                      <span className="lr-model-flyout__default-badge">{t('chatx.acpPicker.defaultBadge')}</span>
                     )}
                   </span>
                   {isChecked && (
@@ -915,21 +938,21 @@ export function AcpModelOptionPanel({
             }}
           >
             <ArrowLeft size={13} />
-            <span>切换 {data?.engine?.name || badge.name} 账号</span>
+            <span>{t('chatx.acpPicker.switchAccount', { name: data?.engine?.name || badge.name })}</span>
           </button>
           <button
             type="button"
             className="lr-model-panel__search-action"
             onClick={() => void fetchOptions(true)}
             disabled={loading || Boolean(switchingAccountId)}
-            title="刷新各账号登录态与剩余额度"
-            aria-label="刷新账号状态"
+            title={t('chatx.acpPicker.refreshAccountsTitle')}
+            aria-label={t('chatx.acpPicker.refreshAccountsAria')}
           >
             {loading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={12.5} />}
           </button>
         </div>
 
-        <div className="lr-model-panel__list acp-mp-list acp-mp-account-list" role="listbox" aria-label="选择隔离账号">
+        <div className="lr-model-panel__list acp-mp-list acp-mp-account-list" role="listbox" aria-label={t('chatx.acpPicker.selectAccountAria')}>
           {error && <div className="acp-error-banner" style={{ margin: '2px 4px 6px' }}>{error}</div>}
           {accountNotice && (
             <div className="acp-notice-inline" style={{ margin: '2px 4px 6px', fontSize: 11 }}>
@@ -953,7 +976,7 @@ export function AcpModelOptionPanel({
                 : null
             const quotaPicked = pickCompactQuotaBuckets(accSt.quota_buckets, activeModel || cliDefaultModelId)
             const quotaSummary = !accNeedsVerify && quotaPicked.items.length > 0
-              ? quotaPicked.items.map((b) => `${formatCompactQuotaWindow(b)} ${b.remaining_percent}%`).join(' · ')
+              ? quotaPicked.items.map((b) => `${formatCompactQuotaWindow(b, locale)} ${b.remaining_percent}%`).join(' · ')
               : null
             const dotCls = accNeedsVerify
               ? 'is-auth'
@@ -984,16 +1007,16 @@ export function AcpModelOptionPanel({
                   </div>
                   <div className="acp-mp-account-row-sub">
                     {accNeedsVerify
-                      ? '需验证 Google 账号'
+                      ? t('chatx.acpPicker.needVerifyGoogle')
                       : quotaSummary
                         ? `${concreteEmail ? `${concreteEmail} · ` : ''}${quotaSummary}`
                         : concreteEmail
                           ? concreteEmail
                           : accSt.connected
-                            ? '已就绪'
+                            ? t('chatx.acpPicker.statusReady')
                             : accSt.auth_required
-                              ? '未登录'
-                              : '待检测'}
+                              ? t('chatx.acpPicker.statusNotLoggedIn')
+                              : t('chatx.acpPicker.statusPendingCheck')}
                   </div>
                 </div>
                 <div className="acp-mp-account-row-trail" onClick={(e) => e.stopPropagation()}>
@@ -1004,10 +1027,10 @@ export function AcpModelOptionPanel({
                       type="button"
                       className="acp-mp-inline-login-btn"
                       onClick={() => void handleLoginInlineAccount(acc)}
-                      title={`打开「${acc.label}」官方登录终端`}
+                      title={t('chatx.acpPicker.openLoginTerminalTitle', { label: acc.label })}
                     >
                       <LogIn size={11} />
-                      <span>登录</span>
+                      <span>{t('chatx.acpPicker.login')}</span>
                     </button>
                   ) : isSelected ? (
                     <Check size={14} className="lr-model-row__check" />
@@ -1034,7 +1057,7 @@ export function AcpModelOptionPanel({
                     setNewAccountLabel('')
                   }
                 }}
-                placeholder="备注名（如：备用号），回车创建并登录"
+                placeholder={t('chatx.acpPicker.addAccountPlaceholder')}
                 maxLength={40}
                 autoFocus
               />
@@ -1045,7 +1068,7 @@ export function AcpModelOptionPanel({
                 disabled={!newAccountLabel.trim() || creatingAccount}
                 onClick={() => void handleCreateAndLoginAccount()}
               >
-                {creatingAccount ? <Loader2 size={11} className="spin" /> : '创建并登录'}
+                {creatingAccount ? <Loader2 size={11} className="spin" /> : t('chatx.acpPicker.createAndLogin')}
               </button>
             </div>
           ) : (
@@ -1059,13 +1082,13 @@ export function AcpModelOptionPanel({
               }}
             >
               <Plus size={12.5} />
-              <span>新增隔离账号并登录</span>
+              <span>{t('chatx.acpPicker.addIsolatedAccount')}</span>
             </button>
           )}
         </div>
 
         <div className="lr-model-panel__footer acp-mp-footer">
-          <span className="acp-mp-proto-hint">手动切号 · 目录物理隔离</span>
+          <span className="acp-mp-proto-hint">{t('chatx.acpPicker.manualSwitchHint')}</span>
           {onOpenAcpSettings && (
             <button
               type="button"
@@ -1076,13 +1099,15 @@ export function AcpModelOptionPanel({
               }}
             >
               <Settings2 size={12.5} />
-              <span>ACP 设置</span>
+              <span>{t('chatx.acpPicker.acpSettings')}</span>
             </button>
           )}
         </div>
       </div>
     )
   }
+
+  const followCliDefaultLabel = t('chatx.acpPicker.followCliDefault')
 
   return (
     <div
@@ -1097,9 +1122,9 @@ export function AcpModelOptionPanel({
       <div className="acp-mp-head">
         <div className="acp-mp-head-left">
           <AcpEngineIcon engineId={engineId} size={15} />
-          <span className="acp-mp-head-title">{data?.engine?.name || badge.name} 原生模型</span>
+          <span className="acp-mp-head-title">{t('chatx.acpPicker.nativeModelsTitle', { name: data?.engine?.name || badge.name })}</span>
           {data?.account && !data.account.is_default && (
-            <span className="acp-mp-account-badge" title={`隔离账号：${data.account.label}`}>
+            <span className="acp-mp-account-badge" title={t('chatx.acpPicker.isolatedAccountTitle', { label: data.account.label })}>
               {data.account.label}
             </span>
           )}
@@ -1109,25 +1134,25 @@ export function AcpModelOptionPanel({
           className="lr-model-panel__search-action"
           onClick={() => void fetchOptions(true)}
           disabled={loading || saving}
-          title="重新向官方 CLI 探测模型列表"
-          aria-label="刷新模型列表"
+          title={t('chatx.acpPicker.refreshModelsTitle')}
+          aria-label={t('chatx.acpPicker.refreshModelsAria')}
         >
           {loading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={12.5} />}
         </button>
       </div>
 
       {/* 模型列表主体：独立滚动，绝不裁切底部栏或二级浮窗 */}
-      <div className="lr-model-panel__list acp-mp-list" role="listbox" aria-label="ACP 原生模型列表">
+      <div className="lr-model-panel__list acp-mp-list" role="listbox" aria-label={t('chatx.acpPicker.modelListAria')}>
         {error && <div className="acp-error-banner" style={{ margin: '2px 4px 6px' }}>{error}</div>}
 
         {loading && !data ? (
           <div className="acp-mp-loading">
             <Loader2 size={13.5} className="spin" />
-            <span>正在读取官方 CLI 模型目录…</span>
+            <span>{t('chatx.acpPicker.loadingCatalog')}</span>
           </div>
         ) : data?.status?.auth_required ? (
           <div className="acp-notice-inline is-amber" style={{ margin: '4px 4px 6px' }}>
-            {data.engine.name} 尚未完成官方登录，请前往「设置 → ACP」完成登录后刷新。
+            {t('chatx.acpPicker.authRequiredNotice', { name: data.engine.name })}
           </div>
         ) : (
           <>
@@ -1148,7 +1173,7 @@ export function AcpModelOptionPanel({
                     (isSubmenuOpen ? ' submenu-open' : '')
                   }
                   onMouseEnter={(e: ReactMouseEvent<HTMLDivElement>) =>
-                    handleHoverRow(0, null, '跟随 CLI 默认', e.currentTarget.getBoundingClientRect().top)
+                    handleHoverRow(0, null, followCliDefaultLabel, e.currentTarget.getBoundingClientRect().top)
                   }
                   onClick={() => {
                     if (!saving) void persistSelection(null, undefined, true)
@@ -1159,7 +1184,7 @@ export function AcpModelOptionPanel({
                   </span>
                   <div className="acp-mp-row__content">
                     <div className="acp-mp-row__title-line">
-                      <span className="lr-model-row__name">跟随 CLI 默认</span>
+                      <span className="lr-model-row__name">{followCliDefaultLabel}</span>
                       {isDefaultModelActive && activeEffortDisplay?.text && (
                         <span
                           className={
@@ -1181,18 +1206,18 @@ export function AcpModelOptionPanel({
                       <button
                         type="button"
                         className={`lr-model-row__tuning-btn ${isDefaultModelActive ? 'is-active-row' : ''}`}
-                        aria-label="配置默认模型的思考强度"
+                        aria-label={t('chatx.acpPicker.configureDefaultThoughtAria')}
                         aria-haspopup="menu"
                         aria-expanded={isSubmenuOpen}
                         onMouseEnter={(e) => {
                           e.stopPropagation()
                           const rowEl = e.currentTarget.closest('.lr-model-row') as HTMLElement | null
-                          openFlyoutImmediate(null, '跟随 CLI 默认', rowEl?.getBoundingClientRect().top ?? 0)
+                          openFlyoutImmediate(null, followCliDefaultLabel, rowEl?.getBoundingClientRect().top ?? 0)
                         }}
                         onClick={(e) => {
                           e.stopPropagation()
                           const rowEl = e.currentTarget.closest('.lr-model-row') as HTMLElement | null
-                          openFlyoutImmediate(null, '跟随 CLI 默认', rowEl?.getBoundingClientRect().top ?? 0)
+                          openFlyoutImmediate(null, followCliDefaultLabel, rowEl?.getBoundingClientRect().top ?? 0)
                         }}
                       >
                         {isDefaultModelActive && (
@@ -1265,7 +1290,7 @@ export function AcpModelOptionPanel({
                       <button
                         type="button"
                         className={`lr-model-row__tuning-btn ${isActive ? 'is-active-row' : ''}`}
-                        aria-label={`配置 ${m.name} 思考强度`}
+                        aria-label={t('chatx.acpPicker.configureModelThoughtAria', { name: m.name })}
                         aria-haspopup="menu"
                         aria-expanded={isSubmenuOpen}
                         onMouseEnter={(e) => {
@@ -1294,7 +1319,7 @@ export function AcpModelOptionPanel({
 
             {models.length === 0 && !loading && (
               <div className="lr-model-panel__empty" style={{ padding: '14px 10px', fontSize: 12 }}>
-                该 CLI 未返回可选模型列表，将直接使用官方默认模型。
+                {t('chatx.acpPicker.emptyCatalog')}
               </div>
             )}
           </>
@@ -1304,9 +1329,9 @@ export function AcpModelOptionPanel({
       {/* Google 账号需身份验证时的快捷验证条 */}
       {data?.status?.verification_required && (
         <div className="acp-mp-verify-bar" data-testid="acp-mp-verify-bar" role="alert">
-          <span className="acp-mp-verify-label" title={data.status.verification_message || '需验证账号'}>
+          <span className="acp-mp-verify-label" title={data.status.verification_message || t('chatx.acpPicker.verifyFallbackTitle')}>
             <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-            <span>需验证 Google 账号</span>
+            <span>{t('chatx.acpPicker.needVerifyGoogle')}</span>
           </span>
           <div className="acp-mp-verify-actions">
             {data.status.verification_url ? (
@@ -1315,10 +1340,10 @@ export function AcpModelOptionPanel({
                   type="button"
                   className="acp-mp-verify-btn"
                   onClick={() => void openExternal(data.status.verification_url!)}
-                  title="打开 Google 账号验证页"
+                  title={t('chatx.acpPicker.openGoogleVerifyTitle')}
                 >
                   <ExternalLink size={10.5} />
-                  <span>前往验证</span>
+                  <span>{t('chatx.acpPicker.goVerify')}</span>
                 </button>
                 <button
                   type="button"
@@ -1328,8 +1353,8 @@ export function AcpModelOptionPanel({
                     setCopiedVerify(true)
                     window.setTimeout(() => setCopiedVerify(false), 1800)
                   }}
-                  title="复制验证链接（可粘贴到无痕窗口打开）"
-                  aria-label="复制验证链接"
+                  title={t('chatx.acpPicker.copyVerifyUrlTitle')}
+                  aria-label={t('chatx.acpPicker.copyVerifyUrlAria')}
                 >
                   {copiedVerify ? <Check size={10.5} /> : <Copy size={10.5} />}
                 </button>
@@ -1339,10 +1364,10 @@ export function AcpModelOptionPanel({
                 type="button"
                 className="acp-mp-verify-btn"
                 onClick={() => void fetchOptions(true)}
-                title="重新拉取最新验证链接"
+                title={t('chatx.acpPicker.fetchVerifyUrlTitle')}
               >
                 <RefreshCw size={10.5} />
-                <span>获取链接</span>
+                <span>{t('chatx.acpPicker.fetchVerifyUrl')}</span>
               </button>
             )}
           </div>
@@ -1356,16 +1381,20 @@ export function AcpModelOptionPanel({
           data-testid="acp-mp-quota-strip"
         >
           {compactQuota.items.map((b) => {
-            const winTitle = formatCompactQuotaTitle(b, compactQuota.groupTag)
-            const resetSub = formatCompactResetShort(b.reset_time, b.remaining_percent)
+            const winTitle = formatCompactQuotaTitle(b, compactQuota.groupTag, locale)
+            const resetSub = formatCompactResetShort(b.reset_time, b.remaining_percent, locale)
             const resetTitle = b.reset_time
-              ? ` · 重置时间：${new Date(b.reset_time).toLocaleString()}`
+              ? t('chatx.acpPicker.resetTimeTitle', { time: new Date(b.reset_time).toLocaleString() })
               : ''
             return (
               <div
                 key={b.id}
                 className="acp-mp-quota-cell"
-                title={`${winTitle}剩余 ${b.remaining_percent}%${resetTitle}`}
+                title={t('chatx.acpPicker.quotaCellTitle', {
+                  winTitle,
+                  percent: b.remaining_percent,
+                  resetTitle,
+                })}
               >
                 <div className="acp-mp-quota-cell-top">
                   <span className="acp-mp-quota-win">{winTitle}</span>
@@ -1400,8 +1429,8 @@ export function AcpModelOptionPanel({
               }}
               title={
                 footerAccountInfo.tooltip
-                  ? `${footerAccountInfo.tooltip}（点击手动切换或新增账号）`
-                  : '点击手动切换或新增隔离账号'
+                  ? t('chatx.acpPicker.switchAccountTooltipWithInfo', { info: footerAccountInfo.tooltip })
+                  : t('chatx.acpPicker.switchAccountTooltip')
               }
             >
               <span className="acp-mp-tier-badge">
@@ -1415,7 +1444,7 @@ export function AcpModelOptionPanel({
                 {footerAccountInfo.secondary ? (
                   <span className="acp-mp-account-ident">{footerAccountInfo.secondary}</span>
                 ) : !footerAccountInfo.tier ? (
-                  <span className="acp-mp-tier-text">{data?.account?.label || '本机默认账号'}</span>
+                  <span className="acp-mp-tier-text">{data?.account?.label || t('chatx.acpPicker.localDefaultAccount')}</span>
                 ) : null}
               </span>
               <ChevronsUpDown size={11.5} className="acp-mp-account-switch-caret" />
@@ -1434,7 +1463,7 @@ export function AcpModelOptionPanel({
               )}
             </span>
           ) : (
-            <span className="acp-mp-proto-hint">官方原生 ACP</span>
+            <span className="acp-mp-proto-hint">{t('chatx.acpPicker.officialNativeAcp')}</span>
           )}
         </div>
         {onOpenAcpSettings && (
@@ -1449,7 +1478,7 @@ export function AcpModelOptionPanel({
             }}
           >
             <Settings2 size={12.5} />
-            <span>ACP 设置</span>
+            <span>{t('chatx.acpPicker.acpSettings')}</span>
           </button>
         )}
       </div>
@@ -1468,6 +1497,7 @@ interface AcpRoleModelPickerProps {
  * 单聊输入底栏专用的 ACP 模型与思考强度选择器（与 ChatModelPicker 视觉体验统一）。
  */
 export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRoleModelPickerProps) {
+  const { t, locale } = useI18n()
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
@@ -1577,12 +1607,12 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
     }
   }, [open])
 
-  const displayModel = resolveFriendlyModelName(localModel, cachedModels)
+  const displayModel = resolveFriendlyModelName(localModel, cachedModels, locale)
   const displayThought = useMemo(() => {
     if (!localThought) return ''
-    const matched = cachedThoughts.find((t) => t.value === localThought)
-    return formatThoughtShort(localThought, matched?.name)
-  }, [cachedThoughts, localThought])
+    const matched = cachedThoughts.find((item) => item.value === localThought)
+    return formatThoughtShort(localThought, matched?.name, locale)
+  }, [cachedThoughts, localThought, locale])
 
   const lowQuotaWarning = useMemo(() => {
     const picked = pickCompactQuotaBuckets(cachedQuotaBuckets, localModel)
@@ -1590,13 +1620,13 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
     if (lowItems.length === 0) return null
     const minPct = Math.min(...lowItems.map((b) => b.remaining_percent))
     const summary = picked.items
-      .map((b) => `${formatCompactQuotaWindow(b)} ${b.remaining_percent}%`)
+      .map((b) => `${formatCompactQuotaWindow(b, locale)} ${b.remaining_percent}%`)
       .join(' · ')
     return {
       isCritical: minPct <= 5,
-      title: `剩余配额偏低（${summary}）`,
+      title: t('chatx.acpPicker.lowQuotaTitle', { summary }),
     }
-  }, [cachedQuotaBuckets, localModel])
+  }, [cachedQuotaBuckets, localModel, locale, t])
 
   return (
     <div className="model-selector-anchor">
@@ -1612,7 +1642,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
         }}
         role="button"
         tabIndex={0}
-        title={`切换 ${agent.name} 的官方原生模型与思考强度`}
+        title={`${[displayModel, displayThought, badge.name, cachedAccountLabel && cachedAccountLabel !== agent.name ? cachedAccountLabel : ''].filter(Boolean).join(' · ')} — ${t('chatx.acpPicker.triggerTitle', { name: agent.name })}`}
         aria-expanded={open}
         aria-haspopup="listbox"
       >
@@ -1630,7 +1660,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
         {displayThought && (
           <span
             className="model-current-effort"
-            title={`当前思考强度：${displayThought}`}
+            title={t('chatx.acpPicker.currentEffortTitle', { effort: displayThought })}
           >
             · {displayThought}
           </span>
@@ -1639,7 +1669,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
         {cachedAccountLabel && cachedAccountLabel !== agent.name && (
           <span
             className="acp-mp-trigger-account"
-            title={`当前绑定隔离账号：${cachedAccountLabel}`}
+            title={t('chatx.acpPicker.boundAccountTitle', { label: cachedAccountLabel })}
           >
             {cachedAccountLabel}
           </span>
@@ -1647,8 +1677,8 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
         {cachedVerificationRequired ? (
           <span
             className="acp-mp-low-quota-dot"
-            title="该账号需完成 Google 身份验证，点击展开前往验证"
-            aria-label="需验证 Google 账号"
+            title={t('chatx.acpPicker.verifyDotTitle')}
+            aria-label={t('chatx.acpPicker.needVerifyGoogle')}
           />
         ) : lowQuotaWarning ? (
           <span
@@ -1672,7 +1702,7 @@ export default function AcpRoleModelPicker({ agent, onOpenAcpSettings }: AcpRole
             ...(pos.placeAbove ? { bottom: pos.bottom } : { top: pos.top }),
           }}
           role="dialog"
-          aria-label="选择 ACP 原生模型"
+          aria-label={t('chatx.acpPicker.dialogAria')}
         >
           <AcpModelOptionPanel
             agentId={agent.id}

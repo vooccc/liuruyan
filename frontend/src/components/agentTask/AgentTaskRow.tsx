@@ -1,4 +1,5 @@
 import { Wrench, Zap, Clock, ChevronDown, ChevronRight, Sparkles, Brain, ArrowRight, ArrowLeft } from 'lucide-react'
+import { useI18n } from '../../i18n'
 import { renderChatMarkdown } from '../chatMarkdown'
 import type { AgentTaskActivity, AgentTaskStat, AgentTaskStatus } from './types'
 
@@ -50,12 +51,13 @@ export function AgentTaskRow({
   nowMs,
   iconOverride,
 }: AgentTaskRowProps) {
+  const { t } = useI18n()
   const status = task.status
   const isTerminal = status === 'completed' || status === 'failed' || status === 'cancelled'
   const collapsed = isTerminal && !expanded
   const kindCfg = TASK_KIND_CONFIG[kind]
   const tone = isTerminal ? TASK_STATUS_CONFIG[status].tone : kindCfg.runningTone
-  const label = TASK_STATUS_CONFIG[status].label
+  const label = t(`chatx.agentTask.status.${status}`)
   const elapsed = formatElapsed(task.startedAt, nowMs, task.completedAt)
   const tokens = formatTokens(task.thinkingChars)
   const canExpand =
@@ -64,7 +66,7 @@ export function AgentTaskRow({
     status === 'cancelled' ||
     status === 'running' ||
     status === 'queued'
-  const title = task.title || kindCfg.defaultLabel
+  const title = task.title || t(`chatx.agentTask.kind.${kind}`)
   const KindIcon = kindCfg.Icon
   const Chevron = expanded ? ChevronDown : ChevronRight
 
@@ -92,7 +94,7 @@ export function AgentTaskRow({
             type="button"
             className="dispatch-row-chevron"
             onClick={onToggle}
-            aria-label={expanded ? '折叠结果' : '展开结果'}
+            aria-label={expanded ? t('chatx.agentTask.collapseResultAria') : t('chatx.agentTask.expandResultAria')}
           >
             <Chevron size={14} aria-hidden />
           </button>
@@ -148,11 +150,11 @@ export function AgentTaskRow({
               <div className="dispatch-row-running-line">
                 <span className="dispatch-row-running-dot" style={{ background: tone }} />
                 <span>
-                  {status === 'queued' ? '排队等待执行槽…' : '正在执行…'}
+                  {status === 'queued' ? t('chatx.agentTask.waitingSlot') : t('chatx.agentTask.runningEllipsis')}
                 </span>
               </div>
               <div className="dispatch-row-running-hint">
-                还没拿到内部事件——可能 thinking/tool 还没流回主会话。
+                {t('chatx.agentTask.noInternalEventsHint')}
               </div>
             </div>
           )}
@@ -165,8 +167,8 @@ export function AgentTaskRow({
                 <span className="dispatch-row-running-dot" style={{ background: tone }} />
                 <span>
                   {task.toolsCalled > 0
-                    ? <>已调用 <strong>{task.toolsCompleted}/{task.toolsCalled}</strong> 个工具</>
-                    : <>模型正在生成正文 · <strong>{tokens}</strong></>}
+                    ? <>{t('chatx.agentTask.calledToolsPrefix')}<strong>{task.toolsCompleted}/{task.toolsCalled}</strong>{t('chatx.agentTask.calledToolsSuffix')}</>
+                    : <>{t('chatx.agentTask.generatingTextPrefix')}<strong>{tokens}</strong></>}
                 </span>
               </div>
             </div>

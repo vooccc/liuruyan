@@ -50,7 +50,8 @@ export function useResizableWidth(opts: UseResizableWidthOpts) {
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     e.preventDefault()
     const startX = e.clientX
-    const startW = widthRef.current
+    // 从窄窗夹紧态起拖时以当前有效宽度为基准，避免首帧突跳
+    const startW = Math.max(min, Math.min(max, widthRef.current))
     setResizing(true)
     document.body.classList.add('lr-resizing')
 

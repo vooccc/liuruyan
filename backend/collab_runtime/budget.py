@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .models import BudgetLimits, UsageCounters
 
@@ -104,11 +104,43 @@ class BudgetTracker:
 
         return None
 
+    def exhausted_limits(self, now: Optional[float] = None) -> List[str]:
+        """Return all currently exhausted limit dimensions in deterministic order."""
+        dims: List[str] = []
+        elapsed = self.elapsed_seconds(now)
+        if (
+            self.limits.max_budget_tokens > 0
+            and self.total.budget_tokens >= self.limits.max_budget_tokens
+        ):
+            dims.append("budget_tokens")
+        if self.limits.max_wakes > 0 and self.total.wakes >= self.limits.max_wakes:
+            dims.append("wakes")
+        if self.limits.max_wall_seconds > 0 and elapsed >= self.limits.max_wall_seconds:
+            dims.append("wall_seconds")
+        return dims
+
     @property
     def is_exhausted(self) -> bool:
         if self.exhausted_reason:
             return True
         return self.evaluate() == "exhausted"
+
+    def user_warning_text(self) -> Optional[str]:
+        """Boss-facing 80% budget warning copy (never exposes internal agent tool names)."""
+        if not self.warn_emitted and not self.is_exhausted:
+            return None
+        parts = []
+        if self.limits.max_budget_tokens > 0:
+            pct = int(round(100 * self.total.budget_tokens / self.limits.max_budget_tokens))
+            parts.append(
+                f"{pct}% 预算（{self.total.budget_tokens:,}/{self.limits.max_budget_tokens:,} tokens）"
+            )
+        if self.limits.max_wakes > 0:
+            wake_pct = int(round(100 * self.total.wakes / self.limits.max_wakes))
+            if wake_pct >= int(round(self.limits.warn_ratio * 100)) or not parts:
+                parts.append(f"唤醒次数 {self.total.wakes}/{self.limits.max_wakes}")
+        summary = "，".join(parts) or "80% 预算"
+        return f"本轮协作已使用 {summary}。达到上限后将暂停后续推进，已生成的制品与进度均会保留。"
 
     def tail_hint(self, is_lead: bool) -> Optional[str]:
         """Zero-token silence when healthy; concise 1-line tail hint past 80%."""
@@ -128,6 +160,7 @@ class BudgetTracker:
         return f"[预算预警] {summary}。请精简输出、尽快向主理人提交当前阶段结果。"
 
     def to_dict(self) -> Dict[str, Any]:
+        now = time.time()
         return {
             "limits": self.limits.to_dict(),
             "total": self.total.to_dict(),
@@ -136,7 +169,8 @@ class BudgetTracker:
             "active_since": self.active_since,
             "warn_emitted": self.warn_emitted,
             "exhausted_reason": self.exhausted_reason,
-            "elapsed_seconds": self.elapsed_seconds(),
+            "exhausted_limits": self.exhausted_limits(now),
+            "elapsed_seconds": self.elapsed_seconds(now),
         }
 
     @classmethod

@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { Copy, Download, ExternalLink, ImageIcon, Sparkles } from 'lucide-react'
+import { Copy, Download, ExternalLink, ImageIcon, PanelRightOpen, Sparkles } from 'lucide-react'
+import { useI18n } from '../i18n'
+import { useCanvasStore } from '../stores/canvasStore'
 
 /**
  * GeneratedImageCard — 在 chat 中渲染 generate_image 工具生成的图片。
@@ -40,11 +42,14 @@ function SingleImage({
   item,
   index,
   prompt,
+  onOpenInCanvas,
 }: {
   item: GeneratedImageItem
   index: number
   prompt: string
+  onOpenInCanvas?: (idx: number) => void
 }) {
+  const { t } = useI18n()
   const [loadError, setLoadError] = useState(false)
   const [copied, setCopied] = useState(false)
   const src = imageSrc(item)
@@ -78,8 +83,8 @@ function SingleImage({
         <div className="gen-image-error">
           <ImageIcon size={20} />
           <div className="gen-image-error-text">
-            图片加载失败
-            {isUrl && '（链接可能已过期，重新生成或让模型用 response_format=b64_json）'}
+            {t('chatx.genImage.loadFailed')}
+            {isUrl && t('chatx.genImage.loadFailedUrlHint')}
           </div>
         </div>
       ) : (
@@ -89,15 +94,27 @@ function SingleImage({
           alt={item.revised_prompt || prompt}
           loading="lazy"
           referrerPolicy="no-referrer"
+          style={onOpenInCanvas ? { cursor: 'zoom-in' } : undefined}
+          onClick={onOpenInCanvas ? () => onOpenInCanvas(index) : undefined}
           onError={() => setLoadError(true)}
         />
       )}
       <div className="gen-image-actions">
+        {onOpenInCanvas && (
+          <button
+            type="button"
+            className="gen-image-btn"
+            onClick={() => onOpenInCanvas(index)}
+            title={t('canvas.card.openInCanvas')}
+          >
+            <PanelRightOpen size={13} />
+          </button>
+        )}
         <button
           type="button"
           className="gen-image-btn"
           onClick={() => window.open(src, '_blank', 'noopener,noreferrer')}
-          title="在新窗口打开"
+          title={t('chatx.genImage.openNewWindowTitle')}
         >
           <ExternalLink size={13} />
         </button>
@@ -105,7 +122,7 @@ function SingleImage({
           type="button"
           className="gen-image-btn"
           onClick={onDownload}
-          title="下载图片"
+          title={t('chatx.genImage.downloadTitle')}
         >
           <Download size={13} />
         </button>
@@ -114,10 +131,10 @@ function SingleImage({
             type="button"
             className="gen-image-btn"
             onClick={onCopy}
-            title="复制链接"
+            title={t('chatx.genImage.copyUrlTitle')}
           >
             <Copy size={13} />
-            {copied && <span className="gen-image-copied">已复制</span>}
+            {copied && <span className="gen-image-copied">{t('chatx.genImage.copied')}</span>}
           </button>
         )}
       </div>
@@ -127,23 +144,80 @@ function SingleImage({
 
 export function GeneratedImageCard({
   payload,
+  scopeKey,
 }: {
   payload: GeneratedImagePayload
+  scopeKey?: string | null
 }) {
+  const { t } = useI18n()
   const images = Array.isArray(payload.images) ? payload.images : []
   const multi = images.length > 1
+
+  const openInCanvas = scopeKey
+    ? (startIdx: number) => {
+        const store = useCanvasStore.getState()
+        const resolvedImages = images
+          .map((img, idx) => ({
+            id: `gen-${idx + 1}`,
+            src: imageSrc(img),
+            rawUrl: img.url,
+            title: `#${idx + 1}`,
+            caption: img.revised_prompt || payload.prompt,
+          }))
+          .filter((x) => Boolean(x.src))
+        if (resolvedImages.length === 0) return
+
+        // 优先匹配历史已水合的同图集，否则新建 manual/tool 图集
+        const existing = store.scopes[scopeKey]?.artifacts.find(
+          (a) =>
+            a.kind === 'gallery' &&
+            a.versions.some((v) => v.images?.some((im) => im.src === resolvedImages[0].src)),
+        )
+        if (existing) {
+          store.openCanvas(scopeKey, existing.id, { galleryIndex: startIdx })
+          return
+        }
+        store.upsertArtifact(
+          scopeKey,
+          {
+            id: `genimg-manual:${Date.now()}`,
+            kind: 'gallery',
+            title: payload.prompt ? payload.prompt.slice(0, 32) : `AI 绘图 (${resolvedImages.length})`,
+            sourceOrigin: 'manual',
+            version: {
+              versionId: `genimg-manual-${Date.now()}`,
+              createdAt: Date.now(),
+              summary: payload.model ? `${payload.provider} · ${payload.model}` : undefined,
+              images: resolvedImages,
+            },
+          },
+          { open: true, focus: true, galleryIndex: startIdx },
+        )
+      }
+    : undefined
 
   return (
     <div className="gen-image-card">
       <div className="gen-image-header">
-        <span className="gen-image-badge" title="AI 生成图片">
+        <span className="gen-image-badge" title={t('chatx.genImage.badgeTitle')}>
           <Sparkles size={11} />
-          <span>生图</span>
+          <span>{t('chatx.genImage.badgeLabel')}</span>
         </span>
         <span className="gen-image-model" title={`${payload.provider} · ${payload.model}`}>
           {payload.model}
         </span>
         {payload.size && <span className="gen-image-size">{payload.size}</span>}
+        {openInCanvas && (
+          <button
+            type="button"
+            className="gen-image-btn"
+            style={{ marginLeft: 'auto' }}
+            onClick={() => openInCanvas(0)}
+            title={t('canvas.card.openInCanvas')}
+          >
+            <PanelRightOpen size={13} />
+          </button>
+        )}
       </div>
       {payload.prompt && (
         <div className="gen-image-prompt" title={payload.prompt}>
@@ -157,6 +231,7 @@ export function GeneratedImageCard({
             item={item}
             index={idx}
             prompt={payload.prompt}
+            onOpenInCanvas={openInCanvas}
           />
         ))}
       </div>

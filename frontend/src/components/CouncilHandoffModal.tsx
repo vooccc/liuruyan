@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUpRight, FolderGit2, MessageSquarePlus, RotateCcw, Send, X } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, FileText, FolderGit2, MessageSquarePlus, RotateCcw, Send, X } from 'lucide-react'
 import type { Agent } from '../api/chat'
+import type { CollabHandoffBundle } from '../api/collabRuns'
 import type { CollabSourceHandoff } from '../stores/collabStreamStore'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import { buildCouncilToChatTaskBrief } from './collabHandoff'
+import { useI18n } from '../i18n'
 
 export interface CouncilHandoffPayload {
   targetAgentId: string
@@ -27,6 +29,11 @@ interface CouncilHandoffModalProps {
   adoptedContent: string
   workspacePath: string | null
   sourceHandoff?: CollabSourceHandoff | null
+  autonomousBundle?: CollabHandoffBundle | null
+  bundleLoading?: boolean
+  bundleRunId?: string | null
+  bundleError?: string | null
+  onRetryBundle?: () => void
   onConfirm: (payload: CouncilHandoffPayload) => Promise<void> | void
 }
 
@@ -40,30 +47,100 @@ export default function CouncilHandoffModal({
   adoptedContent,
   workspacePath,
   sourceHandoff,
+  autonomousBundle,
+  bundleLoading = false,
+  bundleRunId,
+  bundleError,
+  onRetryBundle,
   onConfirm,
 }: CouncilHandoffModalProps) {
+  const { locale, t } = useI18n()
   const [targetAgentId, setTargetAgentId] = useState('')
   const [targetMode, setTargetMode] = useState<'new_session' | 'source_session'>('new_session')
   const [taskBrief, setTaskBrief] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [bundleApplied, setBundleApplied] = useState(false)
+  const [pendingBundleInsert, setPendingBundleInsert] = useState(false)
+  const [confirmedWithoutReport, setConfirmedWithoutReport] = useState(false)
+  const userEditedRef = useRef(false)
+  const wasOpenRef = useRef(false)
+  const sawLoadingRef = useRef(false)
+  const initialDraftRef = useRef('')
 
   const canReturnSource = Boolean(sourceHandoff?.sessionId)
 
   useEffect(() => {
-    if (!open) return
-    const defaultAid = agents.some((a) => a.id === adoptedAgentId)
-      ? adoptedAgentId
-      : (agents[0]?.id || adoptedAgentId)
-    setTargetAgentId(defaultAid)
-    setTargetMode('new_session')
-    setTaskBrief(buildCouncilToChatTaskBrief({
-      councilTitle,
-      adoptedAgentName,
-      adoptedContent,
-    }))
-    setError('')
-  }, [open, agents, adoptedAgentId, adoptedAgentName, adoptedContent, councilTitle])
+    if (!open) {
+      wasOpenRef.current = false
+      userEditedRef.current = false
+      sawLoadingRef.current = false
+      initialDraftRef.current = ''
+      setBundleApplied(false)
+      setPendingBundleInsert(false)
+      setConfirmedWithoutReport(false)
+      return
+    }
+    const isFreshOpen = !wasOpenRef.current
+    wasOpenRef.current = true
+    if (isFreshOpen) {
+      userEditedRef.current = false
+      sawLoadingRef.current = Boolean(bundleLoading)
+      initialDraftRef.current = ''
+      setBundleApplied(false)
+      setPendingBundleInsert(false)
+      setConfirmedWithoutReport(false)
+      const defaultAid = agents.some((a) => a.id === adoptedAgentId)
+        ? adoptedAgentId
+        : (agents[0]?.id || adoptedAgentId)
+      setTargetAgentId(defaultAid)
+      setTargetMode('new_session')
+      setError('')
+    } else if (bundleLoading) {
+      sawLoadingRef.current = true
+      setConfirmedWithoutReport(false)
+    }
+
+    if (!userEditedRef.current) {
+      const nextBrief = buildCouncilToChatTaskBrief({
+        councilTitle,
+        adoptedAgentName,
+        adoptedContent,
+        autonomousBundle,
+        locale,
+      })
+      setTaskBrief(nextBrief)
+      if (!autonomousBundle) {
+        initialDraftRef.current = nextBrief
+      } else {
+        setBundleApplied(true)
+        setPendingBundleInsert(false)
+      }
+    } else if (autonomousBundle && !bundleApplied) {
+      const hasPrimary = Boolean(autonomousBundle.primary_artifact?.content?.trim())
+      const isPartial = Boolean(
+        autonomousBundle.completion_kind === 'partial' ||
+          (autonomousBundle.incomplete_required_tasks?.length ?? 0) > 0,
+      )
+      if (hasPrimary || isPartial) {
+        setPendingBundleInsert(true)
+      } else {
+        setBundleApplied(true)
+        setPendingBundleInsert(false)
+      }
+    }
+  }, [
+    open,
+    agents,
+    adoptedAgentId,
+    adoptedAgentName,
+    adoptedContent,
+    autonomousBundle,
+    bundleLoading,
+    bundleApplied,
+    councilTitle,
+    locale,
+  ])
 
   useEffect(() => {
     if (!open) return undefined
@@ -80,14 +157,53 @@ export default function CouncilHandoffModal({
     ? sourceHandoff.agentId
     : targetAgentId
 
+  const isAutonomousSession = Boolean(
+    bundleLoading || autonomousBundle || bundleRunId || bundleError || sawLoadingRef.current,
+  )
+  const isBundleFailed = Boolean(
+    !bundleLoading &&
+      !autonomousBundle &&
+      (bundleRunId || bundleError || sawLoadingRef.current),
+  )
+  const primaryArt = autonomousBundle?.primary_artifact ?? null
+  const hasPrimaryBody = Boolean(primaryArt?.content?.trim())
+  const submitBlockedByBundle = Boolean(
+    bundleLoading ||
+      (isBundleFailed && !confirmedWithoutReport) ||
+      (pendingBundleInsert && !confirmedWithoutReport),
+  )
+
+  const handleInsertPrimaryReport = () => {
+    if (!autonomousBundle) return
+    setTaskBrief((prev) => {
+      const initial = initialDraftRef.current
+      const manualExtra =
+        initial && prev.startsWith(initial)
+          ? prev.slice(initial.length).trim()
+          : prev.trim()
+      return buildCouncilToChatTaskBrief({
+        councilTitle,
+        adoptedAgentName,
+        adoptedContent,
+        autonomousBundle,
+        extraNote: manualExtra || undefined,
+        locale,
+      })
+    })
+    setPendingBundleInsert(false)
+    setBundleApplied(true)
+    setConfirmedWithoutReport(false)
+  }
+
   const handleDispatch = async (autoSend: boolean) => {
+    if (submitBlockedByBundle) return
     const cleanBrief = taskBrief.trim()
     if (!cleanBrief) {
-      setError('执行任务书不能为空')
+      setError(t('collab.handoffModal.errEmptyBrief'))
       return
     }
     if (!effectiveAgentId) {
-      setError('请选择承接执行的角色')
+      setError(t('collab.handoffModal.errNoAgent'))
       return
     }
     setSubmitting(true)
@@ -97,17 +213,67 @@ export default function CouncilHandoffModal({
         targetAgentId: effectiveAgentId,
         targetMode,
         sourceSessionId: targetMode === 'source_session' ? sourceHandoff?.sessionId : undefined,
-        taskTitle: `执行 · ${councilTitle.trim() || '议事厅方案'}`,
+        taskTitle: t('collab.handoffModal.taskTitle', {
+          title: councilTitle.trim() || t('collab.handoffModal.defaultPlanTitle'),
+        }),
         taskBrief: cleanBrief,
         workspacePath,
         autoSend,
       })
       onClose()
     } catch (err: any) {
-      setError(err?.message || '派发到单聊失败')
+      setError(err?.message || t('collab.handoffModal.errDispatch'))
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const resolvedRunId = autonomousBundle?.run_id || bundleRunId || ''
+  const bundleStatusNeedsWarn = Boolean(
+    isBundleFailed ||
+      pendingBundleInsert ||
+      (bundleApplied && primaryArt?.truncated),
+  )
+  let bundleStatusText = ''
+  if (bundleLoading) {
+    bundleStatusText = t('collab.handoffModal.loadingBundle')
+  } else if (isBundleFailed) {
+    bundleStatusText = confirmedWithoutReport
+      ? t('collab.handoffModal.bundleFallbackConfirmed', { runId: resolvedRunId })
+      : bundleError
+        ? t('collab.handoffModal.bundleFailedWithDetail', {
+            runId: resolvedRunId,
+            detail: bundleError,
+          })
+        : t('collab.handoffModal.bundleFailed', { runId: resolvedRunId })
+  } else if (pendingBundleInsert && primaryArt) {
+    bundleStatusText = confirmedWithoutReport
+      ? t('collab.handoffModal.bundleManualConfirmed', {
+          name: primaryArt.name,
+          version: primaryArt.version,
+        })
+      : t('collab.handoffModal.bundleManualPending', {
+          name: primaryArt.name,
+          version: primaryArt.version,
+        })
+  } else if (pendingBundleInsert) {
+    bundleStatusText = confirmedWithoutReport
+      ? t('collab.handoffModal.bundleManualPartialConfirmed')
+      : t('collab.handoffModal.bundleManualPartialPending')
+  } else if (autonomousBundle && primaryArt && hasPrimaryBody) {
+    bundleStatusText = primaryArt.truncated
+      ? t('collab.handoffModal.bundleTruncated', {
+          name: primaryArt.name,
+          version: primaryArt.version,
+          runId: resolvedRunId,
+        })
+      : t('collab.handoffModal.bundleLoaded', {
+          name: primaryArt.name,
+          version: primaryArt.version,
+          runId: resolvedRunId,
+        })
+  } else if (autonomousBundle) {
+    bundleStatusText = t('collab.handoffModal.bundleSummaryOnly', { runId: resolvedRunId })
   }
 
   return createPortal(
@@ -115,7 +281,7 @@ export default function CouncilHandoffModal({
       className="council-modal-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="采纳方案并派去单聊执行"
+      aria-label={t('collab.handoffModal.dialogAria')}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose()
       }}
@@ -127,9 +293,9 @@ export default function CouncilHandoffModal({
               <ArrowUpRight size={15} strokeWidth={1.8} />
             </span>
             <div>
-              <h3 className="council-modal-title">采纳方案并派去单聊执行</h3>
+              <h3 className="council-modal-title">{t('collab.handoffModal.title')}</h3>
               <p className="council-modal-subtitle">
-                将 {adoptedAgentName} 的方案打包为执行任务书，自动继承工作区并交给指定角色落地
+                {t('collab.handoffModal.subtitle', { name: adoptedAgentName })}
               </p>
             </div>
           </div>
@@ -138,7 +304,7 @@ export default function CouncilHandoffModal({
             className="council-modal-close"
             onClick={onClose}
             disabled={submitting}
-            aria-label="关闭"
+            aria-label={t('collab.ui.closeLabel')}
           >
             <X size={15} />
           </button>
@@ -148,14 +314,70 @@ export default function CouncilHandoffModal({
           {workspacePath && (
             <div className="council-modal-workspace-pill" title={workspacePath}>
               <FolderGit2 size={13} />
-              <span>工作区将同步绑定：</span>
+              <span>{t('collab.handoffModal.workspaceLabel')}</span>
               <code>{workspacePath}</code>
+            </div>
+          )}
+
+          {isAutonomousSession && bundleStatusText && (
+            <div
+              className={`council-modal-workspace-pill council-modal-bundle-pill${bundleStatusNeedsWarn ? ' is-warn' : ''}`}
+              data-testid="council-handoff-bundle-status"
+            >
+              <span className="council-modal-bundle-text">
+                {bundleStatusNeedsWarn ? <AlertTriangle size={13} /> : <FileText size={13} />}
+                <span>{bundleStatusText}</span>
+              </span>
+              {pendingBundleInsert && !confirmedWithoutReport && (
+                <span className="council-modal-bundle-actions">
+                  <button
+                    type="button"
+                    className="council-modal-bundle-btn"
+                    data-testid="council-handoff-insert-report"
+                    onClick={handleInsertPrimaryReport}
+                  >
+                    {hasPrimaryBody
+                      ? t('collab.handoffModal.insertReportBtn')
+                      : t('collab.handoffModal.insertBundleDetailsBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    className="council-modal-bundle-btn"
+                    data-testid="council-handoff-keep-manual"
+                    onClick={() => setConfirmedWithoutReport(true)}
+                  >
+                    {t('collab.handoffModal.keepManualBtn')}
+                  </button>
+                </span>
+              )}
+              {isBundleFailed && !confirmedWithoutReport && (
+                <span className="council-modal-bundle-actions">
+                  {onRetryBundle && (
+                    <button
+                      type="button"
+                      className="council-modal-bundle-btn"
+                      data-testid="council-handoff-retry-bundle"
+                      onClick={onRetryBundle}
+                    >
+                      {t('collab.handoffModal.retryBundleBtn')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="council-modal-bundle-btn"
+                    data-testid="council-handoff-use-summary"
+                    onClick={() => setConfirmedWithoutReport(true)}
+                  >
+                    {t('collab.handoffModal.useSummaryOnlyBtn')}
+                  </button>
+                </span>
+              )}
             </div>
           )}
 
           {canReturnSource && (
             <div className="council-modal-field">
-              <span className="council-modal-label">执行去向</span>
+              <span className="council-modal-label">{t('collab.handoffModal.targetModeLabel')}</span>
               <div className="council-radio-row">
                 <button
                   type="button"
@@ -164,8 +386,8 @@ export default function CouncilHandoffModal({
                 >
                   <MessageSquarePlus size={14} />
                   <div>
-                    <div className="council-radio-title">新建独立单聊执行（推荐）</div>
-                    <div className="council-radio-desc">干净上下文、自动继承工作区，专注落地本次决议</div>
+                    <div className="council-radio-title">{t('collab.handoffModal.newSessionTitle')}</div>
+                    <div className="council-radio-desc">{t('collab.handoffModal.newSessionDesc')}</div>
                   </div>
                 </button>
                 <button
@@ -175,9 +397,9 @@ export default function CouncilHandoffModal({
                 >
                   <RotateCcw size={14} />
                   <div>
-                    <div className="council-radio-title">回到来源单聊继续</div>
+                    <div className="council-radio-title">{t('collab.handoffModal.sourceSessionTitle')}</div>
                     <div className="council-radio-desc">
-                      {sourceHandoff?.sessionTitle || '原单聊会话'}
+                      {sourceHandoff?.sessionTitle || t('collab.handoffModal.sourceSessionFallback')}
                     </div>
                   </div>
                 </button>
@@ -187,7 +409,7 @@ export default function CouncilHandoffModal({
 
           {targetMode === 'new_session' && (
             <div className="council-modal-field">
-              <span className="council-modal-label">指定承接角色</span>
+              <span className="council-modal-label">{t('collab.handoffModal.selectAgentLabel')}</span>
               <div className="council-agent-chip-grid">
                 {agents.map((agent) => {
                   const active = targetAgentId === agent.id
@@ -210,7 +432,7 @@ export default function CouncilHandoffModal({
                         />
                       </span>
                       <span className="council-agent-chip-name">{agent.name}</span>
-                      {isAuthor && <span className="council-agent-chip-tag">方案提出者</span>}
+                      {isAuthor && <span className="council-agent-chip-tag">{t('collab.handoffModal.proposerTag')}</span>}
                     </button>
                   )
                 })}
@@ -220,14 +442,17 @@ export default function CouncilHandoffModal({
 
           <div className="council-modal-field">
             <label className="council-modal-label" htmlFor="council-handoff-brief">
-              派单执行任务书（可微调）
+              {t('collab.handoffModal.briefLabel')}
             </label>
             <textarea
               id="council-handoff-brief"
               className="council-modal-textarea"
-              rows={9}
+              rows={10}
               value={taskBrief}
-              onChange={(e) => setTaskBrief(e.target.value)}
+              onChange={(e) => {
+                userEditedRef.current = true
+                setTaskBrief(e.target.value)
+              }}
             />
           </div>
 
@@ -241,24 +466,24 @@ export default function CouncilHandoffModal({
             onClick={onClose}
             disabled={submitting}
           >
-            取消
+            {t('collab.launcher.cancel')}
           </button>
           <button
             type="button"
             className="council-modal-btn is-ghost"
             onClick={() => { void handleDispatch(false) }}
-            disabled={submitting}
+            disabled={submitting || submitBlockedByBundle}
           >
-            填入单聊草稿
+            {t('collab.handoffModal.fillDraftBtn')}
           </button>
           <button
             type="button"
             className="council-modal-btn is-primary"
             onClick={() => { void handleDispatch(true) }}
-            disabled={submitting}
+            disabled={submitting || submitBlockedByBundle}
           >
             <Send size={13} />
-            <span>{submitting ? '正在派单…' : '立即派单开工'}</span>
+            <span>{submitting ? t('collab.handoffModal.dispatchingBtn') : t('collab.handoffModal.dispatchNowBtn')}</span>
           </button>
         </div>
       </div>

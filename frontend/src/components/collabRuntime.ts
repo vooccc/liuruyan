@@ -5,6 +5,7 @@ import type {
   Message as MessageType,
 } from '../api/chat'
 import { isCollabRuntimeEventType } from '../api/chat'
+import { t, type Locale, type TranslationKey } from '../i18n'
 import type { ChatStreamLikeEvent } from './chatExternalHandle'
 import { applyStreamEventToMessage } from './chatStreamMessage'
 import type { CollabBubble } from './CollabMessageItem'
@@ -262,64 +263,65 @@ export interface CollabGroupedToolSummary {
   }>
 }
 
-const COLLAB_TOOL_LABELS: Record<string, string> = {
-  read_file: '读取文件',
-  view_file: '读取文件',
-  read_file_outline: '文件大纲',
-  outline_file: '文件大纲',
-  fast_context_search: '代码检索',
-  grep: '搜索代码',
-  grep_search: '搜索代码',
-  glob_search: '查找文件',
-  search_files: '查找文件',
-  find_files: '查找文件',
-  list_dir: '浏览目录',
-  list_directory: '浏览目录',
-  execute_command: '执行命令',
-  run_command: '执行命令',
-  command_status: '命令状态',
-  write_file: '写入文件',
-  edit: '编辑文件',
-  edit_file: '编辑文件',
-  multi_edit: '编辑文件',
-  notebook_edit: '编辑文件',
-  replace_file: '编辑文件',
-  web_search: '联网检索',
-  fetch_url: '抓取网页',
-  web_extract: '抓取网页',
-  browser_preview: '预览页面',
-  code_intelligence: '符号分析',
-  get_diagnostics: '代码诊断',
-  check_typescript: '代码诊断',
-  ide_get_diagnostics: '代码诊断',
-  git_status: 'Git 检查',
-  git_diff: 'Git 检查',
-  git_log: 'Git 检查',
-  git_blame: 'Git 检查',
-  read_logs: '查看日志',
-  read_frontend_events: '查看日志',
-  task_create: '创建任务',
-  task_update: '更新任务',
-  task_list: '查看任务',
-  task_get: '查看任务',
-  todo_write: '更新清单',
-  memory_search: '检索记忆',
-  recall_memory: '检索记忆',
-  recall_project_memory: '项目记忆',
-  session_search: '检索会话',
-  memory_save: '写入记忆',
-  save_project_memory: '写入记忆',
-  create_memory: '写入记忆',
-  spawn_subagent: '子代理',
-  ask_user_question: '向你确认',
+const COLLAB_TOOL_LABEL_KEYS: Record<string, TranslationKey> = {
+  read_file: 'collab.tool.readFile',
+  view_file: 'collab.tool.readFile',
+  read_file_outline: 'collab.tool.fileOutline',
+  outline_file: 'collab.tool.fileOutline',
+  fast_context_search: 'collab.tool.codeSearch',
+  grep: 'collab.tool.grepCode',
+  grep_search: 'collab.tool.grepCode',
+  glob_search: 'collab.tool.findFiles',
+  search_files: 'collab.tool.findFiles',
+  find_files: 'collab.tool.findFiles',
+  list_dir: 'collab.tool.listDir',
+  list_directory: 'collab.tool.listDir',
+  execute_command: 'collab.tool.runCommand',
+  run_command: 'collab.tool.runCommand',
+  command_status: 'collab.tool.commandStatus',
+  write_file: 'collab.tool.writeFile',
+  edit: 'collab.tool.editFile',
+  edit_file: 'collab.tool.editFile',
+  multi_edit: 'collab.tool.editFile',
+  notebook_edit: 'collab.tool.editFile',
+  replace_file: 'collab.tool.editFile',
+  web_search: 'collab.tool.webSearch',
+  fetch_url: 'collab.tool.fetchWeb',
+  web_extract: 'collab.tool.fetchWeb',
+  browser_preview: 'collab.tool.browserPreview',
+  code_intelligence: 'collab.tool.codeIntel',
+  get_diagnostics: 'collab.tool.diagnostics',
+  check_typescript: 'collab.tool.diagnostics',
+  ide_get_diagnostics: 'collab.tool.diagnostics',
+  git_status: 'collab.tool.gitCheck',
+  git_diff: 'collab.tool.gitCheck',
+  git_log: 'collab.tool.gitCheck',
+  git_blame: 'collab.tool.gitCheck',
+  read_logs: 'collab.tool.readLogs',
+  read_frontend_events: 'collab.tool.readLogs',
+  task_create: 'collab.tool.createTask',
+  task_update: 'collab.tool.updateTask',
+  task_list: 'collab.tool.viewTask',
+  task_get: 'collab.tool.viewTask',
+  todo_write: 'collab.tool.updateTodo',
+  memory_search: 'collab.tool.searchMemory',
+  recall_memory: 'collab.tool.searchMemory',
+  recall_project_memory: 'collab.tool.projectMemory',
+  session_search: 'collab.tool.searchSession',
+  memory_save: 'collab.tool.saveMemory',
+  save_project_memory: 'collab.tool.saveMemory',
+  create_memory: 'collab.tool.saveMemory',
+  spawn_subagent: 'collab.tool.subagent',
+  ask_user_question: 'collab.tool.askUser',
 }
 
 /** 将原始内部工具名（含 mcp__server__tool）转为简洁人类可读标签 */
-export function formatCollabToolLabel(rawName: string): string {
+export function formatCollabToolLabel(rawName: string, locale?: Locale): string {
   const trimmed = (rawName || '').trim()
-  if (!trimmed) return '工具调用'
-  if (COLLAB_TOOL_LABELS[trimmed]) return COLLAB_TOOL_LABELS[trimmed]
-  if (trimmed.startsWith('mcp__codegraph__')) return '代码图谱'
+  if (!trimmed) return t('collab.tool.fallbackCall', undefined, locale)
+  const labelKey = COLLAB_TOOL_LABEL_KEYS[trimmed]
+  if (labelKey) return t(labelKey, undefined, locale)
+  if (trimmed.startsWith('mcp__codegraph__')) return t('collab.tool.codeGraph', undefined, locale)
   if (trimmed.startsWith('mcp__')) {
     const parts = trimmed.split('__').filter(Boolean)
     if (parts.length >= 3) {
@@ -334,8 +336,9 @@ export function formatCollabToolLabel(rawName: string): string {
  * 内联工具摘要（P1 2026-09-29）：气泡正文下方常驻的小 chips 数据源。
  * 让"角色刚才动了手"不展开链路也可见；status 按 tool_use_id 配对 tool_result。
  */
-export function summarizeCollabTools(segments: ContentSegment[]): CollabToolChip[] {
+export function summarizeCollabTools(segments: ContentSegment[], locale?: Locale): CollabToolChip[] {
   const chips: CollabToolChip[] = []
+  const fallbackToolName = t('collab.tool.fallbackName', undefined, locale)
   for (const segment of segments) {
     if (segment.type !== 'tool_call') continue
     const id = segment.tool_use_id || ''
@@ -343,7 +346,7 @@ export function summarizeCollabTools(segments: ContentSegment[]): CollabToolChip
       candidate.type === 'tool_result' && (candidate.tool_use_id || '') === id
     ))
     chips.push({
-      name: segment.tool_name || segment.toolCall?.name || segment.name || '工具',
+      name: segment.tool_name || segment.toolCall?.name || segment.name || fallbackToolName,
       done,
     })
   }
@@ -354,14 +357,17 @@ export function summarizeCollabTools(segments: ContentSegment[]): CollabToolChip
  * 聚合同类工具调用并转中文标签，供链路顶条与并行卡片摘要使用，
  * 避免出现 "read_file 已完成 ×7" 铺满卡片底部的视觉噪音。
  */
-export function summarizeCollabToolsGrouped(segments: ContentSegment[]): CollabGroupedToolSummary {
-  const chips = summarizeCollabTools(segments)
+export function summarizeCollabToolsGrouped(
+  segments: ContentSegment[],
+  locale?: Locale,
+): CollabGroupedToolSummary {
+  const chips = summarizeCollabTools(segments, locale)
   const order: string[] = []
   const byLabel = new Map<string, { count: number; calling: boolean }>()
   const callingLabels: string[] = []
 
   for (const chip of chips) {
-    const label = formatCollabToolLabel(chip.name)
+    const label = formatCollabToolLabel(chip.name, locale)
     const existing = byLabel.get(label)
     if (existing) {
       existing.count += 1

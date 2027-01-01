@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { VoiceStreamClient } from './client'
 import { startPcmCapture, type PcmStream } from './pcmCapture'
 import type { VoiceStreamServerEvent } from './types'
+import { useI18n } from '../i18n'
 
 export type VoiceStreamPhase = 'idle' | 'connecting' | 'recording' | 'finishing'
 
@@ -33,6 +34,7 @@ type Recording = {
 }
 
 export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamController {
+  const { t } = useI18n()
   const { maxSeconds = 600 } = opts
   const callbacks = useRef(opts)
   callbacks.current = opts
@@ -76,7 +78,7 @@ export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamControll
     changePhase('finishing')
     if (recording.timer !== null) clearTimeout(recording.timer)
     recording.timer = setTimeout(() => {
-      complete(recording, '等待语音最终结果超时，已停止录音；已识别的文字保留')
+      complete(recording, t('settingsOps.vstream.errFinishTimeout'))
     }, 35000)
     const pcm = recording.pcm
     recording.pcm = null
@@ -87,7 +89,7 @@ export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamControll
       if (recording.started) recording.client.sendFinish()
       else recording.finishPending = true
     } catch (error) {
-      complete(recording, `停止录音失败：${String(error)}`)
+      complete(recording, t('settingsOps.vstream.errStopFailed', { err: String(error) }))
     }
   }, [changePhase, complete])
 
@@ -125,7 +127,7 @@ export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamControll
               complete(recording)
               break
             case 'failed':
-              complete(recording, `流式语音失败（${event.code}）：${event.message}`)
+              complete(recording, t('settingsOps.vstream.errServerFailed', { code: event.code, message: event.message }))
               break
           }
         },
@@ -140,7 +142,7 @@ export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamControll
     }
     active.current = recording
     recording.timer = setTimeout(() => {
-      complete(recording, '启动语音输入超时，请检查麦克风权限或语音服务后重试')
+      complete(recording, t('settingsOps.vstream.errStartTimeout'))
     }, 30000)
     try {
       // 权限等待无法中止；过期调用拿到麦克风后必须立即释放。
@@ -149,7 +151,7 @@ export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamControll
         if (recording.started) recording.client.sendAudio(chunk.pcm)
         else {
           if (recording.pendingAudio.length >= 300) {
-            complete(recording, '语音启动等待过久，请重试')
+            complete(recording, t('settingsOps.vstream.errPendingOverflow'))
             return
           }
           recording.pendingAudio.push(chunk.pcm)
@@ -167,7 +169,7 @@ export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamControll
       changePhase('recording')
       if (recording.timer !== null) clearTimeout(recording.timer)
       recording.readyTimer = setTimeout(() => {
-        complete(recording, '语音服务启动超时，请重试')
+        complete(recording, t('settingsOps.vstream.errReadyTimeout'))
       }, 15000)
       recording.timer = setTimeout(() => {
         if (active.current === recording) void stopSession()
@@ -175,10 +177,10 @@ export function useVoiceStream(opts: UseVoiceStreamOptions): VoiceStreamControll
     } catch (error) {
       const message = error instanceof Error
         ? error.name === 'NotAllowedError'
-          ? '已拒绝麦克风权限，请在浏览器/系统设置里允许后重试'
+          ? t('settingsOps.vstream.errMicDenied')
           : error.message
         : String(error)
-      complete(recording, `无法启动流式录音：${message}`)
+      complete(recording, t('settingsOps.vstream.errStartFailed', { message: message }))
     }
   }, [changePhase, complete, maxSeconds, stopSession])
 

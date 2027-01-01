@@ -6,6 +6,7 @@ channels — keeping HTTP endpoints stateless, fast, and immune to tab disconnec
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -62,9 +63,16 @@ class PauseReasonRequest(BaseModel):
     reason: Optional[str] = None
 
 
+class PauseMemberRequest(BaseModel):
+    save_draft: bool = False
+
+
 class ResumeRunRequest(BaseModel):
     add_budget_tokens: Optional[int] = None
+    add_wall_seconds: Optional[int] = None
+    add_wakes: Optional[int] = None
     unlimited_budget: bool = False
+    unlimited_tokens: bool = False
 
 
 class BridgeSendRequest(BaseModel):
@@ -72,6 +80,8 @@ class BridgeSendRequest(BaseModel):
     content: str = Field(..., min_length=1)
     urgent: Optional[bool] = None
     artifact_refs: Optional[List[str]] = None
+    task_ids: Optional[List[str]] = None
+    purpose: Optional[str] = None
 
 
 class BridgeBoardRequest(BaseModel):
@@ -244,10 +254,32 @@ async def get_collab_run_artifact(run_id: str, name: str):
     if rt is None or rt.store is None:
         raise HTTPException(status_code=404, detail="协作运行或制品存储不存在")
     try:
-        raw_bytes, content_type = rt.store.read_artifact_bytes(name)
+        raw_bytes, content_type = await asyncio.to_thread(rt.store.read_artifact_bytes, name)
     except ArtifactError as exc:
         raise HTTPException(status_code=404 if "not found" in str(exc).lower() else 400, detail=str(exc)) from exc
     return Response(content=raw_bytes, media_type=content_type)
+
+
+@router.get("/social/collab-runs/{run_id}/handoff-bundle")
+async def get_collab_run_handoff_bundle(
+    run_id: str,
+    round_index: Optional[int] = Query(default=None, ge=1),
+    max_primary_chars: int = Query(default=24000, ge=1000, le=60000),
+):
+    rt = get_collab_run_manager().get_run(run_id)
+    if rt is None:
+        raise HTTPException(status_code=404, detail=f"协作运行不存在: {run_id}")
+    try:
+        bundle = await asyncio.to_thread(
+            rt.build_handoff_bundle,
+            round_index=round_index,
+            max_primary_chars=max_primary_chars,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (FileNotFoundError, ValueError, ArtifactError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "ok", "bundle": bundle}
 
 
 @router.post("/social/collab-runs/{run_id}/pause")
@@ -264,10 +296,19 @@ async def resume_collab_run(run_id: str, body: Optional[ResumeRunRequest] = None
     rt = get_collab_run_manager().get_run(run_id)
     if rt is None:
         raise HTTPException(status_code=404, detail=f"协作运行不存在: {run_id}")
-    rt.resume(
+    res = rt.resume(
         add_budget_tokens=body.add_budget_tokens if body else None,
+        add_wall_seconds=body.add_wall_seconds if body else None,
+        add_wakes=body.add_wakes if body else None,
         unlimited_budget=bool(body.unlimited_budget) if body else False,
+        unlimited_tokens=bool(body.unlimited_tokens) if body else False,
     )
+    if not res.get("ok") and res.get("budget_exhausted"):
+        raise HTTPException(
+            status_code=409,
+            detail=res.get("pause_reason")
+            or "预算、时长或唤醒次数已达上限，请明确选择追加额度或解除上限后再恢复。",
+        )
     return {"status": "ok", "run": rt.get_view()}
 
 
@@ -297,12 +338,16 @@ async def stop_collab_run(run_id: str, body: Optional[PauseReasonRequest] = None
 
 
 @router.post("/social/collab-runs/{run_id}/members/{agent_id}/pause")
-async def pause_collab_member(run_id: str, agent_id: str):
+async def pause_collab_member(
+    run_id: str,
+    agent_id: str,
+    body: Optional[PauseMemberRequest] = None,
+):
     rt = get_collab_run_manager().get_run(run_id)
     if rt is None:
         raise HTTPException(status_code=404, detail=f"协作运行不存在: {run_id}")
     try:
-        rt.pause_member(agent_id)
+        rt.pause_member(agent_id, save_draft=bool(body.save_draft) if body else False)
     except MailboxError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "ok", "run": rt.get_view()}
@@ -326,10 +371,18 @@ async def interject_collab_run(run_id: str, body: InterjectMessageRequest):
     if rt is None:
         raise HTTPException(status_code=404, detail=f"协作运行不存在: {run_id}")
     try:
-        rt.inject_user_message(body.content, target_id=body.target_id)
+        res = rt.inject_user_message(body.content, target_id=body.target_id)
     except (ValueError, MailboxError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"status": "ok", "run": rt.get_view()}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {
+        "status": "ok",
+        "state_persisted": bool(res.get("state_persisted", True)),
+        "queued_while_paused": bool(res.get("queued_while_paused", False)),
+        "pause_reason": res.get("pause_reason"),
+        "run": rt.get_view(),
+    }
 
 
 @router.post("/social/collab-runs/{run_id}/decision")
@@ -338,10 +391,16 @@ async def answer_collab_decision(run_id: str, body: AnswerDecisionRequest):
     if rt is None:
         raise HTTPException(status_code=404, detail=f"协作运行不存在: {run_id}")
     try:
-        rt.answer_decision(body.answer, decision_id=body.decision_id)
+        res = rt.answer_decision(body.answer, decision_id=body.decision_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"status": "ok", "run": rt.get_view()}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {
+        "status": "ok",
+        "state_persisted": bool(res.get("state_persisted", True)),
+        "run": rt.get_view(),
+    }
 
 
 @router.post("/social/collab-runs/{run_id}/seen")
@@ -432,6 +491,8 @@ async def collab_bridge_send(
             content=body.content,
             urgent=body.urgent,
             artifact_refs=body.artifact_refs,
+            task_ids=body.task_ids,
+            purpose=body.purpose,
         )
     except (ValueError, MailboxError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

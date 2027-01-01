@@ -45,6 +45,7 @@ import {
   type SkillPackStatus,
 } from '../api/skillPack'
 import { useConfirmDialog } from './ConfirmDialog'
+import { useI18n, t as tGlobal } from '../i18n'
 
 // ────────────────────────────────────────────────────────────────────────────
 // Props
@@ -77,11 +78,11 @@ interface FeaturedPack {
 const FEATURED_PACKS: FeaturedPack[] = [
   {
     source: 'lingfengQAQ/webnovel-writer',
-    display_name: '网文创作系统',
-    category: '写作',
-    tagline: '长篇网文创作工作流，内置多角色协同、设定数据链与 RAG 记忆检索',
+    get display_name() { return tGlobal('settingsCore.pack.featuredWebnovelName') },
+    get category() { return tGlobal('settingsCore.pack.featuredWebnovelCategory') },
+    get tagline() { return tGlobal('settingsCore.pack.featuredWebnovelTagline') },
     highlights: ['Skills', 'Agents', 'Data Chain', 'RAG'],
-    install_size_hint: '~600MB · 含向量模型',
+    get install_size_hint() { return tGlobal('settingsCore.pack.featuredWebnovelSize') },
   },
 ]
 
@@ -97,7 +98,7 @@ interface SourceDisplay {
 
 function parseSource(source: Record<string, unknown> | undefined | null): SourceDisplay {
   if (!source) {
-    return { label: '本地目录', href: null, isGitHub: false }
+    return { label: tGlobal('settingsCore.pack.localDir'), href: null, isGitHub: false }
   }
   if (source.source === 'github' && typeof source.repo === 'string' && source.repo.trim()) {
     const repo = source.repo.trim()
@@ -123,7 +124,7 @@ function parseSource(source: Record<string, unknown> | undefined | null): Source
       isGitHub: false,
     }
   }
-  return { label: '本地目录', href: null, isGitHub: false }
+  return { label: tGlobal('settingsCore.pack.localDir'), href: null, isGitHub: false }
 }
 
 function formatVersion(version: string | null | undefined): string | null {
@@ -160,6 +161,7 @@ export default function SkillPackPanel({
   onLoadingChange,
   onPacksMutated,
 }: SkillPackPanelProps) {
+  const { t } = useI18n()
   const [packs, setPacks] = useState<SkillPackInstalled[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -297,7 +299,7 @@ export default function SkillPackPanel({
     ) => {
       const trimmed = source.trim()
       if (!trimmed) {
-        setError('请输入 GitHub 仓库（owner/repo 或完整 URL）')
+        setError(t('settingsCore.pack.errEmptySource'))
         return
       }
       setBusyPack(trimmed)
@@ -315,9 +317,9 @@ export default function SkillPackPanel({
           overwrite: opts?.overwrite ?? false,
         })
         setInstallResult(
-          `安装成功：${r.plugin_name}@${r.plugin_version}（${r.skills_count} 个技能）` +
-            (r.venv_created ? ' · 已创建子 venv' : ' · 未创建子 venv') +
-            (r.deps_installed ? ' · 依赖已就绪' : ''),
+          t('settingsCore.pack.installSuccessBase', { name: r.plugin_name, version: r.plugin_version, count: r.skills_count }) +
+            (r.venv_created ? t('settingsCore.pack.installVenvCreated') : t('settingsCore.pack.installVenvSkipped')) +
+            (r.deps_installed ? t('settingsCore.pack.installDepsReady') : ''),
         )
         setInstallSourceInput('')
         await refresh()
@@ -326,10 +328,10 @@ export default function SkillPackPanel({
         const msg = e instanceof Error ? e.message : String(e)
         if (/已存在/.test(msg) && !opts?.overwrite) {
           const yes = await confirm(
-            '该插件包已安装',
-            '是否强制覆盖重装？这会删除原有目录并重新克隆。',
+            t('settingsCore.pack.overwriteTitle'),
+            t('settingsCore.pack.overwriteMessage'),
             'danger',
-            '覆盖重装',
+            t('settingsCore.pack.overwriteConfirm'),
           )
           if (yes) {
             await handleInstall(trimmed, { ...opts, overwrite: true })
@@ -357,10 +359,10 @@ export default function SkillPackPanel({
         const r = await updateSkillPack(packName)
         if (r.changed) {
           setInstallResult(
-            `${packName} 已升级：${r.before_version ?? '?'} → ${r.after_version ?? '?'}`,
+            t('settingsCore.pack.updatedChanged', { name: packName, before: r.before_version ?? '?', after: r.after_version ?? '?' }),
           )
         } else {
-          setInstallResult(`${packName} 已是最新版本（${r.after_version ?? r.before_version ?? '?'}）`)
+          setInstallResult(t('settingsCore.pack.updatedLatest', { name: packName, version: r.after_version ?? r.before_version ?? '?' }))
         }
         await refresh()
         onPacksMutated?.()
@@ -379,10 +381,10 @@ export default function SkillPackPanel({
   const handleUninstall = useCallback(
     async (packName: string) => {
       const yes = await confirm(
-        `卸载 ${packName}？`,
-        '会删除该插件包目录与子 venv。已装备此插件包技能的角色会自动失去对应技能。',
+        t('settingsCore.pack.uninstallTitle', { name: packName }),
+        t('settingsCore.pack.uninstallMessage'),
         'danger',
-        '卸载',
+        t('settingsCore.pack.uninstallConfirm'),
       )
       if (!yes) return
       setBusyPack(packName)
@@ -396,7 +398,7 @@ export default function SkillPackPanel({
           delete copy[packName]
           return copy
         })
-        setInstallResult(`已卸载插件包 ${packName}`)
+        setInstallResult(t('settingsCore.pack.uninstalledResult', { name: packName }))
         await refresh()
         onPacksMutated?.()
       } catch (e) {
@@ -417,7 +419,7 @@ export default function SkillPackPanel({
   return (
     <div className="skp-root">
       {/* ===== 1. 顶部安装工作台（纯哑光卡片） ===== */}
-      <section className="skp-workbench" aria-label="安装插件包">
+      <section className="skp-workbench" aria-label={t('settingsCore.pack.workbenchAria')}>
         <div className="skp-workbench-inner">
           <div className="skp-workbench-head">
             <div className="skp-workbench-identity">
@@ -426,26 +428,26 @@ export default function SkillPackPanel({
               </div>
               <div className="skp-workbench-copy">
                 <div className="skp-workbench-title-row">
-                  <h3 className="skp-workbench-title">插件包市场</h3>
+                  <h3 className="skp-workbench-title">{t('settingsCore.pack.title')}</h3>
                   <span className="skp-protocol-pill">Claude Code Plugin</span>
                 </div>
                 <p className="skp-workbench-desc">
-                  从 GitHub 安装独立 venv 隔离的技能包；安装后技能会自动带{' '}
-                  <code>&lt;pack&gt;__</code> 前缀出现在「全局技能池」，可按角色自由装备。
+                  {t('settingsCore.pack.descPart1')}{' '}
+                  <code>&lt;pack&gt;__</code> {t('settingsCore.pack.descPart2')}
                 </p>
               </div>
             </div>
 
-            <div className="skp-telemetry" aria-label="插件包概览">
+            <div className="skp-telemetry" aria-label={t('settingsCore.pack.overviewAria')}>
               <span className="skp-telemetry-item">
                 <span className={`skp-dot ${packs.length > 0 ? 'is-ok' : 'is-idle'}`} />
-                已装 <strong className="skp-telemetry-num">{packs.length}</strong>
+                {t('settingsCore.pack.statInstalled')} <strong className="skp-telemetry-num">{packs.length}</strong>
               </span>
               {venvCount > 0 && (
                 <>
                   <span className="skp-telemetry-sep" aria-hidden="true" />
                   <span className="skp-telemetry-item">
-                    隔离环境 <strong className="skp-telemetry-num">{venvCount}</strong>
+                    {t('settingsCore.pack.statVenv')} <strong className="skp-telemetry-num">{venvCount}</strong>
                   </span>
                 </>
               )}
@@ -458,7 +460,7 @@ export default function SkillPackPanel({
               ref={inputRef}
               type="text"
               className="skp-command-input"
-              placeholder="输入 owner/repo 或 https://github.com/owner/repo.git"
+              placeholder={t('settingsCore.pack.inputPlaceholder')}
               value={installSourceInput}
               onChange={(e) => setInstallSourceInput(e.target.value)}
               onKeyDown={(e) => {
@@ -477,8 +479,8 @@ export default function SkillPackPanel({
                   setInstallSourceInput('')
                   inputRef.current?.focus()
                 }}
-                aria-label="清空输入"
-                title="清空输入"
+                aria-label={t('settingsCore.pack.clearInput')}
+                title={t('settingsCore.pack.clearInput')}
               >
                 <X size={13} />
               </button>
@@ -491,11 +493,11 @@ export default function SkillPackPanel({
             >
               {isFormInstalling ? (
                 <>
-                  <Loader2 size={14} className="spin" /> 安装中…
+                  <Loader2 size={14} className="spin" /> {t('settingsCore.pack.installing')}
                 </>
               ) : (
                 <>
-                  <Download size={14} /> 安装
+                  <Download size={14} /> {t('settingsCore.pack.installBtn')}
                 </>
               )}
             </button>
@@ -517,8 +519,8 @@ export default function SkillPackPanel({
                 <span className="skp-checkbox-box" aria-hidden="true">
                   {installCreateVenv && <Check size={10} strokeWidth={3} />}
                 </span>
-                <span>创建子 venv</span>
-                <span className="skp-option-badge">推荐</span>
+                <span>{t('settingsCore.pack.createVenv')}</span>
+                <span className="skp-option-badge">{t('settingsCore.pack.recommendedBadge')}</span>
               </label>
 
               <label
@@ -535,13 +537,13 @@ export default function SkillPackPanel({
                 <span className="skp-checkbox-box" aria-hidden="true">
                   {installCreateVenv && installInstallDeps && <Check size={10} strokeWidth={3} />}
                 </span>
-                <span>自动安装 requirements.txt</span>
+                <span>{t('settingsCore.pack.autoInstallDeps')}</span>
               </label>
             </div>
 
             <span className="skp-options-tip">
               <Info size={12} />
-              <span>含大依赖（如 sentence-transformers）首次安装约需数分钟</span>
+              <span>{t('settingsCore.pack.largeDepsTip')}</span>
             </span>
           </div>
         </div>
@@ -556,7 +558,7 @@ export default function SkillPackPanel({
             type="button"
             className="skp-banner-close"
             onClick={() => setError(null)}
-            aria-label="关闭错误提示"
+            aria-label={t('settingsCore.pack.closeErrorAria')}
           >
             <X size={13} />
           </button>
@@ -571,7 +573,7 @@ export default function SkillPackPanel({
             type="button"
             className="skp-banner-close"
             onClick={() => setInstallResult(null)}
-            aria-label="关闭成功提示"
+            aria-label={t('settingsCore.pack.closeSuccessAria')}
           >
             <X size={13} />
           </button>
@@ -580,13 +582,13 @@ export default function SkillPackPanel({
 
       {/* ===== 2. 精选推荐 ===== */}
       {filteredFeatured.length > 0 && (
-        <section className="skp-section" aria-label="精选推荐">
+        <section className="skp-section" aria-label={t('settingsCore.pack.featuredTitle')}>
           <div className="skp-section-head">
             <div className="skp-section-title">
               <Sparkles size={13} className="skp-section-icon" />
-              <span>精选推荐</span>
+              <span>{t('settingsCore.pack.featuredTitle')}</span>
             </div>
-            <span className="skp-section-note">开箱即用 · 已验证兼容</span>
+            <span className="skp-section-note">{t('settingsCore.pack.featuredNote')}</span>
           </div>
 
           <div
@@ -622,7 +624,7 @@ export default function SkillPackPanel({
                           href={`https://github.com/${p.source}`}
                           target="_blank"
                           rel="noreferrer"
-                          title="在 GitHub 查看仓库"
+                          title={t('settingsCore.pack.viewOnGithubTitle')}
                         >
                           <Github size={12} />
                           <span>{p.source}</span>
@@ -652,7 +654,7 @@ export default function SkillPackPanel({
                   <div className="skp-featured-cta">
                     {installed ? (
                       <span className="skp-installed-pill">
-                        <Check size={13} /> 已安装
+                        <Check size={13} /> {t('settingsCore.pack.installedBadge')}
                       </span>
                     ) : (
                       <button
@@ -663,11 +665,11 @@ export default function SkillPackPanel({
                       >
                         {isInstallingThis ? (
                           <>
-                            <Loader2 size={13} className="spin" /> 安装中…
+                            <Loader2 size={13} className="spin" /> {t('settingsCore.pack.installing')}
                           </>
                         ) : (
                           <>
-                            <Download size={13} /> 一键安装
+                            <Download size={13} /> {t('settingsCore.pack.oneClickInstall')}
                           </>
                         )}
                       </button>
@@ -681,13 +683,13 @@ export default function SkillPackPanel({
       )}
 
       {/* ===== 3. 已安装列表 ===== */}
-      <section className="skp-section" aria-label="已安装插件包">
+      <section className="skp-section" aria-label={t('settingsCore.pack.installedSectionAria')}>
         <div className="skp-section-head">
           <div className="skp-section-title">
-            <span>已安装</span>
+            <span>{t('settingsCore.pack.installedBadge')}</span>
             <span className="skp-count-pill">{filteredPacks.length}</span>
             {normalizedQuery && filteredPacks.length !== packs.length && (
-              <span className="skp-filter-note">/ 共 {packs.length}</span>
+              <span className="skp-filter-note">{t('settingsCore.pack.ofTotal', { total: packs.length })}</span>
             )}
           </div>
 
@@ -696,15 +698,15 @@ export default function SkillPackPanel({
             className="skp-ghost-link"
             onClick={() => void refresh()}
             disabled={loading || isGlobalBusy}
-            title="刷新已安装插件包"
+            title={t('settingsCore.pack.refreshTitle')}
           >
             <RefreshCw size={12} className={loading ? 'spin' : ''} />
-            <span>刷新</span>
+            <span>{t('settingsCore.common.refresh')}</span>
           </button>
         </div>
 
         {loading && packs.length === 0 ? (
-          <div className="skp-skeleton-list" aria-busy="true" aria-label="正在加载插件包">
+          <div className="skp-skeleton-list" aria-busy="true" aria-label={t('settingsCore.pack.loadingAria')}>
             <div className="skp-skeleton-card" />
             <div className="skp-skeleton-card" />
           </div>
@@ -713,9 +715,9 @@ export default function SkillPackPanel({
             <div className="skp-empty-emblem">
               <Package size={20} />
             </div>
-            <p className="skp-empty-title">还没有安装任何插件包</p>
+            <p className="skp-empty-title">{t('settingsCore.pack.emptyTitle')}</p>
             <p className="skp-empty-sub">
-              在上方输入任意 Claude Code Plugin 兼容的 GitHub 仓库地址，或一键安装精选推荐包即可启用。
+              {t('settingsCore.pack.emptySub')}
             </p>
           </div>
         ) : filteredPacks.length === 0 ? (
@@ -723,9 +725,9 @@ export default function SkillPackPanel({
             <div className="skp-empty-emblem">
               <Package size={20} />
             </div>
-            <p className="skp-empty-title">未找到匹配的插件包</p>
+            <p className="skp-empty-title">{t('settingsCore.pack.noMatchTitle')}</p>
             <p className="skp-empty-sub">
-              没有与「{searchQuery.trim()}」相关的插件包，试试调整关键词或清空搜索。
+              {t('settingsCore.pack.noMatchSub', { query: searchQuery.trim() })}
             </p>
           </div>
         ) : (
@@ -791,7 +793,7 @@ export default function SkillPackPanel({
                           )}
 
                           {!p.managed_by_liuruyan && (
-                            <span className="skp-status-pill is-warn">手动安装</span>
+                            <span className="skp-status-pill is-warn">{t('settingsCore.pack.manualInstall')}</span>
                           )}
                         </div>
 
@@ -806,7 +808,7 @@ export default function SkillPackPanel({
                               href={src.href}
                               target="_blank"
                               rel="noreferrer"
-                              title="在 GitHub 打开仓库"
+                              title={t('settingsCore.pack.openOnGithubTitle')}
                               onClick={(e) => e.stopPropagation()}
                             >
                               <Github size={12} />
@@ -814,7 +816,7 @@ export default function SkillPackPanel({
                               <ArrowUpRight size={11} className="skp-repo-arrow" />
                             </a>
                           ) : (
-                            <span className="skp-meta-item" title="来源">
+                            <span className="skp-meta-item" title={t('settingsCore.pack.sourceTitle')}>
                               {src.isGitHub ? <Github size={12} /> : <HardDrive size={12} />}
                               <span>{src.label}</span>
                             </span>
@@ -826,7 +828,7 @@ export default function SkillPackPanel({
                               title={formatDateFull(p.installed_at)}
                             >
                               <Clock size={11} />
-                              <span>装于 {installedDate}</span>
+                              <span>{t('settingsCore.pack.installedAt', { date: installedDate })}</span>
                             </span>
                           )}
 
@@ -836,7 +838,7 @@ export default function SkillPackPanel({
                               title={formatDateFull(p.last_updated_at)}
                             >
                               <RefreshCw size={11} />
-                              <span>升于 {updatedDate}</span>
+                              <span>{t('settingsCore.pack.updatedAt', { date: updatedDate })}</span>
                             </span>
                           )}
                         </div>
@@ -848,11 +850,11 @@ export default function SkillPackPanel({
                         type="button"
                         className={`skp-drawer-trigger${isExpanded ? ' is-open' : ''}`}
                         onClick={() => void handleToggleExpand(p.pack_name)}
-                        title={isExpanded ? '收起详情' : '查看包含的技能与环境'}
+                        title={isExpanded ? t('settingsCore.pack.collapseDetail') : t('settingsCore.pack.expandDetail')}
                       >
                         <Layers size={12} />
                         <span>
-                          {status ? `${status.skills.length} 技能` : '详情'}
+                          {status ? t('settingsCore.pack.skillsCount', { count: status.skills.length }) : t('settingsCore.pack.detailBtn')}
                         </span>
                         <ChevronDown size={13} className="skp-drawer-chevron" />
                       </button>
@@ -866,17 +868,17 @@ export default function SkillPackPanel({
                         onClick={() => void handleUpdate(p.pack_name)}
                         title={
                           p.managed_by_liuruyan
-                            ? '拉取最新代码并同步依赖（git pull）'
-                            : '手动安装的插件包不支持自动升级'
+                            ? t('settingsCore.pack.updateTitleManaged')
+                            : t('settingsCore.pack.updateTitleManual')
                         }
                       >
                         {isBusyHere && busyAction === 'update' ? (
                           <>
-                            <Loader2 size={12} className="spin" /> 升级中…
+                            <Loader2 size={12} className="spin" /> {t('settingsCore.pack.updating')}
                           </>
                         ) : (
                           <>
-                            <Upload size={12} /> 升级
+                            <Upload size={12} /> {t('settingsCore.pack.updateBtn')}
                           </>
                         )}
                       </button>
@@ -886,8 +888,8 @@ export default function SkillPackPanel({
                         className="skp-icon-btn skp-icon-btn-danger"
                         disabled={isGlobalBusy}
                         onClick={() => void handleUninstall(p.pack_name)}
-                        title="卸载插件包"
-                        aria-label={`卸载 ${p.plugin_name || p.pack_name}`}
+                        title={t('settingsCore.pack.uninstallBtnTitle')}
+                        aria-label={t('settingsCore.pack.uninstallAria', { name: p.plugin_name || p.pack_name })}
                       >
                         {isBusyHere && busyAction === 'uninstall' ? (
                           <Loader2 size={14} className="spin" />
@@ -903,7 +905,7 @@ export default function SkillPackPanel({
                       {isLoadingStatus ? (
                         <div className="skp-drawer-loading">
                           <Loader2 size={13} className="spin" />
-                          <span>正在读取插件包详情…</span>
+                          <span>{t('settingsCore.pack.loadingDetail')}</span>
                         </div>
                       ) : statusErr ? (
                         <div className="skp-drawer-error">
@@ -918,14 +920,14 @@ export default function SkillPackPanel({
                             </div>
                             <div className="skp-drawer-badges">
                               <span className="skp-drawer-badge">
-                                {status.is_git_repo ? 'Git 托管' : '本地目录'}
+                                {status.is_git_repo ? t('settingsCore.pack.gitManaged') : t('settingsCore.pack.localDir')}
                               </span>
                               <span
                                 className={`skp-drawer-badge${
                                   status.venv_python ? ' is-ok' : ''
                                 }`}
                               >
-                                {status.venv_python ? '子 venv 就绪' : '共享主环境'}
+                                {status.venv_python ? t('settingsCore.pack.venvReady') : t('settingsCore.pack.sharedEnv')}
                               </span>
                             </div>
                           </div>
@@ -946,13 +948,13 @@ export default function SkillPackPanel({
                                   <div className="skp-drawer-skills-bar">
                                     <span className="skp-drawer-skills-count">
                                       包含 {status.skills.length} 个技能
-                                      {filterVal ? ` · 匹配 ${visibleSkills.length}` : ''}
+                                      {filterVal ? t('settingsCore.pack.drawerSkillsMatched', { count: visibleSkills.length }) : ''}
                                     </span>
                                     <div className="skp-drawer-search">
                                       <Search size={12} className="skp-drawer-search-icon" />
                                       <input
                                         type="text"
-                                        placeholder="筛选此包技能…"
+                                        placeholder={t('settingsCore.pack.drawerSearchPlaceholder')}
                                         value={drawerSearch[p.pack_name] ?? ''}
                                         onChange={(e) =>
                                           setDrawerSearch((prev) => ({
@@ -971,7 +973,7 @@ export default function SkillPackPanel({
                                               [p.pack_name]: '',
                                             }))
                                           }
-                                          aria-label="清空技能筛选"
+                                          aria-label={t('settingsCore.pack.drawerClearSearchAria')}
                                         >
                                           <X size={11} />
                                         </button>
@@ -995,14 +997,14 @@ export default function SkillPackPanel({
                                   </div>
                                 ) : (
                                   <p className="skp-drawer-empty">
-                                    没有匹配「{drawerSearch[p.pack_name]?.trim()}」的技能。
+                                    {t('settingsCore.pack.drawerNoMatch', { query: drawerSearch[p.pack_name]?.trim() })}
                                   </p>
                                 )}
                               </>
                             )
                           })() : (
                             <p className="skp-drawer-empty">
-                              此插件包未在 manifest 中声明独立技能目录。
+                              {t('settingsCore.pack.drawerNoSkills')}
                             </p>
                           )}
                         </>

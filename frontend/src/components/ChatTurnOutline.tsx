@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { ChevronUp } from 'lucide-react'
 import type { Message as MessageType } from '../api/chat'
+import { t as translate, useI18n, type Locale } from '../i18n'
 import { isRitualMarker, type ChatTimelineItem } from './chatExternalHandle'
 import { parseUserMessageAttachments } from './userAttachmentFooter'
 
@@ -26,7 +27,7 @@ const ASK_USER_ANSWER_PREFIX = '[用户对 ask_user_question 的回答]'
 const MAX_RAIL_TICKS = 28
 const CLOSE_GRACE_MS = 130
 
-export function extractTurnOutlineLabel(message: MessageType, fallbackIndex: number): string {
+export function extractTurnOutlineLabel(message: MessageType, fallbackIndex: number, locale?: Locale): string {
   const rawParts: string[] = []
   if (message.segments && message.segments.length > 0) {
     for (const seg of message.segments) {
@@ -46,12 +47,12 @@ export function extractTurnOutlineLabel(message: MessageType, fallbackIndex: num
           .map((item: { answer?: string }) => String(item?.answer || '').trim())
           .filter(Boolean)
           .join(' / ')
-        if (summary) return `已回答：${summary}`
+        if (summary) return translate('chatx.outline.answeredSummary', { summary }, locale)
       }
     } catch {
       // 解析失败时走简洁文案兜底
     }
-    return '已提交问答选项'
+    return translate('chatx.outline.submittedOptions', undefined, locale)
   }
 
   const parsed = parseUserMessageAttachments(rawText)
@@ -60,14 +61,16 @@ export function extractTurnOutlineLabel(message: MessageType, fallbackIndex: num
 
   if (parsed.attachments.length > 0) {
     const first = parsed.attachments[0]
-    const extra = parsed.attachments.length > 1 ? ` 等 ${parsed.attachments.length} 个` : ''
-    if (first.isImage) return `[图片] ${first.name}${extra}`
-    if (first.isVideo) return `[视频] ${first.name}${extra}`
-    if (first.isAudio) return `[音频] ${first.name}${extra}`
-    return `[附件] ${first.name}${extra}`
+    const extra = parsed.attachments.length > 1
+      ? translate('chatx.outline.extraCount', { count: parsed.attachments.length }, locale)
+      : ''
+    if (first.isImage) return translate('chatx.outline.imgTag', { name: first.name, extra }, locale)
+    if (first.isVideo) return translate('chatx.outline.videoTag', { name: first.name, extra }, locale)
+    if (first.isAudio) return translate('chatx.outline.audioTag', { name: first.name, extra }, locale)
+    return translate('chatx.outline.fileTag', { name: first.name, extra }, locale)
   }
 
-  return `第 ${fallbackIndex + 1} 轮提问`
+  return translate('chatx.outline.turnFallback', { index: fallbackIndex + 1 }, locale)
 }
 
 /**
@@ -86,6 +89,7 @@ function ChatTurnOutline({
   onLoadOlderHistory,
   onJumpToTurn,
 }: ChatTurnOutlineProps) {
+  const { t, locale } = useI18n()
   const turns = useMemo<ChatTurnOutlineEntry[]>(() => {
     const list: ChatTurnOutlineEntry[] = []
     for (let i = 0; i < timelineItems.length; i += 1) {
@@ -95,11 +99,11 @@ function ChatTurnOutline({
       list.push({
         id: item.id,
         timelineIndex: i,
-        label: extractTurnOutlineLabel(item, list.length),
+        label: extractTurnOutlineLabel(item, list.length, locale),
       })
     }
     return list
-  }, [timelineItems])
+  }, [timelineItems, locale])
 
   const [isOpen, setIsOpen] = useState(false)
   const [activeTurnId, setActiveTurnId] = useState<number | null>(() => (
@@ -233,7 +237,7 @@ function ChatTurnOutline({
   return (
     <nav
       className={`chat-turn-outline${isOpen ? ' is-open' : ''}`}
-      aria-label="对话大纲导航"
+      aria-label={t('chatx.outline.navAria')}
       onMouseEnter={openCard}
       onMouseLeave={scheduleCloseCard}
       onFocus={openCard}
@@ -259,7 +263,7 @@ function ChatTurnOutline({
       <div
         className="chat-turn-outline-card"
         role="region"
-        aria-label="对话轮次列表"
+        aria-label={t('chatx.outline.listAria')}
       >
         {hasRemoteMoreHistory && onLoadOlderHistory && (
           <button
@@ -273,10 +277,10 @@ function ChatTurnOutline({
             <ChevronUp size={12} />
             <span>
               {isLoadingOlderHistory
-                ? '正在加载更早对话…'
+                ? t('chatx.outline.loadingOlder')
                 : (remoteHiddenCount > 0
-                    ? `加载更早对话（还有 ${remoteHiddenCount} 条）`
-                    : '加载更早对话')}
+                    ? t('chatx.outline.loadOlderWithCount', { count: remoteHiddenCount })
+                    : t('chatx.outline.loadOlder'))}
             </span>
           </button>
         )}

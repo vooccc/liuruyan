@@ -13,6 +13,7 @@
  */
 
 import { getToolDisplaySummary } from './toolDisplayLabel'
+import { t, type Locale } from '../i18n'
 
 export interface RawPairedTool {
   id: string
@@ -75,7 +76,11 @@ function clip(s: string, max = 64): string {
   return clean.length > max ? `${clean.slice(0, max)}…` : clean
 }
 
-function parseTodoSummary(args?: Record<string, unknown>, rawPreview?: string): string {
+function parseTodoSummary(
+  args?: Record<string, unknown>,
+  rawPreview?: string,
+  locale?: Locale,
+): string {
   const rawTodos = args?.todos
   let list: Array<Record<string, unknown>> | null = null
   if (Array.isArray(rawTodos)) {
@@ -94,20 +99,23 @@ function parseTodoSummary(args?: Record<string, unknown>, rawPreview?: string): 
     const done = list.filter((x) => x.status === 'completed' || x.status === 'done').length
     const active = list.find((x) => x.status === 'in_progress')
     const activeTitle = active ? clip(asStr(active.title || active.content), 28) : ''
-    if (activeTitle) return `${activeTitle}（${done}/${list.length}）`
-    return `${done}/${list.length} 项已完成`
+    if (activeTitle) {
+      return t('collab.presenter.todoActive', { title: activeTitle, done, total: list.length }, locale)
+    }
+    return t('collab.presenter.todoDone', { done, total: list.length }, locale)
   }
   // Fallback when backend truncated the JSON preview string
   if (rawPreview) {
     const titleMatch = rawPreview.match(/"(?:title|content)"\s*:\s*"([^"]{2,36})/)
     if (titleMatch && titleMatch[1]) return clip(titleMatch[1], 32)
   }
-  return '更新任务进度'
+  return t('collab.presenter.todoFallback', undefined, locale)
 }
 
-function classifySingleTool(item: RawPairedTool): PresentedToolStep {
+function classifySingleTool(item: RawPairedTool, locale?: Locale): PresentedToolStep {
   const name = item.name || 'tool'
   const args = item.args || {}
+  const listSep = t('collab.ui.listSep', undefined, locale)
   const base: Omit<PresentedToolStep, 'category' | 'verb' | 'summary' | 'artifactChips' | 'muted' | 'highlight'> = {
     id: item.id,
     status: item.status,
@@ -129,8 +137,8 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
       return {
         ...base,
         category: 'artifact_read',
-        verb: '读取制品',
-        summary: artName ? '' : '读取共享制品',
+        verb: t('collab.presenter.readArtifact', undefined, locale),
+        summary: artName ? '' : t('collab.presenter.readSharedArtifact', undefined, locale),
         artifactChips: artName ? [artName] : [],
         muted: false,
         highlight: false,
@@ -140,8 +148,8 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
       return {
         ...base,
         category: 'artifact_write',
-        verb: '产出制品',
-        summary: artName ? '' : '写入共享制品',
+        verb: t('collab.presenter.writeArtifact', undefined, locale),
+        summary: artName ? '' : t('collab.presenter.writeSharedArtifact', undefined, locale),
         artifactChips: artName ? [artName] : [],
         muted: false,
         highlight: true,
@@ -151,7 +159,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
       return {
         ...base,
         category: 'task',
-        verb: '新建任务',
+        verb: t('collab.presenter.createTask', undefined, locale),
         summary: clip(title || artName || item.argsPreview, 52),
         artifactChips: [],
         muted: false,
@@ -162,7 +170,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
       return {
         ...base,
         category: 'task',
-        verb: '认领任务',
+        verb: t('collab.presenter.claimTask', undefined, locale),
         summary: clip([taskId, title].filter(Boolean).join(' ') || artName, 52),
         artifactChips: [],
         muted: false,
@@ -173,7 +181,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
       return {
         ...base,
         category: 'task',
-        verb: '完成任务',
+        verb: t('collab.presenter.completeTask', undefined, locale),
         summary: clip([taskId, title].filter(Boolean).join(' ') || artName, 52),
         artifactChips: [],
         muted: false,
@@ -184,7 +192,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
       return {
         ...base,
         category: 'task',
-        verb: '退回修订',
+        verb: t('collab.presenter.reopenTask', undefined, locale),
         summary: clip(taskId || artName, 52),
         artifactChips: [],
         muted: false,
@@ -195,7 +203,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
       return {
         ...base,
         category: 'plan',
-        verb: '同步协作板状态',
+        verb: t('collab.presenter.syncBoard', undefined, locale),
         summary: '',
         artifactChips: [],
         muted: true,
@@ -209,8 +217,8 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'comms',
-      verb: '记下伙伴印象',
-      summary: peer ? `→ ${clip(peer, 28)}` : '更新私人印象本',
+      verb: t('collab.presenter.noteImpression', undefined, locale),
+      summary: peer ? `→ ${clip(peer, 28)}` : t('collab.presenter.updateImpressionBook', undefined, locale),
       artifactChips: [],
       muted: true,
       highlight: false,
@@ -219,7 +227,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
 
   if (name === 'collab_send') {
     const toRaw = args.to
-    const toTxt = Array.isArray(toRaw) ? toRaw.join('、') : asStr(toRaw)
+    const toTxt = Array.isArray(toRaw) ? toRaw.join(listSep) : asStr(toRaw)
     const target = toTxt || item.argsPreview.replace(/^to=/, '').replace(/^→\s*/, '')
     const refs = Array.isArray(args.artifact_refs)
       ? args.artifact_refs.map((x) => asStr(x)).filter(Boolean)
@@ -227,8 +235,8 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'comms',
-      verb: '发送交接',
-      summary: target ? `→ ${clip(target, 32)}` : '同步同伴',
+      verb: t('collab.presenter.sendHandoff', undefined, locale),
+      summary: target ? `→ ${clip(target, 32)}` : t('collab.presenter.syncPeers', undefined, locale),
       artifactChips: refs,
       muted: false,
       highlight: refs.length > 0,
@@ -240,8 +248,8 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'comms',
-      verb: '挂起等待',
-      summary: clip(reason || '等待上游交接', 48),
+      verb: t('collab.presenter.wait', undefined, locale),
+      summary: clip(reason || t('collab.presenter.waitUpstream', undefined, locale), 48),
       artifactChips: [],
       muted: true,
       highlight: false,
@@ -252,7 +260,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'deliver',
-      verb: '请示拍板',
+      verb: t('collab.presenter.askDecision', undefined, locale),
       summary: clip(asStr(args.question) || item.argsPreview, 52),
       artifactChips: [],
       muted: false,
@@ -265,7 +273,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'deliver',
-      verb: '交付收口',
+      verb: t('collab.presenter.deliver', undefined, locale),
       summary: clip(rawSum, 56),
       artifactChips: [],
       muted: false,
@@ -278,8 +286,8 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'plan',
-      verb: '梳理计划',
-      summary: parseTodoSummary(args, item.argsPreview),
+      verb: t('collab.presenter.plan', undefined, locale),
+      summary: parseTodoSummary(args, item.argsPreview, locale),
       artifactChips: [],
       muted: true,
       highlight: false,
@@ -293,7 +301,9 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'search',
-      verb: name === 'web_search' ? '联网检索' : '读取网页',
+      verb: name === 'web_search'
+        ? t('collab.presenter.webSearch', undefined, locale)
+        : t('collab.presenter.readWeb', undefined, locale),
       summary: clip(nativeSummary, 60),
       artifactChips: [],
       muted: false,
@@ -305,7 +315,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'search',
-      verb: '检索代码',
+      verb: t('collab.presenter.searchCode', undefined, locale),
       summary: clip(nativeSummary, 60),
       artifactChips: [],
       muted: false,
@@ -317,7 +327,9 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'code_read',
-      verb: name === 'list_directory' ? '浏览目录' : '阅读文件',
+      verb: name === 'list_directory'
+        ? t('collab.presenter.listDir', undefined, locale)
+        : t('collab.presenter.readFile', undefined, locale),
       summary: clip(nativeSummary, 60),
       artifactChips: [],
       muted: false,
@@ -329,7 +341,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'code_edit',
-      verb: '编辑文件',
+      verb: t('collab.presenter.editFile', undefined, locale),
       summary: clip(nativeSummary, 60),
       artifactChips: [],
       muted: false,
@@ -341,7 +353,7 @@ function classifySingleTool(item: RawPairedTool): PresentedToolStep {
     return {
       ...base,
       category: 'command',
-      verb: '执行命令',
+      verb: t('collab.presenter.runCommand', undefined, locale),
       summary: clip(asStr(args.command || args.cmd) || nativeSummary, 58),
       artifactChips: [],
       muted: false,
@@ -372,17 +384,18 @@ function mergeStatus(a: 'running' | 'done' | 'error', b: 'running' | 'done' | 'e
  * - Consecutive `plan` (`todo_write` / `collab_board list`) → merged into 1 quiet step
  * - Consecutive identical `code_read` / `search` (≥2) → merged cleanly when same verb
  */
-export function presentToolSteps(rawTools: RawPairedTool[]): PresentedToolStep[] {
+export function presentToolSteps(rawTools: RawPairedTool[], locale?: Locale): PresentedToolStep[] {
   const steps: PresentedToolStep[] = []
+  const listSep = t('collab.ui.listSep', undefined, locale)
 
   for (const raw of rawTools) {
-    const next = classifySingleTool(raw)
+    const next = classifySingleTool(raw, locale)
     const prev = steps[steps.length - 1]
 
     // Merge consecutive artifact reads into one crisp multi-chip step
     if (prev && prev.category === 'artifact_read' && next.category === 'artifact_read') {
       prev.count += 1
-      prev.verb = `读取 ${prev.count} 份制品`
+      prev.verb = t('collab.presenter.readArtifactsMerged', { count: prev.count }, locale)
       prev.artifactChips = Array.from(new Set([...prev.artifactChips, ...next.artifactChips]))
       prev.status = mergeStatus(prev.status, next.status)
       prev.durationMs = (prev.durationMs || 0) + (next.durationMs || 0)
@@ -393,7 +406,7 @@ export function presentToolSteps(rawTools: RawPairedTool[]): PresentedToolStep[]
     // Merge consecutive quiet planning calls (`todo_write`, `collab_board list`)
     if (prev && prev.category === 'plan' && next.category === 'plan') {
       prev.count += 1
-      prev.verb = '梳理执行计划'
+      prev.verb = t('collab.presenter.planMerged', undefined, locale)
       if (next.summary) prev.summary = next.summary
       prev.status = mergeStatus(prev.status, next.status)
       prev.durationMs = (prev.durationMs || 0) + (next.durationMs || 0)
@@ -412,14 +425,18 @@ export function presentToolSteps(rawTools: RawPairedTool[]): PresentedToolStep[]
     ) {
       prev.count += 1
       const samples = prev.items
-        .map((it) => classifySingleTool(it).summary)
+        .map((it) => classifySingleTool(it, locale).summary)
         .concat(next.summary)
         .filter(Boolean)
       const uniqueSamples = Array.from(new Set(samples))
       prev.summary =
         uniqueSamples.length > 2
-          ? `${uniqueSamples[0]}、${uniqueSamples[1]} 等 ${prev.count} 项`
-          : uniqueSamples.join('、')
+          ? t('collab.presenter.mergedSamplesMore', {
+              first: uniqueSamples[0],
+              second: uniqueSamples[1],
+              count: prev.count,
+            }, locale)
+          : uniqueSamples.join(listSep)
       prev.status = mergeStatus(prev.status, next.status)
       prev.durationMs = (prev.durationMs || 0) + (next.durationMs || 0)
       prev.items.push(raw)
@@ -433,8 +450,8 @@ export function presentToolSteps(rawTools: RawPairedTool[]): PresentedToolStep[]
 }
 
 /** Build a calm, executive 1-line summary for a completed wake's collapsed process pill. */
-export function summarizeWakeProcess(rawTools: RawPairedTool[]): WakeProcessSummary {
-  const classified = rawTools.map(classifySingleTool)
+export function summarizeWakeProcess(rawTools: RawPairedTool[], locale?: Locale): WakeProcessSummary {
+  const classified = rawTools.map((raw) => classifySingleTool(raw, locale))
   const counts: Record<string, number> = {}
   const writtenSet = new Set<string>()
   let hasError = false
@@ -462,19 +479,24 @@ export function summarizeWakeProcess(rawTools: RawPairedTool[]): WakeProcessSumm
   }
 
   const phrases: string[] = []
-  if (counts.readArt) phrases.push(`读取 ${counts.readArt} 份制品`)
-  if (counts.codeRead) phrases.push(`阅读 ${counts.codeRead} 处文件`)
-  if (counts.search) phrases.push(`检索 ${counts.search} 次`)
-  if (counts.cmd) phrases.push(`执行命令 ${counts.cmd} 次`)
-  if (counts.codeEdit) phrases.push(`编辑 ${counts.codeEdit} 处`)
-  if (counts.write) phrases.push(`产出 ${counts.write} 份制品`)
-  if (counts.task) phrases.push(`更新 ${counts.task} 项任务`)
-  if (counts.comms && phrases.length < 3) phrases.push(`协作交接 ${counts.comms} 次`)
+  if (counts.readArt) phrases.push(t('collab.presenter.phraseReadArt', { count: counts.readArt }, locale))
+  if (counts.codeRead) phrases.push(t('collab.presenter.phraseCodeRead', { count: counts.codeRead }, locale))
+  if (counts.search) phrases.push(t('collab.presenter.phraseSearch', { count: counts.search }, locale))
+  if (counts.cmd) phrases.push(t('collab.presenter.phraseCmd', { count: counts.cmd }, locale))
+  if (counts.codeEdit) phrases.push(t('collab.presenter.phraseEdit', { count: counts.codeEdit }, locale))
+  if (counts.write) phrases.push(t('collab.presenter.phraseWrite', { count: counts.write }, locale))
+  if (counts.task) phrases.push(t('collab.presenter.phraseTask', { count: counts.task }, locale))
+  if (counts.comms && phrases.length < 3) {
+    phrases.push(t('collab.presenter.phraseComms', { count: counts.comms }, locale))
+  }
 
   const summaryText =
     phrases.length > 0
-      ? `执行 ${rawTools.length} 步 · ${phrases.slice(0, 4).join(' · ')}`
-      : `执行 ${rawTools.length} 次工具调用`
+      ? t('collab.presenter.summaryWithPhrases', {
+          total: rawTools.length,
+          details: phrases.slice(0, 4).join(' · '),
+        }, locale)
+      : t('collab.presenter.summaryFallback', { total: rawTools.length }, locale)
 
   return {
     totalCalls: rawTools.length,

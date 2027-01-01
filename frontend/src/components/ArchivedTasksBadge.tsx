@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ContentSegment } from '../api/chat'
+import { useI18n } from '../i18n'
 import { useTasksStore, type Task, type TaskDockHandoff, type TaskStatus } from '../stores/tasksStore'
 import {
   buildTaskBatchDockKey,
@@ -577,6 +578,7 @@ export default function ArchivedTasksBadge({
   sessionId,
   liveArrival = false,
 }: ArchivedTasksBadgeProps) {
+  const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const [justDocked, setJustDocked] = useState(false)
   const pillRef = useRef<HTMLButtonElement | null>(null)
@@ -767,13 +769,13 @@ export default function ArchivedTasksBadge({
           </svg>
         </span>
         <span className="archived-tasks-pill-label">
-          {batch.completedCount}/{batch.totalCount} 步骤
+          {t('chatx.tasks.stepsPill', { completed: batch.completedCount, total: batch.totalCount })}
         </span>
       </button>
 
       <div className={`archived-tasks-collapse${expanded ? ' is-open' : ''}`}>
         <div className="archived-tasks-collapse-inner">
-          <div className="archived-tasks-card" role="list" aria-label="已完成执行步骤">
+          <div className="archived-tasks-card" role="list" aria-label={t('chatx.tasks.archivedListAria')}>
             {batch.tasks.map((task) => {
               const elapsed = getTaskElapsedLabel(task, 0)
               return (

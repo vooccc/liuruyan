@@ -699,6 +699,216 @@ def _sanitize_replay_item(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _reasoning_item_key(event: Dict[str, Any]) -> Any:
+    if event.get("item_id"):
+        return f"id:{event['item_id']}"
+    if event.get("output_index") is not None:
+        return f"idx:{event['output_index']}"
+    return None
+
+
+class ResponsesReasoningFormatter:
+    """将 OpenAI Responses API 多段 reasoning summary / text 规整为清晰逐行/分段输出。
+
+    Responses API 在一次推理中会连续推送多条 summary part（每条常为 ``**标题**`` 或
+    ``**标题**\\n\\n正文``），且末尾通常不带换行。本状态机按单次请求/重试独立实例化，
+    跟踪 summary_index / content_index / item_id / part 边界事件：
+    - 连续单行粗体小标题（如 GPT-5.4 / GPT-6.3 的 ``**步骤一**``、``**步骤二**``）用单换行 ``\\n`` 逐行排布；
+    - 含多行正文段落的详细思考摘要用双换行 ``\\n\\n`` 分段；
+    - 延迟到下一条非空 delta 到达时才补足缺失换行，绝不产生首尾空行或重复换行。
+    """
+
+    def __init__(self) -> None:
+        self._has_output: bool = False
+        self._tail: str = ""
+        self._active_key: Optional[Tuple[str, Any, Any]] = None
+        self._current_part_text: str = ""
+        self._completed_key: Optional[Tuple[str, Any, Any]] = None
+        self._pending_break_newlines: int = 0
+
+    @staticmethod
+    def _part_key(kind: str, item_key: Any, part_index: Any) -> Optional[Tuple[str, Any, Any]]:
+        if item_key is None and part_index is None:
+            return None
+        return (kind, item_key, part_index)
+
+    @staticmethod
+    def _is_single_line_bold_heading(text: str) -> bool:
+        s = text.strip()
+        return len(s) > 4 and s.startswith("**") and s.endswith("**") and "\n" not in s
+
+    def _close_current_part_break(self) -> None:
+        if not self._has_output:
+            self._current_part_text = ""
+            return
+        if self._current_part_text:
+            needed = 1 if self._is_single_line_bold_heading(self._current_part_text) else 2
+            self._pending_break_newlines = max(self._pending_break_newlines, needed)
+            self._current_part_text = ""
+        elif self._pending_break_newlines == 0:
+            self._pending_break_newlines = 2
+
+    def _record_emitted(self, text: str) -> None:
+        if not text:
+            return
+        self._has_output = True
+        self._tail = (self._tail + text)[-2:]
+
+    def mark_boundary(
+        self,
+        *,
+        kind: Optional[str] = None,
+        item_key: Any = None,
+        part_index: Any = None,
+    ) -> None:
+        next_key = self._part_key(kind, item_key, part_index) if kind is not None else None
+        if not self._has_output:
+            if next_key is not None:
+                self._active_key = next_key
+            return
+        self._close_current_part_break()
+        self._active_key = next_key
+
+    def note_external_thinking(self, text: str) -> None:
+        """记录同段内插入的外部思考提示（如原生 web_search 进度条），与后续 reasoning 换行分隔。"""
+        if not text:
+            return
+        self._record_emitted(text)
+        self._current_part_text = ""
+        self._active_key = None
+        self._completed_key = None
+        self._pending_break_newlines = max(self._pending_break_newlines, 1)
+
+    def reset_segment(self) -> None:
+        """正文或工具调用介入后重置状态，确保下一段新思考没有多余前置换行。"""
+        self._has_output = False
+        self._tail = ""
+        self._active_key = None
+        self._current_part_text = ""
+        self._completed_key = None
+        self._pending_break_newlines = 0
+
+    def _build_prefix(self, incoming: str) -> str:
+        needed = self._pending_break_newlines
+        self._pending_break_newlines = 0
+        if needed <= 0 or not self._has_output:
+            return ""
+        trailing_nl = 0
+        for ch in reversed(self._tail):
+            if ch == "\n":
+                trailing_nl += 1
+            else:
+                break
+        leading_nl = 0
+        for ch in incoming:
+            if ch == "\n":
+                leading_nl += 1
+            else:
+                break
+        missing = needed - (trailing_nl + leading_nl)
+        return "\n" * missing if missing > 0 else ""
+
+    def feed_delta(
+        self,
+        delta: Any,
+        *,
+        kind: str,
+        item_key: Any = None,
+        part_index: Any = None,
+    ) -> str:
+        if not isinstance(delta, str) or not delta:
+            return ""
+        key = self._part_key(kind, item_key, part_index)
+        if key is not None and self._active_key is not None and key != self._active_key:
+            self.mark_boundary(kind=kind, item_key=item_key, part_index=part_index)
+        elif key is not None and self._active_key is None:
+            self._active_key = key
+        self._completed_key = None
+
+        prefix = self._build_prefix(delta)
+        self._current_part_text += delta
+        out = prefix + delta
+        self._record_emitted(out)
+        return out
+
+    def feed_done(
+        self,
+        final_text: Any,
+        *,
+        kind: str,
+        item_key: Any = None,
+        part_index: Any = None,
+    ) -> str:
+        key = self._part_key(kind, item_key, part_index)
+        out = ""
+        already_completed = key is not None and key == self._completed_key
+        if not already_completed and isinstance(final_text, str) and final_text:
+            same_part = key is None or self._active_key is None or key == self._active_key
+            if same_part:
+                if not self._current_part_text:
+                    out = self.feed_delta(final_text, kind=kind, item_key=item_key, part_index=part_index)
+                elif final_text.startswith(self._current_part_text):
+                    tail = final_text[len(self._current_part_text):]
+                    if tail:
+                        out = self.feed_delta(tail, kind=kind, item_key=item_key, part_index=part_index)
+        if key is not None:
+            self._completed_key = key
+        if self._has_output:
+            self._close_current_part_break()
+            self._active_key = None
+        return out
+
+    def handle_event(self, etype: str, event: Dict[str, Any]) -> str:
+        """统一处理 Responses API reasoning 相关事件，返回本事件应产出的思考文本增量。"""
+        if etype == "response.reasoning_summary_part.added":
+            item_key = _reasoning_item_key(event)
+            part_index = event.get("summary_index")
+            self.mark_boundary(kind="summary", item_key=item_key, part_index=part_index)
+            part = event.get("part")
+            init_txt = part.get("text") if isinstance(part, dict) else None
+            if isinstance(init_txt, str) and init_txt:
+                return self.feed_delta(init_txt, kind="summary", item_key=item_key, part_index=part_index)
+            return ""
+        if etype == "response.reasoning_summary_text.delta":
+            return self.feed_delta(
+                event.get("delta"),
+                kind="summary",
+                item_key=_reasoning_item_key(event),
+                part_index=event.get("summary_index"),
+            )
+        if etype == "response.reasoning_summary_text.done":
+            return self.feed_done(
+                event.get("text"),
+                kind="summary",
+                item_key=_reasoning_item_key(event),
+                part_index=event.get("summary_index"),
+            )
+        if etype == "response.reasoning_summary_part.done":
+            part = event.get("part")
+            final_txt = part.get("text") if isinstance(part, dict) else None
+            return self.feed_done(
+                final_txt,
+                kind="summary",
+                item_key=_reasoning_item_key(event),
+                part_index=event.get("summary_index"),
+            )
+        if etype == "response.reasoning_text.delta":
+            return self.feed_delta(
+                event.get("delta"),
+                kind="text",
+                item_key=_reasoning_item_key(event),
+                part_index=event.get("content_index"),
+            )
+        if etype == "response.reasoning_text.done":
+            return self.feed_done(
+                event.get("text"),
+                kind="text",
+                item_key=_reasoning_item_key(event),
+                part_index=event.get("content_index"),
+            )
+        return ""
+
+
 def _accumulate_usage(acc: Dict[str, int], u: Dict[str, Any]) -> None:
     inp = int(u.get("input_tokens") or u.get("prompt_tokens") or 0)
     out = int(u.get("output_tokens") or u.get("completion_tokens") or 0)
@@ -862,6 +1072,7 @@ class OpenAIResponsesApiClient:
                 pending_video_calls: List[Dict[str, Any]] = []
                 streamed_text = ""
                 hop_had_fn_call = False
+                reasoning_fmt = ResponsesReasoningFormatter()
 
                 def _get_slot(ev: Dict[str, Any], item: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
                     if ev.get("output_index") is not None:
@@ -927,6 +1138,7 @@ class OpenAIResponsesApiClient:
                         if etype == "response.output_text.delta":
                             delta = ev.get("delta")
                             if isinstance(delta, str) and delta:
+                                reasoning_fmt.reset_segment()
                                 streamed_text += delta
                                 yield ContentDelta(text=delta)
 
@@ -935,17 +1147,27 @@ class OpenAIResponsesApiClient:
                             if isinstance(final_txt, str) and final_txt.startswith(streamed_text):
                                 tail = final_txt[len(streamed_text):]
                                 if tail:
+                                    reasoning_fmt.reset_segment()
                                     streamed_text += tail
                                     yield ContentDelta(text=tail)
 
-                        elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
-                            delta = ev.get("delta")
-                            if isinstance(delta, str) and delta:
-                                yield ReasoningDelta(text=delta)
+                        elif etype in (
+                            "response.reasoning_summary_part.added",
+                            "response.reasoning_summary_part.done",
+                            "response.reasoning_summary_text.delta",
+                            "response.reasoning_summary_text.done",
+                            "response.reasoning_text.delta",
+                            "response.reasoning_text.done",
+                        ):
+                            out_text = reasoning_fmt.handle_event(etype, ev)
+                            if out_text:
+                                yield ReasoningDelta(text=out_text)
 
                         elif etype == "response.output_item.added":
                             item = ev.get("item")
-                            if isinstance(item, dict) and item.get("type") == "function_call":
+                            if isinstance(item, dict) and item.get("type") == "reasoning":
+                                reasoning_fmt.mark_boundary()
+                            elif isinstance(item, dict) and item.get("type") == "function_call":
                                 key, slot = _get_slot(ev, item)
                                 if item.get("call_id"):
                                     slot["call_id"] = str(item["call_id"])
@@ -955,6 +1177,7 @@ class OpenAIResponsesApiClient:
                                     slot["arguments"] = item["arguments"]
                                 if slot["name"] and key not in started_slots:
                                     started_slots.add(key)
+                                    reasoning_fmt.reset_segment()
                                     orig = tool_name_reverse.get(slot["name"], slot["name"])
                                     yield ToolCallStarted(
                                         id=slot["call_id"] or key,
@@ -989,7 +1212,9 @@ class OpenAIResponsesApiClient:
                             if replayable is not None:
                                 hop_output_items.append(replayable)
 
-                            if itype == "function_call":
+                            if itype == "reasoning":
+                                reasoning_fmt.mark_boundary()
+                            elif itype == "function_call":
                                 key, slot = _get_slot(ev, item)
                                 if item.get("call_id"):
                                     slot["call_id"] = str(item["call_id"])
@@ -999,10 +1224,12 @@ class OpenAIResponsesApiClient:
                                     slot["arguments"] = item["arguments"]
                                 if slot["name"] and key not in started_slots:
                                     started_slots.add(key)
+                                    reasoning_fmt.reset_segment()
                                     orig = tool_name_reverse.get(slot["name"], slot["name"])
                                     yield ToolCallStarted(id=slot["call_id"] or key, name=orig)
                                 comp = _emit_complete(key)
                                 if comp is not None:
+                                    reasoning_fmt.reset_segment()
                                     hop_had_fn_call = True
                                     had_function_call = True
                                     yield comp
@@ -1022,6 +1249,7 @@ class OpenAIResponsesApiClient:
                                     if started is None:
                                         started = started_by_id
                                 if ws_note:
+                                    reasoning_fmt.note_external_thinking(ws_note)
                                     dur_ms = (
                                         max(0, int(round((time.monotonic() - started) * 1000)))
                                         if isinstance(started, float)
@@ -1039,6 +1267,7 @@ class OpenAIResponsesApiClient:
                                     if full_msg and full_msg.startswith(streamed_text):
                                         tail = full_msg[len(streamed_text):]
                                         if tail:
+                                            reasoning_fmt.reset_segment()
                                             streamed_text += tail
                                             yield ContentDelta(text=tail)
 
@@ -1145,6 +1374,7 @@ class OpenAIResponsesApiClient:
 
 __all__ = [
     "OpenAIResponsesApiClient",
+    "ResponsesReasoningFormatter",
     "VideoResolver",
     "build_responses_payload",
     "model_supports_responses_audio",

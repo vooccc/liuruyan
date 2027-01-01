@@ -33,6 +33,7 @@ MemberStatus = Literal[
 
 WaitMode = Literal["all", "any"]
 TaskStatus = Literal["open", "in_progress", "completed", "blocked"]
+TaskReviewState = Literal["pending_review", "accepted", "takeover"]
 CompletionKind = Literal["full", "partial"]
 MessageKind = Literal["peer", "user", "system", "handoff"]
 ErrorKind = Literal["global_config", "transient_infra", "task_blocked"]
@@ -167,11 +168,13 @@ class CollabMessage:
     urgent: bool = True
     kind: MessageKind = "peer"
     artifact_refs: List[str] = field(default_factory=list)
+    task_ids: List[str] = field(default_factory=list)
+    purpose: Optional[str] = None
     timestamp: float = field(default_factory=time.time)
     transient: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "id": self.id,
             "from_id": self.from_id,
             "to_id": self.to_id,
@@ -182,9 +185,15 @@ class CollabMessage:
             "timestamp": self.timestamp,
             "transient": self.transient,
         }
+        if self.task_ids:
+            out["task_ids"] = list(self.task_ids)
+        if self.purpose:
+            out["purpose"] = self.purpose
+        return out
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "CollabMessage":
+        raw_purpose = data.get("purpose")
         return cls(
             id=str(data["id"]),
             from_id=str(data["from_id"]),
@@ -193,6 +202,8 @@ class CollabMessage:
             urgent=bool(data.get("urgent", True)),
             kind=data.get("kind", "peer"),
             artifact_refs=[str(x) for x in (data.get("artifact_refs") or [])],
+            task_ids=[str(x) for x in (data.get("task_ids") or []) if str(x).strip()],
+            purpose=str(raw_purpose).strip() if raw_purpose else None,
             timestamp=float(data.get("timestamp", time.time())),
             transient=bool(data.get("transient", False)),
         )
@@ -303,9 +314,12 @@ class MemberState:
     revision: int = 0
     read_artifact_versions: Dict[str, int] = field(default_factory=dict)
     resume_pending: bool = False
+    pending_recovery_note: Optional[str] = None
+    last_wake_outcome: Optional[str] = None
+    last_wake_no: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out = {
             "spec": self.spec.to_dict(),
             "status": self.status,
             "note": self.note,
@@ -323,7 +337,13 @@ class MemberState:
             "revision": self.revision,
             "read_artifact_versions": dict(self.read_artifact_versions),
             "resume_pending": self.resume_pending,
+            "last_wake_no": self.last_wake_no,
         }
+        if self.pending_recovery_note:
+            out["pending_recovery_note"] = self.pending_recovery_note
+        if self.last_wake_outcome is not None:
+            out["last_wake_outcome"] = self.last_wake_outcome
+        return out
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MemberState":
@@ -355,6 +375,17 @@ class MemberState:
             revision=int(data.get("revision", 0)),
             read_artifact_versions=read_versions,
             resume_pending=bool(data.get("resume_pending", False)),
+            pending_recovery_note=(
+                str(data["pending_recovery_note"])
+                if data.get("pending_recovery_note")
+                else None
+            ),
+            last_wake_outcome=(
+                str(data["last_wake_outcome"])
+                if data.get("last_wake_outcome") is not None
+                else None
+            ),
+            last_wake_no=int(data.get("last_wake_no", 0) or 0),
         )
 
 
@@ -372,8 +403,11 @@ class TaskItem:
     artifact_refs: List[str] = field(default_factory=list)
     artifact_versions: Dict[str, int] = field(default_factory=dict)
     completed_by: Optional[str] = None
+    review_state: Optional[TaskReviewState] = None
+    submitted_at: Optional[float] = None
     required: bool = True
     note: str = ""
+    round_index: int = 1
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -389,8 +423,11 @@ class TaskItem:
             "artifact_refs": list(self.artifact_refs),
             "artifact_versions": dict(self.artifact_versions),
             "completed_by": self.completed_by,
+            "review_state": self.review_state,
+            "submitted_at": self.submitted_at,
             "required": self.required,
             "note": self.note,
+            "round_index": self.round_index,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -405,6 +442,21 @@ class TaskItem:
                     artifact_versions[str(k)] = int(v)
                 except (TypeError, ValueError):
                     continue
+        try:
+            r_idx = max(1, int(data.get("round_index", 1)))
+        except (TypeError, ValueError):
+            r_idx = 1
+        raw_rs = data.get("review_state")
+        review_state: Optional[TaskReviewState] = (
+            raw_rs if raw_rs in ("pending_review", "accepted", "takeover") else None
+        )
+        raw_sub = data.get("submitted_at")
+        submitted_at: Optional[float] = None
+        if raw_sub is not None:
+            try:
+                submitted_at = float(raw_sub)
+            except (TypeError, ValueError):
+                submitted_at = None
         return cls(
             id=str(data["id"]),
             title=str(data["title"]),
@@ -416,8 +468,11 @@ class TaskItem:
             artifact_refs=[str(x) for x in (data.get("artifact_refs") or [])],
             artifact_versions=artifact_versions,
             completed_by=data.get("completed_by"),
+            review_state=review_state,
+            submitted_at=submitted_at,
             required=bool(data.get("required", True)),
             note=str(data.get("note") or ""),
+            round_index=r_idx,
             created_at=float(data.get("created_at", time.time())),
             updated_at=float(data.get("updated_at", time.time())),
         )
@@ -470,6 +525,7 @@ class PendingDecision:
     asked_by: str
     question: str
     options: List[str] = field(default_factory=list)
+    task_id: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     answered_at: Optional[float] = None
     answer: Optional[str] = None
@@ -480,6 +536,7 @@ class PendingDecision:
             "asked_by": self.asked_by,
             "question": self.question,
             "options": list(self.options),
+            "task_id": self.task_id,
             "created_at": self.created_at,
             "answered_at": self.answered_at,
             "answer": self.answer,
@@ -489,14 +546,210 @@ class PendingDecision:
     def from_dict(cls, data: Optional[Dict[str, Any]]) -> Optional["PendingDecision"]:
         if not isinstance(data, dict):
             return None
+        raw_tid = data.get("task_id")
         return cls(
             id=str(data["id"]),
             asked_by=str(data.get("asked_by") or ""),
             question=str(data.get("question") or ""),
             options=[str(x) for x in (data.get("options") or [])],
+            task_id=str(raw_tid).strip() if raw_tid else None,
             created_at=float(data.get("created_at", time.time())),
             answered_at=data.get("answered_at"),
             answer=data.get("answer"),
+        )
+
+
+_ROUND_GROUP_MERGE_WINDOW_SEC = 600.0
+
+
+@dataclass
+class RoundState:
+    """First-class persistent metadata for one collaboration round (immune to timeline/ring truncation)."""
+
+    round_index: int
+    start_seq: int = 0
+    end_seq: Optional[int] = None
+    start_ts: float = 0.0
+    end_ts: Optional[float] = None
+    status: str = "running"  # "running" | "completed"
+    trigger: Optional[Dict[str, Any]] = None
+    participant_ids: List[str] = field(default_factory=list)
+    task_ids: List[str] = field(default_factory=list)
+    written_artifacts: Dict[str, int] = field(default_factory=dict)
+    latest_actions: Dict[str, str] = field(default_factory=dict)
+    member_summaries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    mid_interjections: List[Dict[str, Any]] = field(default_factory=list)
+    delivery: Optional[Dict[str, Any]] = None
+    peer_collab_count: int = 0
+    other_exchange_count: int = 0
+    collab_tracker: Dict[str, Any] = field(default_factory=dict)
+
+    def record_message_sent(
+        self,
+        *,
+        seq: int,
+        ts: float,
+        actor_id: Optional[str],
+        to_raw: Any,
+        lead_id: str,
+        artifact_refs: Sequence[str],
+        valid_member_ids: Sequence[str],
+    ) -> None:
+        """Idempotently fold one `message.sent` event into this round's true collaboration counts.
+
+        Semantics match `_build_collaborations` 1-to-1:
+        - Bilateral peer Q&A = 1; unanswered follow-ups fold into 1; new topic after reply = +1.
+        - Multi-recipient peer group discussions within 600s for the same participant set = 1.
+        - Ordinary reports to Lead or Lead syncs do NOT increment `peer_collab_count`.
+        - Strictly idempotent via `seq <= collab_tracker['last_seq']`.
+        """
+        if not actor_id or actor_id not in valid_member_ids:
+            return
+        tracker = self.collab_tracker
+        last_seq = int(tracker.get("last_seq") or 0)
+        if seq <= last_seq:
+            return
+        tracker["last_seq"] = seq
+
+        to_list = to_raw if isinstance(to_raw, list) else [to_raw]
+        valid_targets = list(
+            dict.fromkeys(
+                str(t) for t in to_list if str(t) in valid_member_ids and str(t) != actor_id
+            )
+        )
+        if not valid_targets:
+            return
+        if actor_id == lead_id and len(valid_targets) > 1 and not artifact_refs:
+            return
+
+        if actor_id != lead_id and len(valid_targets) > 1:
+            group_key = "|".join(sorted([actor_id, *valid_targets]))
+            group_last_ts: Dict[str, float] = tracker.setdefault("group_last_ts", {})
+            prev_ts = group_last_ts.get(group_key)
+            if prev_ts is not None and (ts - float(prev_ts)) <= _ROUND_GROUP_MERGE_WINDOW_SEC:
+                group_last_ts[group_key] = ts
+                return
+            group_last_ts[group_key] = ts
+            self.peer_collab_count += 1
+            return
+
+        open_peer: List[List[str]] = tracker.setdefault("open_peer_pairs", [])
+        open_other: List[List[str]] = tracker.setdefault("open_other_pairs", [])
+        for tid in valid_targets:
+            is_peer = actor_id != lead_id and tid != lead_id
+            open_list = open_peer if is_peer else open_other
+            rev_pair = [tid, actor_id]
+            fwd_pair = [actor_id, tid]
+            if rev_pair in open_list:
+                open_list.remove(rev_pair)
+            elif fwd_pair in open_list:
+                continue
+            else:
+                open_list.append(fwd_pair)
+                if is_peer:
+                    self.peer_collab_count += 1
+                else:
+                    self.other_exchange_count += 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        tracker = self.collab_tracker or {}
+        return {
+            "round_index": self.round_index,
+            "start_seq": self.start_seq,
+            "end_seq": self.end_seq,
+            "start_ts": self.start_ts,
+            "end_ts": self.end_ts,
+            "status": self.status,
+            "trigger": dict(self.trigger) if isinstance(self.trigger, dict) else None,
+            "participant_ids": list(self.participant_ids),
+            "task_ids": list(self.task_ids),
+            "written_artifacts": dict(self.written_artifacts),
+            "latest_actions": dict(self.latest_actions),
+            "member_summaries": {
+                k: dict(v) for k, v in self.member_summaries.items() if isinstance(v, dict)
+            },
+            "mid_interjections": [
+                dict(m) for m in self.mid_interjections if isinstance(m, dict)
+            ],
+            "delivery": dict(self.delivery) if isinstance(self.delivery, dict) else None,
+            "peer_collab_count": int(self.peer_collab_count),
+            "other_exchange_count": int(self.other_exchange_count),
+            "collab_tracker": {
+                "last_seq": int(tracker.get("last_seq") or 0),
+                "open_peer_pairs": [
+                    list(p) for p in (tracker.get("open_peer_pairs") or []) if isinstance(p, (list, tuple)) and len(p) == 2
+                ],
+                "open_other_pairs": [
+                    list(p) for p in (tracker.get("open_other_pairs") or []) if isinstance(p, (list, tuple)) and len(p) == 2
+                ],
+                "group_last_ts": {
+                    str(k): float(v) for k, v in (tracker.get("group_last_ts") or {}).items()
+                },
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "RoundState":
+        raw_wa = data.get("written_artifacts")
+        written_artifacts: Dict[str, int] = {}
+        if isinstance(raw_wa, dict):
+            for k, v in raw_wa.items():
+                try:
+                    written_artifacts[str(k)] = int(v)
+                except (TypeError, ValueError):
+                    continue
+        raw_la = data.get("latest_actions")
+        latest_actions: Dict[str, str] = {}
+        if isinstance(raw_la, dict):
+            for k, v in raw_la.items():
+                if str(k).strip() and str(v or "").strip():
+                    latest_actions[str(k)] = str(v)
+        raw_ms = data.get("member_summaries")
+        member_summaries: Dict[str, Dict[str, Any]] = {}
+        if isinstance(raw_ms, dict):
+            for k, v in raw_ms.items():
+                if str(k).strip() and isinstance(v, dict):
+                    member_summaries[str(k)] = dict(v)
+        raw_ct = data.get("collab_tracker")
+        collab_tracker: Dict[str, Any] = {}
+        if isinstance(raw_ct, dict):
+            collab_tracker = {
+                "last_seq": int(raw_ct.get("last_seq") or 0),
+                "open_peer_pairs": [
+                    [str(p[0]), str(p[1])]
+                    for p in (raw_ct.get("open_peer_pairs") or [])
+                    if isinstance(p, (list, tuple)) and len(p) == 2
+                ],
+                "open_other_pairs": [
+                    [str(p[0]), str(p[1])]
+                    for p in (raw_ct.get("open_other_pairs") or [])
+                    if isinstance(p, (list, tuple)) and len(p) == 2
+                ],
+                "group_last_ts": {
+                    str(k): float(v)
+                    for k, v in (raw_ct.get("group_last_ts") or {}).items()
+                },
+            }
+        return cls(
+            round_index=max(1, int(data.get("round_index", 1))),
+            start_seq=int(data.get("start_seq", 0)),
+            end_seq=int(data["end_seq"]) if data.get("end_seq") is not None else None,
+            start_ts=float(data.get("start_ts", 0.0)),
+            end_ts=float(data["end_ts"]) if data.get("end_ts") is not None else None,
+            status="completed" if data.get("status") == "completed" else "running",
+            trigger=dict(data["trigger"]) if isinstance(data.get("trigger"), dict) else None,
+            participant_ids=[str(x) for x in (data.get("participant_ids") or []) if str(x).strip()],
+            task_ids=[str(x) for x in (data.get("task_ids") or []) if str(x).strip()],
+            written_artifacts=written_artifacts,
+            latest_actions=latest_actions,
+            member_summaries=member_summaries,
+            mid_interjections=[
+                dict(m) for m in (data.get("mid_interjections") or []) if isinstance(m, dict)
+            ],
+            delivery=dict(data["delivery"]) if isinstance(data.get("delivery"), dict) else None,
+            peer_collab_count=max(0, int(data.get("peer_collab_count") or 0)),
+            other_exchange_count=max(0, int(data.get("other_exchange_count") or 0)),
+            collab_tracker=collab_tracker,
         )
 
 
@@ -509,9 +762,10 @@ class CollabEvent:
     ts: float = field(default_factory=time.time)
     actor_id: Optional[str] = None
     data: Dict[str, Any] = field(default_factory=dict)
+    round_index: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "event_id": self.seq,
             "seq": self.seq,
             "type": self.type,
@@ -519,16 +773,27 @@ class CollabEvent:
             "actor_id": self.actor_id,
             "data": dict(self.data),
         }
+        if self.round_index is not None:
+            out["round_index"] = self.round_index
+        return out
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "CollabEvent":
         seq = int(raw.get("seq", raw.get("event_id", 0)))
+        raw_ri = raw.get("round_index")
+        round_index: Optional[int] = None
+        if raw_ri is not None:
+            try:
+                round_index = max(1, int(raw_ri))
+            except (TypeError, ValueError):
+                round_index = None
         return cls(
             seq=seq,
             type=str(raw.get("type") or "unknown"),
             ts=float(raw.get("ts", time.time())),
             actor_id=raw.get("actor_id"),
             data=dict(raw.get("data") or {}),
+            round_index=round_index,
         )
 
 
@@ -603,6 +868,7 @@ class TurnContext:
     emit_stream: Callable[[Dict[str, Any]], Awaitable[None]]
     runtime_port: Any  # AutonomousRoomRuntime (typed loosely to avoid cycle)
     on_usage: Optional[Callable[[int, int, int, Optional[str]], None]] = None
+    dynamic_context_blocks: List[str] = field(default_factory=list)
 
 
 @dataclass

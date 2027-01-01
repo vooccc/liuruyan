@@ -1,4 +1,5 @@
 import type { ModelCatalogItem } from './types'
+import { t as tGlobal } from '../i18n'
 
 export function formatBillingRate(rate: number): string {
   return Number.isInteger(rate) ? String(rate) : String(Number(rate.toFixed(2)))
@@ -12,25 +13,26 @@ export function renderBillingBadge(m: ModelCatalogItem) {
       : null
   const status = m.billing_status
   if (status === 'limited_free' || rate === 0) {
-    const tip = orig && orig > 0 ? `限时免费（原价 ${formatBillingRate(orig)} 倍）` : '限时免费（0 倍消耗）'
+    const tip = orig && orig > 0 ? tGlobal('compute.billing.limitedFreeWithOrig', { orig: formatBillingRate(orig) }) : tGlobal('compute.billing.limitedFreeZero')
     return (
       <span className="ca-tier-tag tag-pro" title={tip}>
-        限免中
+        {tGlobal('compute.billing.limitedFreeBadge')}
       </span>
     )
   }
   if (rate === null) return null
-  const rateText = `${formatBillingRate(rate)} 倍`
+  const rateText = tGlobal('compute.billing.rate', { rate: formatBillingRate(rate) })
   const cls = rate <= 0.3 ? 'tag-med' : rate >= 1 ? 'tag-claude' : 'tag-high'
+  const noteSuffix = m.billing_status_note ? ` · ${m.billing_status_note}` : ''
   const tip =
     orig && orig !== rate
-      ? `原价 ${formatBillingRate(orig)} 倍${m.billing_status_note ? ` · ${m.billing_status_note}` : ''}`
-      : `积分消耗倍率 ${rateText}${m.billing_status_note ? ` · ${m.billing_status_note}` : ''}`
+      ? `${tGlobal('compute.billing.origRateTip', { orig: formatBillingRate(orig) })}${noteSuffix}`
+      : `${tGlobal('compute.billing.costRateTip', { rateText })}${noteSuffix}`
   return (
     <>
       {status === 'discount' && (
         <span className="ca-tier-tag tag-pro" title={tip}>
-          限时折扣
+          {tGlobal('compute.billing.discountBadge')}
         </span>
       )}
       <span className={`ca-tier-tag ${cls}`} title={tip}>

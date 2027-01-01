@@ -21,6 +21,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { getRuntime, type Runtime, type RuntimeIde } from '../runtime'
+import { useI18n } from '../i18n'
 import { isIdeContextEnabled, setIdeContextEnabled } from '../utils/ideContext'
 
 interface ActiveEditorInfo {
@@ -30,6 +31,7 @@ interface ActiveEditorInfo {
 }
 
 export function IdeStatusBar() {
+  const { t } = useI18n()
   const [runtime, setRuntime] = useState<Runtime | null>(null)
   const [editor, setEditor] = useState<ActiveEditorInfo | null>(null)
   const [status, setStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
@@ -138,7 +140,7 @@ export function IdeStatusBar() {
       <button
         type="button"
         className={`liuruyan-ide-chip${expanded ? ' is-active' : ''}`}
-        title="VSCode bridge · 点击查看 / 切换"
+        title={t('chatx.ideBar.chipTitle')}
         onClick={() => setExpanded((v) => !v)}
       >
         <span
@@ -188,10 +190,10 @@ export function IdeStatusBar() {
 
           {/* 当前编辑器信息 */}
           <div style={{ marginBottom: 8, opacity: 0.85 }}>
-            {status === 'idle' && <span style={{ fontSize: 10, opacity: 0.6 }}>等待刷新…</span>}
-            {status === 'error' && <span style={{ color: '#f85149', fontSize: 10 }}>错误：{errorMsg}</span>}
+            {status === 'idle' && <span style={{ fontSize: 10, opacity: 0.6 }}>{t('chatx.ideBar.waitingRefresh')}</span>}
+            {status === 'error' && <span style={{ color: '#f85149', fontSize: 10 }}>{t('chatx.ideBar.errorPrefix', { error: errorMsg })}</span>}
             {(status === 'ok' || status === 'loading') && !editor && (
-              <span style={{ fontSize: 10, opacity: 0.6 }}>IDE 当前无活动编辑器</span>
+              <span style={{ fontSize: 10, opacity: 0.6 }}>{t('chatx.ideBar.noActiveEditor')}</span>
             )}
             {(status === 'ok' || status === 'loading') && editor && (
               <>
@@ -210,7 +212,7 @@ export function IdeStatusBar() {
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    选中: {editor.selectionText.slice(0, 60)}
+                    {t('chatx.ideBar.selectionPrefix', { text: editor.selectionText.slice(0, 60) })}
                   </div>
                 )}
               </>
@@ -219,7 +221,7 @@ export function IdeStatusBar() {
 
           {/* 注入 toggle —— 整行可点 */}
           <label
-            title="开启后，发送聊天时会自动拼一块 IDE 上下文（当前文件路径+选中起止行+选区代码片段）到消息头部，让模型看到你在看什么。关闭后不拼。"
+            title={t('chatx.ideBar.injectTitle')}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -240,7 +242,7 @@ export function IdeStatusBar() {
               }}
               style={{ margin: 0, cursor: 'pointer' }}
             />
-            <span style={{ opacity: 0.85 }}>注入 IDE 上下文</span>
+            <span style={{ opacity: 0.85 }}>{t('chatx.ideBar.injectLabel')}</span>
           </label>
 
           {/* 刷新按钮 —— 块级宽（文字只 "刷新" 两字） */}
@@ -261,7 +263,7 @@ export function IdeStatusBar() {
               fontFamily: 'inherit',
             }}
           >
-            {status === 'loading' ? '加载中…' : '刷新'}
+            {status === 'loading' ? t('chatx.ideBar.loading') : t('chatx.ideBar.refresh')}
           </button>
         </div>
       )}

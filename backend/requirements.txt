@@ -42,6 +42,8 @@ python-multipart==0.0.26
 pywin32-ctypes==0.2.3
 PyYAML==6.0.3
 requests>=2.31.0
+trafilatura>=2.0  # web_extract 通用网页正文提纯为干净 Markdown（去导航/评论，保留表格与代码块）
+lxml_html_clean>=0.4  # lxml>=5.2 拆分出的独立依赖，trafilatura 正常导入必需
 pypdf>=5.0,<6.0  # read_file PDF 支持（2026-05-12 P3 方案）：Anthropic 路径用 base64 document block，其他 provider 走 pypdf 兜底
 pdfplumber>=0.11,<0.12  # PDF 表格 / 复杂版式提取升级（2026-05-12 Q2）：read_file 可选 extractor="pdfplumber" 走高质量提取
 python-docx>=1.0,<2.0  # read_file .docx 支持（2026-05-12 Q3）：提取文本内容 + 表格

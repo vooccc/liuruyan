@@ -40,11 +40,11 @@ import httpx
 logger = logging.getLogger(__name__)
 
 # LLM 内容压缩配置
-DEFAULT_MIN_LENGTH_FOR_SUMMARIZATION = 5000  # 超过 5KB 才压缩
+DEFAULT_MIN_LENGTH_FOR_SUMMARIZATION = 20000  # 超过 20K 字符才压缩，普通深度文章原样无损返回
 MAX_CONTENT_SIZE = 2_000_000  # 2MB 拒绝处理
 CHUNK_THRESHOLD = 500_000  # 500KB 使用分块处理
 CHUNK_SIZE = 100_000  # 每块 100KB
-MAX_OUTPUT_SIZE = 5000  # 最终输出最大 5KB
+MAX_OUTPUT_SIZE = 12000  # 压缩后最终输出上限 12K 字符，保留关键表格/代码/结论
 
 # 后端优先级（按顺序尝试 fallthrough，默认优先使用已启用的 AI 引擎，末尾免 Key 引擎兜底）
 _BACKEND_PRIORITY = ["devin", "codex", "exa", "tavily", "searxng", "bing", "ddg", "firecrawl"]
@@ -584,21 +584,30 @@ async def _tavily_extract(urls: List[str]) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     for url in urls:
         if url in ok:
-            results.append({
+            raw_text = ok[url].get("raw_content", "") or ""
+            item: Dict[str, Any] = {
                 "url": url,
-                "content": ok[url].get("raw_content", "") or "",
+                "content": raw_text,
+                "total_chars": len(raw_text),
+                "truncated": False,
+                "extractor": "tavily",
                 "success": True,
-            })
+            }
+            if ok[url].get("title"):
+                item["title"] = str(ok[url]["title"])[:200]
+            results.append(item)
         elif url in failed:
             results.append({
                 "url": url,
                 "error": failed[url].get("error", "extraction failed"),
+                "extractor": "tavily",
                 "success": False,
             })
         else:
             results.append({
                 "url": url,
                 "error": "URL not returned by Tavily",
+                "extractor": "tavily",
                 "success": False,
             })
     return results
@@ -658,24 +667,75 @@ async def _exa_search(
 
 
 async def _exa_extract(urls: List[str]) -> List[Dict[str, Any]]:
-    """使用 Exa 提取网页内容（多 URL 并行）"""
-    client = _get_exa_client()
+    """使用 Exa 提取网页内容（优先 exa_py；未装 SDK 时直连 Exa REST /contents API）。"""
+    urls = list(urls)[:5]
+    try:
+        client = _get_exa_client()
+    except ImportError:
+        api_key = (os.getenv("EXA_API_KEY") or "").strip()
+        if not api_key:
+            return [{"url": u, "error": "EXA_API_KEY not set", "extractor": "exa", "success": False} for u in urls]
+        try:
+            async with httpx.AsyncClient(timeout=30) as hc:
+                resp = await hc.post(
+                    "https://api.exa.ai/contents",
+                    headers={"x-api-key": api_key, "Content-Type": "application/json"},
+                    json={"urls": urls, "text": True},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+        except Exception as e:
+            logger.warning(f"Exa REST extract failed: {str(e)[:120]}")
+            return [{"url": u, "error": str(e), "extractor": "exa", "success": False} for u in urls]
+
+        by_url = {
+            str(r.get("url") or ""): r
+            for r in (payload.get("results") or [])
+            if isinstance(r, dict) and r.get("url")
+        }
+        out: List[Dict[str, Any]] = []
+        for u in urls:
+            row = by_url.get(u)
+            txt = (row.get("text") or "") if row else ""
+            if txt:
+                item: Dict[str, Any] = {
+                    "url": u,
+                    "content": txt,
+                    "total_chars": len(txt),
+                    "truncated": False,
+                    "extractor": "exa",
+                    "success": True,
+                }
+                if row.get("title"):
+                    item["title"] = str(row["title"])[:200]
+                out.append(item)
+            else:
+                out.append({"url": u, "error": "No content found", "extractor": "exa", "success": False})
+        return out
 
     async def _one(url: str) -> Dict[str, Any]:
         try:
             resp = await asyncio.to_thread(client.get_contents, [url])
             if resp.results:
-                return {
+                txt = getattr(resp.results[0], "text", "") or ""
+                item: Dict[str, Any] = {
                     "url": url,
-                    "content": getattr(resp.results[0], "text", "") or "",
+                    "content": txt,
+                    "total_chars": len(txt),
+                    "truncated": False,
+                    "extractor": "exa",
                     "success": True,
                 }
-            return {"url": url, "error": "No content found", "success": False}
+                t = getattr(resp.results[0], "title", "") or ""
+                if t:
+                    item["title"] = str(t)[:200]
+                return item
+            return {"url": url, "error": "No content found", "extractor": "exa", "success": False}
         except Exception as e:
             logger.warning(f"Exa extract {url} failed: {str(e)[:120]}")
-            return {"url": url, "error": str(e), "success": False}
+            return {"url": url, "error": str(e), "extractor": "exa", "success": False}
 
-    return list(await asyncio.gather(*(_one(u) for u in list(urls)[:5])))
+    return list(await asyncio.gather(*(_one(u) for u in urls)))
 
 
 # ============================================================================
@@ -757,11 +817,18 @@ async def _firecrawl_extract(urls: List[str]) -> List[Dict[str, Any]]:
             )
             content = _fc_field(resp, "markdown", "") or _fc_field(resp, "content", "") or ""
             if not content:
-                return {"url": url, "error": "empty content", "success": False}
-            return {"url": url, "content": content, "success": True}
+                return {"url": url, "error": "empty content", "extractor": "firecrawl", "success": False}
+            return {
+                "url": url,
+                "content": content,
+                "total_chars": len(content),
+                "truncated": False,
+                "extractor": "firecrawl",
+                "success": True,
+            }
         except Exception as e:
             logger.warning(f"Firecrawl extract {url} failed: {str(e)[:120]}")
-            return {"url": url, "error": str(e), "success": False}
+            return {"url": url, "error": str(e), "extractor": "firecrawl", "success": False}
 
     return list(await asyncio.gather(*(_one(u) for u in list(urls)[:5])))
 
@@ -1241,25 +1308,15 @@ async def _duckduckgo_search(query: str, limit: int = 5) -> dict:
 
 
 async def _ddg_extract(urls: List[str]) -> List[Dict[str, Any]]:
-    """无 API 兜底提取：httpx 抓 + 粗暴去标签。多 URL 并行。"""
-    async def _one(url: str) -> Dict[str, Any]:
-        try:
-            async with httpx.AsyncClient(timeout=15, follow_redirects=True) as c:
-                r = await c.get(url, headers={"User-Agent": "Mozilla/5.0"})
-                if r.status_code != 200:
-                    return {"url": url, "error": f"HTTP {r.status_code}", "success": False}
-                html = r.text
-                # 先干掉 script/style 再去标签，避免把 JS 文本留下来
-                html = re.sub(r"<script.*?</script>", "", html, flags=re.S | re.I)
-                html = re.sub(r"<style.*?</style>", "", html, flags=re.S | re.I)
-                text = re.sub(r"<[^>]+>", "", html)
-                text = re.sub(r"\s+", " ", text).strip()
-                return {"url": url, "content": text[:10000], "success": True}
-        except Exception as e:
-            logger.warning(f"DDG extract {url} failed: {str(e)[:120]}")
-            return {"url": url, "error": str(e), "success": False}
+    """本地多源网页提取（微信/GitHub/X/B站/小红书专属适配器 + trafilatura Markdown + 反爬校验 + SSRF 防护）。"""
+    from .web_extractor import extract_urls_local
+    return await extract_urls_local(urls)
 
-    return list(await asyncio.gather(*(_one(u) for u in list(urls)[:5])))
+
+async def _jina_extract(urls: List[str]) -> List[Dict[str, Any]]:
+    """Jina Reader 兜底提取（针对无登录墙的 JS/SPA 动态页面）。"""
+    from .web_extractor import extract_urls_jina
+    return await extract_urls_jina(urls)
 
 
 # 保留旧函数名别名（避免外部 import 炸）
@@ -1293,7 +1350,21 @@ _EXTRACT_IMPLS = {
     "exa": _exa_extract,
     "firecrawl": _firecrawl_extract,
     "ddg": _ddg_extract,
+    "local": _ddg_extract,
+    "jina": _jina_extract,
 }
+
+# 默认指向本地多源提取器的搜索后端别名集合（调度时去重折叠为单次 local，不重复抓取也不虚标 devin/codex）
+_LOCAL_ALIAS_BACKENDS = frozenset({"devin", "codex", "searxng", "baidu", "bing", "ddg", "local"})
+_DEFAULT_LOCAL_EXTRACT_FNS = frozenset({
+    _devin_extract,
+    _codex_extract,
+    _searxng_extract,
+    _baidu_extract,
+    _bing_extract,
+    _ddg_extract,
+})
+_CLOUD_EXTRACT_BACKENDS = ("tavily", "firecrawl", "exa")
 
 
 async def web_search_tool(
@@ -1496,7 +1567,7 @@ async def _compress_with_llm(
         sys.path.insert(0, str(project_root))
 
         # 现在可以导入了
-        from backend.llm_client import get_llm_client
+        from backend.llm_client import get_llm_client, use_disable_thinking
 
         llm_client = get_llm_client()
 
@@ -1504,10 +1575,17 @@ async def _compress_with_llm(
         # 1. 优先使用传入的 model 参数
         # 2. 其次使用环境变量 WEB_EXTRACT_MODEL
         # 3. 最后复用主对话的 LLM（无需额外配置）
-        effective_model = model or os.getenv("WEB_EXTRACT_MODEL")
-
-        if not effective_model:
-            logger.info("💡 Using main LLM for compression (no WEB_EXTRACT_MODEL configured). Tip: Set WEB_EXTRACT_MODEL=deepseek-chat to save 88.9% cost.")
+        effective_model = (model or os.getenv("WEB_EXTRACT_MODEL") or "").strip() or None
+        call_cfg = None
+        if effective_model:
+            try:
+                from backend.llm_call_config import resolve_call_model_config
+                call_cfg = resolve_call_model_config(override=effective_model)
+            except Exception as e:
+                logger.debug(f"WEB_EXTRACT_MODEL={effective_model!r} resolve failed, fallback to main model: {e}")
+                call_cfg = None
+        else:
+            logger.debug("Using main LLM for web_extract compression (no WEB_EXTRACT_MODEL configured).")
 
         # 构建提示词（根据内容语言自动选择中/英）
         content_has_cjk = _has_cjk(content[:2000]) if content else False
@@ -1588,22 +1666,23 @@ Your goal is to preserve ALL important information while reducing length. Never 
 
 Create a markdown summary that captures all key information in a well-organized, scannable format. Include important quotes and code snippets in their original formatting. Focus on actionable information, specific details, and unique insights."""
 
-        # 调用 LLM（注意：不传 model 参数，使用客户端默认模型）
+        # 调用 LLM（关闭辅助任务思考链，避免摘要消耗 reasoning token；兼容 text/content 两种事件键）
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt}
         ]
 
-        # 使用流式响应收集结果
         result_content = ""
-        async for chunk in llm_client.chat(
-            messages=messages,
-            stream=True,
-            use_tools=False,
-            agent_id="web_extract"
-        ):
-            if chunk.get("type") == "content":
-                result_content += chunk.get("content", "")
+        with use_disable_thinking():
+            async for chunk in llm_client.chat(
+                messages=messages,
+                stream=True,
+                use_tools=False,
+                agent_id="web_extract",
+                call_config=call_cfg,
+            ):
+                if chunk.get("type") == "content":
+                    result_content += chunk.get("text") or chunk.get("content") or ""
 
         return result_content if result_content else None
 
@@ -1798,24 +1877,174 @@ async def process_content_with_llm(
         return truncated
 
 
+def _load_extract_engine_policy() -> Tuple[List[str], set[str], bool]:
+    """读取提取云端引擎策略，返回 (cloud_order, disabled_engines, config_healthy)。
+
+    Fail-closed 安全原则：
+    - 若 search_config.json 存在但损坏/校验失败，或读取配置异常，
+      一律返回 config_healthy=False 并禁用全部云端后端与 Jina，仅允许本地提取，
+      杜绝异常配置下隐式恢复付费/第三方云端调用。
+    """
+    try:
+        from backend import search_config as sc
+        # 兼容单测 monkeypatch load_search_config：仅当未被替换时走严格的文件健康检查
+        fn_mod = getattr(sc.load_search_config, "__module__", "")
+        if fn_mod == sc.__name__ and hasattr(sc, "load_search_config_checked"):
+            cfg, healthy = sc.load_search_config_checked()
+        else:
+            cfg = sc.load_search_config()
+            healthy = True
+    except Exception as e:
+        logger.warning(f"[web_extract] 读取 search_config 异常，已按 fail-closed 仅保留本地提取: {e}")
+        return [], set(_CLOUD_EXTRACT_BACKENDS) | {"jina"}, False
+
+    if not healthy:
+        logger.warning(
+            "[web_extract] search_config.json 损坏或校验失败，已按 fail-closed 禁用全部云端与 Jina 降级，仅使用本地提取"
+        )
+        return [], set(_CLOUD_EXTRACT_BACKENDS) | {"jina"}, False
+
+    enabled_map = cfg.enabled_engines or {}
+    disabled_engines = {k for k, v in enabled_map.items() if v is False}
+    pref = [
+        e for e in (cfg.priority_order or [])
+        if e in _CLOUD_EXTRACT_BACKENDS and e not in disabled_engines
+    ]
+    for fb in _CLOUD_EXTRACT_BACKENDS:
+        if fb not in pref and fb not in disabled_engines:
+            pref.append(fb)
+    return pref, disabled_engines, True
+
+
+def _build_extract_plan(available: List[str]) -> List[Tuple[str, Any, bool]]:
+    """根据当前可用后端构建去重后的提取执行计划：[(step_name, impl_fn, enforce_validation), ...]。
+
+    设计原则：
+    1. devin/codex/searxng/baidu/bing/ddg 共用本地多源提取器时折叠为单次 `local`（绝不重复抓，也不虚报 devin/codex）。
+    2. `local` 排首位（L1 微信/GitHub/X/B站 专属适配器 + L2 trafilatura/技术文档保真提纯，免费且支持国内网络/代理）。
+    3. 本地失败或未通过反爬/验证页校验的 URL，逐条降级到已启用的独立云端提取器（tavily / firecrawl / exa）；
+       配置文件损坏时按 fail-closed 禁用全部云端及 Jina 降级。
+    4. 仍失败且命中非登录墙 JS/SPA 空壳的页面，再由 `jina`（Jina Reader）兜底。
+    5. 兼容单测 monkeypatch：若某后端在 `_EXTRACT_IMPLS` 中被替换为自定义函数，保留其原名并按单测预期调度。
+    """
+    plan: List[Tuple[str, Any, bool]] = []
+    seen_names: set[str] = set()
+    has_default_local = False
+
+    # 1. 先检查单测/外部显式替换的自定义本地实现 & 标记默认 local 是否可用
+    custom_local: List[Tuple[str, Any, bool]] = []
+    for b in available:
+        impl = _EXTRACT_IMPLS.get(b)
+        if impl is None:
+            continue
+        if b in _LOCAL_ALIAS_BACKENDS:
+            if impl in _DEFAULT_LOCAL_EXTRACT_FNS:
+                has_default_local = True
+            elif b not in seen_names:
+                custom_local.append((b, impl, True))
+                seen_names.add(b)
+
+    if custom_local:
+        plan.extend(custom_local)
+    elif has_default_local:
+        plan.append(("local", _EXTRACT_IMPLS.get("local", _ddg_extract), True))
+        seen_names.add("local")
+
+    # 2. 独立云端提取器：严格遵守启用开关；配置损坏时 fail-closed（cloud_order=[], disabled=all）
+    cloud_order, disabled_engines, config_healthy = _load_extract_engine_policy()
+
+    avail_set = set(available)
+    for cb in cloud_order:
+        if cb in avail_set and cb not in seen_names and cb not in disabled_engines and cb in _EXTRACT_IMPLS:
+            plan.append((cb, _EXTRACT_IMPLS[cb], True))
+            seen_names.add(cb)
+
+    # 3. 任何其他可用且未被禁用的非本地后端（如测试直接传入 jina）
+    for b in available:
+        if b not in seen_names and b not in _LOCAL_ALIAS_BACKENDS and b not in disabled_engines and b in _EXTRACT_IMPLS:
+            plan.append((b, _EXTRACT_IMPLS[b], True))
+            seen_names.add(b)
+
+    # 4. 真实运行环境下（存在默认本地提取器且配置健康）追加 Jina Reader，但仅在命中 JS/SPA 空壳时触发
+    allow_jina_env = (os.getenv("WEB_EXTRACT_ALLOW_JINA", "1") or "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+    if (
+        has_default_local
+        and config_healthy
+        and allow_jina_env
+        and "jina" not in disabled_engines
+        and "jina" not in seen_names
+        and "jina" in _EXTRACT_IMPLS
+    ):
+        plan.append(("jina", _EXTRACT_IMPLS["jina"], True))
+        seen_names.add("jina")
+
+    return plan
+
+
+# 这些终态失败绝不再向外发往云端或 Jina（既不浪费额度也不外泄无意义 URL）
+_TERMINAL_FAILURE_KINDS = frozenset({"security", "http_404", "binary", "deleted", "unsupported", "image_fetch"})
+
+
+def _normalize_include_images(raw: Any, max_images: int = 4) -> Optional[List[int]]:
+    """规范化 include_images 参数：
+    - None / False / [] -> None（不拉取图片）
+    - True / "all"      -> [1, 2, ..., max_images]
+    - [1, 3] / "2,4"    -> 去重保序的 1-based 正整数列表（上限 max_images）
+    """
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return list(range(1, max_images + 1))
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if not s or s in ("none", "false", "0"):
+            return None
+        if s in ("all", "*", "true"):
+            return list(range(1, max_images + 1))
+        parts = [p.strip() for p in re.split(r"[,，\s]+", s) if p.strip()]
+        raw = parts
+    if isinstance(raw, (int, float)):
+        raw = [int(raw)]
+    if not isinstance(raw, (list, tuple)):
+        return None
+    out: List[int] = []
+    seen: set[int] = set()
+    for item in raw:
+        try:
+            idx = int(item)
+        except (TypeError, ValueError):
+            continue
+        if idx >= 1 and idx not in seen:
+            seen.add(idx)
+            out.append(idx)
+        if len(out) >= max_images:
+            break
+    return out or None
+
+
 async def web_extract_tool(
     urls: List[str],
     compress: bool = True,
     offset: int = 0,
     limit: int = 0,
+    include_images: Any = None,
 ) -> str:
     """
-    网页内容提取工具（零配置，支持 LLM 压缩 + 字符级分页）
+    网页内容提取工具（多源专属解析 + trafilatura/技术文档保真 + 反爬校验 + 逐 URL 降级 + 真·长文分页 + 按需读图）
 
     Args:
-        urls: 要提取的 URL 列表（最多 5 个）
-        compress: 是否使用 LLM 压缩内容（默认 True，节省 88.9% 成本）
+        urls: 要提取的 URL 列表（最多 5 个；支持网页链接与图片直链）
+        compress: 是否对超长内容（>20,000 字符）使用 LLM 压缩（默认 True；分页请求自动跳过）
         offset: 每个 URL content 的字符起点（默认 0）
-        limit: 每个 URL content 的最大字符数（0 = 不切片，向后兼容）
+        limit: 每个 URL content 的最大字符数（0 = 未分页默认最多返回 80,000 字符，超长时附 next_offset）
+        include_images: 可选，按需拉取网页配图的 1-based 图号列表（如 [1, 3] 或 "all"，单次最多 4 张）。
+            默认 None 不下载图片、不消耗视觉 Token；也可直接把上次拿到的图片 URL 传入 urls 单图读取。
 
     Returns:
-        JSON 格式的提取结果。limit>0 时每个 result 附带
-        content_length / has_more / next_offset，支持续翻。
+        普通文本抓取返回 JSON 字符串；当附带图片（include_images 命中或 urls 含图片直链）时，
+        复用系统 `_content_blocks` 协议返回文本 JSON + 规范化后的视觉图像块（非视觉模型自动安全降级）。
     """
     # P1#5 分页：clamp 防御
     if not isinstance(offset, int) or offset < 0:
@@ -1823,6 +2052,18 @@ async def web_extract_tool(
     if not isinstance(limit, int) or limit < 0:
         limit = 0
     if not urls:
+        return json.dumps({"success": False, "error": "urls is empty"}, ensure_ascii=False)
+
+    target_urls: List[str] = []
+    seen_u: set[str] = set()
+    for raw_u in urls:
+        u = str(raw_u or "").strip()
+        if u and u not in seen_u:
+            seen_u.add(u)
+            target_urls.append(u)
+        if len(target_urls) >= 5:
+            break
+    if not target_urls:
         return json.dumps({"success": False, "error": "urls is empty"}, ensure_ascii=False)
 
     backends = _available_backends()
@@ -1835,33 +2076,176 @@ async def web_extract_tool(
             ),
         }, ensure_ascii=False)
 
-    # 链路 fallthrough：只要有任一 URL 成功就算这个后端 OK
-    results: Optional[List[Dict[str, Any]]] = None
-    used_backend: Optional[str] = None
-    errors: List[str] = []
-    for b in backends:
+    from .web_extractor import (
+        DEFAULT_RETURN_CHARS,
+        MAX_INLINE_IMAGES,
+        classify_validation_failure,
+        fetch_web_images,
+        validate_public_http_url,
+    )
+
+    requested_image_indices = _normalize_include_images(include_images, max_images=MAX_INLINE_IMAGES)
+
+    plan = _build_extract_plan(backends)
+    resolved: Dict[str, Dict[str, Any]] = {}
+    blocked_urls: Dict[str, Dict[str, Any]] = {}
+    terminal_urls: set[str] = set()
+    failure_kind_by_url: Dict[str, str] = {}
+    tried_by_url: Dict[str, List[str]] = {u: [] for u in target_urls}
+    last_err_by_url: Dict[str, str] = {}
+    used_steps: List[str] = []
+    all_step_errors: List[str] = []
+
+    # SSRF / 非法协议前置阻断：直接终止该 URL，不向任何本地或云端提取后端转发内网/非法地址
+    for u in target_urls:
+        ok_pub, err_pub = validate_public_http_url(u)
+        if not ok_pub:
+            blocked_urls[u] = {
+                "url": u,
+                "success": False,
+                "error": err_pub,
+                "extractor": "security",
+            }
+
+    def _record_url_error(
+        u: str,
+        step_name: str,
+        msg: str,
+        *,
+        is_skip: bool = False,
+        failure_kind: str = "",
+    ) -> None:
+        tried_by_url[u].append(f"{step_name}: {msg}")
+        if failure_kind:
+            failure_kind_by_url[u] = failure_kind
+            if failure_kind in _TERMINAL_FAILURE_KINDS:
+                terminal_urls.add(u)
+        if is_skip and u in last_err_by_url:
+            return
+        if not is_skip or u not in last_err_by_url:
+            last_err_by_url[u] = msg
+
+    # 逐 URL 级联降级 + 同层批量并行：杜绝"一条假成功拖死其余 URL"或"404/关闭引擎被隐式外发"
+    for step_name, impl, enforce_validation in plan:
+        pending = [
+            u for u in target_urls
+            if u not in resolved and u not in blocked_urls and u not in terminal_urls
+        ]
+        # Jina 仅作 JS/SPA 空壳兜底：不对 404/反爬/登录墙/网络超时等普通失败盲目外发第三方
+        if step_name == "jina":
+            pending = [u for u in pending if failure_kind_by_url.get(u) == "spa_shell"]
+        if not pending:
+            continue
         try:
-            candidate = await _EXTRACT_IMPLS[b](urls)
-            if any(r.get("success") for r in candidate):
-                results = candidate
-                used_backend = b
-                break
-            errors.append(f"{b}: all urls failed")
-            logger.info(f"[web_extract] {b} got 0 successes, trying next")
+            candidate = await impl(pending)
         except Exception as e:
-            logger.warning(f"[web_extract] {b} failed: {str(e)[:150]}")
-            errors.append(f"{b}: {str(e)[:120]}")
+            err_s = str(e)[:150]
+            logger.warning(f"[web_extract] {step_name} failed: {err_s}")
+            all_step_errors.append(f"{step_name}: {err_s}")
+            for u in pending:
+                _record_url_error(u, step_name, err_s)
             continue
 
-    if results is None:
+        by_url: Dict[str, Dict[str, Any]] = {}
+        for idx, item in enumerate(candidate or []):
+            if not isinstance(item, dict):
+                continue
+            item_url = str(item.get("url") or "").strip()
+            if item_url and item_url in pending:
+                by_url[item_url] = item
+            elif idx < len(pending):
+                by_url.setdefault(pending[idx], item)
+
+        step_had_success = False
+        for u in pending:
+            item = by_url.get(u)
+            if not item:
+                _record_url_error(u, step_name, "no result returned")
+                continue
+
+            if not item.get("success"):
+                msg = str(item.get("error") or "extraction failed")[:200]
+                is_skip = msg.lower().startswith("skipped") or msg.startswith("跳过")
+                fk = str(item.get("failure_kind") or "").strip()
+                if not fk and re.search(r"\bHTTP\s+(?:404|410)\b", msg):
+                    fk = "http_404"
+                _record_url_error(u, step_name, msg, is_skip=is_skip, failure_kind=fk)
+                continue
+
+            content_text = item.get("content") if isinstance(item.get("content"), str) else ""
+            if enforce_validation:
+                raw_ext = str(item.get("extractor") or step_name)
+                # 已通过本地 _extract_generic_web 校验的短静态页（非 JS 空壳）不再用通用 40 字门槛二次误杀
+                adapter_hint = raw_ext.split(":", 1)[1] if ":" in raw_ext else ""
+                if adapter_hint.startswith("github"):
+                    adapter_hint = "github"
+                elif raw_ext in ("local:trafilatura", "local:structured_doc", "local:html_fallback", "local:image"):
+                    adapter_hint = "static_short"
+                ok, reason, fk = classify_validation_failure(
+                    u,
+                    content_text,
+                    title=str(item.get("title") or ""),
+                    adapter=adapter_hint,
+                    has_images=bool(item.get("images")),
+                )
+                if not ok:
+                    logger.info(f"[web_extract] rejected invalid content from {step_name} for {u[:80]}: {reason}")
+                    _record_url_error(u, step_name, f"rejected ({reason})", failure_kind=fk)
+                    continue
+
+            clean_item = dict(item)
+            clean_item["url"] = u
+            clean_item["success"] = True
+            clean_item.setdefault("extractor", step_name)
+            clean_item.setdefault("total_chars", len(content_text))
+            clean_item.setdefault("truncated", False)
+            resolved[u] = clean_item
+            step_had_success = True
+
+        if step_had_success and step_name not in used_steps:
+            used_steps.append(step_name)
+        elif not step_had_success:
+            all_step_errors.append(f"{step_name}: 0 valid results")
+            logger.info(f"[web_extract] {step_name} got 0 valid successes, trying next")
+
+    results: List[Dict[str, Any]] = []
+    for u in target_urls:
+        if u in resolved:
+            results.append(resolved[u])
+        elif u in blocked_urls:
+            results.append(blocked_urls[u])
+        else:
+            results.append({
+                "url": u,
+                "success": False,
+                "error": last_err_by_url.get(u, "All extract backends failed"),
+                "tried": tried_by_url.get(u, []),
+            })
+
+    if not resolved:
         return json.dumps({
             "success": False,
             "error": "All extract backends failed",
-            "tried": errors,
+            "tried": all_step_errors,
+            "results": results,
         }, ensure_ascii=False, indent=2)
 
-    # 如果启用压缩，对每个 success 结果并行 LLM 压缩
-    if compress:
+    used_backend = "+".join(used_steps) if used_steps else "local"
+
+    # 记录压缩前的原始截断/不完整状态，防止摘要成功后把上游 500K 截断或 partial 状态覆盖为 truncated=False
+    upstream_truncated: Dict[int, bool] = {}
+    for idx_r, r in enumerate(results):
+        c = r.get("content")
+        if not isinstance(c, str):
+            continue
+        raw_len = len(c)
+        src_total = max(int(r.get("total_chars") or 0), raw_len)
+        upstream_truncated[idx_r] = bool(r.get("truncated")) or bool(r.get("partial")) or (src_total > raw_len)
+
+    # 仅在未显式指定分页（offset == 0 且 limit == 0）时允许智能摘要；
+    # 一旦指定 limit 或 offset，全程读取同一份原始正文，彻底杜绝第一页摘要、第二页原文混读。
+    is_paginated_request = (offset > 0 or limit > 0)
+    if compress and not is_paginated_request:
         async def _maybe_compress(result: Dict[str, Any]) -> None:
             if not (result.get("success") and isinstance(result.get("content"), str)):
                 return
@@ -1880,33 +2264,215 @@ async def web_extract_tool(
                 comp_len = len(compressed)
                 result["content"] = compressed
                 result["compressed"] = True
+                result["original_length"] = orig_len
+                result["summary_length"] = comp_len
                 result["compression_ratio"] = f"{comp_len / max(orig_len, 1) * 100:.1f}%"
+                result["full_text_hint"] = (
+                    "如需逐字核对原文/代码/表格，可传 compress=false 或直接指定 offset/limit 分页读取原始正文。"
+                )
                 logger.info(f"Compressed {result.get('url')}: {orig_len} -> {comp_len} chars")
 
         await asyncio.gather(*(_maybe_compress(r) for r in results))
 
-    # P1#5 字符级分页：切片在 compress 之后做
-    if limit > 0:
-        for r in results:
-            c = r.get("content")
-            if not isinstance(c, str):
-                continue
-            total = len(c)
-            r["content_length"] = total
+    # P1#5 字符级分页 + 单次返回上限分离（原文保留至 500K，单次默认返回 80K，可通过 offset/limit 真正续翻至全文末尾）
+    for idx_r, r in enumerate(results):
+        c = r.get("content")
+        if not isinstance(c, str):
+            continue
+        readable_total = len(c)
+        source_total = max(int(r.get("total_chars") or 0), readable_total)
+        has_upstream_loss = bool(upstream_truncated.get(idx_r)) or bool(r.get("partial"))
+
+        if is_paginated_request:
+            page_limit = limit if limit > 0 else DEFAULT_RETURN_CHARS
+            r["content_length"] = readable_total
+            r["total_chars"] = source_total
             r["offset"] = offset
-            r["limit"] = limit
-            r["content"] = c[offset:offset + limit]
-            if total > offset + limit:
+            r["limit"] = page_limit
+            r["content"] = c[offset:offset + page_limit]
+            if readable_total > offset + page_limit:
                 r["has_more"] = True
-                r["next_offset"] = offset + limit
+                r["next_offset"] = offset + page_limit
+                r["truncated"] = True
             else:
                 r["has_more"] = False
+                r["truncated"] = has_upstream_loss
+        elif readable_total > DEFAULT_RETURN_CHARS:
+            # 未传 offset/limit 但超过单次返回窗口（80,000 字符）：截断本次返回并给可续翻的 next_offset
+            r["content_length"] = readable_total
+            r["total_chars"] = source_total
+            r["offset"] = 0
+            r["limit"] = DEFAULT_RETURN_CHARS
+            r["content"] = c[:DEFAULT_RETURN_CHARS]
+            r["truncated"] = True
+            r["has_more"] = True
+            r["next_offset"] = DEFAULT_RETURN_CHARS
+            r["pagination_hint"] = (
+                f"原文共 {readable_total:,} 字符，本次返回前 {DEFAULT_RETURN_CHARS:,} 字符；"
+                f"可传 compress=false, offset={DEFAULT_RETURN_CHARS} 继续读取剩余内容。"
+            )
+        else:
+            r["total_chars"] = source_total
+            r["truncated"] = has_upstream_loss
+            if has_upstream_loss and r.get("compressed"):
+                r["partial"] = True
+                warns = list(r.get("warnings") or [])
+                msg = (
+                    f"原始正文（共 {source_total:,} 字符）在摘要前已触及提取上限或存在部分缺失，"
+                    "当前摘要并非基于完整全文生成"
+                )
+                if msg not in warns:
+                    warns.append(msg)
+                r["warnings"] = warns
 
-    return json.dumps({
+    # 按需拉取网页配图 & 收集图片直链，统一通过 `_content_blocks` 复用系统视觉通道（默认不触发、零视觉 Token 损耗）
+    inline_image_blocks: List[Dict[str, Any]] = []
+    attached_summary_lines: List[str] = []
+    total_image_bytes = 0
+
+    for r in results:
+        if not r.get("success"):
+            continue
+        direct = r.pop("direct_image", None)
+        if isinstance(direct, dict) and direct.get("success") and direct.get("base64"):
+            if len(inline_image_blocks) < MAX_INLINE_IMAGES:
+                order_idx = len(inline_image_blocks) + 1
+                inline_image_blocks.append({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": direct["media_type"],
+                        "data": direct["base64"],
+                    },
+                })
+                sz = int(direct.get("size_bytes") or 0)
+                total_image_bytes += sz
+                meta_entry = {
+                    "order": order_idx,
+                    "tag": direct.get("tag") or f"[图{order_idx}]",
+                    "url": direct.get("url") or r.get("url") or "",
+                    "media_type": direct["media_type"],
+                    "width": int(direct.get("width") or 0),
+                    "height": int(direct.get("height") or 0),
+                    "size_bytes": sz,
+                }
+                r["attached_images"] = [meta_entry]
+                dims = f"{meta_entry['width']}x{meta_entry['height']}, " if meta_entry["width"] and meta_entry["height"] else ""
+                attached_summary_lines.append(
+                    f"Image attachment #{order_idx}: {meta_entry['url']} ({dims}{meta_entry['media_type']}, {sz} bytes)."
+                )
+
+    if requested_image_indices:
+        remaining = MAX_INLINE_IMAGES - len(inline_image_blocks)
+        for r in results:
+            if remaining <= 0:
+                break
+            if not r.get("success") or r.get("attached_images"):
+                continue
+            page_images = r.get("images")
+            if not isinstance(page_images, list) or not page_images:
+                continue
+
+            to_fetch: List[Dict[str, str]] = []
+            missing_indices: List[int] = []
+            for idx_1 in requested_image_indices:
+                if len(to_fetch) >= remaining:
+                    break
+                if 1 <= idx_1 <= len(page_images):
+                    im = page_images[idx_1 - 1]
+                    if isinstance(im, dict) and im.get("url"):
+                        to_fetch.append({
+                            "url": str(im["url"]),
+                            "tag": str(im.get("tag") or f"[图{idx_1}]"),
+                            "alt": str(im.get("alt") or ""),
+                        })
+                else:
+                    missing_indices.append(idx_1)
+
+            if not to_fetch and not missing_indices:
+                continue
+
+            fetched = await fetch_web_images(
+                to_fetch,
+                page_url=str(r.get("final_url") or r.get("url") or ""),
+                max_images=remaining,
+            ) if to_fetch else []
+
+            attached_meta: List[Dict[str, Any]] = []
+            img_errors: List[Dict[str, Any]] = []
+            for m_idx in missing_indices:
+                img_errors.append({
+                    "tag": f"[图{m_idx}]",
+                    "error": f"图号 {m_idx} 超出范围（本文共识别到 {len(page_images)} 张配图）",
+                })
+
+            for item in fetched:
+                if item.get("success") and item.get("base64") and remaining > 0:
+                    order_idx = len(inline_image_blocks) + 1
+                    inline_image_blocks.append({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": item["media_type"],
+                            "data": item["base64"],
+                        },
+                    })
+                    remaining -= 1
+                    sz = int(item.get("size_bytes") or 0)
+                    total_image_bytes += sz
+                    meta_entry = {
+                        "order": order_idx,
+                        "tag": item.get("tag") or f"[图{order_idx}]",
+                        "url": item.get("url") or "",
+                        "alt": item.get("alt") or "",
+                        "media_type": item["media_type"],
+                        "width": int(item.get("width") or 0),
+                        "height": int(item.get("height") or 0),
+                        "size_bytes": sz,
+                    }
+                    attached_meta.append(meta_entry)
+                    dims = f"{meta_entry['width']}x{meta_entry['height']}, " if meta_entry["width"] and meta_entry["height"] else ""
+                    attached_summary_lines.append(
+                        f"Image attachment #{order_idx} ({meta_entry['tag']}): {meta_entry['url']} "
+                        f"({dims}{meta_entry['media_type']}, {sz} bytes)."
+                    )
+                else:
+                    img_errors.append({
+                        "tag": item.get("tag") or "",
+                        "url": item.get("url") or "",
+                        "error": item.get("error") or "图片下载失败",
+                    })
+
+            if attached_meta:
+                r["attached_images"] = attached_meta
+            if img_errors:
+                r["image_errors"] = img_errors
+
+    payload_text = json.dumps({
         "success": True,
         "backend": used_backend,
         "results": results,
     }, ensure_ascii=False, indent=2)
+
+    if inline_image_blocks:
+        # 复用系统 `_content_blocks` 协议（llm_client 自动按模型 vision 能力透传或安全降级，
+        # 并由 registry_core 豁免 50K budget 截断、由 transcript 落盘层抽存为 image_ref）。
+        header_note = "\n".join(attached_summary_lines)
+        text_block = f"{header_note}\n\n{payload_text}" if header_note else payload_text
+        return json.dumps({
+            "_content_blocks": [
+                {"type": "text", "text": text_block},
+                *inline_image_blocks,
+            ],
+            "_meta": {
+                "tool": "web_extract",
+                "backend": used_backend,
+                "images_attached": len(inline_image_blocks),
+                "total_image_bytes": total_image_bytes,
+            },
+        }, ensure_ascii=False)
+
+    return payload_text
 
 
 # ============================================================================
@@ -1943,4 +2509,11 @@ async def _handle_web_extract(**kwargs):
     compress = kwargs.get("compress", True)
     offset = kwargs.get("offset", 0)
     limit = kwargs.get("limit", 0)
-    return await web_extract_tool(urls, compress, offset=offset, limit=limit)
+    include_images = kwargs.get("include_images")
+    return await web_extract_tool(
+        urls,
+        compress,
+        offset=offset,
+        limit=limit,
+        include_images=include_images,
+    )

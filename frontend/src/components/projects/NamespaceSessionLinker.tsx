@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link2, Unlink, MessageSquare } from 'lucide-react'
 import { ProjectNamespace, Session, setSessionProject } from '../../api/chat'
+import { useI18n } from '../../i18n'
 
 interface NamespaceSessionLinkerProps {
   project: ProjectNamespace
@@ -28,6 +29,7 @@ export default function NamespaceSessionLinker({
 }: NamespaceSessionLinkerProps) {
   const [selectedOtherId, setSelectedOtherId] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
+  const { t } = useI18n()
 
   const projectNameMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -58,7 +60,7 @@ export default function NamespaceSessionLinker({
       await setSessionProject(sessionId, targetNs, agentId)
       await onChanged()
     } catch (e) {
-      onError(`会话绑定操作失败: ${(e as Error).message || e}`)
+      onError(t('memory.projects.linker.errorBind', { error: (e as Error)?.message || String(e || '') }))
     }
     setBusyId(null)
   }
@@ -70,7 +72,7 @@ export default function NamespaceSessionLinker({
       <div className="ns-bound-header">
         <span className="namespace-bind-label">
           <MessageSquare size={12} />
-          <span>已关联会话（{boundSessions.length}）</span>
+          <span>{t('memory.projects.linker.boundHeader', { count: boundSessions.length })}</span>
         </span>
         {candidateSessions.length > 0 && !isArchived && (
           <div className="ns-bind-picker">
@@ -82,10 +84,10 @@ export default function NamespaceSessionLinker({
               {candidateSessions.map(s => (
                 <option key={s.id} value={s.id}>
                   {s.id === currentSessionId ? '★ ' : ''}
-                  {s.title || '无标题'}
+                  {s.title || t('memory.projects.linker.untitled')}
                   {s.project_namespace
                     ? ` · ${projectNameMap.get(s.project_namespace) || s.project_namespace}`
-                    : ' · 未绑定'}
+                    : t('memory.projects.linker.unboundTag')}
                 </option>
               ))}
             </select>
@@ -93,9 +95,9 @@ export default function NamespaceSessionLinker({
               className="text-btn ns-btn-xs"
               disabled={!selectedOtherId || busyId === selectedOtherId}
               onClick={() => selectedOtherId && void bindSession(selectedOtherId, project.id)}
-              title="将所选会话归入本项目"
+              title={t('memory.projects.linker.linkTitle')}
             >
-              <Link2 size={11} /> 关联
+              <Link2 size={11} /> {t('memory.projects.linker.linkBtn')}
             </button>
           </div>
         )}
@@ -103,28 +105,31 @@ export default function NamespaceSessionLinker({
 
       {boundSessions.length > 0 ? (
         <div className="ns-bound-chips">
-          {boundSessions.map(s => (
-            <span
-              key={s.id}
-              className={`ns-session-chip ${s.id === currentSessionId ? 'is-current' : ''}`}
-              title={`${s.title || '无标题'} · ${s.messageCount} 条消息`}
-            >
-              {s.id === currentSessionId && <span className="ns-current-dot" title="当前会话" />}
-              <span className="ns-session-chip-title">{s.title || '无标题'}</span>
-              <span className="ns-session-chip-count">{s.messageCount}条</span>
-              <button
-                type="button"
-                disabled={busyId === s.id}
-                onClick={() => void bindSession(s.id, null)}
-                title="解绑此会话"
+          {boundSessions.map(s => {
+            const title = s.title || t('memory.projects.linker.untitled')
+            return (
+              <span
+                key={s.id}
+                className={`ns-session-chip ${s.id === currentSessionId ? 'is-current' : ''}`}
+                title={t('memory.projects.linker.chipTitle', { title, count: s.messageCount ?? 0 })}
               >
-                <Unlink size={11} />
-              </button>
-            </span>
-          ))}
+                {s.id === currentSessionId && <span className="ns-current-dot" title={t('memory.projects.linker.currentTitle')} />}
+                <span className="ns-session-chip-title">{title}</span>
+                <span className="ns-session-chip-count">{t('memory.projects.linker.msgCount', { count: s.messageCount ?? 0 })}</span>
+                <button
+                  type="button"
+                  disabled={busyId === s.id}
+                  onClick={() => void bindSession(s.id, null)}
+                  title={t('memory.projects.linker.unlinkTitle')}
+                >
+                  <Unlink size={11} />
+                </button>
+              </span>
+            )
+          })}
         </div>
       ) : (
-        <span className="ns-meta-empty">暂无显式关联到此项目的会话</span>
+        <span className="ns-meta-empty">{t('memory.projects.linker.empty')}</span>
       )}
     </div>
   )

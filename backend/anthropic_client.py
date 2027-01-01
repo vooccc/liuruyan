@@ -705,17 +705,6 @@ class AnthropicClient:
         )
 
         try:
-            from backend.collab_runtime.tools import record_collab_turn_usage
-            record_collab_turn_usage(
-                uncached_input_tokens=in_tok,
-                cache_read_tokens=cr_tok,
-                cache_create_tokens=cc_tok,
-                output_tokens=out_tok,
-                model=effective_model,
-            )
-        except Exception:
-            pass
-        try:
             from .session import get_session_manager
             await get_session_manager().record_token_usage(
                 effective_sid,
@@ -730,6 +719,18 @@ class AnthropicClient:
             )
         except Exception as exc:
             logger.warning("[AnthropicClient] record_token_usage failed sid=%s: %s", effective_sid, exc)
+        finally:
+            try:
+                from backend.collab_runtime.tools import record_collab_turn_usage
+                record_collab_turn_usage(
+                    uncached_input_tokens=in_tok,
+                    cache_read_tokens=cr_tok,
+                    cache_create_tokens=cc_tok,
+                    output_tokens=out_tok,
+                    model=effective_model,
+                )
+            except Exception:
+                pass
 
     @staticmethod
     def _extract_round_token_usage(final_message) -> dict | None:

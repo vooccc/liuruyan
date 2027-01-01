@@ -12,6 +12,7 @@ import {
   getGatewayRecentFallbackJumps,
   getGatewayUsage,
 } from '../../api/gateway'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 interface Props {
   enabled: boolean
@@ -20,6 +21,7 @@ interface Props {
 type RangeKey = 'today' | '7d' | '30d' | 'all'
 
 export default function GatewayUsagePanel({ enabled }: Props) {
+  const { t } = useI18n()
   const [usage, setUsage] = useState<GatewayUsage | null>(null)
   const [jumps, setJumps] = useState<GatewayFallbackJumpEvent[]>([])
   const [loading, setLoading] = useState(false)
@@ -69,7 +71,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
     <>
       {/* 控制栏：时间范围分段切换 + 分组维度 + 刷新 */}
       <div className="gw-section-head">
-        <div className="gw-seg-track is-sm" role="group" aria-label="统计时间范围">
+        <div className="gw-seg-track is-sm" role="group" aria-label={t('settingsConnect.gwUsage.rangeAria')}>
           {(['today', '7d', '30d', 'all'] as RangeKey[]).map((k) => (
             <button
               key={k}
@@ -88,22 +90,22 @@ export default function GatewayUsagePanel({ enabled }: Props) {
             onChange={(e) => setGroupBy(e.target.value as GatewayUsageGroupBy)}
             className="gw-select"
             style={{ width: 'auto', minWidth: 126 }}
-            aria-label="统计分组维度"
+            aria-label={t('settingsConnect.gwUsage.groupByAria')}
           >
-            <option value="provider">按服务商</option>
-            <option value="model">按模型</option>
-            <option value="token">按令牌</option>
-            <option value="day">按日期</option>
-            <option value="endpoint">按端点</option>
-            <option value="client_ip">按客户端 IP</option>
+            <option value="provider">{t('settingsConnect.gwUsage.by.provider')}</option>
+            <option value="model">{t('settingsConnect.gwUsage.by.model')}</option>
+            <option value="token">{t('settingsConnect.gwUsage.by.token')}</option>
+            <option value="day">{t('settingsConnect.gwUsage.by.day')}</option>
+            <option value="endpoint">{t('settingsConnect.gwUsage.by.endpoint')}</option>
+            <option value="client_ip">{t('settingsConnect.gwUsage.by.client_ip')}</option>
           </select>
           <button
             type="button"
             className="gw-btn-icon is-bordered"
             onClick={() => void refresh()}
             disabled={loading}
-            title="刷新用量统计"
-            aria-label="刷新用量统计"
+            title={t('settingsConnect.gwUsage.refreshAria')}
+            aria-label={t('settingsConnect.gwUsage.refreshAria')}
           >
             <RefreshCw size={13} className={loading ? 'spin' : undefined} />
           </button>
@@ -114,7 +116,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
         <div className="gw-alert is-error">
           <AlertCircle size={14} />
           <span className="gw-alert-text">{error}</span>
-          <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label="关闭错误">
+          <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label={t('settingsConnect.gateway.closeErrorAria')}>
             ×
           </button>
         </div>
@@ -124,15 +126,15 @@ export default function GatewayUsagePanel({ enabled }: Props) {
       {usage && (
         <div className="gw-kpi-grid">
           <div className="gw-card gw-kpi-card">
-            <span className="gw-kpi-label">总调用</span>
+            <span className="gw-kpi-label">{t('settingsConnect.gwUsage.kpiTotalCalls')}</span>
             <span className="gw-kpi-value">{totalCalls.toLocaleString()}</span>
             <span className="gw-kpi-sub">
-              {totalCalls > 0 ? `流式请求占比 ${streamPct}%` : `${labelOfRange(rangeKey)}暂无请求`}
+              {totalCalls > 0 ? t('settingsConnect.gwUsage.kpiStreamPct', { pct: streamPct }) : t('settingsConnect.gwUsage.kpiNoRequests', { range: labelOfRange(rangeKey) })}
             </span>
           </div>
 
           <div className="gw-card gw-kpi-card">
-            <span className="gw-kpi-label">成功率</span>
+            <span className="gw-kpi-label">{t('settingsConnect.gwUsage.kpiSuccessRate')}</span>
             <span
               className={`gw-kpi-value ${
                 successRate == null ? '' : errorRate > 0.05 ? 'is-warn' : 'is-ok'
@@ -140,19 +142,19 @@ export default function GatewayUsagePanel({ enabled }: Props) {
             >
               {successRate != null ? `${successRate}%` : '—'}
             </span>
-            <span className="gw-kpi-sub">{totalErrors.toLocaleString()} 次异常请求</span>
+            <span className="gw-kpi-sub">{t('settingsConnect.gwUsage.kpiErrorCalls', { count: totalErrors.toLocaleString() })}</span>
           </div>
 
-          <div className="gw-card gw-kpi-card" title={`精确值：${totalPrompt.toLocaleString()}`}>
-            <span className="gw-kpi-label">输入 Tokens</span>
+          <div className="gw-card gw-kpi-card" title={t('settingsConnect.gwUsage.kpiInputTitle', { exact: totalPrompt.toLocaleString() })}>
+            <span className="gw-kpi-label">{t('settingsConnect.gwUsage.kpiInputLabel')}</span>
             <span className="gw-kpi-value">{formatCompact(totalPrompt)}</span>
-            <span className="gw-kpi-sub">Prompt 消耗</span>
+            <span className="gw-kpi-sub">{t('settingsConnect.gwUsage.kpiInputSub')}</span>
           </div>
 
-          <div className="gw-card gw-kpi-card" title={`总计：${totalTokens.toLocaleString()} · 输出：${totalCompletion.toLocaleString()}`}>
-            <span className="gw-kpi-label">输出 Tokens</span>
+          <div className="gw-card gw-kpi-card" title={t('settingsConnect.gwUsage.kpiOutputTitle', { total: totalTokens.toLocaleString(), completion: totalCompletion.toLocaleString() })}>
+            <span className="gw-kpi-label">{t('settingsConnect.gwUsage.kpiOutputLabel')}</span>
             <span className="gw-kpi-value">{formatCompact(totalCompletion)}</span>
-            <span className="gw-kpi-sub">总计 {formatCompact(totalTokens)}</span>
+            <span className="gw-kpi-sub">{t('settingsConnect.gwUsage.kpiOutputSub', { total: formatCompact(totalTokens) })}</span>
           </div>
         </div>
       )}
@@ -160,7 +162,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
       {/* 分布柱状图 + 可展开详细表 */}
       <section className="gw-section">
         <div className="gw-section-head">
-          <span className="gw-section-title">调用分布</span>
+          <span className="gw-section-title">{t('settingsConnect.gwUsage.distTitle')}</span>
           <span className="gw-section-hint">
             {labelOfRange(rangeKey)} · {labelOfDim(groupBy)}
           </span>
@@ -169,15 +171,15 @@ export default function GatewayUsagePanel({ enabled }: Props) {
         {loading && !usage ? (
           <div className="gw-card gw-loading">
             <Loader2 size={14} className="spin" />
-            <span>正在聚合用量数据…</span>
+            <span>{t('settingsConnect.gwUsage.loading')}</span>
           </div>
         ) : buckets.length === 0 ? (
           <div className="gw-card gw-empty-card">
             <div className="gw-empty-icon">
               <BarChart3 size={18} />
             </div>
-            <div className="gw-empty-title">该时间范围内暂无调用记录</div>
-            <p className="gw-empty-desc">外部客户端通过网关发起请求后，调用量与 Token 统计将在此实时聚合展示。</p>
+            <div className="gw-empty-title">{t('settingsConnect.gwUsage.emptyTitle')}</div>
+            <p className="gw-empty-desc">{t('settingsConnect.gwUsage.emptyDesc')}</p>
           </div>
         ) : (
           <div className="gw-card gw-chart-card">
@@ -192,7 +194,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
                         {b.key}
                       </span>
                       <span className="gw-bar-stat">
-                        {b.calls.toLocaleString()} 次
+                        {t('settingsConnect.gwUsage.barCalls', { calls: b.calls.toLocaleString() })}
                         {b.total_tokens > 0 && (
                           <span style={{ color: 'var(--gw-text-3)' }}>
                             {' '}· {formatCompact(b.total_tokens)} tok
@@ -200,7 +202,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
                         )}
                         {b.errors > 0 && (
                           <span style={{ color: 'var(--gw-danger)', marginLeft: 6 }}>
-                            ({b.errors} 异常)
+                            {t('settingsConnect.gwUsage.barErrors', { errors: b.errors })}
                           </span>
                         )}
                       </span>
@@ -211,7 +213,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
                         <div
                           className="gw-bar-fill-err"
                           style={{ width: `${errWidth}%` }}
-                          title={`${b.errors} 次异常`}
+                          title={t('settingsConnect.gwUsage.barErrorsTitle', { errors: b.errors })}
                         />
                       )}
                     </div>
@@ -221,17 +223,17 @@ export default function GatewayUsagePanel({ enabled }: Props) {
             </div>
 
             <details className="gw-details">
-              <summary>展开详细指标（P50 / P95 延迟、流式比例与故障切换）</summary>
+              <summary>{t('settingsConnect.gwUsage.detailsSummary')}</summary>
               <div className="gw-table-wrap">
                 <table className="gw-table">
                   <thead>
                     <tr>
                       <th>{labelOfDim(groupBy)}</th>
-                      <th>调用</th>
-                      <th>异常</th>
+                      <th>{t('settingsConnect.gwUsage.colCalls')}</th>
+                      <th>{t('settingsConnect.gwUsage.colErrors')}</th>
                       <th>P50 ms</th>
                       <th>P95 ms</th>
-                      <th>流式</th>
+                      <th>{t('settingsConnect.gwUsage.colStream')}</th>
                       <th>Tokens</th>
                       {groupBy === 'provider' && <th>Fallback ↗ ↘</th>}
                     </tr>
@@ -270,7 +272,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
       <section className="gw-section">
         <div className="gw-section-head">
           <div className="gw-section-title-group">
-            <span className="gw-section-title">最近故障切换记录</span>
+            <span className="gw-section-title">{t('settingsConnect.gwUsage.jumpsTitle')}</span>
             {jumps.length > 0 && <span className="gw-count-pill">{jumps.length}</span>}
           </div>
         </div>
@@ -278,7 +280,7 @@ export default function GatewayUsagePanel({ enabled }: Props) {
         <div className="gw-card is-clipped gw-divider-y">
           {jumps.length === 0 ? (
             <div style={{ padding: '14px 16px', fontSize: 12.5, color: 'var(--gw-text-3)' }}>
-              暂无切换记录，所有请求均稳定命中首选服务商。
+              {t('settingsConnect.gwUsage.jumpsEmpty')}
             </div>
           ) : (
             jumps.map((j, i) => (
@@ -346,16 +348,16 @@ function formatCompact(n: number): string {
 }
 
 function labelOfRange(k: RangeKey): string {
-  return { today: '今天', '7d': '近 7 天', '30d': '近 30 天', all: '全部' }[k]
+  return { today: tGlobal('settingsConnect.gwUsage.range.today'), '7d': tGlobal('settingsConnect.gwUsage.range.7d'), '30d': tGlobal('settingsConnect.gwUsage.range.30d'), all: tGlobal('settingsConnect.gwUsage.range.all') }[k]
 }
 
 function labelOfDim(d: GatewayUsageGroupBy): string {
   return {
-    provider: '服务商',
-    model: '模型',
-    token: '令牌',
-    day: '日期',
-    endpoint: '端点',
-    client_ip: '客户端 IP',
+    provider: tGlobal('settingsConnect.gwUsage.dim.provider'),
+    model: tGlobal('settingsConnect.gwUsage.dim.model'),
+    token: tGlobal('settingsConnect.gwUsage.dim.token'),
+    day: tGlobal('settingsConnect.gwUsage.dim.day'),
+    endpoint: tGlobal('settingsConnect.gwUsage.dim.endpoint'),
+    client_ip: tGlobal('settingsConnect.gwUsage.dim.client_ip'),
   }[d]
 }

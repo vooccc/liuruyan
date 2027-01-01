@@ -45,6 +45,7 @@ import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import GameThinkingBlock from './GameThinkingBlock'
 import { createGameSmoothStream } from '../utils/gameSmoothStream'
+import { useI18n, type TranslationKey, type TranslationParams } from '../i18n'
 import '../styles/collabGame.css'
 
 export interface WerewolfGamePanelProps {
@@ -79,6 +80,7 @@ interface StreamingTurnState {
 
 function summarizeVoteCounts(
   votes: WerewolfVote[],
+  abstainLabel: string,
 ): Array<{ key: string; label: string; count: number; isAbstain: boolean }> {
   const map = new Map<string, { key: string; label: string; count: number; isAbstain: boolean }>()
   for (const v of votes) {
@@ -86,7 +88,7 @@ function summarizeVoteCounts(
     if (!v.target_id) {
       const prev = map.get('__abstain__')
       if (prev) prev.count += 1
-      else map.set('__abstain__', { key: '__abstain__', label: '弃票', count: 1, isAbstain: true })
+      else map.set('__abstain__', { key: '__abstain__', label: abstainLabel, count: 1, isAbstain: true })
       continue
     }
     const label = `${String((v.target_seat ?? 0) + 1).padStart(2, '0')} ${v.target_name || ''}`.trim()
@@ -117,19 +119,23 @@ function getRoleTagClass(role: string | null): string {
   return 'is-civilian'
 }
 
-function activeBadgeText(phase: string, pendingAction?: string): string {
+function activeBadgeText(
+  phase: string,
+  t: (key: TranslationKey, params?: TranslationParams) => string,
+  pendingAction?: string,
+): string {
   if (phase === 'waiting_human') {
-    if (pendingAction === 'vote') return '投票中'
-    if (pendingAction === 'speech') return '发言中'
-    if (pendingAction === 'last_words') return '遗言中'
-    if (pendingAction === 'hunter_shoot') return '开枪中'
-    return '行动中'
+    if (pendingAction === 'vote') return t('collab.game.votingBadge')
+    if (pendingAction === 'speech') return t('collab.game.speakingBadge')
+    if (pendingAction === 'last_words') return t('collab.werewolf.badgeLastWords')
+    if (pendingAction === 'hunter_shoot') return t('collab.werewolf.badgeHunter')
+    return t('collab.werewolf.badgeActing')
   }
-  if (phase === 'day_speaking' || phase === 'pk_speaking') return '发言中'
-  if (phase === 'day_last_words') return '遗言中'
-  if (phase === 'day_hunter') return '开枪中'
-  if (phase === 'day_voting' || phase === 'pk_voting') return '投票中'
-  return '夜行中'
+  if (phase === 'day_speaking' || phase === 'pk_speaking') return t('collab.game.speakingBadge')
+  if (phase === 'day_last_words') return t('collab.werewolf.badgeLastWords')
+  if (phase === 'day_hunter') return t('collab.werewolf.badgeHunter')
+  if (phase === 'day_voting' || phase === 'pk_voting') return t('collab.game.votingBadge')
+  return t('collab.werewolf.badgeNight')
 }
 
 export default function WerewolfGamePanel({
@@ -139,6 +145,7 @@ export default function WerewolfGamePanel({
   agents,
   initialConfig,
 }: WerewolfGamePanelProps) {
+  const { t } = useI18n()
   const [games, setGames] = useState<WerewolfGameView[]>([])
   const [activeGameId, setActiveGameId] = useState<string | null>(null)
   const [activeGame, setActiveGame] = useState<WerewolfGameView | null>(null)
@@ -191,11 +198,11 @@ export default function WerewolfGamePanel({
         lastSeqRef.current = 0
       }
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '加载狼人杀状态失败')
+      setError(e instanceof Error ? e.message : t('collab.werewolf.errLoad'))
     } finally {
       setLoading(false)
     }
-  }, [sceneId, sessionId])
+  }, [sceneId, sessionId, t])
 
   useEffect(() => {
     void loadRoomGames()
@@ -345,7 +352,7 @@ export default function WerewolfGamePanel({
             setStreaming(null)
           }
           if (evType === 'game.error' && typeof data.error === 'string') {
-            setError(`本阶段执行出现异常：${data.error}`)
+            setError(t('collab.werewolf.errPhase', { error: data.error }))
           }
           scheduleRefresh(activeGameId)
         }
@@ -476,7 +483,7 @@ export default function WerewolfGamePanel({
       setGodView(nextReveal)
       godViewRef.current = nextReveal
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '开局失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errStart'))
     } finally {
       setRematching(false)
     }
@@ -498,7 +505,7 @@ export default function WerewolfGamePanel({
       setGodView(nextReveal)
       godViewRef.current = nextReveal
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '开启新局失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errRematch'))
     } finally {
       setRematching(false)
     }
@@ -513,7 +520,7 @@ export default function WerewolfGamePanel({
         : await pauseWerewolfGame(activeGame.game_id, godView)
       setActiveGame(updated)
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '操作失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errAction'))
     }
   }
 
@@ -525,7 +532,7 @@ export default function WerewolfGamePanel({
       setStreaming(null)
       setActiveGame(updated)
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '终止游戏失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errStop'))
     }
   }
 
@@ -546,7 +553,7 @@ export default function WerewolfGamePanel({
       setSelectedTargetId('')
       setVoteReason('')
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '提交操作失败')
+      setError(e instanceof Error ? e.message : t('collab.werewolf.errSubmit'))
     } finally {
       setSubmitting(false)
     }
@@ -555,7 +562,7 @@ export default function WerewolfGamePanel({
   const renderPlayerAvatar = (playerId: string, playerName: string, isHuman: boolean) => {
     if (isHuman) {
       return (
-        <span className="ug-avatar-human" title={playerName || '我'}>
+        <span className="ug-avatar-human" title={playerName || t('collab.ui.userName')}>
           <User size={14} strokeWidth={2.1} />
         </span>
       )
@@ -578,7 +585,7 @@ export default function WerewolfGamePanel({
     return (
       <div className="ug-shell ug-center-state">
         <Loader2 size={20} className="ug-spin" />
-        <span>正在布置狼人杀牌桌...</span>
+        <span>{t('collab.werewolf.loading')}</span>
       </div>
     )
   }
@@ -587,8 +594,8 @@ export default function WerewolfGamePanel({
     return (
       <div className="ug-shell ug-center-state">
         <Moon size={26} style={{ color: 'var(--scene-encounter)' }} />
-        <h3>狼人杀牌桌已就绪</h3>
-        <p>当前房间还没有进行中的对局，点击下方即可发牌入夜。</p>
+        <h3>{t('collab.werewolf.readyTitle')}</h3>
+        <p>{t('collab.werewolf.readyDesc')}</p>
         {error && <div className="ug-error-banner">{error}</div>}
         <button
           type="button"
@@ -596,7 +603,7 @@ export default function WerewolfGamePanel({
           disabled={rematching}
           onClick={() => { void handleStartFreshFromEmpty() }}
         >
-          {rematching ? '发牌中...' : '立即发牌开局'}
+          {rematching ? t('collab.werewolf.dealing') : t('collab.werewolf.dealNow')}
         </button>
       </div>
     )
@@ -628,41 +635,41 @@ export default function WerewolfGamePanel({
           />
           <span className="ug-phase-badge ww-phase-badge">
             {isNightPhase ? <Moon size={12.5} /> : <Sun size={12.5} />}
-            第 {activeGame.day_no} 天 · {activeGame.phase_label}
+            {t('collab.werewolf.dayPhase', { day: activeGame.day_no, phase: activeGame.phase_label })}
           </span>
           <span className="ug-meta-chip">{activeGame.board_title}</span>
           <span className="ug-meta-chip">
             {activeGame.human_mode === 'player' ? (
               <>
                 <UserCheck size={11.5} />
-                亲自下场
+                {t('collab.game.playerMode')}
               </>
             ) : (
               <>
                 <Eye size={11.5} />
-                上帝观战
+                {t('collab.game.spectatorMode')}
               </>
             )}
           </span>
           <span className="ug-meta-chip">
-            存活 {activeGame.alive_count}/{activeGame.total_players}
+            {t('collab.game.aliveCount', { alive: activeGame.alive_count, total: activeGame.total_players })}
           </span>
 
           {games.length > 1 && (
             <select
               className="ug-history-select"
-              aria-label="切换历史对局"
+              aria-label={t('collab.game.historyAria')}
               value={activeGame.game_id}
               onChange={(e) => { void handleSelectHistoryGame(e.target.value) }}
             >
               {games.map((g, idx) => {
                 const matchNo = games.length - idx
                 const suffix = g.phase === 'finished'
-                  ? (g.winner === 'good' ? '好人胜' : '狼人胜')
+                  ? (g.winner === 'good' ? t('collab.werewolf.goodWinShort') : t('collab.werewolf.wolvesWinShort'))
                   : g.phase_label
                 return (
                   <option key={g.game_id} value={g.game_id}>
-                    第 {matchNo} 局 · {suffix}
+                    {t('collab.game.historyMatch', { no: matchNo, status: suffix })}
                   </option>
                 )
               })}
@@ -678,12 +685,12 @@ export default function WerewolfGamePanel({
               onClick={() => { void handleToggleGodView() }}
               title={
                 godView
-                  ? '关闭上帝视角，隐藏全员身份、夜间行动与 AI 内心思考'
-                  : '开启上帝视角，查看全员底牌、狼队密谋与夜情'
+                  ? t('collab.werewolf.godViewOnTitle')
+                  : t('collab.werewolf.godViewOffTitle')
               }
             >
               {godView ? <Eye size={13} /> : <EyeOff size={13} />}
-              <span>{godView ? '上帝视角：开' : '上帝视角：关'}</span>
+              <span>{godView ? t('collab.game.godViewOn') : t('collab.game.godViewOff')}</span>
             </button>
           )}
 
@@ -695,16 +702,16 @@ export default function WerewolfGamePanel({
                 onClick={() => { void handlePauseResume() }}
               >
                 {isPaused ? <Play size={13} /> : <Pause size={13} />}
-                <span>{isPaused ? '继续' : '暂停'}</span>
+                <span>{isPaused ? t('collab.game.resume') : t('collab.game.pause')}</span>
               </button>
               <button
                 type="button"
                 className="ug-tool-btn is-danger"
                 onClick={() => { void handleStop() }}
-                title="终止本局"
+                title={t('collab.game.stopTitle')}
               >
                 <Square size={12} />
-                <span>结束</span>
+                <span>{t('collab.game.stop')}</span>
               </button>
             </>
           )}
@@ -714,10 +721,10 @@ export default function WerewolfGamePanel({
             className="ug-rematch-btn"
             disabled={rematching}
             onClick={() => { void handleRematch() }}
-            title="同批角色重新洗牌发身份"
+            title={t('collab.werewolf.rematchTitle')}
           >
             <RotateCcw size={13} />
-            <span>{rematching ? '洗牌中...' : '再来一局'}</span>
+            <span>{rematching ? t('collab.werewolf.shuffling') : t('collab.game.rematch')}</span>
           </button>
         </div>
       </div>
@@ -728,27 +735,30 @@ export default function WerewolfGamePanel({
           <div className="ug-word-duel">
             <div className={`ug-word-pill ${hp.role === 'wolf' ? 'is-undercover' : 'is-mine'}`}>
               <Shield size={13} />
-              <span className="ug-word-label">你的身份</span>
+              <span className="ug-word-label">{t('collab.werewolf.yourRole')}</span>
               <strong>{hp.role_label}</strong>
             </div>
             {hp.role === 'wolf' && hp.teammates && hp.teammates.length > 0 && (
               <span className="ug-word-pill is-undercover">
-                <span className="ug-word-label">狼队友</span>
+                <span className="ug-word-label">{t('collab.werewolf.wolfTeammates')}</span>
                 <strong>
-                  {hp.teammates.map((t) => `${String(t.seat_index + 1).padStart(2, '0')} ${t.name}`).join(' · ')}
+                  {hp.teammates.map((tm) => `${String(tm.seat_index + 1).padStart(2, '0')} ${tm.name}`).join(' · ')}
                 </strong>
               </span>
             )}
             {hp.role === 'witch' && (
               <span className="ug-word-note">
-                解药：{hp.antidote_available ? '可用' : '已用'} · 毒药：{hp.poison_available ? '可用' : '已用'}
+                {t('collab.werewolf.witchPotions', {
+                  antidote: hp.antidote_available ? t('collab.werewolf.potionAvailable') : t('collab.werewolf.potionUsed'),
+                  poison: hp.poison_available ? t('collab.werewolf.potionAvailable') : t('collab.werewolf.potionUsed'),
+                })}
               </span>
             )}
             {hp.role === 'seer' && hp.inspections && hp.inspections.length > 0 && (
               <span className="ug-word-note">
-                查验：
+                {t('collab.werewolf.seerInspections')}
                 {hp.inspections
-                  .map((i) => `${String(i.seat_index + 1).padStart(2, '0')}${i.target_name}(${i.result === 'wolf' ? '狼' : '好人'})`)
+                  .map((i) => `${String(i.seat_index + 1).padStart(2, '0')}${i.target_name}(${i.result === 'wolf' ? t('collab.werewolf.wolfShort') : t('collab.werewolf.goodShort')})`)
                   .join(' · ')}
               </span>
             )}
@@ -757,28 +767,31 @@ export default function WerewolfGamePanel({
         ) : activeGame.secrets_revealed ? (
           <div className="ug-word-duel">
             <span className="ug-word-pill is-undercover">
-              <span className="ug-word-label">狼人</span>
-              <strong>{activeGame.board_summary.wolves} 位</strong>
+              <span className="ug-word-label">{t('collab.werewolf.campWolves')}</span>
+              <strong>{t('collab.werewolf.wolvesCount', { count: activeGame.board_summary.wolves })}</strong>
             </span>
             <span className="ug-word-pill is-civilian">
-              <span className="ug-word-label">好人</span>
+              <span className="ug-word-label">{t('collab.werewolf.campGood')}</span>
               <strong>
-                {activeGame.board_summary.villagers} 民 + {activeGame.board_summary.gods.join(' / ')}
+                {t('collab.werewolf.goodComposition', {
+                  villagers: activeGame.board_summary.villagers,
+                  gods: activeGame.board_summary.gods.join(' / '),
+                })}
               </strong>
             </span>
-            <span className="ug-word-note">屠边规则 · 上帝视角已解锁全员底牌、狼队密谋与夜情</span>
+            <span className="ug-word-note">{t('collab.werewolf.godViewHint')}</span>
           </div>
         ) : (
           <div className="ug-word-duel">
             <span className="ug-word-note">
-              悬念盲猜视角：身份与夜情已隐藏，可点右上角「上帝视角」随时查看全场。
+              {t('collab.werewolf.blindHint')}
             </span>
           </div>
         )}
       </div>
 
       {/* 玩家席位条（沿用高级等宽网格与左侧等宽编号） */}
-      <div className="ug-seats-strip" aria-label="玩家席位">
+      <div className="ug-seats-strip" aria-label={t('collab.game.seatsAria')}>
         {sortedPlayers.map((p: WerewolfPlayer) => {
           const isActing = activeGame.current_actor_id === p.id && !isTerminal
           const seatCode = String(p.seat_index + 1).padStart(2, '0')
@@ -788,7 +801,7 @@ export default function WerewolfGamePanel({
               key={p.id}
               className={`ug-seat-card${p.alive ? '' : ' is-out'}${isActing ? ' is-speaking' : ''}${p.is_human ? ' is-human' : ''}`}
             >
-              <span className="ug-seat-index" aria-label={`${p.seat_index + 1}号位`}>
+              <span className="ug-seat-index" aria-label={t('collab.game.seatAria', { seat: p.seat_index + 1 })}>
                 {seatCode}
               </span>
               <div className="ug-seat-avatar-wrap">
@@ -800,10 +813,10 @@ export default function WerewolfGamePanel({
                   {isActing && (
                     <span className="ug-speaking-badge">
                       <span className="ug-speaking-dot" aria-hidden="true" />
-                      {activeBadgeText(activeGame.phase, pending?.action)}
+                      {activeBadgeText(activeGame.phase, t, pending?.action)}
                     </span>
                   )}
-                  {!p.alive && <span className="ug-out-badge">出局</span>}
+                  {!p.alive && <span className="ug-out-badge">{t('collab.game.outBadge')}</span>}
                 </div>
                 {hasTags && (
                   <div className="ug-seat-tags">
@@ -841,8 +854,9 @@ export default function WerewolfGamePanel({
       >
         {activeGame.days.map((day: WerewolfDayRecord) => {
           const isCurrentDay = day.day_no === activeGame.day_no
-          const voteSummary = summarizeVoteCounts(day.votes)
-          const pkVoteSummary = summarizeVoteCounts(day.pk_votes)
+          const abstainLabel = t('collab.werewolf.abstain')
+          const voteSummary = summarizeVoteCounts(day.votes, abstainLabel)
+          const pkVoteSummary = summarizeVoteCounts(day.pk_votes, abstainLabel)
           const showLiveStream =
             isCurrentDay
             && !isTerminal
@@ -899,7 +913,7 @@ export default function WerewolfGamePanel({
                   <div className="ug-speech-head">
                     <span className="ug-speech-seat">{String(lw.seat_index + 1).padStart(2, '0')}</span>
                     <span className="ug-speech-name">{lw.player_name}</span>
-                    <span className="ww-lw-tag">遗言</span>
+                    <span className="ww-lw-tag">{t('collab.werewolf.lastWordsTag')}</span>
                     {activeGame.secrets_revealed && player?.role_label && (
                       <span className={`ug-role-tag ${getRoleTagClass(player.role)}`}>
                         {player.role_label}
@@ -922,7 +936,7 @@ export default function WerewolfGamePanel({
             )
           }
 
-          const renderLiveCard = (badgeLabel: string, extraClassName = '', waitingText = '组织思路中…') => {
+          const renderLiveCard = (badgeLabel: string, extraClassName = '', waitingText = t('collab.werewolf.thinkingWaiting')) => {
             if (!streaming) return null
             const livePlayer = activeGame.players.find((p) => p.id === streaming.playerId)
             return (
@@ -969,7 +983,7 @@ export default function WerewolfGamePanel({
           return (
             <section key={day.day_no} className="ug-round-section">
               <div className="ug-round-divider">
-                <span>第 {day.day_no} 天</span>
+                <span>{t('collab.werewolf.dayDivider', { day: day.day_no })}</span>
               </div>
 
               {/* 夜间暗箱记录（仅上帝视角 / 终局 / 对应角色私密信息可见） */}
@@ -977,23 +991,23 @@ export default function WerewolfGamePanel({
                 <div className="ww-night-box">
                   <div className="ww-night-head">
                     <Moon size={13} />
-                    <span>第 {day.day_no} 夜 · 暗夜记录</span>
+                    <span>{t('collab.werewolf.nightHead', { day: day.day_no })}</span>
                     {nightInfo.milk_pierced && (
-                      <span className="ww-milk-badge">同守同救 · 奶穿！</span>
+                      <span className="ww-milk-badge">{t('collab.werewolf.milkPierced')}</span>
                     )}
                   </div>
                   <div className="ww-night-rows">
                     {(nightInfo.guard_note || nightInfo.guard_target_name) && (
                       <div className="ww-night-row">
-                        <span className="ww-night-tag is-guard">守卫</span>
-                        <span>{nightInfo.guard_note || `守护 ${nightInfo.guard_target_name}`}</span>
+                        <span className="ww-night-tag is-guard">{t('collab.werewolf.roleGuard')}</span>
+                        <span>{nightInfo.guard_note || t('collab.werewolf.guardAction', { target: nightInfo.guard_target_name || '' })}</span>
                       </div>
                     )}
                     {nightInfo.wolf_chats && nightInfo.wolf_chats.length > 0 && (
                       <div className="ww-wolf-chat-block">
                         <div className="ww-night-row">
-                          <span className="ww-night-tag is-wolf">狼队密谋</span>
-                          <span className="ug-muted">私密夜间频道</span>
+                          <span className="ww-night-tag is-wolf">{t('collab.werewolf.wolfChatTag')}</span>
+                          <span className="ug-muted">{t('collab.werewolf.wolfChatChannel')}</span>
                         </div>
                         <div className="ww-wolf-chat-list">
                           {nightInfo.wolf_chats.map((wc: WerewolfSpeech) => (
@@ -1008,30 +1022,30 @@ export default function WerewolfGamePanel({
                     )}
                     {nightInfo.wolf_kill_name && (
                       <div className="ww-night-row">
-                        <span className="ww-night-tag is-wolf">狼刀</span>
-                        <span>狼队最终锁定刀口：<strong>{nightInfo.wolf_kill_name}</strong></span>
+                        <span className="ww-night-tag is-wolf">{t('collab.werewolf.wolfKillTag')}</span>
+                        <span>{t('collab.werewolf.wolfKillLocked')}<strong>{nightInfo.wolf_kill_name}</strong></span>
                       </div>
                     )}
                     {nightInfo.witch_mode && (
                       <div className="ww-night-row">
-                        <span className="ww-night-tag is-witch">女巫</span>
+                        <span className="ww-night-tag is-witch">{t('collab.werewolf.roleWitch')}</span>
                         <span>
                           {nightInfo.witch_note
                             || (nightInfo.witch_mode === 'save'
-                              ? `使用解药救了 ${nightInfo.witch_target_name || ''}`
+                              ? t('collab.werewolf.witchSaved', { target: nightInfo.witch_target_name || '' })
                               : nightInfo.witch_mode === 'poison'
-                              ? `使用毒药毒杀了 ${nightInfo.witch_target_name || ''}`
-                              : '今晚未用药')}
+                              ? t('collab.werewolf.witchPoisoned', { target: nightInfo.witch_target_name || '' })
+                              : t('collab.werewolf.witchPassed'))}
                         </span>
                       </div>
                     )}
                     {nightInfo.seer_target_name && (
                       <div className="ww-night-row">
-                        <span className="ww-night-tag is-seer">预言家</span>
+                        <span className="ww-night-tag is-seer">{t('collab.werewolf.roleSeer')}</span>
                         <span>
-                          查验 <strong>{nightInfo.seer_target_name}</strong> →{' '}
+                          {t('collab.werewolf.seerCheck')}<strong>{nightInfo.seer_target_name}</strong> →{' '}
                           <strong className={nightInfo.seer_result === 'wolf' ? 'ww-text-wolf' : 'ww-text-good'}>
-                            {nightInfo.seer_result === 'wolf' ? '【狼人】' : '【好人】'}
+                            {nightInfo.seer_result === 'wolf' ? t('collab.werewolf.seerWolf') : t('collab.werewolf.seerGood')}
                           </strong>
                         </span>
                       </div>
@@ -1044,14 +1058,14 @@ export default function WerewolfGamePanel({
               {!day.night_resolved && isCurrentDay && !isTerminal && !hasNightRecords && (
                 <div className="ww-dawn-banner is-night">
                   <Moon size={14} />
-                  <span>天黑请闭眼……各方正在暗夜中悄然行动（{activeGame.phase_label}）</span>
+                  <span>{t('collab.werewolf.nightBanner', { phase: activeGame.phase_label })}</span>
                 </div>
               )}
 
               {/* 夜间狼队密谋实时流式 */}
               {showLiveWolfChat && (
                 <div className="ug-speech-list">
-                  {renderLiveCard('狼队密谋中...', '', '商议刀口中…')}
+                  {renderLiveCard(t('collab.werewolf.liveWolfChat'), '', t('collab.werewolf.liveWolfChatWaiting'))}
                 </div>
               )}
 
@@ -1075,7 +1089,11 @@ export default function WerewolfGamePanel({
               {(dawnLastWords.length > 0 || showLiveDawnLastWords) && (
                 <div className="ug-speech-list">
                   {dawnLastWords.map(renderLastWordCard)}
-                  {showLiveDawnLastWords && renderLiveCard('发表遗言中...', 'ww-last-words', '组织遗言中…')}
+                  {showLiveDawnLastWords && renderLiveCard(
+                    t('collab.werewolf.liveLastWords'),
+                    'ww-last-words',
+                    t('collab.werewolf.liveLastWordsWaiting'),
+                  )}
                 </div>
               )}
 
@@ -1119,7 +1137,7 @@ export default function WerewolfGamePanel({
                   })}
 
                   {/* 正在实时流式白天发言的 AI */}
-                  {showLiveDaySpeech && renderLiveCard('正在发言...')}
+                  {showLiveDaySpeech && renderLiveCard(t('collab.werewolf.liveDaySpeech'))}
                 </div>
               )}
 
@@ -1136,17 +1154,19 @@ export default function WerewolfGamePanel({
                     <div className="ug-votes-head">
                       <span className="ug-votes-title">
                         <Vote size={13} />
-                        放逐票型{day.votes.length < voterIds.length ? '' : '公布'}
+                        {day.votes.length < voterIds.length
+                          ? t('collab.werewolf.votesTitlePending')
+                          : t('collab.werewolf.votesTitleFinal')}
                         {day.votes.length < voterIds.length && (
                           <span className="ug-vote-progress-pill">
-                            {day.votes.length}/{voterIds.length} 已落票
+                            {t('collab.game.votesProgress', { done: day.votes.length, total: voterIds.length })}
                           </span>
                         )}
                       </span>
                       <div className="ug-votes-tally">
-                        {voteSummary.map((t) => (
-                          <span key={t.key} className="ug-tally-chip">
-                            {t.label} <strong>{t.count} 票</strong>
+                        {voteSummary.map((tally) => (
+                          <span key={tally.key} className="ug-tally-chip">
+                            {tally.label} <strong>{t('collab.game.voteCount', { count: tally.count })}</strong>
                           </span>
                         ))}
                       </div>
@@ -1156,7 +1176,7 @@ export default function WerewolfGamePanel({
                         const v = voteByVoter.get(vid)
                         const pl = activeGame.players.find((p) => p.id === vid)
                         const seatPrefix = pl ? String(pl.seat_index + 1).padStart(2, '0') : ''
-                        const modelLabel = v?.model || pl?.model || (pl?.is_human ? '本人' : null)
+                        const modelLabel = v?.model || pl?.model || (pl?.is_human ? t('collab.game.selfModel') : null)
                         if (v) {
                           const durMs = v.duration_ms || 0
                           return (
@@ -1166,14 +1186,14 @@ export default function WerewolfGamePanel({
                                   {String(v.voter_seat + 1).padStart(2, '0')} {v.voter_name}
                                 </span>
                                 {v.sealed ? (
-                                  <span className="ug-vote-sealed-badge">已暗投</span>
+                                  <span className="ug-vote-sealed-badge">{t('collab.werewolf.voteSealed')}</span>
                                 ) : (
                                   <>
                                     <span className="ug-vote-arrow">→</span>
                                     <span className={v.target_id ? 'ug-vote-target' : 'ug-muted'}>
                                       {v.target_id
                                         ? `${String((v.target_seat ?? 0) + 1).padStart(2, '0')} ${v.target_name}`
-                                        : '弃票'}
+                                        : abstainLabel}
                                     </span>
                                   </>
                                 )}
@@ -1201,7 +1221,7 @@ export default function WerewolfGamePanel({
                               </span>
                               <span className="ug-vote-pending-state">
                                 <span className="ug-speaking-dot" aria-hidden="true" />
-                                {pl?.is_human ? '等你投票' : '思考中'}
+                                {pl?.is_human ? t('collab.game.waitingYourVote') : t('collab.game.thinkingStatus')}
                               </span>
                             </div>
                             <div className="ug-vote-meta">
@@ -1225,20 +1245,16 @@ export default function WerewolfGamePanel({
                   <div className="ug-pk-head">
                     <Swords size={13.5} />
                     <span>
-                      {day.pk_candidates.length > 0 ? (
-                        <>
-                          平票 PK 辩护与加赛（候选：
-                          {day.pk_candidates
-                            .map((pid) => {
-                              const pl = activeGame.players.find((p) => p.id === pid)
-                              return pl ? `${String(pl.seat_index + 1).padStart(2, '0')} ${pl.name}` : pid
-                            })
-                            .join(' vs ')}
-                          ）
-                        </>
-                      ) : (
-                        '平票 PK 辩护与加赛'
-                      )}
+                      {day.pk_candidates.length > 0
+                        ? t('collab.game.pkHeadWithCandidates', {
+                            candidates: day.pk_candidates
+                              .map((pid) => {
+                                const pl = activeGame.players.find((p) => p.id === pid)
+                                return pl ? `${String(pl.seat_index + 1).padStart(2, '0')} ${pl.name}` : pid
+                              })
+                              .join(' vs '),
+                          })
+                        : t('collab.game.pkHead')}
                     </span>
                   </div>
                   {(day.pk_speeches.length > 0 || showLivePkSpeech) && (
@@ -1254,7 +1270,7 @@ export default function WerewolfGamePanel({
                               <div className="ug-speech-head">
                                 <span className="ug-speech-seat">{String(sp.seat_index + 1).padStart(2, '0')}</span>
                                 <span className="ug-speech-name">{sp.player_name}</span>
-                                <span className="ug-pk-tag">PK 辩护</span>
+                                <span className="ug-pk-tag">{t('collab.game.pkTag')}</span>
                               </div>
                               {sp.thinking && activeGame.secrets_revealed && (
                                 <GameThinkingBlock content={sp.thinking} />
@@ -1264,7 +1280,7 @@ export default function WerewolfGamePanel({
                           </div>
                         )
                       })}
-                      {showLivePkSpeech && renderLiveCard('PK 辩护中...', 'is-pk', '组织辩护思路中…')}
+                      {showLivePkSpeech && renderLiveCard(t('collab.game.pkLiveBadge'), 'is-pk', t('collab.game.pkWaiting'))}
                     </div>
                   )}
                   {(day.pk_votes.length > 0 || (day.pk_vote_voters && day.pk_vote_voters.length > 0)) && (() => {
@@ -1278,17 +1294,17 @@ export default function WerewolfGamePanel({
                       <div className="ug-votes-box is-pk">
                         <div className="ug-votes-head">
                           <span className="ug-votes-title">
-                            PK 二次投票
+                            {t('collab.game.pkSecondVote')}
                             {day.pk_votes.length < pkVoterIds.length && (
                               <span className="ug-vote-progress-pill">
-                                {day.pk_votes.length}/{pkVoterIds.length} 已落票
+                                {t('collab.game.votesProgress', { done: day.pk_votes.length, total: pkVoterIds.length })}
                               </span>
                             )}
                           </span>
                           <div className="ug-votes-tally">
-                            {pkVoteSummary.map((t) => (
-                              <span key={t.key} className="ug-tally-chip">
-                                {t.label} <strong>{t.count} 票</strong>
+                            {pkVoteSummary.map((tally) => (
+                              <span key={tally.key} className="ug-tally-chip">
+                                {tally.label} <strong>{t('collab.game.voteCount', { count: tally.count })}</strong>
                               </span>
                             ))}
                           </div>
@@ -1298,7 +1314,7 @@ export default function WerewolfGamePanel({
                             const v = pkVoteByVoter.get(vid)
                             const pl = activeGame.players.find((p) => p.id === vid)
                             const seatPrefix = pl ? String(pl.seat_index + 1).padStart(2, '0') : ''
-                            const modelLabel = v?.model || pl?.model || (pl?.is_human ? '本人' : null)
+                            const modelLabel = v?.model || pl?.model || (pl?.is_human ? t('collab.game.selfModel') : null)
                             if (v) {
                               const durMs = v.duration_ms || 0
                               return (
@@ -1308,14 +1324,14 @@ export default function WerewolfGamePanel({
                                       {String(v.voter_seat + 1).padStart(2, '0')} {v.voter_name}
                                     </span>
                                     {v.sealed ? (
-                                      <span className="ug-vote-sealed-badge">已暗投</span>
+                                      <span className="ug-vote-sealed-badge">{t('collab.werewolf.voteSealed')}</span>
                                     ) : (
                                       <>
                                         <span className="ug-vote-arrow">→</span>
                                         <span className={v.target_id ? 'ug-vote-target' : 'ug-muted'}>
                                           {v.target_id
                                             ? `${String((v.target_seat ?? 0) + 1).padStart(2, '0')} ${v.target_name}`
-                                            : '弃票'}
+                                            : abstainLabel}
                                         </span>
                                       </>
                                     )}
@@ -1343,7 +1359,7 @@ export default function WerewolfGamePanel({
                                   </span>
                                   <span className="ug-vote-pending-state">
                                     <span className="ug-speaking-dot" aria-hidden="true" />
-                                    {pl?.is_human ? '等你投票' : '思考中'}
+                                    {pl?.is_human ? t('collab.game.waitingYourVote') : t('collab.game.thinkingStatus')}
                                   </span>
                                 </div>
                                 <div className="ug-vote-meta">
@@ -1383,7 +1399,11 @@ export default function WerewolfGamePanel({
               {(exileLastWords.length > 0 || showLiveExileLastWords) && (
                 <div className="ug-speech-list">
                   {exileLastWords.map(renderLastWordCard)}
-                  {showLiveExileLastWords && renderLiveCard('发表遗言中...', 'ww-last-words', '组织遗言中…')}
+                  {showLiveExileLastWords && renderLiveCard(
+                    t('collab.werewolf.liveLastWords'),
+                    'ww-last-words',
+                    t('collab.werewolf.liveLastWordsWaiting'),
+                  )}
                 </div>
               )}
             </section>
@@ -1396,7 +1416,9 @@ export default function WerewolfGamePanel({
             <div className="ug-victory-head">
               <Crown size={20} />
               <h4>
-                {activeGame.winner === 'good' ? '好人阵营获胜！' : '狼人阵营获胜！'}
+                {activeGame.winner === 'good'
+                  ? t('collab.werewolf.victoryGood')
+                  : t('collab.werewolf.victoryWolves')}
               </h4>
             </div>
             <p className="ug-victory-reason">{activeGame.win_reason}</p>
@@ -1405,7 +1427,7 @@ export default function WerewolfGamePanel({
                 <span key={p.id} className={`ug-victory-chip ${getRoleTagClass(p.role)}`}>
                   <span className="ug-speech-seat">{String(p.seat_index + 1).padStart(2, '0')}</span>
                   <strong>{p.name}</strong>
-                  <span>{p.role_label || '平民'}</span>
+                  <span>{p.role_label || t('collab.game.civilianFallback')}</span>
                 </span>
               ))}
             </div>
@@ -1417,7 +1439,9 @@ export default function WerewolfGamePanel({
                 onClick={() => { void handleRematch() }}
               >
                 <RotateCcw size={14} />
-                <span>{rematching ? '正在洗牌...' : '再来一局（重新发牌）'}</span>
+                <span>
+                  {rematching ? t('collab.werewolf.victoryRematching') : t('collab.werewolf.victoryRematch')}
+                </span>
               </button>
             </div>
           </div>
@@ -1448,10 +1472,10 @@ export default function WerewolfGamePanel({
                   }}
                   placeholder={
                     pending.action === 'wolf_chat'
-                      ? '给狼队友发一句密谋（如：今晚刀3号，明天我悍跳）...'
+                      ? t('collab.werewolf.placeholderWolfChat')
                       : pending.action === 'last_words'
-                      ? '输入你的遗言...'
-                      : '输入你的白天发言（亮立场、盘狼坑、建议出几号）...'
+                      ? t('collab.werewolf.placeholderLastWords')
+                      : t('collab.werewolf.placeholderDaySpeech')
                   }
                   autoFocus
                 />
@@ -1462,7 +1486,7 @@ export default function WerewolfGamePanel({
                     disabled={submitting}
                     onClick={() => { void runHumanAction({ action: pending.action, content: '' }) }}
                   >
-                    跳过
+                    {t('collab.werewolf.skip')}
                   </button>
                 )}
                 <button
@@ -1472,7 +1496,7 @@ export default function WerewolfGamePanel({
                   onClick={() => { void runHumanAction({ action: pending.action, content: textDraft.trim() }) }}
                 >
                   <Send size={13.5} />
-                  <span>{submitting ? '提交中...' : '发送'}</span>
+                  <span>{submitting ? t('collab.game.submitting') : t('collab.ui.sendLabel')}</span>
                 </button>
               </div>
             </div>
@@ -1491,7 +1515,14 @@ export default function WerewolfGamePanel({
                     className={`ug-cand-btn${witchChoice === 'save' ? ' is-selected' : ''}`}
                     onClick={() => { setWitchChoice('save'); setSelectedTargetId('') }}
                   >
-                    使用解药救 {pending.tonight_victim ? `${pending.tonight_victim.seat_index + 1}号 ${pending.tonight_victim.name}` : '当晚倒牌者'}
+                    {t('collab.werewolf.witchSaveBtn', {
+                      target: pending.tonight_victim
+                        ? t('collab.werewolf.seatPlayer', {
+                            seat: pending.tonight_victim.seat_index + 1,
+                            name: pending.tonight_victim.name,
+                          })
+                        : t('collab.werewolf.tonightVictimFallback'),
+                    })}
                   </button>
                 )}
                 {pending.can_poison && (
@@ -1500,7 +1531,7 @@ export default function WerewolfGamePanel({
                     className={`ug-cand-btn${witchChoice === 'poison' ? ' is-selected' : ''}`}
                     onClick={() => setWitchChoice('poison')}
                   >
-                    使用毒药（选择目标）
+                    {t('collab.werewolf.witchPoisonBtn')}
                   </button>
                 )}
                 <button
@@ -1508,7 +1539,7 @@ export default function WerewolfGamePanel({
                   className={`ug-cand-btn${witchChoice === 'pass' ? ' is-selected' : ''}`}
                   onClick={() => { setWitchChoice('pass'); setSelectedTargetId('') }}
                 >
-                  今晚不用药
+                  {t('collab.werewolf.witchPassBtn')}
                 </button>
               </div>
               {witchChoice === 'poison' && pending.can_poison && (
@@ -1539,7 +1570,7 @@ export default function WerewolfGamePanel({
                     })
                   }}
                 >
-                  <span>{submitting ? '结算中...' : '确认女巫行动'}</span>
+                  <span>{submitting ? t('collab.werewolf.settling') : t('collab.werewolf.confirmWitch')}</span>
                 </button>
               </div>
             </div>
@@ -1580,12 +1611,12 @@ export default function WerewolfGamePanel({
                     onClick={() => setSelectedTargetId('__skip__')}
                   >
                     {pending.action === 'vote'
-                      ? '弃票'
+                      ? t('collab.werewolf.abstain')
                       : pending.action === 'guard'
-                      ? '空守'
+                      ? t('collab.werewolf.skipGuard')
                       : pending.action === 'wolf_kill'
-                      ? '空刀'
-                      : '不开枪'}
+                      ? t('collab.werewolf.skipWolfKill')
+                      : t('collab.werewolf.skipHunter')}
                   </button>
                 )}
               </div>
@@ -1597,7 +1628,7 @@ export default function WerewolfGamePanel({
                     value={voteReason}
                     disabled={submitting}
                     onChange={(e) => setVoteReason(e.target.value)}
-                    placeholder="补充一句投票理由（可选）..."
+                    placeholder={t('collab.werewolf.voteReasonPlaceholder')}
                   />
                 )}
                 <button
@@ -1616,14 +1647,14 @@ export default function WerewolfGamePanel({
                   <Gavel size={13.5} />
                   <span>
                     {submitting
-                      ? '提交中...'
+                      ? t('collab.game.submitting')
                       : pending.action === 'vote'
-                      ? '确认投票'
+                      ? t('collab.game.confirmVote')
                       : pending.action === 'seer'
-                      ? '立即查验'
+                      ? t('collab.werewolf.confirmSeer')
                       : pending.action === 'hunter_shoot'
-                      ? '确认开枪决定'
-                      : '确认目标'}
+                      ? t('collab.werewolf.confirmHunter')
+                      : t('collab.werewolf.confirmTarget')}
                   </span>
                 </button>
               </div>

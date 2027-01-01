@@ -79,6 +79,7 @@ import { API_BASE, appendAuthToken } from '../api/base'
 import AgentAvatar from './AgentAvatar'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 import { AGENT_ACTIVE_MODEL_CHANGED_EVENT } from './useChatModelManager'
+import { useI18n, type TranslationKey } from '../i18n'
 
 /** 计算模板的真实头像 URL（avatar_url 优先，fallback 到后端默认插槽） */
 function templateAvatarSrc(tpl: Template | null | undefined): string | null {
@@ -135,14 +136,14 @@ type TabId = 'profile' | 'soul' | 'capability'
 
 type WorkshopTab = {
   id: TabId
-  label: string
+  labelKey: TranslationKey
   Icon: LucideIcon
 }
 
 const TABS: WorkshopTab[] = [
-  { id: 'profile',    label: '档案', Icon: Contact },
-  { id: 'soul',       label: '灵魂', Icon: Sparkles },
-  { id: 'capability', label: '能力', Icon: Wrench },
+  { id: 'profile',    labelKey: 'workshop.tab.profile', Icon: Contact },
+  { id: 'soul',       labelKey: 'workshop.tab.soul', Icon: Sparkles },
+  { id: 'capability', labelKey: 'workshop.tab.capability', Icon: Wrench },
 ]
 
 // ====== 主组件 ======
@@ -158,6 +159,7 @@ export default function CharacterWorkshop({
   onOpenMemoryBrowser,
   onOpenSettings,
 }: CharacterWorkshopProps) {
+  const { t } = useI18n()
   const [activeTab, setActiveTab] = useState<TabId>('profile')
   const [geneEditorEnabled, setGeneEditorEnabled] = useState(false)
   const [geneEditorDevRuntime, setGeneEditorDevRuntime] = useState(false)
@@ -229,10 +231,10 @@ export default function CharacterWorkshop({
   const handleResetSessionModels = useCallback(async () => {
     if (mode !== 'edit' || !agentId) return
     const ok = await confirm(
-      '重置所有会话的模型选择',
-      '将清除该角色下所有会话中“曾手动切换过的模型”（session.model）。\n未来这些会话会跟随当前默认模型。消息内容、Token 统计、人设一概不动。\n\n继续吗？',
+      t('workshop.model.resetConfirmTitle'),
+      t('workshop.model.resetConfirmDesc'),
       'danger',
-      '重置所有会话',
+      t('workshop.model.resetConfirmBtn'),
     )
     if (!ok) return
     setResettingSessions(true)
@@ -244,16 +246,16 @@ export default function CharacterWorkshop({
       try { await listSessions() } catch { /* ignore */ }
       await alert(
         res.cleared > 0
-          ? `已重置 ${res.cleared} 个会话的模型选择。`
-          : '该角色下没有需要重置的会话。',
+          ? t('workshop.model.resetSuccessCount', { count: res.cleared })
+          : t('workshop.model.resetNoneNeeded'),
       )
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
-      await alert(`重置失败：${msg}`)
+      await alert(t('workshop.model.resetFailed', { error: msg || '' }))
     } finally {
       setResettingSessions(false)
     }
-  }, [mode, agentId, confirm, alert])
+  }, [mode, agentId, confirm, alert, t])
 
   // ====== 加载数据 ======
 
@@ -315,7 +317,7 @@ export default function CharacterWorkshop({
       setStep('edit')
     } catch (err) {
       console.error('加载人设失败:', err)
-      setError('加载角色人设失败，请稍后重试')
+      setError(t('workshop.loadPersonaFailed'))
     } finally {
       setLoading(false)
     }
@@ -352,7 +354,7 @@ export default function CharacterWorkshop({
   const handleUploadAvatar = useCallback(async (file: File) => {
     if (mode !== 'edit' || !agentId) return
     if (!file.type.startsWith('image/')) {
-      await alert('请选择图片文件（PNG / JPG / WebP / GIF）')
+      await alert(t('workshop.avatar.invalidFile'))
       return
     }
     setAvatarBusy(true)
@@ -364,19 +366,19 @@ export default function CharacterWorkshop({
       onAgentUpdated?.()
     } catch (err) {
       console.error('[Workshop] 头像上传失败:', err)
-      await alert(`上传失败：${err instanceof Error ? err.message : String(err)}`)
+      await alert(t('workshop.avatar.uploadFailed', { error: err instanceof Error ? err.message : String(err) }))
     } finally {
       setAvatarBusy(false)
     }
-  }, [mode, agentId, alert, onAgentUpdated])
+  }, [mode, agentId, alert, onAgentUpdated, t])
 
   const handleRemoveAvatar = useCallback(async () => {
     if (mode !== 'edit' || !agentId) return
     const ok = await confirm(
-      '移除自定义头像',
-      '将删除已上传的头像图片，回到 emoji 显示。可以稍后重新上传。',
+      t('workshop.avatar.removeConfirmTitle'),
+      t('workshop.avatar.removeConfirmDesc'),
       'warning',
-      '移除',
+      t('workshop.remove'),
     )
     if (!ok) return
     setAvatarBusy(true)
@@ -388,11 +390,11 @@ export default function CharacterWorkshop({
       onAgentUpdated?.()
     } catch (err) {
       console.error('[Workshop] 头像移除失败:', err)
-      await alert(`移除失败：${err instanceof Error ? err.message : String(err)}`)
+      await alert(t('workshop.avatar.removeFailed', { error: err instanceof Error ? err.message : String(err) }))
     } finally {
       setAvatarBusy(false)
     }
-  }, [mode, agentId, confirm, alert, onAgentUpdated])
+  }, [mode, agentId, confirm, alert, onAgentUpdated, t])
 
   const handleApplyTemplateAvatar = useCallback(async (templateId: string) => {
     if (mode !== 'edit' || !agentId) return
@@ -406,11 +408,11 @@ export default function CharacterWorkshop({
       onAgentUpdated?.()
     } catch (err) {
       console.error('[Workshop] 应用模板头像失败:', err)
-      await alert(`应用模板头像失败：${err instanceof Error ? err.message : String(err)}`)
+      await alert(t('workshop.avatar.applyTemplateFailed', { error: err instanceof Error ? err.message : String(err) }))
     } finally {
       setAvatarBusy(false)
     }
-  }, [mode, agentId, alert, onAgentUpdated])
+  }, [mode, agentId, alert, onAgentUpdated, t])
 
   const ensureTemplatesLoaded = useCallback(async () => {
     if (templates.length > 0) return
@@ -427,20 +429,20 @@ export default function CharacterWorkshop({
   const handleUnlockGeneEditor = useCallback(async () => {
     if (geneEditorEnabled) return
     if (!geneEditorDevRuntime) {
-      await alert('当前环境已启用出厂基因保护，仅开发模式支持修改 GENOME.md。')
+      await alert(t('workshop.genome.devOnlyAlert'))
       return
     }
     const ok = await confirm(
-      '解锁出厂基因编辑？',
-      'GENOME.md 定义角色最底层的不可变血统与绝对红线。解锁后本次会话可编辑，保存时仍会再次确认。',
+      t('workshop.genome.unlockConfirmTitle'),
+      t('workshop.genome.unlockConfirmDesc'),
       'warning',
-      '解锁编辑',
+      t('workshop.genome.unlockBtn'),
     )
     if (!ok) return
     const status = await unlockGeneEditorFeature()
     setGeneEditorEnabled(!!status.enabled)
     setGeneEditorDevRuntime(!!status.dev_runtime)
-  }, [geneEditorEnabled, geneEditorDevRuntime, confirm, alert])
+  }, [geneEditorEnabled, geneEditorDevRuntime, confirm, alert, t])
 
   // ====== 脏数据检测 ======
 
@@ -550,7 +552,7 @@ export default function CharacterWorkshop({
       onClose()
     } catch (err: any) {
       console.error('创建角色失败:', err)
-      setError(err.message || '创建失败，请重试')
+      setError(err.message || t('workshop.createFailed'))
     } finally {
       setSaving(false)
     }
@@ -568,10 +570,10 @@ export default function CharacterWorkshop({
 
     if (genomeChanged) {
       const ok = await confirm(
-        '确认修改出厂基因？',
-        'GENOME.md 是角色的底层根基与不可变红线，修改后会影响长期行为一致性。确定保存吗？',
+        t('workshop.genome.saveConfirmTitle'),
+        t('workshop.genome.saveConfirmDesc'),
         'warning',
-        '确认保存',
+        t('workshop.genome.saveConfirmBtn'),
       )
       if (!ok) return
     }
@@ -616,7 +618,7 @@ export default function CharacterWorkshop({
       onClose()
     } catch (err: any) {
       console.error('保存失败:', err)
-      setError(err.message || '保存失败，请重试')
+      setError(err.message || t('workshop.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -795,8 +797,10 @@ export default function CharacterWorkshop({
   if (!open) return null
 
   const title = mode === 'create'
-    ? (step === 'select' ? '创建新角色' : `创建「${data.name || '新角色'}」`)
-    : `${data.name || '角色'}的人设工坊`
+    ? (step === 'select'
+      ? t('workshop.title.create')
+      : t('workshop.title.createNamed', { name: data.name || t('workshop.title.defaultNewName') }))
+    : t('workshop.title.edit', { name: data.name || t('workshop.title.defaultEditName') })
 
   return (
     <div className={standalone ? 'workshop-window-root' : 'workshop-overlay'}>
@@ -809,12 +813,12 @@ export default function CharacterWorkshop({
           <div className="workshop-header-left">
             {mode === 'create' && step === 'edit' && (
               <button className="workshop-back-btn" onClick={() => setStep('select')} type="button">
-                ← 返回选模板
+                {t('workshop.backToTemplates')}
               </button>
             )}
             <h2 className="workshop-title">{title}</h2>
-            {mode === 'edit' && <span className="workshop-mode-badge">编辑模式</span>}
-            {mode === 'create' && step === 'edit' && <span className="workshop-mode-badge create">新建模式</span>}
+            {mode === 'edit' && <span className="workshop-mode-badge">{t('workshop.badge.edit')}</span>}
+            {mode === 'create' && step === 'edit' && <span className="workshop-mode-badge create">{t('workshop.badge.create')}</span>}
           </div>
           <div className="workshop-header-right" data-tauri-drag-region={false}>
             {mode === 'edit' && agentId && (
@@ -822,11 +826,11 @@ export default function CharacterWorkshop({
                 className="btn-save-as-template"
                 onClick={() => setSaveAsTemplateOpen(true)}
                 disabled={saving || hasUnsavedChanges}
-                title={hasUnsavedChanges ? '请先保存当前修改，再另存为模板' : '把当前角色冻结成一个新模板'}
+                title={hasUnsavedChanges ? t('workshop.saveAsTpl.unsavedTitle') : t('workshop.saveAsTpl.title')}
                 type="button"
               >
                 <BookmarkPlus size={15} />
-                另存为模板
+                {t('workshop.saveAsTpl.btn')}
               </button>
             )}
             {!(mode === 'create' && step === 'select' && createTrack === 'external') && (
@@ -842,15 +846,15 @@ export default function CharacterWorkshop({
                 }
                 type="button"
               >
-                {saving ? '保存中...' : (
+                {saving ? t('workshop.saving') : (
                   <>
                     <Save size={15} />
-                    {mode === 'create' ? '创建' : '保存'}
+                    {mode === 'create' ? t('workshop.btn.create') : t('workshop.btn.save')}
                   </>
                 )}
               </button>
             )}
-            <button className="btn-close-workshop" onClick={onClose} type="button" title="关闭人设工坊">
+            <button className="btn-close-workshop" onClick={onClose} type="button" title={t('workshop.closeTitle')}>
               <X size={18} />
             </button>
           </div>
@@ -861,7 +865,7 @@ export default function CharacterWorkshop({
           {/* Step 1: 双轨入口（create 模式：自有伙伴 vs 外部智能体） */}
           {mode === 'create' && step === 'select' && (
             <div className="workshop-step-select">
-              <div className="ws-create-track-bar" role="tablist" aria-label="创建类型">
+              <div className="ws-create-track-bar" role="tablist" aria-label={t('workshop.createTrack.ariaLabel')}>
                 <button
                   type="button"
                   role="tab"
@@ -871,8 +875,8 @@ export default function CharacterWorkshop({
                 >
                   <Sparkles size={14} />
                   <span className="ws-create-track-text">
-                    <strong>自有伙伴</strong>
-                    <small>独立人格、长期记忆与声线</small>
+                    <strong>{t('workshop.createTrack.personaTitle')}</strong>
+                    <small>{t('workshop.createTrack.personaDesc')}</small>
                   </span>
                 </button>
                 <button
@@ -884,8 +888,8 @@ export default function CharacterWorkshop({
                 >
                   <Terminal size={14} />
                   <span className="ws-create-track-text">
-                    <strong>外部智能体</strong>
-                    <small>Antigravity / Codex / Claude Code 等官方 CLI</small>
+                    <strong>{t('workshop.createTrack.externalTitle')}</strong>
+                    <small>{t('workshop.createTrack.externalDesc')}</small>
                   </span>
                 </button>
               </div>
@@ -899,12 +903,12 @@ export default function CharacterWorkshop({
                   onOpenAdvancedSettings={() => jumpToSettings('acp')}
                 />
               ) : loading ? (
-                <div className="workshop-loading">加载模板中...</div>
+                <div className="workshop-loading">{t('workshop.loadingTemplates')}</div>
               ) : (
                 <>
                   <div className="workshop-step-intro">
-                    <h3 className="workshop-step-title">选一个出身</h3>
-                    <p className="workshop-step-hint">从已有角色模板开始，或从空白自由创建</p>
+                    <h3 className="workshop-step-title">{t('workshop.step1.title')}</h3>
+                    <p className="workshop-step-hint">{t('workshop.step1.hint')}</p>
                   </div>
                   <div className="workshop-template-grid">
                     {templates.map(tpl => {
@@ -940,21 +944,21 @@ export default function CharacterWorkshop({
                           <Sparkles size={28} strokeWidth={1.5} />
                         </span>
                       </span>
-                      <span className="ws-tpl-name">自定义</span>
+                      <span className="ws-tpl-name">{t('workshop.step1.customTemplate')}</span>
                     </button>
                   </div>
                   <div className="workshop-template-confirm">
                     {selectedTemplateId && (() => {
                       const sel = selectedTemplateId === 'custom'
-                        ? { name: '自定义角色' }
-                        : templates.find(t => t.template_id === selectedTemplateId)
+                        ? { name: t('workshop.step1.customAgentName') }
+                        : templates.find(tplItem => tplItem.template_id === selectedTemplateId)
                       return (
                         <>
                           <span className="workshop-template-selected-label">
-                            已选择 <strong>{sel?.name || ''}</strong>
+                            {t('workshop.step1.selectedPrefix')}<strong>{sel?.name || ''}</strong>
                           </span>
                           <button className="btn-primary" onClick={handleConfirmTemplate} type="button">
-                            开始创建
+                            {t('workshop.step1.startCreate')}
                             <ChevronRight size={16} />
                           </button>
                         </>
@@ -978,7 +982,7 @@ export default function CharacterWorkshop({
                     type="button"
                   >
                     <tab.Icon size={14} className="workshop-tab-icon" />
-                    <span>{tab.label}</span>
+                    <span>{t(tab.labelKey)}</span>
                   </button>
                 ))}
               </nav>
@@ -986,11 +990,11 @@ export default function CharacterWorkshop({
               <div className="workshop-content">
                 {error && (
                   <div className="workshop-error-banner" onClick={() => setError(null)}>
-                    {error}（点击关闭）
+                    {t('workshop.errorDismiss', { error })}
                   </div>
                 )}
                 {loading ? (
-                  <div className="workshop-loading">加载数据中...</div>
+                  <div className="workshop-loading">{t('workshop.loadingData')}</div>
                 ) : renderTabContent()}
               </div>
             </>
@@ -1007,7 +1011,7 @@ export default function CharacterWorkshop({
           agentId={agentId}
           agentName={data.name}
           onSaved={async (tmpl) => {
-            try { await alert(`已保存为模板：${tmpl.name || tmpl.template_id}`) } catch {}
+            try { await alert(t('workshop.saveAsTpl.savedAlert', { name: tmpl.name || tmpl.template_id || '' })) } catch {}
             onAgentUpdated?.()
           }}
         />
@@ -1164,6 +1168,7 @@ function ProfileTab({
   initialPeers?: InitialPeerDraft[]
   onInitialPeersChange?: (next: InitialPeerDraft[]) => void
 }) {
+  const { t } = useI18n()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [tplPickerOpen, setTplPickerOpen] = useState(false)
   const [dragHover, setDragHover] = useState(false)
@@ -1218,8 +1223,8 @@ function ProfileTab({
               onDragLeave={() => setDragHover(false)}
               onDrop={handleDrop}
               title={canUpload
-                ? '点击或拖拽图片上传头像'
-                : (mode === 'create' ? '创建角色后可上传自定义头像' : undefined)}
+                ? t('workshop.avatar.uploadTitle')
+                : (mode === 'create' ? t('workshop.avatar.createHintTitle') : undefined)}
             >
               <AgentAvatar
                 name={data.name}
@@ -1229,7 +1234,7 @@ function ProfileTab({
               />
               {canUpload && (
                 <div className={`ws-avatar-overlay ${avatarBusy ? 'busy' : ''}`}>
-                  {avatarBusy ? <Loader2 size={16} className="spin" /> : <span>更换</span>}
+                  {avatarBusy ? <Loader2 size={16} className="spin" /> : <span>{t('workshop.avatar.change')}</span>}
                 </div>
               )}
             </div>
@@ -1239,8 +1244,8 @@ function ProfileTab({
                 className="ws-avatar-remove"
                 onClick={e => { e.stopPropagation(); void onRemoveAvatar() }}
                 disabled={avatarBusy}
-                title="移除自定义头像，回到默认显示"
-                aria-label="移除自定义头像"
+                title={t('workshop.avatar.removeTitle')}
+                aria-label={t('workshop.avatar.removeAria')}
               >
                 <X size={11} strokeWidth={2.5} />
               </button>
@@ -1254,8 +1259,8 @@ function ProfileTab({
                 type="text"
                 value={data.name}
                 onChange={e => handleNameChange(e.target.value)}
-                placeholder="角色名称 *"
-                aria-label="角色姓名"
+                placeholder={t('workshop.profile.namePlaceholder')}
+                aria-label={t('workshop.profile.nameAria')}
                 autoFocus
               />
               {showCreateAvatarLinks && (
@@ -1267,7 +1272,7 @@ function ProfileTab({
                     if (!tplPickerOpen) void onEnsureTemplatesLoaded?.()
                   }}
                 >
-                  换模板头像
+                  {t('workshop.profile.pickTemplateAvatar')}
                 </button>
               )}
             </div>
@@ -1276,11 +1281,11 @@ function ProfileTab({
               type="text"
               value={data.description}
               onChange={e => onChange({ description: e.target.value })}
-              placeholder="一句话简介（用于侧边栏与卡片展示）…"
-              aria-label="一句话简介"
+              placeholder={t('workshop.profile.descPlaceholder')}
+              aria-label={t('workshop.profile.descAria')}
             />
             {canUpload && !data.avatar_url && (
-              <p className="ws-identity-hint">点击左侧头像或拖拽图片即可上传</p>
+              <p className="ws-identity-hint">{t('workshop.profile.avatarUploadHint')}</p>
             )}
           </div>
 
@@ -1296,11 +1301,11 @@ function ProfileTab({
         {showCreateAvatarLinks && tplPickerOpen && (
           <div className="ws-avatar-tpl-picker inline">
             {templates.length === 0 ? (
-              <div className="ws-avatar-tpl-empty">加载模板列表中…</div>
+              <div className="ws-avatar-tpl-empty">{t('workshop.profile.loadingTemplates')}</div>
             ) : (
               <div className="ws-avatar-tpl-grid">
                 {templates
-                  .filter(t => t.template_id !== 'custom')
+                  .filter(tplItem => tplItem.template_id !== 'custom')
                   .map(tpl => {
                     const src = templateAvatarSrc(tpl)
                     return (
@@ -1336,13 +1341,13 @@ function ProfileTab({
               <span className="ws-meta-pill is-primary">{data.prototype}</span>
             )}
             {(data.core || '').trim() && (
-              <span className="ws-meta-pill" title="核心底色">{data.core}</span>
+              <span className="ws-meta-pill" title={t('workshop.profile.coreLabel')}>{data.core}</span>
             )}
             {tags.map((tag, i) => (
               <span key={i} className="ws-meta-pill is-tag">#{tag}</span>
             ))}
             {!hasMetaSummary && (
-              <span className="ws-hero-meta-empty">尚未设置原型、底色或标签</span>
+              <span className="ws-hero-meta-empty">{t('workshop.profile.metaEmpty')}</span>
             )}
           </div>
           <button
@@ -1350,7 +1355,11 @@ function ProfileTab({
             className="ws-link-btn ws-hero-meta-toggle"
             onClick={() => setMetaAttrsOpen(v => !v)}
           >
-            <span>{metaAttrsOpen ? '收起属性' : (hasMetaSummary ? '编辑属性' : '补充属性')}</span>
+            <span>
+              {metaAttrsOpen
+                ? t('workshop.profile.collapseAttrs')
+                : (hasMetaSummary ? t('workshop.profile.editAttrs') : t('workshop.profile.addAttrs'))}
+            </span>
             {metaAttrsOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           </button>
         </div>
@@ -1359,29 +1368,29 @@ function ProfileTab({
           <div className="ws-hero-meta-editor">
             <div className="ws-profile-grid-2">
               <div className="form-group">
-                <label className="form-label">核心底色</label>
+                <label className="form-label">{t('workshop.profile.coreLabel')}</label>
                 <input
                   className="form-input"
                   type="text"
                   value={data.core || ''}
                   onChange={e => onChange({ core: e.target.value })}
-                  placeholder="如：归——万界漂泊后的唯一锚点"
+                  placeholder={t('workshop.profile.corePlaceholder')}
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">角色原型</label>
+                <label className="form-label">{t('workshop.profile.prototypeLabel')}</label>
                 <input
                   className="form-input"
                   type="text"
                   value={data.prototype || ''}
                   onChange={e => onChange({ prototype: e.target.value })}
-                  placeholder="如：万界型、冷傲型、睿智型…"
+                  placeholder={t('workshop.profile.prototypePlaceholder')}
                 />
               </div>
             </div>
 
             <div className="form-group">
-              <label className="form-label">标签</label>
+              <label className="form-label">{t('workshop.profile.tagsLabel')}</label>
               <div className="tag-list-editor">
                 {tags.map((tag, i) => (
                   <span key={i} className="tag-chip">
@@ -1405,7 +1414,7 @@ function ProfileTab({
                       setNewTagInput('')
                     }
                   }}
-                  placeholder="+ 输入标签后回车"
+                  placeholder={t('workshop.profile.tagPlaceholder')}
                 />
               </div>
             </div>
@@ -1440,19 +1449,19 @@ function ProfileTab({
         <div className="ws-user-memory-bridge">
           <div className="ws-user-memory-bridge-left">
             <BookOpen size={14} className="ws-voice-card-icon" />
-            <span>记忆资产直达（由日常相处按需自主沉淀）</span>
+            <span>{t('workshop.profile.memoryBridgeTitle')}</span>
           </div>
           <div className="ws-memory-bridge-links">
             <button type="button" className="ws-link-btn" onClick={() => onOpenMemoryBrowser('user')}>
-              <span>用户画像</span>
+              <span>{t('workshop.profile.memoryUser')}</span>
               <ExternalLink size={10} />
             </button>
             <button type="button" className="ws-link-btn" onClick={() => onOpenMemoryBrowser('peers')}>
-              <span>伙伴印象</span>
+              <span>{t('workshop.profile.memoryPeers')}</span>
               <ExternalLink size={10} />
             </button>
             <button type="button" className="ws-link-btn" onClick={() => onOpenMemoryBrowser('reflections')}>
-              <span>行为准则</span>
+              <span>{t('workshop.profile.memoryReflections')}</span>
               <ExternalLink size={10} />
             </button>
           </div>
@@ -1464,21 +1473,27 @@ function ProfileTab({
           <div className="ws-peer-seed-head">
             <div className="ws-user-memory-bridge-left">
               <BookOpen size={14} className="ws-voice-card-icon" />
-              <span>与已有伙伴的初始渊源（可选）</span>
+              <span>{t('workshop.profile.peerSeedTitle')}</span>
             </div>
             <button
               type="button"
               className="ws-link-btn"
               onClick={() => setPeerSeedsOpen(v => !v)}
             >
-              <span>{peerSeedsOpen ? '收起' : (initialPeers.length > 0 ? `已设 ${initialPeers.length} 位` : '展开设定')}</span>
+              <span>
+                {peerSeedsOpen
+                  ? t('workshop.collapse')
+                  : (initialPeers.length > 0
+                    ? t('workshop.profile.peerSeedCount', { count: initialPeers.length })
+                    : t('workshop.profile.peerSeedExpand'))}
+              </span>
               {peerSeedsOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </button>
           </div>
           {peerSeedsOpen && (
             <div className="ws-seed-box" style={{ marginTop: 8 }}>
               <p className="ws-cap-desc" style={{ margin: 0 }}>
-                给新角色预置对已有伙伴的初始认识（落盘到 peers.json，跳过从零陌生磨合）。
+                {t('workshop.profile.peerSeedDesc')}
               </p>
               {initialPeers.map((row, idx) => (
                 <div key={idx} className="ws-seed-row-top">
@@ -1501,7 +1516,7 @@ function ProfileTab({
                     className="ws-seed-input"
                     value={row.initialNote}
                     maxLength={120}
-                    placeholder="初始渊源（如：老架构搭档，擅长边界排查与审查）"
+                    placeholder={t('workshop.profile.peerSeedPlaceholder')}
                     onChange={e => {
                       const next = initialPeers.map((it, i) =>
                         i === idx ? { ...it, initialNote: e.target.value } : it,
@@ -1512,7 +1527,7 @@ function ProfileTab({
                   <button
                     type="button"
                     className="ws-seed-del"
-                    title="移除"
+                    title={t('workshop.remove')}
                     onClick={() => onInitialPeersChange(initialPeers.filter((_, i) => i !== idx))}
                   >
                     <Trash2 size={12} />
@@ -1531,7 +1546,7 @@ function ProfileTab({
                   }}
                 >
                   <Plus size={12} />
-                  <span>添加伙伴渊源</span>
+                  <span>{t('workshop.profile.addPeerSeed')}</span>
                 </button>
               )}
             </div>
@@ -1557,6 +1572,7 @@ export function AgentModelSelector({
   onResetSessionModels?: () => Promise<void> | void
   resetting?: boolean
 }) {
+  const { t } = useI18n()
   const currentValue = value.model
     ? `${value.provider_id}::${value.model}`
     : ''
@@ -1579,8 +1595,8 @@ export function AgentModelSelector({
   return (
     <div className="form-group">
       <label className="form-label">
-        默认模型
-        <span className="form-label-hint">（不选则跟随全局默认）</span>
+        {t('workshop.model.label')}
+        <span className="form-label-hint">{t('workshop.model.labelHint')}</span>
       </label>
       <div className="workshop-model-row">
         <select
@@ -1588,10 +1604,10 @@ export function AgentModelSelector({
           value={currentValue}
           onChange={e => handleChange(e.target.value)}
         >
-          <option value="">（使用全局默认）</option>
+          <option value="">{t('workshop.model.useGlobalDefault')}</option>
           {isMissingSelection && (
             <option value={currentValue}>
-              {value.model}（已禁用或移除，建议改回全局默认）
+              {t('workshop.model.missingOption', { model: value.model || '' })}
             </option>
           )}
           {providers.map(p => (
@@ -1610,10 +1626,10 @@ export function AgentModelSelector({
             className="workshop-model-reset-btn"
             onClick={() => { void onResetSessionModels() }}
             disabled={resetting}
-            title="重置该角色下所有会话的模型选择—以后都跟随上面的默认模型"
+            title={t('workshop.model.resetBtnTitle')}
           >
             {resetting ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
-            <span>重置会话</span>
+            <span>{t('workshop.model.resetBtn')}</span>
           </button>
         )}
       </div>
@@ -1632,12 +1648,14 @@ function LoreEntryCard({
   onChange: (patch: Partial<LoreEntry>) => void
   onRemove: () => void
 }) {
+  const { t, locale } = useI18n()
+  const triggerSep = locale === 'en-US' ? ', ' : '、'
   // 单独维护逗号/顿号分隔字符串，避免输入中文顿号时被实时 split 吞掉光标
-  const [triggersText, setTriggersText] = useState(() => (entry.triggers || []).join('、'))
+  const [triggersText, setTriggersText] = useState(() => (entry.triggers || []).join(triggerSep))
 
   useEffect(() => {
-    setTriggersText((entry.triggers || []).join('、'))
-  }, [entry.id])
+    setTriggersText((entry.triggers || []).join(triggerSep))
+  }, [entry.id, triggerSep])
 
   function commitTriggers(raw: string) {
     const parsed = raw
@@ -1655,22 +1673,22 @@ function LoreEntryCard({
           type="text"
           value={entry.name}
           onChange={e => onChange({ name: e.target.value })}
-          placeholder="词条名称（如：空蝉 / 宗门旧事）"
+          placeholder={t('workshop.lore.namePlaceholder')}
         />
         <div className="ws-lore-head-actions">
           <button
             type="button"
             className={`ws-lore-enable-pill ${entry.enabled ? 'on' : ''}`}
             onClick={() => onChange({ enabled: !entry.enabled })}
-            title={entry.enabled ? '点击暂停此词条触发' : '点击启用此词条'}
+            title={entry.enabled ? t('workshop.lore.pauseTitle') : t('workshop.lore.enableTitle')}
           >
-            {entry.enabled ? '已启用' : '已停用'}
+            {entry.enabled ? t('workshop.enabled') : t('workshop.disabled')}
           </button>
           <button
             type="button"
             className="ws-example-remove"
             onClick={onRemove}
-            title="删除此境遇词条"
+            title={t('workshop.lore.deleteTitle')}
           >
             <Trash2 size={12} />
           </button>
@@ -1678,7 +1696,7 @@ function LoreEntryCard({
       </div>
 
       <div className="ws-lore-field">
-        <span className="ws-lore-label">触发词</span>
+        <span className="ws-lore-label">{t('workshop.lore.triggersLabel')}</span>
         <input
           className="form-input ws-example-input"
           type="text"
@@ -1688,18 +1706,18 @@ function LoreEntryCard({
             commitTriggers(e.target.value)
           }}
           onBlur={e => commitTriggers(e.target.value)}
-          placeholder="用顿号或逗号分隔，如：背叛、算计、凉薄、利益"
+          placeholder={t('workshop.lore.triggersPlaceholder')}
         />
       </div>
 
       <div className="ws-lore-field">
-        <span className="ws-lore-label">浮现内容</span>
+        <span className="ws-lore-label">{t('workshop.lore.contentLabel')}</span>
         <textarea
           className="form-input ws-example-textarea"
           rows={2}
           value={entry.content}
           onChange={e => onChange({ content: e.target.value })}
-          placeholder="触及这些话题时自然流露的眼神、口吻或过往记忆（1~3 句精炼描述）"
+          placeholder={t('workshop.lore.contentPlaceholder')}
         />
       </div>
     </div>
@@ -1745,6 +1763,7 @@ function SoulTab({
   onRequestUnlockGenome: () => Promise<void>
   onMergeLegacyPersonality: () => void
 }) {
+  const { t } = useI18n()
   const [identityOpen, setIdentityOpen] = useState(false)
   const [directiveOpen, setDirectiveOpen] = useState(false)
   const [examplesOpen, setExamplesOpen] = useState(false)
@@ -1806,16 +1825,16 @@ function SoulTab({
   return (
     <div className="tab-md-section tab-soul-enhanced">
       <div className="tab-md-header">
-        <h3><Sparkles size={14} className="tab-md-icon" /> 灵魂人设 (SOUL.md)</h3>
+        <h3><Sparkles size={14} className="tab-md-icon" /> {t('workshop.soul.title')}</h3>
         <p className="tab-md-desc">
-          核心底色、性格与反应机制、说话风格与个人边界（单一真相源；工程纪律请前往「能力」页签）
+          {t('workshop.soul.desc')}
         </p>
       </div>
 
       {hasLegacy && (
         <div className="ws-legacy-merge-banner">
           <div className="ws-legacy-merge-text">
-            检测到旧版性格文档（<code>PERSONALITY.md</code>，当前仍参与注入）。建议合入本卷以避免重复设定。
+            {t('workshop.soul.legacyPrefix')}<code>PERSONALITY.md</code>{t('workshop.soul.legacySuffix')}
           </div>
           <button
             type="button"
@@ -1823,7 +1842,7 @@ function SoulTab({
             onClick={onMergeLegacyPersonality}
           >
             <Merge size={13} />
-            <span>一键合入灵魂</span>
+            <span>{t('workshop.soul.mergeLegacyBtn')}</span>
           </button>
         </div>
       )}
@@ -1832,7 +1851,7 @@ function SoulTab({
         <MarkdownEditor
           value={value}
           onChange={onChange}
-          placeholder={`# SOUL.md\n\n## 核心底色\n...\n\n## 性格与说话风格\n- 说话节奏：\n- 口癖与表达习惯：\n\n## 情感规则与边界\n- 绝对不做的事：\n- 关键境遇反应：`}
+          placeholder={t('workshop.soul.editorPlaceholder')}
         />
       </div>
 
@@ -1845,14 +1864,14 @@ function SoulTab({
         >
           <span className="ws-soul-drawer-left">
             <Contact size={13} className="ws-voice-card-icon" />
-            <span className="ws-soul-drawer-title">名片定位</span>
+            <span className="ws-soul-drawer-title">{t('workshop.soul.identityTitle')}</span>
             <span className="ws-soul-drawer-badge">
-              {hasIdentityContent ? 'IDENTITY.md' : '未设置'}
+              {hasIdentityContent ? 'IDENTITY.md' : t('workshop.notSet')}
             </span>
           </span>
           <span className="ws-soul-drawer-right">
             <span className="ws-soul-drawer-hint ws-soul-drawer-hint--ellipsis">
-              {identityPreview || '角色对自我的简短认知与签名'}
+              {identityPreview || t('workshop.soul.identityHint')}
             </span>
             {identityOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </span>
@@ -1861,48 +1880,48 @@ function SoulTab({
         {identityOpen && (
           <div className="ws-soul-drawer-body">
             <p className="ws-soul-drawer-desc">
-              写入静态前缀缓存的自我名片（IDENTITY.md），用于锚定角色的第一人称身份认知、外在气质与代表签名。
+              {t('workshop.soul.identityDesc')}
             </p>
             <div className="form-group">
-              <label className="form-label">身份定位</label>
+              <label className="form-label">{t('workshop.soul.roleLabel')}</label>
               <textarea
                 className="form-input form-textarea-sm"
                 rows={2}
                 value={parsedIdentity.role}
                 onChange={e => updateIdentityField({ role: e.target.value })}
-                placeholder="如：万界如烟——穿越无数故事的同一个人"
+                placeholder={t('workshop.soul.rolePlaceholder')}
               />
             </div>
             <div className="ws-profile-grid-2">
               <div className="form-group">
-                <label className="form-label">外在风格</label>
+                <label className="form-label">{t('workshop.soul.styleLabel')}</label>
                 <textarea
                   className="form-input form-textarea-sm"
                   rows={2}
                   value={parsedIdentity.style}
                   onChange={e => updateIdentityField({ style: e.target.value })}
-                  placeholder="如：温婉如水，千面归一"
+                  placeholder={t('workshop.soul.stylePlaceholder')}
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">个性签名</label>
+                <label className="form-label">{t('workshop.soul.signatureLabel')}</label>
                 <textarea
                   className="form-input form-textarea-sm"
                   rows={2}
                   value={parsedIdentity.signature}
                   onChange={e => updateIdentityField({ signature: e.target.value })}
-                  placeholder="一句代表性签名…"
+                  placeholder={t('workshop.soul.signaturePlaceholder')}
                 />
               </div>
             </div>
             <div className="form-group">
-              <label className="form-label">名片附注（可选）</label>
+              <label className="form-label">{t('workshop.soul.extraBodyLabel')}</label>
               <textarea
                 className="form-input form-textarea-sm"
                 rows={4}
                 value={parsedIdentity.extraBody}
                 onChange={e => updateIdentityField({ extraBody: e.target.value })}
-                placeholder="简短的自我背景补白（长篇核心人设建议直接写在上方 SOUL.md 中）"
+                placeholder={t('workshop.soul.extraBodyPlaceholder')}
               />
             </div>
           </div>
@@ -1918,13 +1937,13 @@ function SoulTab({
         >
           <span className="ws-soul-drawer-left">
             <Zap size={13} className="ws-voice-card-icon" />
-            <span className="ws-soul-drawer-title">表达短指令</span>
+            <span className="ws-soul-drawer-title">{t('workshop.soul.directiveTitle')}</span>
             <span className="ws-soul-drawer-badge">
-              {directiveLen > 0 ? `${directiveLen}/200 字` : '未设置'}
+              {directiveLen > 0 ? t('workshop.soul.directiveBadge', { count: directiveLen }) : t('workshop.notSet')}
             </span>
           </span>
           <span className="ws-soul-drawer-right">
-            <span className="ws-soul-drawer-hint">陪伴态近因注入 · 抗 AI 腔</span>
+            <span className="ws-soul-drawer-hint">{t('workshop.soul.directiveHint')}</span>
             {directiveOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </span>
         </button>
@@ -1932,7 +1951,7 @@ function SoulTab({
         {directiveOpen && (
           <div className="ws-soul-drawer-body">
             <p className="ws-soul-drawer-desc">
-              仅在日常陪伴聊天时动态附加到本轮末尾（不击穿前缀缓存、不干扰工作模式），写 3~5 条控制语风与字数的硬规则效果最好。
+              {t('workshop.soul.directiveDesc')}
             </p>
             <textarea
               className="form-input form-textarea-sm ws-directive-textarea"
@@ -1940,10 +1959,10 @@ function SoulTab({
               maxLength={240}
               value={responseDirective}
               onChange={e => onResponseDirectiveChange(e.target.value)}
-              placeholder="例如：日常闲聊用自然短句，像微信聊天；严禁分点列清单或客服套话；绝不主动说出“我喜欢你”，保留克制留白。"
+              placeholder={t('workshop.soul.directivePlaceholder')}
             />
             <div className={`ws-char-counter ${directiveLen > 200 ? 'warn' : ''}`}>
-              建议控制在 200 字以内（当前 {directiveLen} 字）
+              {t('workshop.soul.directiveCounter', { count: directiveLen })}
             </div>
           </div>
         )}
@@ -1958,13 +1977,13 @@ function SoulTab({
         >
           <span className="ws-soul-drawer-left">
             <MessageSquareQuote size={13} className="ws-voice-card-icon" />
-            <span className="ws-soul-drawer-title">语感示范</span>
+            <span className="ws-soul-drawer-title">{t('workshop.soul.examplesTitle')}</span>
             <span className="ws-soul-drawer-badge">
-              {filledExampleCount > 0 ? `${filledExampleCount} 组` : '未设置'}
+              {filledExampleCount > 0 ? t('workshop.soul.examplesBadge', { count: filledExampleCount }) : t('workshop.notSet')}
             </span>
           </span>
           <span className="ws-soul-drawer-right">
-            <span className="ws-soul-drawer-hint">Few-Shot 锚定口吻与节奏</span>
+            <span className="ws-soul-drawer-hint">{t('workshop.soul.examplesHint')}</span>
             {examplesOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </span>
         </button>
@@ -1972,44 +1991,46 @@ function SoulTab({
         {examplesOpen && (
           <div className="ws-soul-drawer-body">
             <p className="ws-soul-drawer-desc">
-              编入静态缓存区。提供 2~4 组代表性对话（日常闲聊、关心/吃醋、干活切换），比多写几百字抽象形容词更能锁住活人感。
+              {t('workshop.soul.examplesDesc')}
             </p>
 
             {dialogueExamples.length === 0 ? (
-              <div className="ws-cap-muted-box">还没有示范对话，点击下方添加第一组。</div>
+              <div className="ws-cap-muted-box">{t('workshop.soul.examplesEmpty')}</div>
             ) : (
               <div className="ws-examples-list">
                 {dialogueExamples.map((ex, idx) => (
                   <div key={idx} className="ws-example-card">
                     <div className="ws-example-card-head">
-                      <span className="ws-example-index">示例 {idx + 1}</span>
+                      <span className="ws-example-index">{t('workshop.soul.exampleIndex', { index: idx + 1 })}</span>
                       <button
                         type="button"
                         className="ws-example-remove"
                         onClick={() => handleRemoveExample(idx)}
-                        title="删除此组示例"
+                        title={t('workshop.soul.deleteExampleTitle')}
                       >
                         <Trash2 size={12} />
                       </button>
                     </div>
                     <div className="ws-example-field">
-                      <span className="ws-example-role">我说</span>
+                      <span className="ws-example-role">{t('workshop.soul.exampleUserRole')}</span>
                       <input
                         className="form-input ws-example-input"
                         type="text"
                         value={ex.user}
                         onChange={e => handleUpdateExample(idx, { user: e.target.value })}
-                        placeholder="用户说的一句话，如：今天好累啊，bug 调了一整晚"
+                        placeholder={t('workshop.soul.exampleUserPlaceholder')}
                       />
                     </div>
                     <div className="ws-example-field">
-                      <span className="ws-example-role ws-example-role--char">{agentName || 'TA'}回</span>
+                      <span className="ws-example-role ws-example-role--char">
+                        {t('workshop.soul.exampleAssistantRole', { name: agentName || t('workshop.soul.defaultPronoun') })}
+                      </span>
                       <textarea
                         className="form-input ws-example-textarea"
                         rows={2}
                         value={ex.assistant}
                         onChange={e => handleUpdateExample(idx, { assistant: e.target.value })}
-                        placeholder="角色最自然的回应方式（第一人称，带出真实口吻与节奏）"
+                        placeholder={t('workshop.soul.exampleAssistantPlaceholder')}
                       />
                     </div>
                   </div>
@@ -2024,7 +2045,7 @@ function SoulTab({
                 onClick={handleAddExample}
               >
                 <Plus size={13} />
-                <span>添加示范对话</span>
+                <span>{t('workshop.soul.addExampleBtn')}</span>
               </button>
             )}
           </div>
@@ -2040,13 +2061,15 @@ function SoulTab({
         >
           <span className="ws-soul-drawer-left">
             <BookMarked size={13} className="ws-voice-card-icon" />
-            <span className="ws-soul-drawer-title">境遇词条</span>
+            <span className="ws-soul-drawer-title">{t('workshop.lore.title')}</span>
             <span className="ws-soul-drawer-badge">
-              {enabledLoreCount > 0 ? `${enabledLoreCount} 条生效` : (loreEntries.length > 0 ? `${loreEntries.length} 条` : '未设置')}
+              {enabledLoreCount > 0
+                ? t('workshop.lore.badgeActive', { count: enabledLoreCount })
+                : (loreEntries.length > 0 ? t('workshop.lore.badgeTotal', { count: loreEntries.length }) : t('workshop.notSet'))}
             </span>
           </span>
           <span className="ws-soul-drawer-right">
-            <span className="ws-soul-drawer-hint">命中话题按需浮现 · 平时零开销</span>
+            <span className="ws-soul-drawer-hint">{t('workshop.lore.hint')}</span>
             {loreOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </span>
         </button>
@@ -2054,11 +2077,11 @@ function SoulTab({
         {loreOpen && (
           <div className="ws-soul-drawer-body">
             <p className="ws-soul-drawer-desc">
-              存放“平时不常驻、只有聊到特定境遇/往事才自然浮现”的侧面与设定（如柳如烟的五重心魂或角色的隐藏背景）。不触发时零 Token 占用，绝不串戏。
+              {t('workshop.lore.desc')}
             </p>
 
             {loreEntries.length === 0 ? (
-              <div className="ws-cap-muted-box">还没有境遇词条；纯日常角色可留空，或点击下方添加一条按需设定。</div>
+              <div className="ws-cap-muted-box">{t('workshop.lore.empty')}</div>
             ) : (
               <div className="ws-examples-list">
                 {loreEntries.map((entry, idx) => (
@@ -2079,7 +2102,7 @@ function SoulTab({
                 onClick={handleAddLore}
               >
                 <Plus size={13} />
-                <span>添加境遇词条</span>
+                <span>{t('workshop.lore.addBtn')}</span>
               </button>
             )}
           </div>
@@ -2094,11 +2117,11 @@ function SoulTab({
               ? <Unlock size={14} className="ws-genome-lock-icon unlocked" />
               : <Lock size={14} className="ws-genome-lock-icon" />}
             <div className="ws-genome-lock-meta">
-              <span className="ws-genome-lock-title">出厂基因与绝对红线 (GENOME.md)</span>
+              <span className="ws-genome-lock-title">{t('workshop.genome.title')}</span>
               <span className="ws-genome-lock-sub">
                 {geneEditorEnabled
-                  ? '已解锁编辑 · 修改底层血统与红线前请谨慎核对'
-                  : '已锁定保护 · 防止角色在长期记忆与反思中漂移'}
+                  ? t('workshop.genome.unlockedSub')
+                  : t('workshop.genome.lockedSub')}
               </span>
             </div>
           </div>
@@ -2113,7 +2136,7 @@ function SoulTab({
                 }}
               >
                 <Unlock size={12} />
-                <span>解锁编辑</span>
+                <span>{t('workshop.genome.unlockBtn')}</span>
               </button>
             )}
             <button
@@ -2121,7 +2144,7 @@ function SoulTab({
               className="ws-subtle-btn"
               onClick={() => setGenomeOpen(s => !s)}
             >
-              <span>{genomeOpen ? '收起' : (geneEditorEnabled ? '编辑' : '只读预览')}</span>
+              <span>{genomeOpen ? t('workshop.collapse') : (geneEditorEnabled ? t('workshop.mdEditor.edit') : t('workshop.genome.readonlyPreview'))}</span>
               {genomeOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
           </div>
@@ -2134,12 +2157,12 @@ function SoulTab({
                 <MarkdownEditor
                   value={genomeMd}
                   onChange={onGenomeChange}
-                  placeholder={`# GENOME.md — 出厂基因\n\n## 血脉\n...\n\n## 绝对禁忌（不可违反）\n...`}
+                  placeholder={t('workshop.genome.placeholder')}
                 />
               </div>
             ) : (
               <pre className="ws-genome-readonly-pre">
-                {genomeMd.trim() || '（该角色未定义 GENOME.md）'}
+                {genomeMd.trim() || t('workshop.genome.empty')}
               </pre>
             )}
           </div>

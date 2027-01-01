@@ -4,6 +4,7 @@
  * 简约设计：textarea + 可选预览模式，无依赖
  */
 import { useState } from 'react'
+import { useI18n } from '../../i18n'
 
 interface MarkdownEditorProps {
   value: string
@@ -29,6 +30,7 @@ export default function MarkdownEditor({
   className = '',
   readOnly = false,
 }: MarkdownEditorProps) {
+  const { t } = useI18n()
   const [showPreview, setShowPreview] = useState(false)
 
   return (
@@ -40,21 +42,21 @@ export default function MarkdownEditor({
             onClick={() => setShowPreview(false)}
             type="button"
           >
-            编辑
+            {t('workshop.mdEditor.edit')}
           </button>
           <button
             className={`md-editor-toggle ${showPreview ? 'active' : ''}`}
             onClick={() => setShowPreview(true)}
             type="button"
           >
-            预览
+            {t('workshop.mdEditor.preview')}
           </button>
         </div>
       )}
       {showPreview || readOnly ? (
         <div className="md-editor-preview">
           {value || (
-            <span className="md-editor-placeholder">{placeholder || '暂无内容'}</span>
+            <span className="md-editor-placeholder">{placeholder || t('workshop.mdEditor.empty')}</span>
           )}
         </div>
       ) : (

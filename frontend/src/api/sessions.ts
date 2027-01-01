@@ -420,6 +420,51 @@ export async function reactivateSession(sessionId: string): Promise<Session> {
 
 // ====== 会话工作区绑定与 @ 上下文检索 ======
 
+export interface SessionStoragePathInfo {
+  session_id: string
+  session_dir: string
+  dir_exists: boolean
+  transcript_path: string
+  transcript_exists: boolean
+  session_meta_path: string
+  meta_exists: boolean
+  /** 优先指向 transcript.jsonl（存在时），否则回落至 session_dir */
+  primary_path: string
+  workspace_path?: string | null
+  outputs_dir?: string | null
+  outputs_exists?: boolean
+}
+
+export async function getSessionStoragePath(sessionId: string): Promise<SessionStoragePathInfo> {
+  const res = await noStoreFetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/path`)
+  if (!res.ok) {
+    let detail = `获取会话路径失败 (HTTP ${res.status})`
+    try {
+      const data = await res.json()
+      if (data?.detail) detail = String(data.detail)
+    } catch { /* swallow */ }
+    throw new Error(detail)
+  }
+  return res.json()
+}
+
+export async function openSessionFolder(
+  sessionId: string,
+): Promise<{ success: boolean; path?: string; error?: string }> {
+  const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/open-folder`, {
+    method: 'POST',
+  })
+  if (!res.ok) {
+    let detail = `打开会话目录失败 (HTTP ${res.status})`
+    try {
+      const data = await res.json()
+      if (data?.detail) detail = String(data.detail)
+    } catch { /* swallow */ }
+    throw new Error(detail)
+  }
+  return res.json()
+}
+
 export interface SessionWorkspaceState {
   session_id: string
   workspace_path: string | null

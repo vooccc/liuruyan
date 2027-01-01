@@ -9,6 +9,7 @@ v1 routes 仍直接在 main.py 上 ``@app.post/@app.get``。
 
 from .agent_state_routes import router as agent_state_router
 from .agents_routes import router as agents_router
+from .canvas_routes import router as canvas_router
 from .channels_web import router as channels_web_router
 from .chat_io_routes import router as chat_io_router
 from .cron_routes import router as cron_router
@@ -36,6 +37,7 @@ from .utility_routes import router as utility_router
 __all__ = [
     "agent_state_router",
     "agents_router",
+    "canvas_router",
     "channels_web_router",
     "chat_io_router",
     "cron_router",

@@ -63,6 +63,172 @@ export interface TaskDockHandoff {
 
 const LRU_CAPACITY = 5
 
+const TASK_STATUS_ALIASES: Record<string, TaskStatus> = {
+  pending: 'pending',
+  todo: 'pending',
+  queued: 'pending',
+  not_started: 'pending',
+  open: 'pending',
+  in_progress: 'in_progress',
+  'in-progress': 'in_progress',
+  inprogress: 'in_progress',
+  doing: 'in_progress',
+  running: 'in_progress',
+  working: 'in_progress',
+  active: 'in_progress',
+  completed: 'completed',
+  complete: 'completed',
+  done: 'completed',
+  finished: 'completed',
+  success: 'completed',
+  succeeded: 'completed',
+  failed: 'failed',
+  fail: 'failed',
+  error: 'failed',
+  blocked: 'failed',
+  stale: 'stale',
+  cancelled: 'stale',
+  canceled: 'stale',
+  skipped: 'stale',
+}
+
+/** 每次写入某个 sid 的单调序号（用于丢弃晚到的过期 GET /tasks 响应，防止覆盖更新鲜的流/WS 快照） */
+const writeSeqBySession = new Map<string, number>()
+
+function bumpTasksWriteSeq(sid: string): number {
+  const next = (writeSeqBySession.get(sid) ?? 0) + 1
+  writeSeqBySession.set(sid, next)
+  return next
+}
+
+export function getTasksWriteSeq(sid: string): number {
+  return writeSeqBySession.get(sid) ?? 0
+}
+
+function normalizeTaskStatus(raw: unknown): TaskStatus {
+  if (typeof raw !== 'string') return 'pending'
+  return TASK_STATUS_ALIASES[raw.trim().toLowerCase()] ?? 'pending'
+}
+
+/** 将后端 tasks_changed 快照或 todo_write 返回的 todos 数组归一为 Task[]。非数组返回 null。 */
+export function normalizeTasksPayload(
+  rawTasks: unknown,
+  fallbackSid?: string | null,
+  fallbackAgentId?: string | null,
+): Task[] | null {
+  if (!Array.isArray(rawTasks)) return null
+  const nowSec = Date.now() / 1000
+  const normalized: Task[] = []
+
+  for (let idx = 0; idx < rawTasks.length; idx += 1) {
+    const raw = rawTasks[idx]
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const rec = raw as Record<string, any>
+    const id = rec.id != null ? String(rec.id).trim() : String(idx + 1)
+    const rawTitle = rec.title ?? rec.content ?? rec.step ?? rec.subject ?? rec.name
+    const title = typeof rawTitle === 'string' ? rawTitle.trim() : ''
+    if (!id || !title) continue
+    const owner =
+      typeof rec.owner === 'string' && rec.owner.trim()
+        ? rec.owner
+        : (fallbackAgentId ?? null)
+    const agentId =
+      typeof rec.agent_id === 'string' && rec.agent_id.trim()
+        ? rec.agent_id
+        : (owner ?? fallbackAgentId ?? null)
+    normalized.push({
+      id,
+      step_key: typeof rec.step_key === 'string' ? rec.step_key : undefined,
+      title,
+      description: typeof rec.description === 'string' ? rec.description : '',
+      status: normalizeTaskStatus(rec.status),
+      priority:
+        rec.priority === 'high' || rec.priority === 'medium' || rec.priority === 'low'
+          ? rec.priority
+          : undefined,
+      owner,
+      position:
+        typeof rec.position === 'number' && Number.isFinite(rec.position)
+          ? rec.position
+          : idx,
+      created_at:
+        typeof rec.created_at === 'number' && Number.isFinite(rec.created_at)
+          ? rec.created_at
+          : nowSec,
+      started_at:
+        typeof rec.started_at === 'number' && Number.isFinite(rec.started_at)
+          ? rec.started_at
+          : null,
+      updated_at:
+        typeof rec.updated_at === 'number' && Number.isFinite(rec.updated_at)
+          ? rec.updated_at
+          : nowSec,
+      metadata: rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : undefined,
+      session_id: typeof rec.session_id === 'string' ? rec.session_id : (fallbackSid ?? null),
+      agent_id: agentId,
+    })
+  }
+  return normalized
+}
+
+/**
+ * 直接把主聊 SSE 流里收到的 `todo_write` `tool_result` JSON 同步进 `tasksStore`。
+ *
+ * 解决“后端短连接/WS 抖动时，正文 `todo_write` 已 4/4 完成但底部 InlineTasksPanel 仍卡在旧步骤”
+ * 的双源脱节问题。
+ */
+export function syncTodoWriteResultToTasksStore(
+  sid: string,
+  rawResult: unknown,
+  options?: { agentId?: string | null; merge?: boolean },
+): boolean {
+  if (!sid || !rawResult) return false
+  let parsed: Record<string, any> | null = null
+  if (typeof rawResult === 'string') {
+    const trimmed = rawResult.trim()
+    if (!trimmed.startsWith('{')) return false
+    try {
+      const obj = JSON.parse(trimmed)
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsed = obj as Record<string, any>
+      }
+    } catch {
+      return false
+    }
+  } else if (typeof rawResult === 'object' && !Array.isArray(rawResult)) {
+    parsed = rawResult as Record<string, any>
+  }
+
+  if (!parsed || parsed.success !== true || !Array.isArray(parsed.todos)) {
+    return false
+  }
+
+  const fallbackAgentId = options?.agentId ?? null
+  const incoming = normalizeTasksPayload(parsed.todos, sid, fallbackAgentId)
+  if (incoming === null) return false
+
+  const store = useTasksStore.getState()
+  if (options?.merge) {
+    store.setTasks(sid, incoming)
+    return true
+  }
+
+  const existing = store.tasksBySession[sid] ?? []
+  const scopeAgentId =
+    fallbackAgentId ||
+    incoming.find((t) => t.agent_id)?.agent_id ||
+    incoming.find((t) => t.owner)?.owner ||
+    null
+
+  if (scopeAgentId && existing.some((t) => t.agent_id && t.agent_id !== scopeAgentId)) {
+    const preserved = existing.filter((t) => t.agent_id && t.agent_id !== scopeAgentId)
+    store.setTasks(sid, [...preserved, ...incoming])
+  } else {
+    store.setTasks(sid, incoming)
+  }
+  return true
+}
+
 interface TasksStore {
   tasksBySession: Record<string, Task[]>
   lastFetchAt: Record<string, number>
@@ -122,6 +288,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
   accessOrder: [],
 
   setTasks: (sid, tasks) => set((state) => {
+    bumpTasksWriteSeq(sid)
     const nextOrder = state.accessOrder.filter((s) => s !== sid)
     nextOrder.push(sid)
 
@@ -140,6 +307,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
       delete nextAllDoneAt[evict]
       delete nextCollapsed[evict]
       delete nextDockHandoff[evict]
+      writeSeqBySession.delete(evict)
     }
 
     return {
@@ -155,6 +323,7 @@ export const useTasksStore = create<TasksStore>((set, get) => ({
   getTasks: (sid) => get().tasksBySession[sid] ?? [],
 
   clearSession: (sid) => set((state) => {
+    bumpTasksWriteSeq(sid)
     const { [sid]: _, ...rest } = state.tasksBySession
     const { [sid]: __, ...restFetch } = state.lastFetchAt
     const { [sid]: ___, ...restAllDone } = state.allDoneAt

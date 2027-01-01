@@ -34,6 +34,7 @@ import {
   updateAgentTTSOverride,
   uploadAgentReference,
 } from '../api/tts'
+import { useI18n, type TranslationKey } from '../i18n'
 
 interface VoiceTabProps {
   agentId: string
@@ -42,17 +43,13 @@ interface VoiceTabProps {
   onOpenGlobalSettings?: () => void
 }
 
-const PROVIDER_OPTIONS: Array<{ value: TTSProviderType; label: string }> = [
-  { value: 'openai_compat', label: 'OpenAI 兼容' },
-  { value: 'gptsovits_compat', label: 'GPT-SoVITS / Qwen3TTS' },
-  { value: 'baidu_compat', label: '百度云' },
-  { value: 'aliyun_compat', label: '阿里云' },
-  { value: 'tencent_compat', label: '腾讯云' },
+const PROVIDER_OPTIONS: Array<{ value: TTSProviderType; labelKey: TranslationKey }> = [
+  { value: 'openai_compat', labelKey: 'workshop.voice.provider.openai' },
+  { value: 'gptsovits_compat', labelKey: 'workshop.voice.provider.gptsovitsFull' },
+  { value: 'baidu_compat', labelKey: 'workshop.voice.provider.baidu' },
+  { value: 'aliyun_compat', labelKey: 'workshop.voice.provider.aliyun' },
+  { value: 'tencent_compat', labelKey: 'workshop.voice.provider.tencent' },
 ]
-
-function labelOfProvider(t?: string) {
-  return PROVIDER_OPTIONS.find((o) => o.value === t)?.label || '未配置'
-}
 
 export default function CharacterWorkshopVoiceTab({
   agentId,
@@ -60,6 +57,12 @@ export default function CharacterWorkshopVoiceTab({
   onOverrideChange,
   onOpenGlobalSettings,
 }: VoiceTabProps) {
+  const { t } = useI18n()
+  const labelOfProvider = (providerType?: string) => {
+    const hit = PROVIDER_OPTIONS.find((o) => o.value === providerType)
+    return hit ? t(hit.labelKey) : t('workshop.voice.notConfigured')
+  }
+
   const [draft, setDraft] = useState<TTSAgentOverride>({})
   const [globalCfg, setGlobalCfg] = useState<TTSConfigResponse | null>(null)
   const [refFiles, setRefFiles] = useState<TTSAgentReference[]>([])
@@ -70,7 +73,9 @@ export default function CharacterWorkshopVoiceTab({
 
   // 紧凑自定义试听 & 参考音频小播放
   const [tryText, setTryText] = useState(() =>
-    agentName ? `你好，我是${agentName}。` : '你好，这是我的声音。',
+    agentName
+      ? t('workshop.voice.defaultSampleWithName', { name: agentName })
+      : t('workshop.voice.defaultSample'),
   )
   const [testing, setTesting] = useState(false)
   const [playingKey, setPlayingKey] = useState<string | null>(null)
@@ -174,12 +179,12 @@ export default function CharacterWorkshopVoiceTab({
           onOverrideChange?.(res.override)
         }
       } catch (e: any) {
-        setActionErr(String(e?.detail || e?.message || '保存音色覆盖失败'))
+        setActionErr(String(e?.detail || e?.message || t('workshop.voice.saveOverrideFailed')))
       } finally {
         setSaving(false)
       }
     },
-    [agentId, draft, onOverrideChange],
+    [agentId, draft, onOverrideChange, t],
   )
 
   const handleClearAll = useCallback(async () => {
@@ -190,11 +195,11 @@ export default function CharacterWorkshopVoiceTab({
       setDraft({})
       onOverrideChange?.({})
     } catch (e: any) {
-      setActionErr(String(e?.detail || e?.message || '清除失败'))
+      setActionErr(String(e?.detail || e?.message || t('workshop.voice.clearFailed')))
     } finally {
       setSaving(false)
     }
-  }, [agentId, onOverrideChange])
+  }, [agentId, onOverrideChange, t])
 
   const handleUploadFile = useCallback(
     async (file: File) => {
@@ -205,12 +210,12 @@ export default function CharacterWorkshopVoiceTab({
         await updateField('gptsovits_refer_wav_path', res.rel_path)
         await refreshRefFiles()
       } catch (e: any) {
-        setActionErr(`上传失败：${e?.detail || e?.message || e}`)
+        setActionErr(t('workshop.voice.uploadFailed', { error: String(e?.detail || e?.message || e || '') }))
       } finally {
         setSaving(false)
       }
     },
-    [agentId, refreshRefFiles, updateField],
+    [agentId, refreshRefFiles, updateField, t],
   )
 
   const handleDeleteReference = useCallback(
@@ -224,12 +229,12 @@ export default function CharacterWorkshopVoiceTab({
         }
         await refreshRefFiles()
       } catch (e: any) {
-        setActionErr(`删除失败：${e?.detail || e?.message || e}`)
+        setActionErr(t('workshop.voice.deleteFailed', { error: String(e?.detail || e?.message || e || '') }))
       } finally {
         setSaving(false)
       }
     },
-    [agentId, draft.gptsovits_refer_wav_path, refreshRefFiles, updateField],
+    [agentId, draft.gptsovits_refer_wav_path, refreshRefFiles, updateField, t],
   )
 
   const handleTest = useCallback(async () => {
@@ -252,13 +257,13 @@ export default function CharacterWorkshopVoiceTab({
   }, [agentId, playUrl, playingKey, stopAudio, tryText])
 
   if (loading) {
-    return <div className="ws-voice-panel-loading">加载语音配置中…</div>
+    return <div className="ws-voice-panel-loading">{t('workshop.voice.loading')}</div>
   }
   if (loadErr) {
     return (
       <div className="ws-voice-panel-err">
         <AlertCircle size={13} />
-        <span>加载失败：{loadErr}</span>
+        <span>{t('workshop.voice.loadFailed', { error: loadErr || '' })}</span>
       </div>
     )
   }
@@ -275,7 +280,7 @@ export default function CharacterWorkshopVoiceTab({
   const baiduGlobalLabel = (() => {
     const gid = globalCfg?.config.baidu_voice
     const hit = baiduVoices.find((v) => v.per === gid)
-    return hit ? hit.name : `音色 ${gid ?? 0}`
+    return hit ? hit.name : t('workshop.voice.voiceIdLabel', { id: gid ?? 0 })
   })()
 
   // 阿里云音色辅助
@@ -304,7 +309,7 @@ export default function CharacterWorkshopVoiceTab({
       <div className="ws-voice-panel-top">
         <div className="ws-voice-engine-wrap">
           <label className="ws-voice-inline-label" htmlFor={`ws-voice-engine-${agentId}`}>
-            合成引擎
+            {t('workshop.voice.engineLabel')}
           </label>
           <select
             id={`ws-voice-engine-${agentId}`}
@@ -312,15 +317,15 @@ export default function CharacterWorkshopVoiceTab({
             value={draft.provider_type || ''}
             onChange={(e) => void updateField('provider_type', (e.target.value || '') as TTSProviderType | '')}
           >
-            <option value="">跟随全局（{labelOfProvider(globalCfg?.config.provider_type)}）</option>
+            <option value="">{t('workshop.voice.followGlobalWithVal', { value: labelOfProvider(globalCfg?.config.provider_type) })}</option>
             {PROVIDER_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
+              <option key={opt.value} value={opt.value}>{t(opt.labelKey)}</option>
             ))}
           </select>
           {saving && (
             <span className="ws-voice-save-state">
               <Loader2 size={11} className="spin" />
-              <span>已同步</span>
+              <span>{t('workshop.voice.synced')}</span>
             </span>
           )}
         </div>
@@ -329,9 +334,9 @@ export default function CharacterWorkshopVoiceTab({
             type="button"
             className="ws-link-btn ws-voice-global-link"
             onClick={onOpenGlobalSettings}
-            title="前往「设置 → 辅助功能 → 语音输出」配置全局 API Key 与默认参数"
+            title={t('workshop.voice.openGlobalSettingsTitle')}
           >
-            <span>全局语音设置</span>
+            <span>{t('workshop.voice.globalSettingsLink')}</span>
             <ExternalLink size={11} />
           </button>
         )}
@@ -342,7 +347,7 @@ export default function CharacterWorkshopVoiceTab({
         {effectiveProvider === 'baidu_compat' && (
           <div className="ws-voice-grid-2">
             <div className="ws-voice-field">
-              <label className="ws-voice-field-label">百度音色</label>
+              <label className="ws-voice-field-label">{t('workshop.voice.baiduVoice')}</label>
               <select
                 className="form-input ws-voice-compact-select"
                 value={draft.baidu_voice === undefined ? '' : (baiduIsCustom ? '__custom__' : String(draft.baidu_voice))}
@@ -352,18 +357,18 @@ export default function CharacterWorkshopVoiceTab({
                   else if (v !== '__custom__') void updateField('baidu_voice', Number(v))
                 }}
               >
-                <option value="">跟随全局（{baiduGlobalLabel}）</option>
+                <option value="">{t('workshop.voice.followGlobalWithVal', { value: baiduGlobalLabel || '' })}</option>
                 {baiduVoices.map((v) => (
                   <option key={v.per} value={String(v.per)}>
                     {v.name}{v.style ? ` · ${v.style}` : ''}
                   </option>
                 ))}
-                {baiduIsCustom && <option value="__custom__">自定义 ID ({draft.baidu_voice})</option>}
+                {baiduIsCustom && <option value="__custom__">{t('workshop.voice.customId', { id: draft.baidu_voice ?? '' })}</option>}
               </select>
             </div>
             <div className="ws-voice-field">
               <label className="ws-voice-field-label">
-                语速（{draft.baidu_speed ?? globalCfg?.config.baidu_speed ?? 5} / 15）
+                {t('workshop.voice.baiduSpeed', { speed: draft.baidu_speed ?? globalCfg?.config.baidu_speed ?? 5 })}
               </label>
               <div className="ws-voice-slider-row">
                 <input
@@ -382,7 +387,7 @@ export default function CharacterWorkshopVoiceTab({
         {effectiveProvider === 'aliyun_compat' && (
           <div className="ws-voice-grid-2">
             <div className="ws-voice-field">
-              <label className="ws-voice-field-label">阿里云音色</label>
+              <label className="ws-voice-field-label">{t('workshop.voice.aliyunVoice')}</label>
               <select
                 className="form-input ws-voice-compact-select"
                 value={draft.aliyun_voice === undefined ? '' : (aliyunIsCustom ? '__custom__' : draft.aliyun_voice)}
@@ -392,23 +397,23 @@ export default function CharacterWorkshopVoiceTab({
                   else if (v !== '__custom__') void updateField('aliyun_voice', v)
                 }}
               >
-                <option value="">跟随全局（{aliyunGlobalLabel}）</option>
+                <option value="">{t('workshop.voice.followGlobalWithVal', { value: aliyunGlobalLabel || '' })}</option>
                 {aliyunVoices.map((v) => (
                   <option key={v.voice} value={v.voice}>
                     {v.name}{v.style ? ` · ${v.style}` : ''}
                   </option>
                 ))}
-                {aliyunIsCustom && <option value="__custom__">自定义（{draft.aliyun_voice}）</option>}
+                {aliyunIsCustom && <option value="__custom__">{t('workshop.voice.customVal', { value: draft.aliyun_voice || '' })}</option>}
               </select>
             </div>
             <div className="ws-voice-field">
-              <label className="ws-voice-field-label">情感风格（支持多情感音色）</label>
+              <label className="ws-voice-field-label">{t('workshop.voice.aliyunEmotion')}</label>
               <select
                 className="form-input ws-voice-compact-select"
                 value={draft.aliyun_emotion || ''}
                 onChange={(e) => void updateField('aliyun_emotion', e.target.value || '')}
               >
-                <option value="">跟随全局</option>
+                <option value="">{t('workshop.voice.followGlobal')}</option>
                 {aliyunEmotions
                   .filter((opt) => opt.value)
                   .map((opt) => (
@@ -421,12 +426,12 @@ export default function CharacterWorkshopVoiceTab({
 
         {effectiveProvider === 'tencent_compat' && (
           <div className="ws-voice-field">
-            <label className="ws-voice-field-label">腾讯云音色 VoiceType ID</label>
+            <label className="ws-voice-field-label">{t('workshop.voice.tencentVoiceType')}</label>
             <input
               className="form-input ws-voice-compact-input"
               type="number"
               value={draft.tencent_voice_type ?? ''}
-              placeholder={`跟随全局（${globalCfg?.config.tencent_voice_type ?? 101001}）`}
+              placeholder={t('workshop.voice.followGlobalWithVal', { value: globalCfg?.config.tencent_voice_type ?? 101001 })}
               onChange={(e) => {
                 const raw = e.target.value.trim()
                 void updateField('tencent_voice_type', raw ? Number(raw) : '')
@@ -439,13 +444,13 @@ export default function CharacterWorkshopVoiceTab({
           <>
             <div className="ws-voice-grid-2">
               <div className="ws-voice-field">
-                <label className="ws-voice-field-label">音色 Voice</label>
+                <label className="ws-voice-field-label">{t('workshop.voice.openaiVoice')}</label>
                 <input
                   className="form-input ws-voice-compact-input"
                   type="text"
                   list={`ws-openai-voices-${agentId}`}
                   value={draft.voice || ''}
-                  placeholder={`跟随全局（${globalCfg?.config.voice || 'alloy'}）`}
+                  placeholder={t('workshop.voice.followGlobalWithVal', { value: globalCfg?.config.voice || 'alloy' })}
                   onChange={(e) => void updateField('voice', e.target.value || '')}
                 />
                 {uniqueOpenaiVoices.length > 0 && (
@@ -457,19 +462,19 @@ export default function CharacterWorkshopVoiceTab({
                 )}
               </div>
               <div className="ws-voice-field">
-                <label className="ws-voice-field-label">模型 Model</label>
+                <label className="ws-voice-field-label">{t('workshop.voice.openaiModel')}</label>
                 <input
                   className="form-input ws-voice-compact-input"
                   type="text"
                   value={draft.model || ''}
-                  placeholder={`跟随全局（${globalCfg?.config.model || 'tts-1'}）`}
+                  placeholder={t('workshop.voice.followGlobalWithVal', { value: globalCfg?.config.model || 'tts-1' })}
                   onChange={(e) => void updateField('model', e.target.value || '')}
                 />
               </div>
             </div>
             <div className="ws-voice-field">
               <label className="ws-voice-field-label">
-                语速（{(draft.speed ?? globalCfg?.config.speed ?? 1.0).toFixed(2)}x）
+                {t('workshop.voice.openaiSpeed', { speed: (draft.speed ?? globalCfg?.config.speed ?? 1.0).toFixed(2) })}
               </label>
               <div className="ws-voice-slider-row">
                 <input
@@ -488,7 +493,7 @@ export default function CharacterWorkshopVoiceTab({
         {effectiveProvider === 'gptsovits_compat' && (
           <div className="ws-voice-sovits-wrap">
             <div className="ws-voice-ref-head">
-              <span className="ws-voice-field-label">角色参考音频（5~10 秒清晰人声）</span>
+              <span className="ws-voice-field-label">{t('workshop.voice.sovitsRefLabel')}</span>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -508,13 +513,13 @@ export default function CharacterWorkshopVoiceTab({
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={11} />
-                <span>上传音频</span>
+                <span>{t('workshop.voice.uploadAudio')}</span>
               </button>
             </div>
 
             {refFiles.length === 0 ? (
               <div className="ws-voice-empty-ref">
-                暂无参考音频；点击右上角「上传音频」绑定专属克隆声线，或留空继承全局。
+                {t('workshop.voice.emptyRef')}
               </div>
             ) : (
               <div className="ws-voice-ref-list">
@@ -536,7 +541,7 @@ export default function CharacterWorkshopVoiceTab({
                       <button
                         type="button"
                         className="ws-voice-icon-btn"
-                        title={isPlayingThis ? '停止播放' : '试听原声参考'}
+                        title={isPlayingThis ? t('workshop.voice.stopPlay') : t('workshop.voice.previewRef')}
                         onClick={() => playUrl(getAgentReferenceUrl(agentId, f.filename), refKey, false)}
                       >
                         {isPlayingThis ? <Square size={10} fill="currentColor" /> : <Play size={11} />}
@@ -544,7 +549,7 @@ export default function CharacterWorkshopVoiceTab({
                       <button
                         type="button"
                         className="ws-voice-icon-btn is-danger"
-                        title="删除此参考音频"
+                        title={t('workshop.voice.deleteRefTitle')}
                         onClick={() => void handleDeleteReference(f.filename)}
                       >
                         <Trash2 size={11} />
@@ -560,7 +565,7 @@ export default function CharacterWorkshopVoiceTab({
               className="ws-voice-adv-toggle"
               onClick={() => setAdvancedOpen((v) => !v)}
             >
-              <span>高级参数（服务地址 / 文字稿 / 语种）</span>
+              <span>{t('workshop.voice.advancedParams')}</span>
               {advancedOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </button>
 
@@ -568,46 +573,46 @@ export default function CharacterWorkshopVoiceTab({
               <div className="ws-voice-adv-box">
                 <div className="ws-voice-grid-2">
                   <div className="ws-voice-field">
-                    <label className="ws-voice-field-label">服务地址</label>
+                    <label className="ws-voice-field-label">{t('workshop.voice.baseUrl')}</label>
                     <input
                       className="form-input ws-voice-compact-input"
                       type="text"
                       value={draft.gptsovits_base_url || ''}
-                      placeholder={`跟随全局（${globalCfg?.config.gptsovits_base_url || 'http://127.0.0.1:9880'}）`}
+                      placeholder={t('workshop.voice.followGlobalWithVal', { value: globalCfg?.config.gptsovits_base_url || 'http://127.0.0.1:9880' })}
                       onChange={(e) => void updateField('gptsovits_base_url', e.target.value || '')}
                     />
                   </div>
                   <div className="ws-voice-field">
-                    <label className="ws-voice-field-label">文本语言</label>
+                    <label className="ws-voice-field-label">{t('workshop.voice.textLang')}</label>
                     <select
                       className="form-input ws-voice-compact-select"
                       value={draft.gptsovits_text_lang || ''}
                       onChange={(e) => void updateField('gptsovits_text_lang', e.target.value || '')}
                     >
-                      <option value="">跟随全局（{globalCfg?.config.gptsovits_text_lang || 'zh'}）</option>
-                      <option value="zh">zh · 中文</option>
-                      <option value="ja">ja · 日文</option>
-                      <option value="en">en · 英文</option>
+                      <option value="">{t('workshop.voice.followGlobalWithVal', { value: globalCfg?.config.gptsovits_text_lang || 'zh' })}</option>
+                      <option value="zh">{t('workshop.voice.langZh')}</option>
+                      <option value="ja">{t('workshop.voice.langJa')}</option>
+                      <option value="en">{t('workshop.voice.langEn')}</option>
                     </select>
                   </div>
                 </div>
                 <div className="ws-voice-field">
-                  <label className="ws-voice-field-label">参考音频文字稿（日/英文推荐填写）</label>
+                  <label className="ws-voice-field-label">{t('workshop.voice.promptTextLabel')}</label>
                   <input
                     className="form-input ws-voice-compact-input"
                     type="text"
                     value={draft.gptsovits_prompt_text || ''}
-                    placeholder={`跟随全局（${globalCfg?.config.gptsovits_prompt_text || '未填'}）`}
+                    placeholder={t('workshop.voice.followGlobalWithVal', { value: globalCfg?.config.gptsovits_prompt_text || t('workshop.voice.notFilled') })}
                     onChange={(e) => void updateField('gptsovits_prompt_text', e.target.value || '')}
                   />
                 </div>
                 <div className="ws-voice-field">
-                  <label className="ws-voice-field-label">外部绝对路径（留空则用上方上传文件）</label>
+                  <label className="ws-voice-field-label">{t('workshop.voice.externalPathLabel')}</label>
                   <input
                     className="form-input ws-voice-compact-input"
                     type="text"
                     value={usingExternal ? selectedRel : ''}
-                    placeholder="如 D:\audio\ref.mp3（一般无需填写）"
+                    placeholder={t('workshop.voice.externalPathPlaceholder')}
                     onChange={(e) => void updateField('gptsovits_refer_wav_path', e.target.value || '')}
                   />
                 </div>
@@ -639,7 +644,7 @@ export default function CharacterWorkshopVoiceTab({
                 void handleTest()
               }
             }}
-            placeholder="输入一句台词试听当前角色音色…"
+            placeholder={t('workshop.voice.tryPlaceholder')}
           />
           <button
             type="button"
@@ -654,7 +659,7 @@ export default function CharacterWorkshopVoiceTab({
             ) : (
               <Play size={11} />
             )}
-            <span>{testing ? '合成中' : playingKey === '__preview__' ? '停止' : '试听台词'}</span>
+            <span>{testing ? t('workshop.voice.synthesizing') : playingKey === '__preview__' ? t('workshop.voice.stop') : t('workshop.voice.tryVoice')}</span>
           </button>
         </div>
 
@@ -664,10 +669,10 @@ export default function CharacterWorkshopVoiceTab({
             className="ws-voice-reset-link"
             onClick={() => void handleClearAll()}
             disabled={saving}
-            title="清除该角色的专属覆盖，恢复跟随全局语音输出配置"
+            title={t('workshop.voice.resetTitle')}
           >
             <RotateCcw size={11} />
-            <span>恢复跟随全局</span>
+            <span>{t('workshop.voice.resetToGlobal')}</span>
           </button>
         )}
       </div>

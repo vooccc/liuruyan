@@ -2,10 +2,12 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2, RotateCw, Sparkles } from 'lucide-react'
 import { useUpdaterContext } from '../context/UpdaterContext'
+import { useI18n } from '../i18n'
 import { formatReleaseDate } from '../lib/updateFormat'
 import { ReleaseNotes } from './ReleaseNotes'
 
 export function TopBarUpdateBadge() {
+  const { t } = useI18n()
   const { phase, updateAvailable, updateInfo, downloadProgress, openModal, showModal } = useUpdaterContext()
   const button = useRef<HTMLButtonElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
@@ -43,12 +45,12 @@ export function TopBarUpdateBadge() {
   const busy = phase === 'downloading' || phase === 'verifying' || phase === 'installing'
   const ready = phase === 'ready'
   const labels: Partial<Record<typeof phase, string>> = {
-    downloading: `更新中 ${downloadProgress}%`,
-    verifying: '安全校验中',
-    installing: '安装中…',
-    ready: '重启更新',
+    downloading: t('update.badge.downloading', { progress: downloadProgress }),
+    verifying: t('update.badge.verifying'),
+    installing: t('update.badge.installing'),
+    ready: t('update.badge.ready'),
   }
-  const label = labels[phase] ?? `新版本 v${updateInfo.version}`
+  const label = labels[phase] ?? t('update.badge.available', { version: updateInfo.version })
   const variant = busy ? 'is-downloading' : ready ? 'is-ready' : 'is-available'
 
   return (
@@ -90,7 +92,7 @@ export function TopBarUpdateBadge() {
         >
           <div className="update-peek" role="tooltip" id={tipId}>
             <div className="update-peek-heading">
-              本次更新 <span>v{updateInfo.version}</span>
+              {t('update.badge.peekHeading')} <span>v{updateInfo.version}</span>
               {updateInfo.date && <time>{formatReleaseDate(updateInfo.date)}</time>}
             </div>
             <div className="update-peek-body" ref={scroll} key={updateInfo.version}

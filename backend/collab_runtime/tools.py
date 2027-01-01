@@ -47,6 +47,9 @@ class CollabTurnBinding:
     cached_input_tokens: int = 0
     output_tokens: int = 0
     usage_live_synced: bool = False
+    turn_completed: bool = False
+    acp_stop_reason: Optional[str] = None
+    in_approval: bool = False
     seen_models: List[str] = field(default_factory=list)
 
 
@@ -92,6 +95,40 @@ def should_yield_collab_turn() -> Optional[str]:
         return None
 
 
+_ACP_CLEAN_STOP_REASONS = frozenset({"end_turn", "stop", "completed"})
+
+
+def set_collab_acp_stop_reason(stop_reason: Optional[str]) -> None:
+    """Record the terminal ACP stopReason and mark turn_completed ONLY on clean completion."""
+    binding = _active_collab_turn_var.get()
+    if binding is None:
+        return
+    cleaned = str(stop_reason or "").strip().lower() or "missing"
+    binding.acp_stop_reason = cleaned
+    binding.turn_completed = cleaned in _ACP_CLEAN_STOP_REASONS
+
+
+def mark_collab_turn_completed() -> None:
+    """Mark the active collab wake as having finished clean model output (post-turn bookkeeping only)."""
+    set_collab_acp_stop_reason("end_turn")
+
+
+def set_collab_turn_approval_waiting(waiting: bool) -> None:
+    """Track whether the active collab wake is paused on a human tool-approval prompt."""
+    binding = _active_collab_turn_var.get()
+    if binding is None:
+        return
+    flag = bool(waiting)
+    binding.in_approval = flag
+    rt = binding.runtime
+    setter = getattr(rt, "set_member_approval_waiting", None)
+    if callable(setter):
+        try:
+            setter(binding.actor_id, flag)
+        except Exception:
+            pass
+
+
 def record_collab_turn_usage(
     *,
     uncached_input_tokens: int = 0,
@@ -135,6 +172,8 @@ def _handle_collab_send(
     content: str,
     urgent: Optional[bool] = None,
     artifact_refs: Optional[List[str]] = None,
+    task_ids: Optional[List[str]] = None,
+    purpose: Optional[str] = None,
 ) -> str:
     b = _require_binding()
     res = b.runtime.op_send(
@@ -143,6 +182,8 @@ def _handle_collab_send(
         content=content,
         urgent=urgent,
         artifact_refs=artifact_refs,
+        task_ids=task_ids,
+        purpose=purpose,
     )
     return json.dumps(res, ensure_ascii=False)
 
@@ -200,12 +241,14 @@ def _handle_collab_wait(
 def _handle_collab_ask_user(
     question: str,
     options: Optional[List[str]] = None,
+    task_id: Optional[str] = None,
 ) -> str:
     b = _require_binding()
     res = b.runtime.op_ask_user(
         b.actor_id,
         question=question,
         options=options,
+        task_id=task_id,
     )
     return json.dumps(res, ensure_ascii=False)
 
@@ -260,6 +303,20 @@ def register_collab_tools(registry: Any) -> None:
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "Optional list of shared artifact names referenced by this message.",
+                },
+                "task_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional explicit task IDs (e.g. ['T01']) scoped to this dispatch or review so task status stays unambiguous.",
+                },
+                "purpose": {
+                    "type": "string",
+                    "enum": ["execute", "review", "info", "nudge"],
+                    "description": (
+                        "Optional intent of this message: 'execute' (start/do task or add new requirement), "
+                        "'review' (follow-up check without starting new tasks), 'info' (FYI), or "
+                        "'nudge' (remind an already-assigned task without adding new scope; auto-suppressed if the task submits before wake)."
+                    ),
                 },
             },
         },
@@ -369,6 +426,10 @@ def register_collab_tools(registry: Any) -> None:
                     "items": {"type": "string"},
                     "description": "Optional 2-5 concrete choice options.",
                 },
+                "task_id": {
+                    "type": "string",
+                    "description": "Optional task ID (e.g. 'T02') that this decision applies to.",
+                },
             },
         },
         handler=_handle_collab_ask_user,
@@ -392,7 +453,11 @@ def register_collab_tools(registry: Any) -> None:
                 "deliverable_artifacts": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Existing shared artifact names included in the final delivery.",
+                    "description": (
+                        "Ordered list of formal deliverable artifact names: put the primary synthesis report FIRST, "
+                        "followed only by formal standalone reports meant for the user. "
+                        "Omit process drafts or follow-up review notes (e.g. *_reply_w*.md), which remain preserved in process artifacts."
+                    ),
                 },
                 "force": {"type": "boolean", "description": "Set true only if intentionally closing as a partial delivery with open required tasks."},
             },

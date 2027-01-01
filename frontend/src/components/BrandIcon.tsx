@@ -72,7 +72,6 @@ import CohereColor from '@lobehub/icons/es/Cohere/components/Color'
 import BaiduColor from '@lobehub/icons/es/Baidu/components/Color'
 import GoogleColor from '@lobehub/icons/es/Google/components/Color'
 import TogetherColor from '@lobehub/icons/es/Together/components/Color'
-import StepfunColor from '@lobehub/icons/es/Stepfun/components/Color'
 import YiColor from '@lobehub/icons/es/Yi/components/Color'
 
 export type BrandId =
@@ -156,7 +155,7 @@ const BRAND_COLOR_ICONS: Partial<Record<BrandId, any>> = {
   baidu: BaiduColor,
   google: GoogleColor,
   together: TogetherColor,
-  stepfun: StepfunColor,
+  // @lobehub/icons >=5.23 移除了 Stepfun/components/Color，阶跃星辰回退到 StepfunMono + 品牌底色
   yi: YiColor,
   'zero-one': YiColor,
   // Kimi：白K + 蓝点（#1783FF）真彩，必须配黑底渲染——见 COLOR_DARK_BG 例外

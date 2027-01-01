@@ -1,4 +1,5 @@
 import type { ContentSegment } from '../api/chat'
+import { t, type Locale } from '../i18n'
 
 export type ToolConcurrencyClass = 'read' | 'write' | 'exclusive'
 export type ToolStageMode = 'parallel' | 'sequential'
@@ -234,6 +235,7 @@ export function extractToolResultMetric(
   toolName: string,
   resultSeg?: ContentSegment,
   isError?: boolean,
+  locale?: Locale,
 ): string | null {
   if (!resultSeg || isError) return null
   const raw = resultSeg.result ?? resultSeg.content
@@ -243,7 +245,7 @@ export function extractToolResultMetric(
 
   if (lower === 'read_file' && typeof raw === 'string') {
     const m = raw.match(/"total_lines"\s*:\s*(\d+)/)
-    if (m) return `${m[1]} 行`
+    if (m) return t('chatx.tool.metricLines', { count: m[1] }, locale)
     return null
   }
 
@@ -267,14 +269,20 @@ export function extractToolResultMetric(
         : Array.isArray(rec.activated)
           ? rec.activated.length
           : null
-      if (count !== null) return count > 0 ? `已载入 ${count} 个` : '无匹配'
+      if (count !== null) {
+        return count > 0
+          ? t('chatx.tool.metricLoaded', { count }, locale)
+          : t('chatx.tool.metricNoMatch', undefined, locale)
+      }
     }
     return null
   }
 
   if (lower === 'grep') {
     if (Array.isArray(parsed)) {
-      return parsed.length > 0 ? `${parsed.length} 处` : '无命中'
+      return parsed.length > 0
+        ? t('chatx.tool.metricHits', { count: parsed.length }, locale)
+        : t('chatx.tool.metricNoHit', undefined, locale)
     }
     if (parsed && typeof parsed === 'object') {
       const rec = parsed as Record<string, unknown>
@@ -287,19 +295,25 @@ export function extractToolResultMetric(
             : Array.isArray(rec.results)
               ? rec.results.length
               : null
-      if (n !== null) return n > 0 ? `${n} 处` : '无命中'
+      if (n !== null) {
+        return n > 0
+          ? t('chatx.tool.metricHits', { count: n }, locale)
+          : t('chatx.tool.metricNoHit', undefined, locale)
+      }
     }
     if (typeof raw === 'string') {
       const m = raw.match(/(\d+)\s+match(?:es)?/i)
-      if (m) return `${m[1]} 处`
-      if (/no matches|未找到/i.test(raw)) return '无命中'
+      if (m) return t('chatx.tool.metricHits', { count: m[1] }, locale)
+      if (/no matches|未找到/i.test(raw)) return t('chatx.tool.metricNoHit', undefined, locale)
     }
     return null
   }
 
   if (lower === 'glob_search') {
     if (Array.isArray(parsed)) {
-      return parsed.length > 0 ? `${parsed.length} 个文件` : '无匹配'
+      return parsed.length > 0
+        ? t('chatx.tool.metricFiles', { count: parsed.length }, locale)
+        : t('chatx.tool.metricNoMatch', undefined, locale)
     }
     if (parsed && typeof parsed === 'object') {
       const rec = parsed as Record<string, unknown>
@@ -310,14 +324,20 @@ export function extractToolResultMetric(
           : Array.isArray(rec.matches)
             ? rec.matches.length
             : null
-      if (n !== null) return n > 0 ? `${n} 个文件` : '无匹配'
+      if (n !== null) {
+        return n > 0
+          ? t('chatx.tool.metricFiles', { count: n }, locale)
+          : t('chatx.tool.metricNoMatch', undefined, locale)
+      }
     }
     return null
   }
 
   if (lower === 'recall_memory' || lower === 'recall_project_memory' || lower === 'session_search') {
     if (Array.isArray(parsed)) {
-      return parsed.length > 0 ? `${parsed.length} 条` : '无命中'
+      return parsed.length > 0
+        ? t('chatx.tool.metricItems', { count: parsed.length }, locale)
+        : t('chatx.tool.metricNoHit', undefined, locale)
     }
     if (parsed && typeof parsed === 'object') {
       const rec = parsed as Record<string, unknown>
@@ -328,19 +348,33 @@ export function extractToolResultMetric(
           : Array.isArray(rec.matches)
             ? rec.matches
             : null
-      if (arr) return arr.length > 0 ? `${arr.length} 条` : '无命中'
-      if (typeof rec.count === 'number') return rec.count > 0 ? `${rec.count} 条` : '无命中'
+      if (arr) {
+        return arr.length > 0
+          ? t('chatx.tool.metricItems', { count: arr.length }, locale)
+          : t('chatx.tool.metricNoHit', undefined, locale)
+      }
+      if (typeof rec.count === 'number') {
+        return rec.count > 0
+          ? t('chatx.tool.metricItems', { count: rec.count }, locale)
+          : t('chatx.tool.metricNoHit', undefined, locale)
+      }
     }
     return null
   }
 
   if (lower === 'web_search') {
     if (Array.isArray(parsed)) {
-      return parsed.length > 0 ? `${parsed.length} 条` : '无结果'
+      return parsed.length > 0
+        ? t('chatx.tool.metricItems', { count: parsed.length }, locale)
+        : t('chatx.tool.metricNoResult', undefined, locale)
     }
     if (parsed && typeof parsed === 'object') {
       const rec = parsed as Record<string, unknown>
-      if (Array.isArray(rec.results)) return rec.results.length > 0 ? `${rec.results.length} 条` : '无结果'
+      if (Array.isArray(rec.results)) {
+        return rec.results.length > 0
+          ? t('chatx.tool.metricItems', { count: rec.results.length }, locale)
+          : t('chatx.tool.metricNoResult', undefined, locale)
+      }
     }
     return null
   }
@@ -348,22 +382,22 @@ export function extractToolResultMetric(
   return null
 }
 
-function classifyToolActionLabel(toolName: string): { label: string; lowPriority?: boolean } {
+function classifyToolActionLabel(toolName: string, locale?: Locale): { label: string; lowPriority?: boolean } {
   const n = toolName.toLowerCase()
-  if (n === 'todo_write' || n.startsWith('task_')) return { label: '更新计划' }
-  if (n === 'tool_search') return { label: '加载工具', lowPriority: true }
-  if (n === 'read_file' || n === 'outline_file' || n === 'list_dir' || n === 'read_logs') return { label: '读取文件' }
-  if (n === 'grep' || n === 'glob_search' || n === 'fast_context_search' || n === 'code_intelligence') return { label: '检索代码' }
-  if (n === 'recall_memory' || n === 'recall_project_memory' || n === 'session_search') return { label: '查阅记忆' }
-  if (n === 'write_file' || n === 'edit' || n === 'multi_edit' || n === 'notebook_edit') return { label: '修改文件' }
-  if (n === 'execute_command' || n === 'execute_powershell' || n === 'command_status' || n === 'ide_run_command_in_terminal') return { label: '运行命令' }
-  if (n === 'web_search' || n === 'web_extract' || n === 'browser_preview') return { label: '联网查询' }
-  if (n.startsWith('git_')) return { label: '查看 Git' }
-  if (n === 'check_typescript' || n === 'get_diagnostics' || n === 'ide_get_diagnostics') return { label: '代码诊断' }
-  if (n === 'spawn_subagent') return { label: '派发子代理' }
-  if (n === 'create_memory' || n === 'save_project_memory' || n === 'memory_audit') return { label: '整理记忆' }
-  if (n.startsWith('mcp__')) return { label: '调用扩展' }
-  return { label: '执行工具', lowPriority: true }
+  if (n === 'todo_write' || n.startsWith('task_')) return { label: t('chatx.tool.action.updatePlan', undefined, locale) }
+  if (n === 'tool_search') return { label: t('chatx.tool.action.loadTools', undefined, locale), lowPriority: true }
+  if (n === 'read_file' || n === 'outline_file' || n === 'list_dir' || n === 'read_logs') return { label: t('chatx.tool.action.readFiles', undefined, locale) }
+  if (n === 'grep' || n === 'glob_search' || n === 'fast_context_search' || n === 'code_intelligence') return { label: t('chatx.tool.action.searchCode', undefined, locale) }
+  if (n === 'recall_memory' || n === 'recall_project_memory' || n === 'session_search') return { label: t('chatx.tool.action.recallMemory', undefined, locale) }
+  if (n === 'write_file' || n === 'edit' || n === 'multi_edit' || n === 'notebook_edit') return { label: t('chatx.tool.action.editFiles', undefined, locale) }
+  if (n === 'execute_command' || n === 'execute_powershell' || n === 'command_status' || n === 'ide_run_command_in_terminal') return { label: t('chatx.tool.action.runCommand', undefined, locale) }
+  if (n === 'web_search' || n === 'web_extract' || n === 'browser_preview') return { label: t('chatx.tool.action.webSearch', undefined, locale) }
+  if (n.startsWith('git_')) return { label: t('chatx.tool.action.git', undefined, locale) }
+  if (n === 'check_typescript' || n === 'get_diagnostics' || n === 'ide_get_diagnostics') return { label: t('chatx.tool.action.diagnostics', undefined, locale) }
+  if (n === 'spawn_subagent') return { label: t('chatx.tool.action.subagent', undefined, locale) }
+  if (n === 'create_memory' || n === 'save_project_memory' || n === 'memory_audit') return { label: t('chatx.tool.action.organizeMemory', undefined, locale) }
+  if (n.startsWith('mcp__')) return { label: t('chatx.tool.action.extension', undefined, locale) }
+  return { label: t('chatx.tool.action.generic', undefined, locale), lowPriority: true }
 }
 
 /**
@@ -371,22 +405,22 @@ function classifyToolActionLabel(toolName: string): { label: string; lowPriority
  * - [read_file, read_file, read_file] → "读取 3 个文件"
  * - [todo_write, tool_search, grep, recall_memory] → "更新计划 · 检索代码 · 查阅记忆"
  */
-export function summarizeToolGroupAction(toolNames: string[]): string | null {
+export function summarizeToolGroupAction(toolNames: string[], locale?: Locale): string | null {
   const valid = toolNames.filter(Boolean)
   if (valid.length === 0) return null
 
   if (valid.every((n) => n === 'read_file')) {
-    return `读取 ${valid.length} 个文件`
+    return t('chatx.tool.groupReadFiles', { count: valid.length }, locale)
   }
   if (valid.every((n) => n === 'edit' || n === 'multi_edit' || n === 'write_file')) {
-    return `修改 ${valid.length} 个文件`
+    return t('chatx.tool.groupEditFiles', { count: valid.length }, locale)
   }
 
   const primary: string[] = []
   const secondary: string[] = []
   const seen = new Set<string>()
   for (const name of valid) {
-    const { label, lowPriority } = classifyToolActionLabel(name)
+    const { label, lowPriority } = classifyToolActionLabel(name, locale)
     if (seen.has(label)) continue
     seen.add(label)
     if (lowPriority) secondary.push(label)
@@ -408,38 +442,49 @@ export interface StageCaption {
 export function getStageCaption(
   stage: ExecutionStage,
   stagePosition: number,
+  locale?: Locale,
 ): StageCaption {
   if (stage.mode === 'parallel') {
     return {
-      label: '并行执行',
-      countText: `${stage.indices.length} 项`,
+      label: t('chatx.tool.stageParallel', undefined, locale),
+      countText: t('chatx.tool.stageCount', { count: stage.indices.length }, locale),
       tone: 'parallel',
     }
   }
   if (stage.isHousekeepingOnly) {
     return {
-      label: stagePosition === 0 ? '前置步骤' : '同步计划',
-      countText: stage.indices.length > 1 ? `${stage.indices.length} 项` : null,
+      label: stagePosition === 0
+        ? t('chatx.tool.stagePreflight', undefined, locale)
+        : t('chatx.tool.stageSyncPlan', undefined, locale),
+      countText: stage.indices.length > 1
+        ? t('chatx.tool.stageCount', { count: stage.indices.length }, locale)
+        : null,
       tone: 'neutral',
     }
   }
   if (stage.concurrencyClass === 'write') {
     return {
-      label: '顺序写入',
-      countText: stage.indices.length > 1 ? `${stage.indices.length} 项` : null,
+      label: t('chatx.tool.stageSeqWrite', undefined, locale),
+      countText: stage.indices.length > 1
+        ? t('chatx.tool.stageCount', { count: stage.indices.length }, locale)
+        : null,
       tone: 'write',
     }
   }
   if (stage.concurrencyClass === 'exclusive') {
     return {
-      label: '顺序执行',
-      countText: stage.indices.length > 1 ? `${stage.indices.length} 项` : null,
+      label: t('chatx.tool.stageSeqExec', undefined, locale),
+      countText: stage.indices.length > 1
+        ? t('chatx.tool.stageCount', { count: stage.indices.length }, locale)
+        : null,
       tone: 'exclusive',
     }
   }
   return {
-    label: '顺序读取',
-    countText: stage.indices.length > 1 ? `${stage.indices.length} 项` : null,
+    label: t('chatx.tool.stageSeqRead', undefined, locale),
+    countText: stage.indices.length > 1
+      ? t('chatx.tool.stageCount', { count: stage.indices.length }, locale)
+      : null,
     tone: 'neutral',
   }
 }

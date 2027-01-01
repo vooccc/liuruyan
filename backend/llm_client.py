@@ -1626,17 +1626,6 @@ class LLMClient:
             and (not accounting_sid or accounting_sid == runtime_sid)
         )
         try:
-            from backend.collab_runtime.tools import record_collab_turn_usage
-            record_collab_turn_usage(
-                uncached_input_tokens=normalized["input_tokens"],
-                cache_read_tokens=normalized["cache_read"],
-                cache_create_tokens=normalized["cache_create"],
-                output_tokens=normalized["output_tokens"],
-                model=effective_model,
-            )
-        except Exception:
-            pass
-        try:
             from .session import get_session_manager
             await get_session_manager().record_token_usage(
                 effective_sid,
@@ -1651,6 +1640,18 @@ class LLMClient:
             )
         except Exception as exc:
             logger.warning("[LLMClient] record_token_usage failed sid=%s: %s", effective_sid, exc)
+        finally:
+            try:
+                from backend.collab_runtime.tools import record_collab_turn_usage
+                record_collab_turn_usage(
+                    uncached_input_tokens=normalized["input_tokens"],
+                    cache_read_tokens=normalized["cache_read"],
+                    cache_create_tokens=normalized["cache_create"],
+                    output_tokens=normalized["output_tokens"],
+                    model=effective_model,
+                )
+            except Exception:
+                pass
 
     def _normalize_tool_arguments(self, raw_args: Any, tool_name: str) -> tuple[Dict[str, Any], List[int]]:
         """

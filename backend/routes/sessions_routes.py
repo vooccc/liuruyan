@@ -7,16 +7,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import subprocess
 import sys
 import time
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from backend import paths as _paths_mod
 from backend.memory_manager import get_memory_manager as _default_get_memory_manager
 from backend.message_blocks import _build_session_response_payload
 from backend.orchestrator import get_orchestrator as _default_get_orchestrator
@@ -382,6 +385,134 @@ async def delete_session_message(session_id: str, visible_index: int):
         "removed_lines": result.get("removed_lines", 0),
         "message_count": result.get("message_count"),
     }
+
+
+_SESSION_ID_SAFE_RE = re.compile(r"^[\w-]+$")
+
+
+def _is_path_within_roots(candidate: Path, roots: list[Path]) -> bool:
+    for root in roots:
+        try:
+            candidate.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _collect_allowed_session_roots(session_mgr) -> list[Path]:
+    roots: list[Path] = []
+    for raw in (
+        _paths_mod.data_dir(),
+        getattr(session_mgr, "_base_dir", None),
+        getattr(session_mgr, "_agents_dir", None),
+    ):
+        if raw is None:
+            continue
+        try:
+            resolved = Path(raw).resolve()
+            if resolved not in roots:
+                roots.append(resolved)
+        except OSError:
+            continue
+    return roots
+
+
+def _inspect_session_storage_paths(session, allowed_roots: list[Path]) -> dict:
+    session_dir = session.session_dir.resolve()
+    if not _is_path_within_roots(session_dir, allowed_roots):
+        raise PermissionError("session directory outside allowed storage roots")
+
+    transcript_path = session.transcript_path.resolve()
+    session_meta_path = session.session_meta_path.resolve()
+    dir_exists = session_dir.is_dir()
+    transcript_exists = transcript_path.is_file()
+    meta_exists = session_meta_path.is_file()
+
+    outputs_dir_str: Optional[str] = None
+    outputs_exists = False
+    agent_id = getattr(session, "agent_id", None) or getattr(session, "owner_id", None)
+    if agent_id:
+        try:
+            from liuruyan.sandbox import from_context, from_virtual
+
+            ctx = from_context(
+                user_id="local",
+                agent_id=str(agent_id),
+                session_id=session.id,
+                base=_paths_mod.data_dir(),
+            )
+            out_dir = from_virtual("/mnt/user-data/outputs", ctx).resolve()
+            outputs_dir_str = str(out_dir)
+            outputs_exists = out_dir.is_dir()
+        except Exception:
+            outputs_dir_str = None
+            outputs_exists = False
+
+    primary_path = str(transcript_path) if transcript_exists else str(session_dir)
+    return {
+        "session_id": session.id,
+        "session_dir": str(session_dir),
+        "dir_exists": dir_exists,
+        "transcript_path": str(transcript_path),
+        "transcript_exists": transcript_exists,
+        "session_meta_path": str(session_meta_path),
+        "meta_exists": meta_exists,
+        "primary_path": primary_path,
+        "workspace_path": getattr(session, "workspace_path", None),
+        "outputs_dir": outputs_dir_str,
+        "outputs_exists": outputs_exists,
+    }
+
+
+def _launch_folder_in_file_manager(target_dir: Path) -> None:
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", str(target_dir)])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target_dir)])
+    else:
+        subprocess.Popen(["xdg-open", str(target_dir)])
+
+
+@router.get("/sessions/{session_id}/path")
+async def get_session_storage_path(session_id: str):
+    """返回指定会话在本地磁盘上的真实目录与 transcript.jsonl 路径。"""
+    if not session_id or not _SESSION_ID_SAFE_RE.fullmatch(session_id):
+        raise HTTPException(status_code=400, detail="非法 session_id")
+    session_mgr = get_session_manager()
+    session = await session_mgr.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    allowed_roots = _collect_allowed_session_roots(session_mgr)
+    try:
+        return await asyncio.to_thread(_inspect_session_storage_paths, session, allowed_roots)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.post("/sessions/{session_id}/open-folder")
+async def open_session_folder(session_id: str):
+    """在系统文件管理器中打开指定会话的本地存储目录。"""
+    if not session_id or not _SESSION_ID_SAFE_RE.fullmatch(session_id):
+        raise HTTPException(status_code=400, detail="非法 session_id")
+    session_mgr = get_session_manager()
+    session = await session_mgr.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    allowed_roots = _collect_allowed_session_roots(session_mgr)
+    try:
+        info = await asyncio.to_thread(_inspect_session_storage_paths, session, allowed_roots)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    target_dir = Path(info["session_dir"])
+    if not info["dir_exists"]:
+        return {"success": False, "error": f"会话目录不存在: {target_dir}", "path": str(target_dir)}
+    try:
+        await asyncio.to_thread(_launch_folder_in_file_manager, target_dir)
+        return {"success": True, "path": str(target_dir)}
+    except Exception as exc:
+        return {"success": False, "error": str(exc), "path": str(target_dir)}
 
 
 @router.get("/sessions/{session_id}/workspace")

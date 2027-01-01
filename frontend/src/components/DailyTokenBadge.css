@@ -2,6 +2,12 @@
    DailyTokenBadge — 顶栏今日实时 Token 用量胶囊 & 速览浮层
    ============================================================================ */
 
+@property --dtb-gold-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
 .daily-token-anchor {
   position: relative;
   display: inline-flex;
@@ -10,7 +16,7 @@
   flex-shrink: 0;
   user-select: none;
 
-  /* 局部语义变量（暗色默认 · 宣纸矿物专色盘） */
+  /* 局部语义变量（暗色默认 · 宣纸矿物专色盘 + 流金碎尘三档燃度） */
   --dtb-rule: rgba(255, 255, 255, 0.08);
   --dtb-rule-strong: rgba(255, 255, 255, 0.09);
   --dtb-footer-bg: rgba(0, 0, 0, 0.18);
@@ -36,6 +42,15 @@
   --dtb-pill-active-bg: color-mix(in srgb, var(--primary-color) 14%, var(--bg-card));
   --dtb-pill-active-border: color-mix(in srgb, var(--primary-color) 40%, var(--border-color));
   --dtb-pill-active-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+
+  /* 流金碎尘三档燃度色阶（暗色） */
+  --dtb-tier1: #c4a77d;
+  --dtb-tier2: #e5c287;
+  --dtb-tier3: #f6a63b;
+  --dtb-ember-core: #f59e0b;
+  --dtb-sheen-core: rgba(235, 198, 132, 0.26);
+  --dtb-glow: rgba(229, 194, 135, 0.26);
+  --dtb-glow-hot: rgba(245, 158, 11, 0.36);
 }
 
 [data-theme="light"] .daily-token-anchor {
@@ -64,6 +79,68 @@
   --dtb-pill-active-bg: #f1eee8;
   --dtb-pill-active-border: rgba(31, 31, 31, 0.14);
   --dtb-pill-active-shadow: inset 0 1px 2px rgba(20, 18, 15, 0.08);
+
+  /* 流金碎尘三档燃度色阶（亮色宣纸底：压稳饱和度与明度确保高清晰度） */
+  --dtb-tier1: #8f7040;
+  --dtb-tier2: #b4781f;
+  --dtb-tier3: #c95f14;
+  --dtb-ember-core: #d97706;
+  --dtb-sheen-core: rgba(186, 134, 48, 0.28);
+  --dtb-glow: rgba(196, 132, 34, 0.22);
+  --dtb-glow-hot: rgba(217, 119, 6, 0.34);
+}
+
+/* 局部透明微粒叠加层：向左覆盖增量字区，向上贴齐 34px 顶栏上沿，静置时零开销 */
+.daily-token-fx-canvas {
+  position: absolute;
+  top: -5px;
+  bottom: -8px;
+  left: -136px;
+  right: -8px;
+  width: calc(100% + 144px);
+  height: calc(100% + 13px);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.daily-token-pill-wrap {
+  position: relative;
+  display: inline-flex;
+  border-radius: 999px;
+  z-index: 2;
+}
+
+/* T2 / T3 绕胶囊圆角旋转一周的鎏金发丝描边 */
+.daily-token-pill__rim {
+  position: absolute;
+  inset: -1px;
+  border-radius: 999px;
+  padding: 1.5px;
+  pointer-events: none;
+  opacity: 0;
+  background: conic-gradient(
+    from var(--dtb-gold-angle),
+    transparent 0deg,
+    transparent 205deg,
+    var(--dtb-tier2) 280deg,
+    var(--dtb-ember-core) 325deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: dailyTokenRimOrbit 740ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.daily-token-pill__rim.tier-3 {
+  background: conic-gradient(
+    from var(--dtb-gold-angle),
+    transparent 0deg,
+    transparent 185deg,
+    var(--dtb-tier2) 265deg,
+    var(--dtb-ember-core) 322deg,
+    transparent 360deg
+  );
 }
 
 .daily-token-pill {
@@ -84,9 +161,9 @@
   cursor: pointer;
   transition:
     background 0.2s ease,
-    border-color 0.2s ease,
+    border-color 0.22s ease,
     color 0.2s ease,
-    box-shadow 0.2s ease;
+    box-shadow 0.26s ease;
   font-variant-numeric: tabular-nums;
 }
 
@@ -107,14 +184,56 @@
   opacity: 0.78;
 }
 
-.daily-token-pill__icon {
-  color: var(--primary-color);
-  flex-shrink: 0;
-  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+/* 大单/连击在左侧蓄能期间的轻预热边 */
+.daily-token-pill.is-charging {
+  border-color: color-mix(in srgb, var(--dtb-tier2) 48%, var(--border-color));
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dtb-glow) 36%, transparent);
 }
 
-.daily-token-pill.is-pulsing .daily-token-pill__icon {
-  animation: dailyTokenEmberBreath 0.68s cubic-bezier(0.22, 1, 0.36, 1);
+.daily-token-pill.is-pulsing {
+  border-color: color-mix(in srgb, var(--dtb-tier2) 52%, var(--border-color));
+  background: color-mix(in srgb, var(--primary-color) 5%, var(--bg-card));
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dtb-glow) 38%, transparent);
+}
+
+.daily-token-pill.is-pulsing.tier-3 {
+  border-color: color-mix(in srgb, var(--dtb-ember-core) 66%, var(--border-color));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--dtb-glow-hot) 52%, transparent),
+    0 2px 10px -2px var(--dtb-glow-hot);
+}
+
+.daily-token-pill__flame-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.daily-token-pill__icon {
+  color: var(--dtb-tier1);
+  flex-shrink: 0;
+  transition: color 0.22s ease, filter 0.22s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.daily-token-pill.is-pulsing.tier-1 .daily-token-pill__icon {
+  color: var(--dtb-tier2);
+  animation: dailyTokenEmberBreath 580ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.daily-token-pill.is-pulsing.tier-2 .daily-token-pill__icon,
+.daily-token-pill.is-pulsing.tier-3 .daily-token-pill__icon {
+  color: var(--dtb-ember-core);
+  filter: drop-shadow(0 0 4px var(--dtb-glow-hot));
+  animation: dailyTokenFlameIgnite 640ms cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+
+.daily-token-pill.is-pulsing.tier-2 .daily-token-pill__icon path,
+.daily-token-pill.is-pulsing.tier-3 .daily-token-pill__icon path {
+  fill: color-mix(in srgb, var(--dtb-ember-core) 36%, transparent);
 }
 
 .daily-token-pill__prefix {
@@ -134,72 +253,136 @@
   color: var(--text-color);
   font-weight: 600;
   letter-spacing: 0.01em;
-  transition: color 0.3s ease;
+  transition: color 0.34s ease;
 }
 
 .daily-token-pill.is-pulsing .daily-token-pill__value {
-  color: color-mix(in srgb, var(--primary-color) 26%, var(--text-color));
+  color: var(--dtb-tier2);
 }
 
-/* 极克制的浅暖金扫光：每波消费仅掠过一次，不与滚轮争抢注意力 */
+.daily-token-pill.is-pulsing.tier-3 .daily-token-pill__value {
+  color: var(--dtb-tier3);
+}
+
+/* 亮暗双主题清晰可见的暖金扫光：金尘撞击焰心瞬间掠过胶囊 */
 .daily-token-pill__sheen {
   position: absolute;
   inset: 0;
   pointer-events: none;
   background: linear-gradient(
     108deg,
-    transparent 24%,
-    color-mix(in srgb, var(--primary-color) 11%, rgba(255, 255, 255, 0.24)) 50%,
-    transparent 76%
+    transparent 18%,
+    var(--dtb-sheen-core) 50%,
+    transparent 82%
   );
-  transform: translateX(-115%);
-  animation: dailyTokenSheenSweep 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform: translateX(-120%);
+  animation: dailyTokenSheenSweep 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.daily-token-pill.is-pulsing {
-  border-color: color-mix(in srgb, var(--primary-color) 42%, var(--border-color));
-  background: color-mix(in srgb, var(--primary-color) 5%, var(--bg-card));
+.daily-token-pill__sheen.tier-1 {
+  opacity: 0.72;
 }
 
-/* 脱离文档流的左侧悬浮微光增量（120ms 淡入 · 350ms 内原位累计 · 850ms 停留 · 400ms 上浮消散） */
+/* 脱离文档流的左侧无框金属字增量：蓄能微弹升温 → 右起逐字剥离打散化尘 */
 .daily-token-delta-float {
   position: absolute;
-  right: calc(100% + 8px);
+  right: calc(100% + 10px);
   top: 50%;
   display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
+  align-items: baseline;
+  gap: 0.2px;
+  padding: 0 1px;
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1.1;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.015em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
-  color: color-mix(in srgb, var(--primary-color) 86%, var(--text-color));
-  background: color-mix(in srgb, var(--primary-color) 7%, transparent);
+  z-index: 3;
+  color: var(--dtb-tier1);
   transform: translate3d(0, -50%, 0);
-  opacity: 0.94;
+  transition: color 0.2s ease, text-shadow 0.2s ease;
+}
+
+.daily-token-delta-float.tier-2 {
+  color: var(--dtb-tier2);
+  text-shadow: 0 0 8px var(--dtb-glow);
+}
+
+.daily-token-delta-float.tier-3 {
+  color: var(--dtb-tier3);
+  text-shadow: 0 0 10px var(--dtb-glow-hot);
 }
 
 .daily-token-delta-float.is-entering {
-  animation: dailyTokenFloatIn 120ms cubic-bezier(0.2, 0.9, 0.2, 1) forwards;
+  animation: dailyTokenFloatIn 180ms cubic-bezier(0.16, 1.18, 0.3, 1) forwards;
 }
 
 .daily-token-delta-float.is-visible {
-  opacity: 0.94;
+  opacity: 1;
   transform: translate3d(0, -50%, 0);
 }
 
-.daily-token-delta-float.is-exiting {
-  animation: dailyTokenFloatOut 400ms cubic-bezier(0.25, 0.8, 0.25, 1) forwards;
+.daily-token-delta-float.is-bump {
+  animation: dailyTokenDeltaBump 220ms cubic-bezier(0.22, 1.48, 0.36, 1);
+}
+
+.daily-token-delta-char {
+  display: inline-block;
+  will-change: transform, opacity, filter;
 }
 
 .daily-token-delta-float__plus {
-  opacity: 0.72;
+  opacity: 0.78;
   font-weight: 500;
+  margin-right: 0.5px;
+}
+
+.daily-token-delta-char.is-shattering {
+  animation: dailyTokenCharShatter 175ms cubic-bezier(0.45, 0, 0.85, 0.35) forwards;
+}
+
+.daily-token-delta-combo {
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 1.5px 4px;
+  margin-left: 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--dtb-ember-core) 15%, transparent);
+  color: var(--dtb-tier3);
+  vertical-align: 1px;
+  letter-spacing: 0;
+}
+
+.daily-token-delta-underline {
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  bottom: -3px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, currentColor 30%, currentColor 75%, transparent);
+  opacity: 0;
+  transform: scaleX(0.3);
+  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.daily-token-delta-float.tier-2 .daily-token-delta-underline {
+  opacity: 0.55;
+  transform: scaleX(1);
+}
+
+.daily-token-delta-float.tier-3 .daily-token-delta-underline {
+  opacity: 0.84;
+  transform: scaleX(1);
+}
+
+.daily-token-delta-float.is-exiting .daily-token-delta-underline {
+  opacity: 0;
+  transform: scaleX(0.1) translateX(10px);
+  transition: opacity 0.14s ease, transform 0.2s ease;
 }
 
 /* ---------- 机械里程表循环滚轮数字 ---------- */
@@ -267,37 +450,75 @@
   text-align: left;
 }
 
+@keyframes dailyTokenRimOrbit {
+  0% {
+    --dtb-gold-angle: 185deg;
+    opacity: 0;
+  }
+  14% {
+    opacity: 1;
+  }
+  74% {
+    opacity: 0.92;
+  }
+  100% {
+    --dtb-gold-angle: 545deg;
+    opacity: 0;
+  }
+}
+
 @keyframes dailyTokenSheenSweep {
-  0% { transform: translateX(-115%); opacity: 0; }
-  25% { opacity: 1; }
-  100% { transform: translateX(120%); opacity: 0; }
+  0% { transform: translateX(-120%); opacity: 0; }
+  22% { opacity: 1; }
+  100% { transform: translateX(125%); opacity: 0; }
 }
 
 @keyframes dailyTokenEmberBreath {
+  0%, 100% { transform: scale(1); }
+  34% { transform: scale(1.13); }
+}
+
+@keyframes dailyTokenFlameIgnite {
   0% { transform: scale(1); }
-  36% { transform: scale(1.06); }
+  26% { transform: scale(1.28) translateY(-0.5px); }
+  60% { transform: scale(0.96); }
   100% { transform: scale(1); }
 }
 
 @keyframes dailyTokenFloatIn {
   from {
     opacity: 0;
-    transform: translate3d(5px, -50%, 0);
+    filter: blur(2px);
+    transform: translate3d(-8px, calc(-50% + 2.5px), 0) scale(0.88);
   }
   to {
-    opacity: 0.94;
-    transform: translate3d(0, -50%, 0);
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, -50%, 0) scale(1);
   }
 }
 
-@keyframes dailyTokenFloatOut {
-  from {
-    opacity: 0.94;
-    transform: translate3d(0, -50%, 0);
+@keyframes dailyTokenDeltaBump {
+  0% { transform: translate3d(0, -50%, 0) scale(1); }
+  38% { transform: translate3d(0, -50%, 0) scale(1.15); }
+  100% { transform: translate3d(0, -50%, 0) scale(1); }
+}
+
+@keyframes dailyTokenCharShatter {
+  0% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
-  to {
+  45% {
+    opacity: 0.65;
+    filter: blur(1px);
+    transform: translate3d(5px, var(--dtb-jy, -1px), 0) scale(0.92, 0.82);
+  }
+  100% {
     opacity: 0;
-    transform: translate3d(-4px, calc(-50% - 5px), 0);
+    filter: blur(2.4px);
+    transform: translate3d(13px, var(--dtb-jy2, 0px), 0) scale(0.45);
   }
 }
 
@@ -834,7 +1055,8 @@
 
 @media (max-width: 640px) {
   .daily-token-pill__prefix,
-  .daily-token-delta-float {
+  .daily-token-delta-float,
+  .daily-token-fx-canvas {
     display: none;
   }
   .daily-token-pill {
@@ -844,10 +1066,16 @@
 
 @media (prefers-reduced-motion: reduce) {
   .daily-token-roll__strip,
+  .daily-token-pill__rim,
   .daily-token-pill__sheen,
   .daily-token-pill__icon,
-  .daily-token-delta-float {
+  .daily-token-delta-float,
+  .daily-token-delta-char,
+  .daily-token-delta-underline {
     animation: none !important;
     transition: none !important;
+  }
+  .daily-token-fx-canvas {
+    display: none;
   }
 }

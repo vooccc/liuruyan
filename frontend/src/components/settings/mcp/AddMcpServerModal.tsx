@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { X } from 'lucide-react'
 import { getAgents } from '../../../api/chat'
 import type { MCPServerConfig } from '../../../api/mcp'
+import { useI18n } from '../../../i18n'
 
 interface Props {
   title: string
@@ -29,6 +30,7 @@ export default function AddMcpServerModal({
   onCancel,
   onConfirm,
 }: Props) {
+  const { t } = useI18n()
   const [serverId, setServerId] = useState(initialServerId)
   const [transport, setTransport] = useState<TransportKind>(
     initialConfig.url ? 'streamable_http' : 'stdio',
@@ -86,11 +88,11 @@ export default function AddMcpServerModal({
     setError(null)
     const sid = serverId.trim()
     if (!sid) {
-      setError('server_id 不能为空')
+      setError(t('settingsCore.mcp.errServerIdRequired'))
       return
     }
     if (!/^[a-z0-9_-]+$/i.test(sid)) {
-      setError('server_id 仅支持字母/数字/下划线/短横（工具前缀规范）')
+      setError(t('settingsCore.mcp.errServerIdFormat'))
       return
     }
 
@@ -147,13 +149,13 @@ export default function AddMcpServerModal({
         <div className="mcp-modal-body">
           {requiresToken ? (
             <p className="mcp-modal-hint">
-              该 server 需要 API token —— 在下方 env 里填入具体值，或用
-              <code>${`{env:VAR}`}</code> 占位符引用系统环境变量（推荐）。
+              {t('settingsCore.mcp.tokenHintPart1')}
+              <code>${`{env:VAR}`}</code> {t('settingsCore.mcp.tokenHintPart2')}
             </p>
           ) : null}
 
           <label className="mcp-form-row">
-            <span>server_id（也是工具前缀 mcp__&lt;id&gt;__…）</span>
+            <span>{t('settingsCore.mcp.serverIdLabel')}</span>
             <input
               type="text"
               value={serverId}
@@ -164,7 +166,7 @@ export default function AddMcpServerModal({
           </label>
 
           <div className="mcp-form-row-group">
-            <span className="mcp-form-row-label">传输方式</span>
+            <span className="mcp-form-row-label">{t('settingsCore.mcp.transportLabel')}</span>
             <div className="mcp-transport-switch">
               <label className={transport === 'stdio' ? 'is-active' : ''}>
                 <input
@@ -173,7 +175,7 @@ export default function AddMcpServerModal({
                   checked={transport === 'stdio'}
                   onChange={() => setTransport('stdio')}
                 />
-                stdio（本地命令，如 npx / uvx）
+                {t('settingsCore.mcp.transportStdio')}
               </label>
               <label className={transport === 'streamable_http' ? 'is-active' : ''}>
                 <input
@@ -182,7 +184,7 @@ export default function AddMcpServerModal({
                   checked={transport === 'streamable_http'}
                   onChange={() => setTransport('streamable_http')}
                 />
-                HTTP（远程 server）
+                {t('settingsCore.mcp.transportHttp')}
               </label>
             </div>
           </div>
@@ -190,7 +192,7 @@ export default function AddMcpServerModal({
           {transport === 'stdio' ? (
             <>
               <label className="mcp-form-row">
-                <span>命令</span>
+                <span>{t('settingsCore.mcp.commandLabel')}</span>
                 <input
                   type="text"
                   value={command}
@@ -199,7 +201,7 @@ export default function AddMcpServerModal({
                 />
               </label>
               <label className="mcp-form-row">
-                <span>参数（每行一个）</span>
+                <span>{t('settingsCore.mcp.argsLabel')}</span>
                 <textarea
                   rows={3}
                   value={argsText}
@@ -230,7 +232,7 @@ export default function AddMcpServerModal({
           )}
 
           <KeyValueEditor
-            title="环境变量（支持 ${env:VAR} 占位符）"
+            title={t('settingsCore.mcp.envTitle')}
             rows={envRows}
             onAdd={addEnvRow}
             onDelete={delEnvRow}
@@ -239,7 +241,7 @@ export default function AddMcpServerModal({
 
           <div className="mcp-form-row-inline">
             <label>
-              <span>连接超时（秒）</span>
+              <span>{t('settingsCore.mcp.connectTimeoutLabel')}</span>
               <input
                 type="number"
                 min={1}
@@ -248,7 +250,7 @@ export default function AddMcpServerModal({
               />
             </label>
             <label>
-              <span>调用超时（秒）</span>
+              <span>{t('settingsCore.mcp.callTimeoutLabel')}</span>
               <input
                 type="number"
                 min={1}
@@ -259,18 +261,18 @@ export default function AddMcpServerModal({
           </div>
 
           <div className="mcp-form-row-group">
-            <span className="mcp-form-row-label">可见角色</span>
+            <span className="mcp-form-row-label">{t('settingsCore.mcp.visibleAgentsLabel')}</span>
             <p className="mcp-form-hint">
-              控制哪些角色可以调用本 server 的工具。默认全部角色可见（推荐）。
+              {t('settingsCore.mcp.visibleAgentsHint')}
             </p>
             <div className="mcp-agents-picker">
               <button
                 type="button"
                 className={`mcp-tag-chip ${isWildcard ? 'active' : ''}`}
                 onClick={() => toggleAgent('*')}
-                title="所有角色（含未来新建的）"
+                title={t('settingsCore.mcp.allAgentsTitle')}
               >
-                * 全部
+                {t('settingsCore.mcp.allAgentsChip')}
               </button>
               {allAgents.map((a) => (
                 <button
@@ -285,18 +287,18 @@ export default function AddMcpServerModal({
                 </button>
               ))}
               {allAgents.length === 0 ? (
-                <span className="mcp-empty-inline">（暂无可选角色）</span>
+                <span className="mcp-empty-inline">{t('settingsCore.mcp.noAgentsAvailable')}</span>
               ) : null}
             </div>
           </div>
 
           <label className="mcp-form-row">
-            <span>备注</span>
+            <span>{t('settingsCore.mcp.descriptionLabel')}</span>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="可选"
+              placeholder={t('settingsCore.mcp.optionalPlaceholder')}
             />
           </label>
 
@@ -310,7 +312,7 @@ export default function AddMcpServerModal({
             onClick={onCancel}
             disabled={submitting}
           >
-            取消
+            {t('settingsCore.common.cancel')}
           </button>
           <button
             type="button"
@@ -318,7 +320,7 @@ export default function AddMcpServerModal({
             onClick={() => void handleSubmit()}
             disabled={submitting}
           >
-            {submitting ? '添加中…' : '保存并启动'}
+            {submitting ? t('settingsCore.mcp.submitting') : t('settingsCore.mcp.saveAndStart')}
           </button>
         </footer>
       </div>
@@ -335,16 +337,17 @@ interface KVProps {
 }
 
 function KeyValueEditor({ title, rows, onAdd, onDelete, onUpdate }: KVProps) {
+  const { t } = useI18n()
   return (
     <div className="mcp-kv-editor">
       <div className="mcp-kv-editor-head">
         <span>{title}</span>
         <button type="button" className="mcp-link-btn" onClick={onAdd}>
-          + 添加
+          {t('settingsCore.mcp.kvAdd')}
         </button>
       </div>
       {rows.length === 0 ? (
-        <p className="mcp-empty-inline">（空）</p>
+        <p className="mcp-empty-inline">{t('settingsCore.mcp.kvEmpty')}</p>
       ) : (
         <ul className="mcp-kv-editor-list">
           {rows.map(([k, v], idx) => (
@@ -362,7 +365,7 @@ function KeyValueEditor({ title, rows, onAdd, onDelete, onUpdate }: KVProps) {
                 onChange={(e) => onUpdate(idx, k, e.target.value)}
               />
               <button type="button" className="mcp-link-btn mcp-link-btn-danger" onClick={() => onDelete(idx)}>
-                删除
+                {t('settingsCore.common.delete')}
               </button>
             </li>
           ))}

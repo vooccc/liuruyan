@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react'
 import { CheckCircle2, KeyRound, Plus, Search, X } from 'lucide-react'
 import type { MCPCatalogEntry } from '../../../api/mcp'
 import McpServerIcon from './McpServerIcon'
+import { useI18n } from '../../../i18n'
 
 interface Props {
   entries: MCPCatalogEntry[]
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export default function ServerRegistrySpotlight({ entries, installed, onPick }: Props) {
+  const { t: tr } = useI18n()
   const [q, setQ] = useState('')
   const [activeTag, setActiveTag] = useState<string | null>(null)
 
@@ -43,7 +45,7 @@ export default function ServerRegistrySpotlight({ entries, installed, onPick }: 
           <Search size={15} />
           <input
             type="text"
-            placeholder="搜索 MCP 服务（如 github / 浏览器 / 搜索…）"
+            placeholder={tr('settingsCore.mcp.spotlightSearchPlaceholder')}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -52,7 +54,7 @@ export default function ServerRegistrySpotlight({ entries, installed, onPick }: 
               type="button"
               className="mcp-search-clear"
               onClick={() => setQ('')}
-              aria-label="清空搜索"
+              aria-label={tr('settingsCore.common.clearSearch')}
             >
               <X size={13} />
             </button>
@@ -66,7 +68,7 @@ export default function ServerRegistrySpotlight({ entries, installed, onPick }: 
               className={`mcp-tag-chip ${activeTag === null ? 'active' : ''}`}
               onClick={() => setActiveTag(null)}
             >
-              全部
+              {tr('settingsCore.common.all')}
             </button>
             {allTags.map((tag) => (
               <button
@@ -83,7 +85,7 @@ export default function ServerRegistrySpotlight({ entries, installed, onPick }: 
       </div>
 
       {filtered.length === 0 ? (
-        <p className="mcp-empty-hint">没有找到匹配的 MCP 服务。</p>
+        <p className="mcp-empty-hint">{tr('settingsCore.mcp.spotlightEmpty')}</p>
       ) : (
         <ul className="mcp-catalog-grid">
           {filtered.map((entry) => {
@@ -105,18 +107,18 @@ export default function ServerRegistrySpotlight({ entries, installed, onPick }: 
                     <h4 className="mcp-catalog-name">{entry.title}</h4>
                     {isInstalled ? (
                       <span className="mcp-catalog-installed">
-                        <CheckCircle2 size={11.5} /> 已安装
+                        <CheckCircle2 size={11.5} /> {tr('settingsCore.mcp.tabInstalled')}
                       </span>
                     ) : entry.requires_token ? (
                       <span
                         className="mcp-catalog-token"
-                        title="需要 API token 才能使用"
+                        title={tr('settingsCore.mcp.spotlightRequiresTokenTitle')}
                       >
-                        <KeyRound size={11.5} /> 需 token
+                        <KeyRound size={11.5} /> {tr('settingsCore.mcp.spotlightRequiresToken')}
                       </span>
                     ) : (
                       <span className="mcp-catalog-add-hint">
-                        <Plus size={12} /> 添加
+                        <Plus size={12} /> {tr('settingsCore.mcp.mktAddBtn')}
                       </span>
                     )}
                   </div>

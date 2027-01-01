@@ -40,10 +40,12 @@ import { buildCatalogIconMap } from './McpServerIcon'
 import { useMcpEvents } from './useMcpEvents'
 import ElicitationDialog, { type ElicitationRequest } from './ElicitationDialog'
 import MarketplaceSettings from './MarketplaceSettings'
+import { useI18n } from '../../../i18n'
 
 type Tab = 'installed' | 'catalog'
 
 export default function MCPSettings() {
+  const { t } = useI18n()
   const [tab, setTab] = useState<Tab>('installed')
   const [servers, setServers] = useState<MCPServerListItem[]>([])
   const [catalog, setCatalog] = useState<MCPCatalogEntry[]>([])
@@ -197,27 +199,27 @@ export default function MCPSettings() {
               type="button"
               className="mcp-btn mcp-btn-secondary"
               onClick={() => fileInputRef.current?.click()}
-              title="安装 .mcpb / .dxt 扩展包"
+              title={t('settingsCore.mcp.installBundleTitle')}
               disabled={installing}
             >
               {installing ? <Loader2 size={14} className="mcp-spin" /> : <Download size={14} />}
-              <span>{installing ? '安装中…' : '安装包'}</span>
+              <span>{installing ? t('settingsCore.mcp.installing') : t('settingsCore.mcp.installBundleBtn')}</span>
             </button>
             <button
               type="button"
               className="mcp-btn mcp-btn-primary"
               onClick={() => setCustomOpen(true)}
-              title="手动添加自定义 MCP 服务"
+              title={t('settingsCore.mcp.addServerTitle')}
             >
               <Plus size={14} strokeWidth={2.2} />
-              <span>添加服务</span>
+              <span>{t('settingsCore.mcp.addServerBtn')}</span>
             </button>
             <button
               type="button"
               className="mcp-btn mcp-btn-icon"
               onClick={() => void refresh()}
-              title="刷新状态"
-              aria-label="刷新状态"
+              title={t('settingsCore.mcp.refreshStatusTitle')}
+              aria-label={t('settingsCore.mcp.refreshStatusTitle')}
             >
               {loading ? <Loader2 size={14} className="mcp-spin" /> : <RefreshCw size={14} />}
             </button>
@@ -225,11 +227,11 @@ export default function MCPSettings() {
         </div>
 
         <p className="mcp-hero-subtitle">
-          通过 Model Context Protocol 接入外部工具生态（浏览器自动化、代码图谱、GitHub、Notion…），柳如烟中的角色可直接调用。配置完全兼容 Claude Desktop / Cursor 同名文件。
+          {t('settingsCore.mcp.subtitle')}
         </p>
 
         <div className="mcp-toolbar">
-          <nav className="mcp-segmented" role="tablist" aria-label="MCP 视图切换">
+          <nav className="mcp-segmented" role="tablist" aria-label={t('settingsCore.mcp.viewSwitchAria')}>
             <button
               type="button"
               role="tab"
@@ -237,7 +239,7 @@ export default function MCPSettings() {
               className={`mcp-seg-btn ${tab === 'installed' ? 'active' : ''}`}
               onClick={() => setTab('installed')}
             >
-              <span>已安装</span>
+              <span>{t('settingsCore.mcp.tabInstalled')}</span>
               <span className="mcp-seg-count">{servers.length}</span>
             </button>
             <button
@@ -248,12 +250,12 @@ export default function MCPSettings() {
               onClick={() => setTab('catalog')}
             >
               <Compass size={13.5} />
-              <span>发现市场</span>
+              <span>{t('settingsCore.mcp.tabCatalog')}</span>
             </button>
           </nav>
 
           {telemetry.total > 0 ? (
-            <div className="mcp-telemetry" aria-label="MCP 运行概览">
+            <div className="mcp-telemetry" aria-label={t('settingsCore.mcp.telemetryAria')}>
               <span className="mcp-telemetry-item">
                 <span
                   className={`mcp-dot ${
@@ -264,14 +266,14 @@ export default function MCPSettings() {
                   <strong className="mcp-telemetry-num">
                     {telemetry.running}/{telemetry.total}
                   </strong>{' '}
-                  运行中
+                  {t('settingsCore.mcp.statRunning')}
                 </span>
               </span>
               <span className="mcp-telemetry-sep" aria-hidden="true" />
               <span className="mcp-telemetry-item">
                 <Wrench size={12} />
                 <span>
-                  <strong className="mcp-telemetry-num">{telemetry.tools}</strong> 个工具
+                  <strong className="mcp-telemetry-num">{telemetry.tools}</strong> {t('settingsCore.mcp.statToolsUnit')}
                 </span>
               </span>
               {telemetry.issues > 0 ? (
@@ -280,7 +282,7 @@ export default function MCPSettings() {
                   <span className="mcp-telemetry-item is-warn">
                     <AlertTriangle size={12} />
                     <span>
-                      <strong className="mcp-telemetry-num">{telemetry.issues}</strong> 需关注
+                      <strong className="mcp-telemetry-num">{telemetry.issues}</strong> {t('settingsCore.mcp.statIssues')}
                     </span>
                   </span>
                 </>
@@ -323,7 +325,7 @@ export default function MCPSettings() {
 
       {spotlightEntry ? (
         <AddMcpServerModal
-          title={`添加 ${spotlightEntry.title}`}
+          title={t('settingsCore.mcp.addModalTitle', { title: spotlightEntry.title })}
           initialServerId={spotlightEntry.name}
           initialConfig={buildConfigFromEntry(spotlightEntry)}
           requiresToken={spotlightEntry.requires_token}
@@ -334,7 +336,7 @@ export default function MCPSettings() {
 
       {customOpen ? (
         <AddMcpServerModal
-          title="自定义 MCP Server"
+          title={t('settingsCore.mcp.customModalTitle')}
           initialServerId=""
           initialConfig={buildConfigFromEntry(null)}
           requiresToken={false}

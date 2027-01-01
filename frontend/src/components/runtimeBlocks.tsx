@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type WheelEvent as ReactWheelEvent } from 'react'
 import {
   Check,
   CheckCircle2,
@@ -23,9 +23,16 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Agent, ContentSegment } from '../api/chat'
+import { t as translate, useI18n, type Locale } from '../i18n'
 import { isToolChunkNotice } from './chatStreamMessage'
 import { openExternal } from '../lib/externalLinks'
 import { highlightCodeHtml } from './chatMarkdown'
+import {
+  extractThinkingPreviewLine,
+  formatThinkingPlainText,
+  normalizeThinkingContent,
+  prepareThinkingMarkdown,
+} from './thinkingFormat'
 import { translateText } from '../api/utility'
 import SubAgentCard from './SubAgentCard'
 import ArchivedTasksBadge, { type ArchivedTaskBatch } from './ArchivedTasksBadge'
@@ -38,6 +45,12 @@ import {
   BrowserPreviewCard,
   tryParseBrowserPreviewPayload,
 } from './BrowserPreviewCard'
+import {
+  CanvasArtifactCard,
+} from './canvas/CanvasArtifactCard'
+import {
+  tryParseCanvasArtifactPayload,
+} from './canvas/canvasExtractor'
 import {
   GeneratedImageCard,
   tryParseGeneratedImagePayload,
@@ -81,31 +94,31 @@ import {
 // 再对前段做"修复式 parse"。匹配前缀 \n\n[system] Tool result truncated...
 const BUDGET_NOTE_RE = /\n*\[system\] Tool result truncated due to budget\.[\s\S]*$/
 
-function getRuntimeNoticeTitle(kind?: string) {
+function getRuntimeNoticeTitle(kind?: string, locale?: Locale) {
   switch (kind) {
-    case 'llm_provider_error': return '模型服务商错误'
-    case 'llm_quota_exhausted': return '账户余额不足'
-    case 'llm_auth_failed': return 'API Key 无效'
-    case 'llm_rate_limited': return '请求频率超限'
-    case 'llm_timeout': return '模型请求超时'
-    case 'llm_context_overflow': return '上下文超出窗口'
-    case 'llm_schema_error': return '工具定义错误'
-    case 'llm_tool_unsupported': return '模型不支持工具'
-    case 'llm_upstream_busy': return '模型服务繁忙'
-    case 'llm_exception': return '模型调用出错'
-    case 'llm_upstream_retry': return '模型繁忙，自动重试中'
-    case 'max_tool_rounds': return '达到工具轮次上限'
-    case 'repeated_identical_rounds': return '检测到重复回合'
-    case 'aggregate_budget_warning': return '运行预算接近上限'
-    case 'aggregate_tool_calls_exhausted': return '工具调用预算已耗尽'
-    case 'aggregate_tool_output_exhausted': return '工具输出预算已耗尽'
-    case 'aggregate_wall_clock_exhausted': return '运行时间预算已耗尽'
-    case 'acp_steer': return '实时插话引导'
-    case 'acp_steer_error': return '插话未送达'
-    case 'acp_plan': return '执行计划'
-    case 'acp_auth_required': return '需要官方登录'
-    case 'acp_verification_required': return '需要账号验证'
-    default: return '系统通知'
+    case 'llm_provider_error': return translate('chatx.notice.llm_provider_error', undefined, locale)
+    case 'llm_quota_exhausted': return translate('chatx.notice.llm_quota_exhausted', undefined, locale)
+    case 'llm_auth_failed': return translate('chatx.notice.llm_auth_failed', undefined, locale)
+    case 'llm_rate_limited': return translate('chatx.notice.llm_rate_limited', undefined, locale)
+    case 'llm_timeout': return translate('chatx.notice.llm_timeout', undefined, locale)
+    case 'llm_context_overflow': return translate('chatx.notice.llm_context_overflow', undefined, locale)
+    case 'llm_schema_error': return translate('chatx.notice.llm_schema_error', undefined, locale)
+    case 'llm_tool_unsupported': return translate('chatx.notice.llm_tool_unsupported', undefined, locale)
+    case 'llm_upstream_busy': return translate('chatx.notice.llm_upstream_busy', undefined, locale)
+    case 'llm_exception': return translate('chatx.notice.llm_exception', undefined, locale)
+    case 'llm_upstream_retry': return translate('chatx.notice.llm_upstream_retry', undefined, locale)
+    case 'max_tool_rounds': return translate('chatx.notice.max_tool_rounds', undefined, locale)
+    case 'repeated_identical_rounds': return translate('chatx.notice.repeated_identical_rounds', undefined, locale)
+    case 'aggregate_budget_warning': return translate('chatx.notice.aggregate_budget_warning', undefined, locale)
+    case 'aggregate_tool_calls_exhausted': return translate('chatx.notice.aggregate_tool_calls_exhausted', undefined, locale)
+    case 'aggregate_tool_output_exhausted': return translate('chatx.notice.aggregate_tool_output_exhausted', undefined, locale)
+    case 'aggregate_wall_clock_exhausted': return translate('chatx.notice.aggregate_wall_clock_exhausted', undefined, locale)
+    case 'acp_steer': return translate('chatx.notice.acp_steer', undefined, locale)
+    case 'acp_steer_error': return translate('chatx.notice.acp_steer_error', undefined, locale)
+    case 'acp_plan': return translate('chatx.notice.acp_plan', undefined, locale)
+    case 'acp_auth_required': return translate('chatx.notice.acp_auth_required', undefined, locale)
+    case 'acp_verification_required': return translate('chatx.notice.acp_verification_required', undefined, locale)
+    default: return translate('chatx.notice.default', undefined, locale)
   }
 }
 
@@ -141,6 +154,7 @@ function ContextCompactionNotice({
   completed: boolean
   content: string
 }) {
+  const { t } = useI18n()
   return (
     <div
       className={`context-compaction-status ${completed ? 'is-complete' : 'is-active'}`}
@@ -153,7 +167,7 @@ function ContextCompactionNotice({
           : <Loader2 size={14} strokeWidth={2} />}
       </span>
       <span className="context-compaction-status__label">
-        {completed ? '上下文已整理' : '正在压缩上下文'}
+        {completed ? t('chatx.runtime.compactionDone') : t('chatx.runtime.compactionActive')}
       </span>
       <span className="context-compaction-status__detail">{content}</span>
     </div>
@@ -337,6 +351,7 @@ function StructuredKV({
   className: string
   sectionLabel?: string
 }) {
+  const { t } = useI18n()
   const [showEmpty, setShowEmpty] = useState(false)
   const entries = Object.entries(data)
   const primary = entries.filter(([, v]) => !isEmptyValue(v))
@@ -352,7 +367,9 @@ function StructuredKV({
               className="tool-kv-more"
               onClick={(e) => { e.stopPropagation(); setShowEmpty((s) => !s) }}
             >
-              {showEmpty ? '收起空字段' : `+${empty.length} 空字段`}
+              {showEmpty
+                ? t('chatx.runtime.kvCollapseEmpty')
+                : t('chatx.runtime.kvExpandEmptyPlus', { count: empty.length })}
             </button>
           )}
         </div>
@@ -370,7 +387,9 @@ function StructuredKV({
             className="tool-kv-more"
             onClick={(e) => { e.stopPropagation(); setShowEmpty((s) => !s) }}
           >
-            {showEmpty ? '收起空字段' : `空字段 ×${empty.length}`}
+            {showEmpty
+              ? t('chatx.runtime.kvCollapseEmpty')
+              : t('chatx.runtime.kvExpandEmptyTimes', { count: empty.length })}
           </button>
         )}
         {showEmpty && empty.map(([k, v]) => (
@@ -440,14 +459,16 @@ function tryPrettyJSON(text: string): string {
 const TOOL_CALL_MIN_CALLING_DISPLAY_MS = 140
 const TOOL_CALL_AUTO_COLLAPSE_DELAY_MS = 700
 
-function formatThinkingDuration(durationMs?: number): string | null {
+function formatThinkingDuration(durationMs?: number, locale?: Locale): string | null {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) return null
-  if (durationMs < 1000) return '不到 1 秒'
+  if (durationMs < 1000) return translate('chatx.runtime.thinkingSubSec', undefined, locale)
   const seconds = Math.round(durationMs / 1000)
-  if (seconds < 60) return `${seconds} 秒`
+  if (seconds < 60) return translate('chatx.runtime.thinkingSeconds', { seconds }, locale)
   const minutes = Math.floor(seconds / 60)
   const restSeconds = seconds % 60
-  return restSeconds > 0 ? `${minutes} 分 ${restSeconds} 秒` : `${minutes} 分钟`
+  return restSeconds > 0
+    ? translate('chatx.runtime.thinkingMinSec', { minutes, seconds: restSeconds }, locale)
+    : translate('chatx.runtime.thinkingMinutes', { minutes }, locale)
 }
 
 // 是否仍处于"显示 calling badge"窗口（用于 RuntimeToolBlock 的 status 字段）
@@ -724,6 +745,7 @@ export function RuntimeThinkingBlock({
   renderMarkdown?: (text: string) => string
   durationMs?: number
 }) {
+  const { t, locale } = useI18n()
   // 2026-05-25 翻译开关：LLM 偶尔用英文思考时，中文用户点「译」按钮把思考块翻译成中文。
   // - 仅 chat variant + 非 streaming + 有内容时显示按钮（worker/collab 不需要）
   // - 翻译结果缓存在组件本地，再次点击切到「原文」不重新调 LLM
@@ -749,23 +771,57 @@ export function RuntimeThinkingBlock({
   // hooks 统一置于早退 return 之前，保持 chat 与 collab 两条分支共用同一贴底逻辑。
   const thinkingBodyRef = useRef<HTMLDivElement | null>(null)
   const userScrolledUpInThinkingRef = useRef(false)
+  const savedThinkingScrollTopRef = useRef(0)
 
-  useEffect(() => {
+  const preparedChatMarkdown = useMemo(
+    () => (everExpanded && variant === 'chat' ? prepareThinkingMarkdown(content, { streaming }) : ''),
+    [everExpanded, variant, content, streaming],
+  )
+  const resolvedChatHtml = useMemo(() => {
+    if (!everExpanded || variant !== 'chat') return undefined
+    if (htmlContent !== undefined) return htmlContent
+    if (!renderMarkdown || !preparedChatMarkdown.trim()) return undefined
+    return renderMarkdown(preparedChatMarkdown)
+  }, [everExpanded, variant, htmlContent, renderMarkdown, preparedChatMarkdown])
+
+  // 绘制前同步贴底（或恢复用户主动上滑的阅读位），让流式 Markdown HTML 更新零闪跳。
+  useLayoutEffect(() => {
+    const el = thinkingBodyRef.current
+    if (!el) return
     if (!streaming) {
       userScrolledUpInThinkingRef.current = false
       return
     }
     if (!expanded) return
-    const el = thinkingBodyRef.current
-    if (!el || userScrolledUpInThinkingRef.current) return
-    el.scrollTop = el.scrollHeight
-  }, [streaming, expanded, content, htmlContent])
+    if (userScrolledUpInThinkingRef.current) {
+      el.scrollTop = savedThinkingScrollTopRef.current
+    } else {
+      el.scrollTop = el.scrollHeight
+      savedThinkingScrollTopRef.current = el.scrollTop
+    }
+  }, [streaming, expanded, content, resolvedChatHtml])
 
   const handleThinkingScroll = () => {
     const el = thinkingBodyRef.current
+    if (!el || !streaming) return
+    const prevTop = savedThinkingScrollTopRef.current
+    const currentTop = el.scrollTop
+    savedThinkingScrollTopRef.current = currentTop
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - currentTop
+    if (distanceFromBottom <= 24) {
+      userScrolledUpInThinkingRef.current = false
+    } else if (currentTop < prevTop - 2) {
+      userScrolledUpInThinkingRef.current = true
+    }
+  }
+
+  const handleThinkingWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    const el = thinkingBodyRef.current
     if (!el) return
-    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop
-    userScrolledUpInThinkingRef.current = distanceFromBottom > 24
+    if (streaming && event.deltaY < -3) {
+      userScrolledUpInThinkingRef.current = true
+      savedThinkingScrollTopRef.current = el.scrollTop
+    }
   }
 
   if (!content.trim()) return null
@@ -773,9 +829,7 @@ export function RuntimeThinkingBlock({
   if (variant === 'collab') {
     // 议事厅思绪竖轨内思考段：去掉旧版冰蓝圆角框与粗重脑图标，改为轻盈无框编排 prose；
     // 折叠态附带一行首句预览，流式展开态限高自滚贴底，进入工具调用时自动折起不叠罗汉。
-    const firstLinePreview = !expanded
-      ? content.trim().split(/\r?\n/).find((line) => line.trim())?.trim() || ''
-      : ''
+    const firstLinePreview = !expanded ? extractThinkingPreviewLine(content) : ''
     const previewSnippet = firstLinePreview.length > 52
       ? `${firstLinePreview.slice(0, 52)}…`
       : firstLinePreview
@@ -789,7 +843,9 @@ export function RuntimeThinkingBlock({
         >
           <span className="collab-chain-segment-badge">
             <span className={`collab-thought-step-dot${streaming ? ' is-live' : ''}`} aria-hidden="true" />
-            <span className="collab-chain-segment-name">{streaming ? '思考中' : '思考过程'}</span>
+            <span className="collab-chain-segment-name">
+              {streaming ? t('chatx.runtime.collabThinking') : t('chatx.runtime.thinkingProcess')}
+            </span>
             {previewSnippet && (
               <span className="collab-chain-thinking-preview">{previewSnippet}</span>
             )}
@@ -804,10 +860,11 @@ export function RuntimeThinkingBlock({
         <div
           ref={thinkingBodyRef}
           onScroll={streaming && expanded ? handleThinkingScroll : undefined}
+          onWheel={streaming && expanded ? handleThinkingWheel : undefined}
           className={`collab-chain-thinking-body${expanded ? '' : ' is-collapsed'}${streaming && expanded ? ' collab-chain-thinking-streaming' : ''}`}
           aria-hidden={!expanded}
         >
-          {everExpanded ? content.trimStart() : null}
+          {everExpanded ? formatThinkingPlainText(content, { streaming }) : null}
         </div>
       </div>
     )
@@ -815,7 +872,7 @@ export function RuntimeThinkingBlock({
 
   const bodyClassName = `chain-segment-body${expanded ? '' : ' collapsed'}${streaming && expanded ? ' chain-thinking-streaming' : ''}`
   const bodyStyle = thinkingBodyMinHeight && expanded ? { minHeight: `${thinkingBodyMinHeight}px` } : undefined
-  const durationLabel = !streaming ? formatThinkingDuration(durationMs) : null
+  const durationLabel = !streaming ? formatThinkingDuration(durationMs, locale) : null
 
   // 翻译按钮：仅 chat variant 非流式且展开时可见
   const canShowTranslateBtn = variant === 'chat' && !streaming && expanded
@@ -838,14 +895,14 @@ export function RuntimeThinkingBlock({
     setTranslating(true)
     setTranslateError(null)
     try {
-      const result = await translateText(content, {
+      const result = await translateText(normalizeThinkingContent(content), {
         sessionId: sessionId ?? null,
         agentId: agentId ?? null,
       })
       setTranslation(result.text)
       setShowTranslation(true)
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '翻译失败'
+      const msg = err instanceof Error ? err.message : t('chatx.runtime.translateFailed')
       setTranslateError(msg)
     } finally {
       setTranslating(false)
@@ -853,7 +910,7 @@ export function RuntimeThinkingBlock({
   }
 
   // 决定 body 渲染的内容：未展开过的折叠块返回空壳，零 Markdown 解析/零 DOM 构建开销；
-  // 展开后再走翻译态 / 原文（markdown html 或纯文本）。
+  // 展开后再走翻译态 / 原文（流式与终态统一走 Markdown HTML，配合 useLayoutEffect 贴底零跳动）。
   const renderedBody = (() => {
     if (!everExpanded) {
       return (
@@ -865,7 +922,8 @@ export function RuntimeThinkingBlock({
       )
     }
     if (isShowingTranslation && translation) {
-      const html = renderMarkdown ? renderMarkdown(translation) : null
+      const normalizedTranslation = normalizeThinkingContent(translation)
+      const html = renderMarkdown ? renderMarkdown(normalizedTranslation) : null
       if (html) {
         return (
           <div
@@ -873,46 +931,44 @@ export function RuntimeThinkingBlock({
             className={bodyClassName}
             style={bodyStyle}
             onScroll={handleThinkingScroll}
-            onWheel={handleThinkingScroll}
+            onWheel={handleThinkingWheel}
             dangerouslySetInnerHTML={{ __html: html }}
           />
         )
       }
-      // 没 renderMarkdown → 纯文本（保留换行）。pre-wrap 由 .chain-segment-body 默认样式提供。
       return (
         <div
           ref={thinkingBodyRef}
-          className={bodyClassName}
+          className={`${bodyClassName} is-plain-text`}
+          style={bodyStyle}
           onScroll={handleThinkingScroll}
-          onWheel={handleThinkingScroll}
+          onWheel={handleThinkingWheel}
         >
-          {translation}
+          {formatThinkingPlainText(normalizedTranslation)}
         </div>
       )
     }
-    // 原文路径：流式阶段渲染纯文本节点避免 innerHTML 整块重建导致滚动位置闪跳，结束后切 Markdown HTML。
-    // 若外层未预计算 htmlContent（展开瞬间或再收起保留期），在此按需补算（受 BLOCK_HTML_CACHE 加速）。
-    const resolvedHtml = htmlContent ?? (!streaming && renderMarkdown ? renderMarkdown(content) : undefined)
-    if (!streaming && resolvedHtml) {
+    if (resolvedChatHtml) {
       return (
         <div
           ref={thinkingBodyRef}
           className={bodyClassName}
+          style={bodyStyle}
           onScroll={handleThinkingScroll}
-          onWheel={handleThinkingScroll}
-          dangerouslySetInnerHTML={{ __html: resolvedHtml }}
+          onWheel={handleThinkingWheel}
+          dangerouslySetInnerHTML={{ __html: resolvedChatHtml }}
         />
       )
     }
     return (
       <div
         ref={thinkingBodyRef}
-        className={bodyClassName}
+        className={`${bodyClassName} is-plain-text`}
+        style={bodyStyle}
         onScroll={handleThinkingScroll}
-        onWheel={handleThinkingScroll}
+        onWheel={handleThinkingWheel}
       >
-        {/* pre-wrap 下首部换行会渲染成空行（如原生联网搜索提示以 \n 开头），流式纯文本态去掉首部空白 */}
-        {content.trimStart()}
+        {formatThinkingPlainText(content, { streaming })}
       </div>
     )
   })()
@@ -925,9 +981,9 @@ export function RuntimeThinkingBlock({
         </span>
         <span className={`chain-label${streaming ? ' is-live-thinking' : ''}`}>
           {streaming ? (
-            <span className="agent-shimmer-text">思考中…</span>
+            <span className="agent-shimmer-text">{t('chatx.runtime.thinkingLive')}</span>
           ) : (
-            '思考过程'
+            t('chatx.runtime.thinkingProcess')
           )}
           {durationLabel && (
             <span className="chain-thinking-duration">{durationLabel}</span>
@@ -941,17 +997,17 @@ export function RuntimeThinkingBlock({
             disabled={translating}
             title={
               translating
-                ? '翻译中…'
+                ? t('chatx.runtime.translatingEllipsis')
                 : translation
-                  ? (isShowingTranslation ? '查看原文' : '查看译文')
-                  : '翻译为中文'
+                  ? (isShowingTranslation ? t('chatx.runtime.viewOriginal') : t('chatx.runtime.viewTranslation'))
+                  : t('chatx.runtime.translateToZh')
             }
             aria-label={
               translating
-                ? '翻译中'
+                ? t('chatx.runtime.translating')
                 : translation
-                  ? (isShowingTranslation ? '查看原文' : '查看译文')
-                  : '翻译思考块'
+                  ? (isShowingTranslation ? t('chatx.runtime.viewOriginal') : t('chatx.runtime.viewTranslation'))
+                  : t('chatx.runtime.translateThinkingAria')
             }
           >
             {translating ? (
@@ -961,17 +1017,17 @@ export function RuntimeThinkingBlock({
             )}
             <span>
               {translating
-                ? '翻译中'
+                ? t('chatx.runtime.translating')
                 : translation
-                  ? (isShowingTranslation ? '原文' : '译文')
-                  : '翻译'}
+                  ? (isShowingTranslation ? t('chatx.runtime.originalShort') : t('chatx.runtime.translatedShort'))
+                  : t('chatx.runtime.translateShort')}
             </span>
           </button>
         )}
       </div>
       {translateError && expanded && (
         <div className="chain-thinking-translate-error" role="alert">
-          翻译失败：{translateError}
+          {t('chatx.runtime.translateErrorPrefix', { error: translateError })}
         </div>
       )}
       {renderedBody}
@@ -1006,6 +1062,7 @@ export function RuntimeNoticeBlock({
   variant: RuntimeVariant
   hasFollowingDetail?: boolean
 }) {
+  const { t, locale } = useI18n()
   const [copiedUrl, setCopiedUrl] = useState(false)
 
   if (!content.trim()) return null
@@ -1029,7 +1086,7 @@ export function RuntimeNoticeBlock({
           onClick={() => void openExternal(validationUrl)}
         >
           <ExternalLink size={12} />
-          <span>前往 Google 验证</span>
+          <span>{t('chatx.runtime.goGoogleVerify')}</span>
         </button>
         <button
           type="button"
@@ -1039,10 +1096,10 @@ export function RuntimeNoticeBlock({
             setCopiedUrl(true)
             window.setTimeout(() => setCopiedUrl(false), 1800)
           }}
-          title="复制验证链接（适合粘贴到无痕窗口或对应账号浏览器中打开）"
+          title={t('chatx.runtime.copyVerifyUrlTitle')}
         >
           {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
-          <span>{copiedUrl ? '已复制链接' : '复制验证链接'}</span>
+          <span>{copiedUrl ? t('chatx.runtime.copiedLink') : t('chatx.runtime.copyVerifyUrl')}</span>
         </button>
       </div>
     )
@@ -1057,7 +1114,7 @@ export function RuntimeNoticeBlock({
         <div className="collab-chain-segment-head">
           <span className="collab-chain-segment-badge">
             <Info size={14} />
-            <span>{getRuntimeNoticeTitle(kind)}</span>
+            <span>{getRuntimeNoticeTitle(kind, locale)}</span>
           </span>
         </div>
         {(!compactNotice || showCompactText) && (
@@ -1072,7 +1129,7 @@ export function RuntimeNoticeBlock({
     <div key={blockKey} className={`chain-segment chain-notice chain-notice-${noticeTone}`}>
       <div className="chain-segment-header">
         <Info size={14} className="chain-icon" />
-        <span className="chain-label">{getRuntimeNoticeTitle(kind)}</span>
+        <span className="chain-label">{getRuntimeNoticeTitle(kind, locale)}</span>
       </div>
       <div className="chain-tool-body">
         <div className="chain-notice-text">{normalizedContent}</div>
@@ -1112,6 +1169,7 @@ export function RuntimeToolBlock({
   /** 是否处于本轮调用组内：组内隐藏多余的「执行中/排队中」文字标签，仅留干净状态图标防水平跳动。 */
   compactInGroup?: boolean
 }) {
+  const { t, locale } = useI18n()
   // 懒渲染优化：钩子必须置于 variant === 'collab' 提前 return 之前。
   // 历史默认折叠的工具卡在首次展开前跳过 JSON.stringify / tryPrettyJSON / JSON.parse 与大节点挂载。
   const [everExpandedState, setEverExpanded] = useState(Boolean(expanded))
@@ -1125,14 +1183,14 @@ export function RuntimeToolBlock({
   // 折叠后直接跳过大文本格式化与隐藏 DOM 挂载，杜绝每来一个 token 重算 9 份大文件导致界面卡顿。
   const shouldComputeBody = variant === 'collab' ? Boolean(expanded) : everExpanded
 
-  const toolName = segment.tool_name || segment.toolCall?.name || segment.name || '工具调用'
+  const toolName = segment.tool_name || segment.toolCall?.name || segment.name || t('chatx.tool.fallbackName')
   const { Icon: ToolIcon, tone: toolTone } = getToolVisualMeta(toolName)
   const hasResult = Boolean(resultSegment)
   // Header 摘要：read_file → "backend/x.py:1-50"，让用户不展开 args 也知道在做什么。识别不出参数时返回 undefined。
   const rawArgs = (segment.input ?? segment.arguments ?? segment.toolCall?.input) as
     | Record<string, any>
     | undefined
-  const toolSummary = getToolDisplaySummary(toolName, rawArgs)
+  const toolSummary = getToolDisplaySummary(toolName, rawArgs, locale)
   // 真实四态：queued（后置阶段排队中） / calling（正在执行） / error（执行失败） / done（已完成）
   const isError = hasResult && isToolResultError(segment, resultSegment)
   const status: ToolExecStatus = !hasResult
@@ -1146,7 +1204,7 @@ export function RuntimeToolBlock({
     ? formatToolDuration(resolveToolDurationMs(segment, resultSegment))
     : null
   const resultMetric = status === 'done'
-    ? extractToolResultMetric(toolName, resultSegment, false)
+    ? extractToolResultMetric(toolName, resultSegment, false, locale)
     : null
   const hasArgs =
     segment.input !== undefined ||
@@ -1209,12 +1267,12 @@ export function RuntimeToolBlock({
           <span className="collab-chain-head-right">
             <span className={`collab-chain-status ${status}`}>
               {status === 'done'
-                ? '已完成'
+                ? t('chatx.tool.statusDone')
                 : status === 'error'
-                  ? '失败'
+                  ? t('chatx.tool.statusError')
                   : status === 'queued'
-                    ? '排队中'
-                    : '调用中'}
+                    ? t('chatx.tool.statusQueued')
+                    : t('chatx.tool.statusCallingCollab')}
             </span>
             {onToggle && (
               <ChevronDown
@@ -1248,14 +1306,14 @@ export function RuntimeToolBlock({
                 if (resolvedCustom !== undefined) {
                   return (
                     <div className="collab-chain-result">
-                      <div className="collab-chain-result-label">工具结果</div>
+                      <div className="collab-chain-result-label">{t('chatx.tool.resultLabelCollab')}</div>
                       {resolvedCustom}
                     </div>
                   )
                 }
                 return hasResult ? (
                   <div className="collab-chain-result">
-                    <div className="collab-chain-result-label">工具结果</div>
+                    <div className="collab-chain-result-label">{t('chatx.tool.resultLabelCollab')}</div>
                     <pre className="collab-chain-pre">{resultText}</pre>
                   </div>
                 ) : null
@@ -1289,12 +1347,12 @@ export function RuntimeToolBlock({
   const showArgsBlock = hasArgs && !(suppressArgsWhenCustom && resolvedCustom !== undefined)
 
   const statusAriaText = status === 'done'
-    ? '已完成'
+    ? t('chatx.tool.statusDone')
     : status === 'error'
-      ? '失败'
+      ? t('chatx.tool.statusError')
       : status === 'queued'
-        ? '排队中'
-        : '执行中'
+        ? t('chatx.tool.statusQueued')
+        : t('chatx.tool.statusCalling')
   const metaJoined = [resultMetric, durationText].filter(Boolean).join(' · ')
 
   return (
@@ -1324,17 +1382,17 @@ export function RuntimeToolBlock({
           )}
         </span>
         {!compactInGroup && status === 'queued' && (
-          <span className="chain-tool-queued-label" aria-hidden>排队中</span>
+          <span className="chain-tool-queued-label" aria-hidden>{t('chatx.tool.statusQueued')}</span>
         )}
         {!compactInGroup && status === 'calling' && (
-          <span className="chain-tool-calling-label" aria-hidden>执行中</span>
+          <span className="chain-tool-calling-label" aria-hidden>{t('chatx.tool.statusCalling')}</span>
         )}
         {status === 'error' && (
           <>
             {durationText && (
               <span className="chain-tool-meta" aria-hidden>{durationText}</span>
             )}
-            <span className="chain-tool-error-label" aria-hidden>失败</span>
+            <span className="chain-tool-error-label" aria-hidden>{t('chatx.tool.statusError')}</span>
           </>
         )}
         {status === 'done' && metaJoined && (
@@ -1360,12 +1418,12 @@ export function RuntimeToolBlock({
           {everExpanded && (
             <>
               {showArgsBlock && (argsObj ? (
-                <StructuredKV data={argsObj} className="chain-tool-args" sectionLabel="输入参数" />
+                <StructuredKV data={argsObj} className="chain-tool-args" sectionLabel={t('chatx.tool.argsLabel')} />
               ) : (
                 argsText && argsText !== '{}' ? (
                   <div className="chain-tool-section">
                     <div className="chain-tool-section-head">
-                      <span className="chain-tool-section-label">输入参数</span>
+                      <span className="chain-tool-section-label">{t('chatx.tool.argsLabel')}</span>
                     </div>
                     <pre className="chain-tool-args">{argsText}</pre>
                   </div>
@@ -1375,11 +1433,11 @@ export function RuntimeToolBlock({
                 <div className="chain-tool-custom-result">{resolvedCustom}</div>
               ) : hasResult ? (
                 resultObj ? (
-                  <StructuredKV data={resultObj} className="chain-tool-result" sectionLabel="返回结果" />
+                  <StructuredKV data={resultObj} className="chain-tool-result" sectionLabel={t('chatx.tool.resultLabel')} />
                 ) : (
                   <div className="chain-tool-section">
                     <div className="chain-tool-section-head">
-                      <span className="chain-tool-section-label">返回结果</span>
+                      <span className="chain-tool-section-label">{t('chatx.tool.resultLabel')}</span>
                     </div>
                     <pre className="chain-tool-result">{resultText}</pre>
                   </div>
@@ -1418,6 +1476,7 @@ function RuntimeToolGroupCard({
   onToggle?: () => void
   renderBody: () => ReactNode
 }) {
+  const { t } = useI18n()
   // 懒挂载优化：历史消息中默认折叠的整组工具卡，在首次展开前跳过挂载成员卡片，
   // 避免一次性为数百条历史 tool_call 跑 payload 识别与 DOM 构建；展开过即保留支持 CSS 折叠过渡。
   const [everExpandedState, setEverExpanded] = useState(Boolean(expanded))
@@ -1442,9 +1501,9 @@ function RuntimeToolGroupCard({
         aria-expanded={expanded}
       >
         <Layers size={13.5} strokeWidth={1.85} className="chain-tool-group-icon" />
-        <span className="chain-tool-group-label">本轮调用</span>
+        <span className="chain-tool-group-label">{t('chatx.tool.groupLabel')}</span>
         {modeBadge === 'parallel' && (
-          <span className="chain-tool-group-mode is-parallel">并行</span>
+          <span className="chain-tool-group-mode is-parallel">{t('chatx.tool.groupParallel')}</span>
         )}
         {isRunning ? (
           <span className="chain-tool-group-subtitle is-live">
@@ -1461,11 +1520,11 @@ function RuntimeToolGroupCard({
         <span className="chain-tool-group-trailing">
           {errorCount > 0 && (
             <span className="chain-tool-group-error-pill">
-              {errorCount} 项失败
+              {t('chatx.tool.groupErrorPill', { count: errorCount })}
             </span>
           )}
           <span className="chain-tool-group-count">
-            {memberCount} 个工具{durationText ? ` · ${durationText}` : ''}
+            {t('chatx.tool.groupCount', { count: memberCount })}{durationText ? ` · ${durationText}` : ''}
           </span>
           <span className="chain-tool-group-chevron" aria-hidden>
             <ChevronRight
@@ -1521,6 +1580,7 @@ export function RuntimeChainSegments({
   archivedTaskBatches?: ArchivedTaskBatch[] | null
   archivedTaskBatch?: ArchivedTaskBatch | null
 }) {
+  const { locale } = useI18n()
   // calling 最小展示时长锁的"到点重渲染"驱动：锁过期后 forceTick，
   // 让 RuntimeToolBlock 的 status 从 calling 切到 done。详见文件头部 helper。
   useToolCallDisplayLockTick(segments)
@@ -1558,6 +1618,7 @@ export function RuntimeChainSegments({
         const stages = buildExecutionStagesFromMetadata(memberSegs)
         const summary = summarizeToolGroupAction(
           memberSegs.map((seg) => resolveSegmentToolName(seg)),
+          locale,
         )
         members.forEach((idx, k) => {
           map.set(idx, { isStart: k === 0, members, stages, summary })
@@ -1568,7 +1629,7 @@ export function RuntimeChainSegments({
       }
     }
     return map
-  }, [segments])
+  }, [segments, locale])
 
   // O(N) 预建立 tool_call -> matched tool_result 索引，避免 200+ segments 消息内 O(N^2) find 扫描
   const matchedResultByCallIndex = useMemo(() => {
@@ -1679,7 +1740,6 @@ export function RuntimeChainSegments({
                 expanded={isExpanded}
                 streaming={isThinkingStreaming}
                 onToggle={onToggleThinking ? () => onToggleThinking(thinkingKey) : undefined}
-                htmlContent={!isThinkingStreaming && isExpanded && renderMarkdown ? renderMarkdown(segment.content) : undefined}
                 sessionId={sessionId}
                 agentId={sourceAgent?.id ?? null}
                 renderMarkdown={renderMarkdown}
@@ -1786,6 +1846,18 @@ export function RuntimeChainSegments({
               )
             }
 
+            // CanvasArtifact —— tool_result 里带 _runtime_block: 'canvas_artifact'
+            const canvasArtifactPayload = tryParseCanvasArtifactPayload(rawResultStr)
+            if (canvasArtifactPayload) {
+              return (
+                <CanvasArtifactCard
+                  key={`${messageId}-canvas-${memberIdx}-${canvasArtifactPayload.canvas_id}`}
+                  payload={canvasArtifactPayload}
+                  scopeKey={sessionId}
+                />
+              )
+            }
+
             // BrowserPreview —— tool_result 里带 _runtime_block: 'browser_preview'
             const browserPreviewPayload = tryParseBrowserPreviewPayload(rawResultStr)
             if (browserPreviewPayload) {
@@ -1793,6 +1865,7 @@ export function RuntimeChainSegments({
                 <BrowserPreviewCard
                   key={`${messageId}-browser-${memberIdx}-${browserPreviewPayload.preview_id}`}
                   payload={browserPreviewPayload}
+                  scopeKey={sessionId}
                 />
               )
             }
@@ -1804,6 +1877,7 @@ export function RuntimeChainSegments({
                 <GeneratedImageCard
                   key={`${messageId}-genimg-${memberIdx}`}
                   payload={genImagePayloadM}
+                  scopeKey={sessionId}
                 />
               )
             }
@@ -2075,7 +2149,7 @@ export function RuntimeChainSegments({
                       }
                       const stageAllQueued = stageDone === 0 && stageRunning === 0 && stageQueued > 0
                       const stageIsRunning = stageRunning > 0
-                      const caption = getStageCaption(stage, stagePos)
+                      const caption = getStageCaption(stage, stagePos, locale)
                       // 阶段副标保持克制：执行过程中不高频跳字（0/3→1/3→2/3），
                       // 仅在并行阶段完成后静静浮现真实并发墙钟耗时。
                       const stageWallText = !stageIsRunning && !stageAllQueued && stage.mode === 'parallel'

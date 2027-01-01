@@ -43,6 +43,7 @@ import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import GameThinkingBlock from './GameThinkingBlock'
 import { createGameSmoothStream } from '../utils/gameSmoothStream'
+import { useI18n } from '../i18n'
 import '../styles/collabGame.css'
 
 export interface UndercoverGamePanelProps {
@@ -108,6 +109,7 @@ export default function UndercoverGamePanel({
   agents,
   initialConfig,
 }: UndercoverGamePanelProps) {
+  const { t } = useI18n()
   const [games, setGames] = useState<UndercoverGameView[]>([])
   const [activeGameId, setActiveGameId] = useState<string | null>(null)
   const [activeGame, setActiveGame] = useState<UndercoverGameView | null>(null)
@@ -159,11 +161,11 @@ export default function UndercoverGamePanel({
         lastSeqRef.current = 0
       }
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '加载游戏状态失败')
+      setError(e instanceof Error ? e.message : t('collab.undercover.errLoad'))
     } finally {
       setLoading(false)
     }
-  }, [sceneId, sessionId])
+  }, [sceneId, sessionId, t])
 
   useEffect(() => {
     void loadRoomGames()
@@ -321,7 +323,7 @@ export default function UndercoverGamePanel({
             setStreaming(null)
           }
           if (evType === 'game.error' && typeof data.error === 'string') {
-            setError(`本轮执行出现异常：${data.error}`)
+            setError(t('collab.undercover.errRound', { error: data.error }))
           }
           scheduleRefresh(activeGameId)
         }
@@ -460,7 +462,7 @@ export default function UndercoverGamePanel({
       setGodView(nextReveal)
       godViewRef.current = nextReveal
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '开局失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errStart'))
     } finally {
       setRematching(false)
     }
@@ -482,7 +484,7 @@ export default function UndercoverGamePanel({
       setGodView(nextReveal)
       godViewRef.current = nextReveal
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '开启新局失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errRematch'))
     } finally {
       setRematching(false)
     }
@@ -497,7 +499,7 @@ export default function UndercoverGamePanel({
         : await pauseUndercoverGame(activeGame.game_id, godView)
       setActiveGame(updated)
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '操作失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errAction'))
     }
   }
 
@@ -509,7 +511,7 @@ export default function UndercoverGamePanel({
       setStreaming(null)
       setActiveGame(updated)
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '终止游戏失败')
+      setError(e instanceof Error ? e.message : t('collab.game.errStop'))
     }
   }
 
@@ -524,7 +526,7 @@ export default function UndercoverGamePanel({
       setSpeechDraft('')
       setActiveGame(updated)
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '提交发言失败')
+      setError(e instanceof Error ? e.message : t('collab.undercover.errSubmitSpeech'))
     } finally {
       setSubmitting(false)
     }
@@ -540,7 +542,7 @@ export default function UndercoverGamePanel({
       setVoteReason('')
       setActiveGame(updated)
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '提交投票失败')
+      setError(e instanceof Error ? e.message : t('collab.undercover.errSubmitVote'))
     } finally {
       setSubmitting(false)
     }
@@ -549,7 +551,7 @@ export default function UndercoverGamePanel({
   const renderPlayerAvatar = (playerId: string, playerName: string, isHuman: boolean) => {
     if (isHuman) {
       return (
-        <span className="ug-avatar-human" title={playerName || '我'}>
+        <span className="ug-avatar-human" title={playerName || t('collab.ui.userName')}>
           <User size={14} strokeWidth={2.1} />
         </span>
       )
@@ -572,7 +574,7 @@ export default function UndercoverGamePanel({
     return (
       <div className="ug-shell ug-center-state">
         <Loader2 size={20} className="ug-spin" />
-        <span>正在摆好牌桌...</span>
+        <span>{t('collab.undercover.loading')}</span>
       </div>
     )
   }
@@ -581,8 +583,8 @@ export default function UndercoverGamePanel({
     return (
       <div className="ug-shell ug-center-state">
         <Sparkles size={26} style={{ color: 'var(--scene-encounter)' }} />
-        <h3>谁是卧底牌桌已就绪</h3>
-        <p>当前房间还没有进行中的对局，点击下方即可发词开局。</p>
+        <h3>{t('collab.undercover.readyTitle')}</h3>
+        <p>{t('collab.undercover.readyDesc')}</p>
         {error && <div className="ug-error-banner">{error}</div>}
         <button
           type="button"
@@ -590,7 +592,7 @@ export default function UndercoverGamePanel({
           disabled={rematching}
           onClick={() => { void handleStartFreshFromEmpty() }}
         >
-          {rematching ? '发词中...' : '立即发词开局'}
+          {rematching ? t('collab.undercover.dealing') : t('collab.undercover.dealNow')}
         </button>
       </div>
     )
@@ -620,41 +622,41 @@ export default function UndercoverGamePanel({
             }`}
           />
           <span className="ug-phase-badge">
-            第 {activeGame.round_no} 轮 · {activeGame.phase_label}
+            {t('collab.undercover.roundPhase', { round: activeGame.round_no, phase: activeGame.phase_label })}
           </span>
           <span className="ug-meta-chip">{activeGame.category}</span>
           <span className="ug-meta-chip">
             {activeGame.human_mode === 'player' ? (
               <>
                 <UserCheck size={11.5} />
-                亲自下场
+                {t('collab.game.playerMode')}
               </>
             ) : (
               <>
                 <Eye size={11.5} />
-                上帝观战
+                {t('collab.game.spectatorMode')}
               </>
             )}
           </span>
           <span className="ug-meta-chip">
-            存活 {activeGame.alive_count}/{activeGame.total_players}
+            {t('collab.game.aliveCount', { alive: activeGame.alive_count, total: activeGame.total_players })}
           </span>
 
           {games.length > 1 && (
             <select
               className="ug-history-select"
-              aria-label="切换历史对局"
+              aria-label={t('collab.game.historyAria')}
               value={activeGame.game_id}
               onChange={(e) => { void handleSelectHistoryGame(e.target.value) }}
             >
               {games.map((g, idx) => {
                 const matchNo = games.length - idx
                 const suffix = g.phase === 'finished'
-                  ? (g.winner === 'civilians' ? '平民胜' : '卧底胜')
+                  ? (g.winner === 'civilians' ? t('collab.undercover.civWinShort') : t('collab.undercover.ucWinShort'))
                   : g.phase_label
                 return (
                   <option key={g.game_id} value={g.game_id}>
-                    第 {matchNo} 局 · {suffix}
+                    {t('collab.game.historyMatch', { no: matchNo, status: suffix })}
                   </option>
                 )
               })}
@@ -670,12 +672,12 @@ export default function UndercoverGamePanel({
               onClick={() => { void handleToggleGodView() }}
               title={
                 godView
-                  ? '关闭上帝视角，隐藏双方底牌与 AI 内心思考'
-                  : '开启上帝视角，偷看底牌与 AI 内心思考'
+                  ? t('collab.undercover.godViewOnTitle')
+                  : t('collab.undercover.godViewOffTitle')
               }
             >
               {godView ? <Eye size={13} /> : <EyeOff size={13} />}
-              <span>{godView ? '上帝视角：开' : '上帝视角：关'}</span>
+              <span>{godView ? t('collab.game.godViewOn') : t('collab.game.godViewOff')}</span>
             </button>
           )}
 
@@ -687,16 +689,16 @@ export default function UndercoverGamePanel({
                 onClick={() => { void handlePauseResume() }}
               >
                 {isPaused ? <Play size={13} /> : <Pause size={13} />}
-                <span>{isPaused ? '继续' : '暂停'}</span>
+                <span>{isPaused ? t('collab.game.resume') : t('collab.game.pause')}</span>
               </button>
               <button
                 type="button"
                 className="ug-tool-btn is-danger"
                 onClick={() => { void handleStop() }}
-                title="终止本局"
+                title={t('collab.game.stopTitle')}
               >
                 <Square size={12} />
-                <span>结束</span>
+                <span>{t('collab.game.stop')}</span>
               </button>
             </>
           )}
@@ -706,10 +708,10 @@ export default function UndercoverGamePanel({
             className="ug-rematch-btn"
             disabled={rematching}
             onClick={() => { void handleRematch() }}
-            title="同批角色换新词直接开下一局"
+            title={t('collab.undercover.rematchTitle')}
           >
             <RotateCcw size={13} />
-            <span>{rematching ? '发词中...' : '再来一局'}</span>
+            <span>{rematching ? t('collab.undercover.dealing') : t('collab.game.rematch')}</span>
           </button>
         </div>
       </div>
@@ -719,40 +721,40 @@ export default function UndercoverGamePanel({
         {activeGame.secrets_revealed ? (
           <div className="ug-word-duel">
             <div className="ug-word-pill is-civilian">
-              <span className="ug-word-label">平民词</span>
+              <span className="ug-word-label">{t('collab.undercover.civilianWord')}</span>
               <strong>{activeGame.civilian_word || '—'}</strong>
             </div>
             <span className="ug-word-vs">VS</span>
             <div className="ug-word-pill is-undercover">
-              <span className="ug-word-label">卧底词</span>
+              <span className="ug-word-label">{t('collab.undercover.undercoverWord')}</span>
               <strong>{activeGame.undercover_word || '—'}</strong>
             </div>
             {hasBlankPlayer && (
-              <span className="ug-word-note">本局含 1 名白板</span>
+              <span className="ug-word-note">{t('collab.undercover.hasBlankNote')}</span>
             )}
           </div>
         ) : activeGame.human_mode === 'player' ? (
           <div className="ug-word-duel">
             <div className="ug-word-pill is-mine">
               <Shield size={13} />
-              <span className="ug-word-label">你的秘密词</span>
-              <strong>{activeGame.human_word || '白板（无词）'}</strong>
+              <span className="ug-word-label">{t('collab.undercover.yourSecretWord')}</span>
+              <strong>{activeGame.human_word || t('collab.undercover.blankNoWord')}</strong>
             </div>
             <span className="ug-word-note">
-              你不知道自己是平民还是卧底——听大家发言推理，切勿说出原词！
+              {t('collab.undercover.playerModeNote')}
             </span>
           </div>
         ) : (
           <div className="ug-word-duel">
             <span className="ug-word-note">
-              已隐藏底牌与 AI 思考（悬念盲猜模式），随时可点右上角「上帝视角」揭晓底牌。
+              {t('collab.undercover.blindModeNote')}
             </span>
           </div>
         )}
       </div>
 
       {/* 玩家席位条 */}
-      <div className="ug-seats-strip" aria-label="玩家席位">
+      <div className="ug-seats-strip" aria-label={t('collab.game.seatsAria')}>
         {sortedPlayers.map((p: UndercoverPlayer) => {
           const isSpeaking = activeGame.current_speaker_id === p.id && !isTerminal
           const seatCode = String(p.seat_index + 1).padStart(2, '0')
@@ -762,7 +764,7 @@ export default function UndercoverGamePanel({
               key={p.id}
               className={`ug-seat-card${p.alive ? '' : ' is-out'}${isSpeaking ? ' is-speaking' : ''}${p.is_human ? ' is-human' : ''}`}
             >
-              <span className="ug-seat-index" aria-label={`${p.seat_index + 1}号位`}>
+              <span className="ug-seat-index" aria-label={t('collab.game.seatAria', { seat: p.seat_index + 1 })}>
                 {seatCode}
               </span>
               <div className="ug-seat-avatar-wrap">
@@ -774,10 +776,12 @@ export default function UndercoverGamePanel({
                   {isSpeaking && (
                     <span className="ug-speaking-badge">
                       <span className="ug-speaking-dot" aria-hidden="true" />
-                      {activeGame.phase === 'waiting_human_vote' ? '投票中' : '发言中'}
+                      {activeGame.phase === 'waiting_human_vote'
+                        ? t('collab.game.votingBadge')
+                        : t('collab.game.speakingBadge')}
                     </span>
                   )}
-                  {!p.alive && <span className="ug-out-badge">出局</span>}
+                  {!p.alive && <span className="ug-out-badge">{t('collab.game.outBadge')}</span>}
                 </div>
                 {hasTags && (
                   <div className="ug-seat-tags">
@@ -788,7 +792,7 @@ export default function UndercoverGamePanel({
                     )}
                     {activeGame.secrets_revealed && (
                       <span className="ug-secret-chip">
-                        {p.role === 'blank' ? '无词' : (p.word || '—')}
+                        {p.role === 'blank' ? t('collab.undercover.noWordChip') : (p.word || '—')}
                       </span>
                     )}
                   </div>
@@ -831,7 +835,7 @@ export default function UndercoverGamePanel({
           return (
             <section key={round.round_no} className="ug-round-section">
               <div className="ug-round-divider">
-                <span>第 {round.round_no} 轮</span>
+                <span>{t('collab.undercover.roundDivider', { round: round.round_no })}</span>
               </div>
 
               {/* 本轮常规发言 */}
@@ -860,8 +864,8 @@ export default function UndercoverGamePanel({
                             </span>
                           )}
                           {sp.leaked_word && (
-                            <span className="ug-leak-tag" title="触发禁词保护，原词已由裁判自动遮罩">
-                              禁词已遮罩
+                            <span className="ug-leak-tag" title={t('collab.undercover.leakTitle')}>
+                              {t('collab.undercover.leakTag')}
                             </span>
                           )}
                           {(Boolean(sp.duration_ms && sp.duration_ms > 0) || sp.model) && (
@@ -890,7 +894,7 @@ export default function UndercoverGamePanel({
                     <div className="ug-speech-body">
                       <div className="ug-speech-head">
                         <span className="ug-speech-name">{streaming.playerName}</span>
-                        <span className="ug-speaking-badge">正在组织描述...</span>
+                        <span className="ug-speaking-badge">{t('collab.undercover.liveSpeaking')}</span>
                       </div>
                       {streaming.thinking && godView && (
                         <GameThinkingBlock
@@ -906,7 +910,7 @@ export default function UndercoverGamePanel({
                         </div>
                       ) : !(streaming.thinking && godView) ? (
                         <div className="ug-speech-waiting">
-                          <span className="agent-shimmer-text">思考措辞中…</span>
+                          <span className="agent-shimmer-text">{t('collab.undercover.liveWaiting')}</span>
                         </div>
                       ) : null}
                     </div>
@@ -929,17 +933,17 @@ export default function UndercoverGamePanel({
                     <div className="ug-votes-head">
                       <span className="ug-votes-title">
                         <Vote size={13} />
-                        本轮放逐投票
+                        {t('collab.undercover.roundVotesTitle')}
                         {completedCount < totalVoters && (
                           <span className="ug-vote-progress-pill">
-                            {completedCount}/{totalVoters} 已落票
+                            {t('collab.game.votesProgress', { done: completedCount, total: totalVoters })}
                           </span>
                         )}
                       </span>
                       <div className="ug-votes-tally">
-                        {voteSummary.map((t) => (
-                          <span key={t.targetId} className="ug-tally-chip">
-                            {t.targetName} <strong>{t.count} 票</strong>
+                        {voteSummary.map((tally) => (
+                          <span key={tally.targetId} className="ug-tally-chip">
+                            {tally.targetName} <strong>{t('collab.game.voteCount', { count: tally.count })}</strong>
                           </span>
                         ))}
                       </div>
@@ -948,7 +952,7 @@ export default function UndercoverGamePanel({
                       {voterIds.map((vid, idx) => {
                         const v = voteByVoter.get(vid)
                         const pl = activeGame.players.find((p) => p.id === vid)
-                        const modelLabel = v?.model || pl?.model || (pl?.is_human ? '本人' : null)
+                        const modelLabel = v?.model || pl?.model || (pl?.is_human ? t('collab.game.selfModel') : null)
                         if (v) {
                           const durMs = v.duration_ms || 0
                           return (
@@ -973,7 +977,7 @@ export default function UndercoverGamePanel({
                               {v.thinking && activeGame.secrets_revealed && (
                                 <GameThinkingBlock
                                   content={v.thinking}
-                                  label="投票思考"
+                                  label={t('collab.undercover.voteThinkingLabel')}
                                   subtitle=""
                                   compact
                                 />
@@ -987,7 +991,7 @@ export default function UndercoverGamePanel({
                               <span className="ug-vote-voter">{pl?.name || vid}</span>
                               <span className="ug-vote-pending-state">
                                 <span className="ug-speaking-dot" aria-hidden="true" />
-                                {pl?.is_human ? '等你投票' : '思考中'}
+                                {pl?.is_human ? t('collab.game.waitingYourVote') : t('collab.game.thinkingStatus')}
                               </span>
                             </div>
                             <div className="ug-vote-meta">
@@ -1011,17 +1015,13 @@ export default function UndercoverGamePanel({
                   <div className="ug-pk-head">
                     <Swords size={13.5} />
                     <span>
-                      {round.pk_candidates.length > 0 ? (
-                        <>
-                          平票 PK 辩护与加赛（候选：
-                          {round.pk_candidates
-                            .map((pid) => activeGame.players.find((p) => p.id === pid)?.name || pid)
-                            .join(' vs ')}
-                          ）
-                        </>
-                      ) : (
-                        '平票 PK 辩护与加赛'
-                      )}
+                      {round.pk_candidates.length > 0
+                        ? t('collab.game.pkHeadWithCandidates', {
+                            candidates: round.pk_candidates
+                              .map((pid) => activeGame.players.find((p) => p.id === pid)?.name || pid)
+                              .join(' vs '),
+                          })
+                        : t('collab.game.pkHead')}
                     </span>
                   </div>
 
@@ -1037,7 +1037,7 @@ export default function UndercoverGamePanel({
                             <div className="ug-speech-body">
                               <div className="ug-speech-head">
                                 <span className="ug-speech-name">{sp.player_name}</span>
-                                <span className="ug-pk-tag">PK 辩护</span>
+                                <span className="ug-pk-tag">{t('collab.game.pkTag')}</span>
                               </div>
                               {sp.thinking && activeGame.secrets_revealed && (
                                 <GameThinkingBlock content={sp.thinking} />
@@ -1056,7 +1056,7 @@ export default function UndercoverGamePanel({
                           <div className="ug-speech-body">
                             <div className="ug-speech-head">
                               <span className="ug-speech-name">{streaming.playerName}</span>
-                              <span className="ug-pk-tag">PK 辩护中...</span>
+                              <span className="ug-pk-tag">{t('collab.game.pkLiveBadge')}</span>
                             </div>
                             {streaming.thinking && godView && (
                               <GameThinkingBlock
@@ -1072,7 +1072,7 @@ export default function UndercoverGamePanel({
                               </div>
                             ) : !(streaming.thinking && godView) ? (
                               <div className="ug-speech-waiting">
-                                <span className="agent-shimmer-text">组织辩护思路中…</span>
+                                <span className="agent-shimmer-text">{t('collab.game.pkWaiting')}</span>
                               </div>
                             ) : null}
                           </div>
@@ -1092,17 +1092,17 @@ export default function UndercoverGamePanel({
                       <div className="ug-votes-box is-pk">
                         <div className="ug-votes-head">
                           <span className="ug-votes-title">
-                            PK 二次投票
+                            {t('collab.game.pkSecondVote')}
                             {round.pk_votes.length < pkVoterIds.length && (
                               <span className="ug-vote-progress-pill">
-                                {round.pk_votes.length}/{pkVoterIds.length} 已落票
+                                {t('collab.game.votesProgress', { done: round.pk_votes.length, total: pkVoterIds.length })}
                               </span>
                             )}
                           </span>
                           <div className="ug-votes-tally">
-                            {pkVoteSummary.map((t) => (
-                              <span key={t.targetId} className="ug-tally-chip">
-                                {t.targetName} <strong>{t.count} 票</strong>
+                            {pkVoteSummary.map((tally) => (
+                              <span key={tally.targetId} className="ug-tally-chip">
+                                {tally.targetName} <strong>{t('collab.game.voteCount', { count: tally.count })}</strong>
                               </span>
                             ))}
                           </div>
@@ -1111,7 +1111,7 @@ export default function UndercoverGamePanel({
                           {pkVoterIds.map((vid, idx) => {
                             const v = pkVoteByVoter.get(vid)
                             const pl = activeGame.players.find((p) => p.id === vid)
-                            const modelLabel = v?.model || pl?.model || (pl?.is_human ? '本人' : null)
+                            const modelLabel = v?.model || pl?.model || (pl?.is_human ? t('collab.game.selfModel') : null)
                             if (v) {
                               const durMs = v.duration_ms || 0
                               return (
@@ -1142,7 +1142,7 @@ export default function UndercoverGamePanel({
                                   <span className="ug-vote-voter">{pl?.name || vid}</span>
                                   <span className="ug-vote-pending-state">
                                     <span className="ug-speaking-dot" aria-hidden="true" />
-                                    {pl?.is_human ? '等你投票' : '思考中'}
+                                    {pl?.is_human ? t('collab.game.waitingYourVote') : t('collab.game.thinkingStatus')}
                                   </span>
                                 </div>
                                 <div className="ug-vote-meta">
@@ -1179,7 +1179,9 @@ export default function UndercoverGamePanel({
             <div className="ug-victory-head">
               <Crown size={20} />
               <h4>
-                {activeGame.winner === 'civilians' ? '平民阵营获胜！' : '卧底阵营获胜！'}
+                {activeGame.winner === 'civilians'
+                  ? t('collab.undercover.victoryCivilians')
+                  : t('collab.undercover.victoryUndercover')}
               </h4>
             </div>
             <p className="ug-victory-reason">{activeGame.win_reason}</p>
@@ -1187,8 +1189,10 @@ export default function UndercoverGamePanel({
               {sortedPlayers.map((p) => (
                 <span key={p.id} className={`ug-victory-chip ${getRoleBadgeClass(p.role)}`}>
                   <strong>{p.name}</strong>
-                  <span>{p.role_label || '平民'}</span>
-                  <span className="ug-victory-word">「{p.role === 'blank' ? '白板' : p.word}」</span>
+                  <span>{p.role_label || t('collab.game.civilianFallback')}</span>
+                  <span className="ug-victory-word">
+                    「{p.role === 'blank' ? t('collab.undercover.blankWord') : p.word}」
+                  </span>
                 </span>
               ))}
             </div>
@@ -1200,7 +1204,9 @@ export default function UndercoverGamePanel({
                 onClick={() => { void handleRematch() }}
               >
                 <RotateCcw size={14} />
-                <span>{rematching ? '正在换词发牌...' : '再来一局（换新词）'}</span>
+                <span>
+                  {rematching ? t('collab.undercover.victoryRematching') : t('collab.undercover.victoryRematch')}
+                </span>
               </button>
             </div>
           </div>
@@ -1215,7 +1221,13 @@ export default function UndercoverGamePanel({
               <div className="ug-human-prompt">
                 <MessageSquare size={14} />
                 <span>
-                  轮到你发言！你的秘密词是 <strong>【{activeGame.human_word || '白板'}】</strong>，用 1–2 句话侧面描述（切勿说出原词）
+                  {t('collab.undercover.humanSpeechPromptPrefix')}
+                  <strong>
+                    {t('collab.undercover.humanSpeechWordBracket', {
+                      word: activeGame.human_word || t('collab.undercover.blankWord'),
+                    })}
+                  </strong>
+                  {t('collab.undercover.humanSpeechPromptSuffix')}
                 </span>
               </div>
               <div className="ug-human-input-row">
@@ -1231,7 +1243,7 @@ export default function UndercoverGamePanel({
                       void handleSubmitSpeech()
                     }
                   }}
-                  placeholder="输入你的线索描述..."
+                  placeholder={t('collab.undercover.humanSpeechPlaceholder')}
                   autoFocus
                 />
                 <button
@@ -1241,7 +1253,7 @@ export default function UndercoverGamePanel({
                   onClick={() => { void handleSubmitSpeech() }}
                 >
                   <Send size={13.5} />
-                  <span>{submitting ? '提交中...' : '发言'}</span>
+                  <span>{submitting ? t('collab.game.submitting') : t('collab.undercover.speakBtn')}</span>
                 </button>
               </div>
             </div>
@@ -1249,7 +1261,7 @@ export default function UndercoverGamePanel({
             <div className="ug-human-vote-form">
               <div className="ug-human-prompt">
                 <Vote size={14} />
-                <span>轮到你投票！选出你最怀疑是卧底的玩家：</span>
+                <span>{t('collab.undercover.humanVotePrompt')}</span>
               </div>
               <div className="ug-vote-candidates">
                 {activeGame.pending_human.candidates.map((cand) => {
@@ -1282,7 +1294,7 @@ export default function UndercoverGamePanel({
                       void handleSubmitVote()
                     }
                   }}
-                  placeholder="补充一句怀疑理由（可选）..."
+                  placeholder={t('collab.undercover.humanVoteReasonPlaceholder')}
                 />
                 <button
                   type="button"
@@ -1291,7 +1303,7 @@ export default function UndercoverGamePanel({
                   onClick={() => { void handleSubmitVote() }}
                 >
                   <Gavel size={13.5} />
-                  <span>{submitting ? '计票中...' : '确认投票'}</span>
+                  <span>{submitting ? t('collab.undercover.tallying') : t('collab.game.confirmVote')}</span>
                 </button>
               </div>
             </div>

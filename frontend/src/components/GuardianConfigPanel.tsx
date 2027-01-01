@@ -9,6 +9,7 @@ import {
   type GuardianRuleSet,
   type GuardianSwitchKey,
 } from '../api/guardian'
+import { useI18n } from '../i18n'
 import { useConfirmDialog } from './ConfirmDialog'
 
 export const GUARDIAN_DEFAULT_SCOPE = '__default__'
@@ -38,6 +39,7 @@ export default function GuardianConfigPanel({
   onChangeActiveAgent,
   variant = 'page',
 }: GuardianConfigPanelProps) {
+  const { t } = useI18n()
   const { confirm: confirmDialog, dialog: confirmDialogNode } = useConfirmDialog()
 
   const agents = serverState?.agents ?? []
@@ -91,14 +93,12 @@ export default function GuardianConfigPanel({
       return
     }
     if (meta.risky && segValue === 'ALLOW') {
-      const target = isDefaultScope ? '所有角色' : activeAgentName
+      const target = isDefaultScope ? t('chatx.guardian.allAgents') : activeAgentName
       const ok = await confirmDialog(
-        '允许修改后端业务代码',
-        `允许 ${target} 修改 backend/* 业务代码。\n\n` +
-          `Guardian 内核（6 个文件 + 配置 json）仍受红区硬保护，无法被改动。\n` +
-          `每次写会自动备份到 data_dir/backups/、落审计 jsonl，并在右下角弹通知。`,
+        t('chatx.guardian.confirmBackendTitle'),
+        t('chatx.guardian.confirmBackendBody', { target }),
         'warning',
-        '允许',
+        t('chatx.guardian.allow'),
       )
       if (!ok) return
     }
@@ -119,11 +119,13 @@ export default function GuardianConfigPanel({
   return (
     <div className={`guardian-panel guardian-panel-${variant}`}>
       {/* ========= 左：scope 列表 ========= */}
-      <aside className="guardian-scope-list" aria-label="权限作用范围">
+      <aside className="guardian-scope-list" aria-label={t('chatx.guardian.scopeAria')}>
         <header className="guardian-scope-header">
-          <span className="guardian-scope-header-title">作用范围</span>
+          <span className="guardian-scope-header-title">{t('chatx.guardian.scopeTitle')}</span>
           {totalOverrideAgents > 0 && (
-            <span className="guardian-scope-header-count">{totalOverrideAgents} 个角色已自定义</span>
+            <span className="guardian-scope-header-count">
+              {t('chatx.guardian.customAgentsCount', { count: totalOverrideAgents })}
+            </span>
           )}
         </header>
 
@@ -135,13 +137,13 @@ export default function GuardianConfigPanel({
           >
             <span className="guardian-scope-icon"><Crown size={14} /></span>
             <span className="guardian-scope-label">
-              <span className="guardian-scope-name">全局默认</span>
-              <span className="guardian-scope-sub">所有角色的基线</span>
+              <span className="guardian-scope-name">{t('chatx.guardian.globalDefault')}</span>
+              <span className="guardian-scope-sub">{t('chatx.guardian.globalBaselineSub')}</span>
             </span>
           </button>
 
           {agents.length === 0 && (
-            <div className="guardian-scope-empty">无可配角色</div>
+            <div className="guardian-scope-empty">{t('chatx.guardian.noAgents')}</div>
           )}
 
           {agents.map((agent) => {
@@ -162,7 +164,9 @@ export default function GuardianConfigPanel({
                 <span className="guardian-scope-label">
                   <span className="guardian-scope-name">{agent.name}</span>
                   <span className="guardian-scope-sub">
-                    {overrideCount > 0 ? `已自定义 ${overrideCount} 项` : '继承全局默认'}
+                    {overrideCount > 0
+                      ? t('chatx.guardian.customizedItems', { count: overrideCount })
+                      : t('chatx.guardian.inheritGlobalDefault')}
                   </span>
                 </span>
               </button>
@@ -172,25 +176,25 @@ export default function GuardianConfigPanel({
       </aside>
 
       {/* ========= 右：规则详情 ========= */}
-      <main className="guardian-detail" aria-label="权限规则详情">
+      <main className="guardian-detail" aria-label={t('chatx.guardian.detailAria')}>
         <header className="guardian-detail-header">
           <div className="guardian-detail-title">
             <span className="guardian-detail-icon">
               <ShieldCheck size={15} />
             </span>
-            <h2>{isDefaultScope ? '全局默认' : activeAgentName}</h2>
+            <h2>{isDefaultScope ? t('chatx.guardian.globalDefault') : activeAgentName}</h2>
             {!isDefaultScope && (
               <span className="guardian-detail-tag">
                 {Object.keys(currentOverride).length > 0
-                  ? `已自定义 ${Object.keys(currentOverride).length} 项`
-                  : '继承全局默认'}
+                  ? t('chatx.guardian.customizedItems', { count: Object.keys(currentOverride).length })
+                  : t('chatx.guardian.inheritGlobalDefault')}
               </span>
             )}
           </div>
           <p className="guardian-detail-sub">
             {isDefaultScope
-              ? '在此设置的规则将作为所有角色的默认基线（角色单独覆盖时以角色为准）。'
-              : `仅作用于 ${activeAgentName}；任意一项选「继承」即沿用全局默认值。`}
+              ? t('chatx.guardian.globalDetailSub')
+              : t('chatx.guardian.agentDetailSub', { name: activeAgentName })}
           </p>
         </header>
 
@@ -211,9 +215,9 @@ export default function GuardianConfigPanel({
         {isDefaultScope && (
           <section className="guardian-files-section">
             <div className="guardian-files-header">
-              <h3 className="guardian-section-title">隐私 / 公开文件名</h3>
+              <h3 className="guardian-section-title">{t('chatx.guardian.filesTitle')}</h3>
               <span className="guardian-section-sub">
-                全局生效，决定跨角色读取文件时的判定名单
+                {t('chatx.guardian.filesSub')}
               </span>
             </div>
             <div className="guardian-files-grid">
@@ -262,7 +266,10 @@ function RuleCard({
   effectiveDefaults,
   onChange,
 }: RuleCardProps) {
+  const { t } = useI18n()
   const meta = GUARDIAN_SWITCH_LABELS[ruleKey]
+  const ruleLabel = t(`chatx.guardian.rule.${ruleKey}.label`)
+  const ruleHint = t(`chatx.guardian.rule.${ruleKey}.hint`)
   const value: GuardianAction | undefined = isDefaultScope
     ? (currentDefaults as Record<string, GuardianAction | undefined>)[ruleKey]
     : currentOverride[ruleKey]
@@ -276,7 +283,11 @@ function RuleCard({
     : 'state-deny'
 
   const currentSeg: SegValue = inherited ? 'inherit' : (value as SegValue)
-  const inheritActionLabel = inheritedFrom === 'ALLOW' ? '允许' : inheritedFrom === 'DENY' ? '禁止' : ''
+  const inheritActionLabel = inheritedFrom === 'ALLOW'
+    ? t('chatx.guardian.allow')
+    : inheritedFrom === 'DENY'
+      ? t('chatx.guardian.deny')
+      : ''
 
   return (
     <article className={`guardian-rule-card ${meta.risky ? 'is-risky' : ''} ${stateClass}`}>
@@ -286,18 +297,20 @@ function RuleCard({
         </span>
         <div className="guardian-rule-title-block">
           <div className="guardian-rule-title-row">
-            <h4 className="guardian-rule-title">{meta.label}</h4>
+            <h4 className="guardian-rule-title">{ruleLabel}</h4>
             {inherited && (
               <span className="guardian-rule-inherit-pill">
-                继承{inheritActionLabel ? ` · ${inheritActionLabel}` : ''}
+                {inheritActionLabel
+                  ? t('chatx.guardian.inheritPillWithAction', { action: inheritActionLabel })
+                  : t('chatx.guardian.inherit')}
               </span>
             )}
           </div>
-          <p className="guardian-rule-hint">{meta.hint}</p>
+          <p className="guardian-rule-hint">{ruleHint}</p>
         </div>
       </div>
 
-      <div className="guardian-segmented" role="radiogroup" aria-label={meta.label}>
+      <div className="guardian-segmented" role="radiogroup" aria-label={ruleLabel}>
         {!isDefaultScope && (
           <button
             type="button"
@@ -305,9 +318,11 @@ function RuleCard({
             aria-checked={currentSeg === 'inherit'}
             className={`guardian-seg ${currentSeg === 'inherit' ? 'active' : ''}`}
             onClick={() => onChange(ruleKey, 'inherit')}
-            title={inheritActionLabel ? `沿用全局默认（当前：${inheritActionLabel}）` : '沿用全局默认'}
+            title={inheritActionLabel
+              ? t('chatx.guardian.inheritTitleWithAction', { action: inheritActionLabel })
+              : t('chatx.guardian.inheritTitle')}
           >
-            继承
+            {t('chatx.guardian.inherit')}
           </button>
         )}
         <button
@@ -317,7 +332,7 @@ function RuleCard({
           className={`guardian-seg seg-deny ${currentSeg === 'DENY' ? 'active' : ''}`}
           onClick={() => onChange(ruleKey, 'DENY')}
         >
-          禁止
+          {t('chatx.guardian.deny')}
         </button>
         <button
           type="button"
@@ -326,7 +341,7 @@ function RuleCard({
           className={`guardian-seg seg-allow ${meta.risky ? 'is-risky' : ''} ${currentSeg === 'ALLOW' ? 'active' : ''}`}
           onClick={() => onChange(ruleKey, 'ALLOW')}
         >
-          允许
+          {t('chatx.guardian.allow')}
         </button>
       </div>
     </article>
@@ -345,6 +360,7 @@ interface FileListEditorProps {
 }
 
 function FileListEditor({ kind, currentDefaults, effectiveDefaults, setForm }: FileListEditorProps) {
+  const { t } = useI18n()
   const value = (currentDefaults[kind] ?? effectiveDefaults?.[kind] ?? []) as string[]
   const text = value.join(', ')
   const isCustomized = currentDefaults[kind] != null
@@ -357,17 +373,17 @@ function FileListEditor({ kind, currentDefaults, effectiveDefaults, setForm }: F
           {isPrivate ? <FileText size={14} /> : <Globe size={14} />}
         </span>
         <span className="guardian-file-title">
-          {isPrivate ? '隐私文件名' : '公开文件名'}
+          {isPrivate ? t('chatx.guardian.privateFiles') : t('chatx.guardian.publicFiles')}
         </span>
         <span className={`guardian-file-tag ${isCustomized ? 'customized' : 'inherited'}`}>
-          {isCustomized ? '已自定义' : '默认'}
+          {isCustomized ? t('chatx.guardian.tagCustomized') : t('chatx.guardian.tagDefault')}
         </span>
       </div>
       <input
         type="text"
         value={text}
         className="guardian-file-input"
-        placeholder={isPrivate ? '例如：SOUL.md, REFLECTIONS.md' : '例如：USER.md, public.md'}
+        placeholder={isPrivate ? t('chatx.guardian.privatePlaceholder') : t('chatx.guardian.publicPlaceholder')}
         onChange={(e) => {
           const items = e.target.value
             .split(',')
@@ -380,7 +396,7 @@ function FileListEditor({ kind, currentDefaults, effectiveDefaults, setForm }: F
         }}
       />
       <p className="guardian-file-hint">
-        英文逗号分隔。{isPrivate ? '其他角色禁读这些文件名。' : '其他角色可只读这些文件名。'}
+        {isPrivate ? t('chatx.guardian.privateHint') : t('chatx.guardian.publicHint')}
       </p>
     </div>
   )

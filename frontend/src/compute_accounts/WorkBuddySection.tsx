@@ -48,6 +48,7 @@ import type {
   ConnectionTestResult,
   ModelCatalogItem,
 } from './types'
+import { useI18n, t as tGlobal } from '../i18n'
 
 type WorkBuddySiteId = 'workbuddy' | 'workbuddy-ai'
 
@@ -81,17 +82,17 @@ interface WorkBuddySiteMeta {
 const SITES: Record<WorkBuddySiteId, WorkBuddySiteMeta> = {
   workbuddy: {
     id: 'workbuddy',
-    label: '国服版',
+    get label() { return tGlobal('compute.workbuddy.siteCn') },
     domain: 'workbuddy.cn',
     keysUrl: 'https://www.workbuddy.cn/profile/keys',
-    subtitle: '国内版 · DeepSeek / GLM / Kimi / MiniMax / 混元 / Claude',
+    get subtitle() { return tGlobal('compute.workbuddy.siteCnSub') },
   },
   'workbuddy-ai': {
     id: 'workbuddy-ai',
-    label: '国际版',
+    get label() { return tGlobal('compute.site.global') },
     domain: 'workbuddy.ai',
     keysUrl: 'https://www.workbuddy.ai/profile/keys',
-    subtitle: '国际站 · GPT-5.5 / Gemini 3.1 Pro / GLM / Kimi',
+    get subtitle() { return tGlobal('compute.workbuddy.siteGlobalSub') },
   },
 }
 
@@ -120,7 +121,7 @@ async function startWorkBuddyLogin(providerId: WorkBuddySiteId): Promise<{
     method: 'POST',
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '发起授权失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.workbuddy.errStartLogin')))
   }
   return res.json()
 }
@@ -134,7 +135,7 @@ async function pollWorkBuddyLogin(loginId: string): Promise<{
 }> {
   const res = await fetch(`${PREFIX}/workbuddy-plugin/login/poll/${encodeURIComponent(loginId)}`)
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '查询授权状态失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.common.errPollAuth')))
   }
   return res.json()
 }
@@ -150,7 +151,7 @@ async function importWorkBuddyApiKey(
     body: JSON.stringify({ api_key: apiKey, label }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '导入 API Key 失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.workbuddy.errImportKey')))
   }
   return res.json()
 }
@@ -165,7 +166,7 @@ async function importLocalDesktopInfo(providerId: WorkBuddySiteId): Promise<{
     headers: { 'Content-Type': 'application/json' },
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '读取本机登录态失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.workbuddy.errImportLocal')))
   }
   return res.json()
 }
@@ -180,14 +181,14 @@ async function fetchWorkBuddyQuota(
   if (forceRefresh) params.set('force_refresh', 'true')
   const res = await fetch(`${PREFIX}/${providerId}/quota?${params.toString()}`)
   if (!res.ok) {
-    throw new Error(`查询积分失败 (${res.status})`)
+    throw new Error(tGlobal('compute.common.errQuotaStatus', { status: res.status }))
   }
   return res.json()
 }
 
 async function fetchWorkBuddySettings(): Promise<{ telemetry_enabled: boolean }> {
   const res = await fetch(`${PREFIX}/workbuddy-plugin/settings`)
-  if (!res.ok) throw new Error(`读取设置失败 (${res.status})`)
+  if (!res.ok) throw new Error(tGlobal('compute.common.errLoadSettings', { status: res.status }))
   return res.json()
 }
 
@@ -197,7 +198,7 @@ async function updateWorkBuddySettings(telemetry_enabled: boolean): Promise<{ te
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ telemetry_enabled }),
   })
-  if (!res.ok) throw new Error(`保存设置失败 (${res.status})`)
+  if (!res.ok) throw new Error(tGlobal('compute.common.errSaveSettingsStatus', { status: res.status }))
   return res.json()
 }
 
@@ -222,7 +223,7 @@ async function checkinWorkBuddyAccount(
     headers: { 'Content-Type': 'application/json' },
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '每日签到失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.common.errCheckin')))
   }
   return res.json()
 }
@@ -239,6 +240,7 @@ export interface WorkBuddySectionProps {
 }
 
 export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
+  const { t } = useI18n()
   const [site, setSite] = useState<WorkBuddySiteId>('workbuddy')
   const siteMeta = SITES[site]
 
@@ -373,10 +375,10 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
     try {
       const res = await updateWorkBuddySettings(checked)
       setTelemetryEnabled(Boolean(res.telemetry_enabled))
-      flashNotice(res.telemetry_enabled ? '已开启 /v2/report 客户端遥测上报' : '已关闭客户端遥测上报')
+      flashNotice(res.telemetry_enabled ? t('compute.workbuddy.telemetryEnabled') : t('compute.workbuddy.telemetryDisabled'))
     } catch (e: any) {
       setTelemetryEnabled(prev)
-      setImportError(e?.message || '保存遥测开关失败')
+      setImportError(e?.message || t('compute.workbuddy.errSaveTelemetry'))
     } finally {
       setSavingTelemetry(false)
     }
@@ -393,19 +395,19 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         if (cancelled) return
         if (res.status === 'ready' || res.status === 'success') {
           setLoginSession(null)
-          flashNotice('WorkBuddy 授权成功，账号已入池')
+          flashNotice(t('compute.workbuddy.authSuccess'))
           window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
           onAccountsChanged?.()
           await loadSiteData(loginSession.providerId)
         } else if (res.status === 'error') {
           setLoginSession((prev) =>
-            prev ? { ...prev, error: res.error || res.message || '授权失败' } : null
+            prev ? { ...prev, error: res.error || res.message || t('compute.common.errAuthFailed') } : null
           )
         }
       } catch (err: any) {
         if (!cancelled) {
           setLoginSession((prev) =>
-            prev ? { ...prev, error: err?.message || '轮询状态失败' } : null
+            prev ? { ...prev, error: err?.message || t('compute.common.errPollFailed') } : null
           )
         }
       }
@@ -431,7 +433,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         setCopiedAuthUrl(false)
       }
     } catch (e: any) {
-      setImportError(e?.message || '发起浏览器授权失败')
+      setImportError(e?.message || t('compute.workbuddy.errStartBrowserAuth'))
     } finally {
       setStartingLogin(false)
     }
@@ -447,12 +449,12 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       setApiKeyInput('')
       setApiKeyLabel('')
       setShowKeyForm(false)
-      flashNotice('API Key 已导入算力池')
+      flashNotice(t('compute.workbuddy.keyImported'))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setImportError(e?.message || '导入 API Key 失败')
+      setImportError(e?.message || t('compute.workbuddy.errImportKey'))
     } finally {
       setImportingKey(false)
     }
@@ -463,12 +465,12 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
     setImportError(null)
     try {
       await importLocalDesktopInfo(site)
-      flashNotice('已从本机桌面端导入登录态')
+      flashNotice(t('compute.workbuddy.localImported'))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setImportError(e?.message || '读取本机登录态失败')
+      setImportError(e?.message || t('compute.workbuddy.errImportLocal'))
     } finally {
       setImportingLocal(false)
     }
@@ -482,7 +484,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged?.()
     } catch (e: any) {
-      setImportError(e?.message || '切换账号状态失败')
+      setImportError(e?.message || t('compute.common.errToggleStatus'))
       await loadSiteData(site)
     } finally {
       setTogglingId(null)
@@ -497,14 +499,14 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setImportError(e?.message || '设置主力节点失败')
+      setImportError(e?.message || t('compute.common.errSetPrimaryNode'))
     } finally {
       setSettingPrimaryId(null)
     }
   }
 
   const handleDelete = async (acc: WorkBuddyAccountItem) => {
-    if (!window.confirm(`确定解除 WorkBuddy 账号【${acc.email || acc.id}】的关联吗？`)) return
+    if (!window.confirm(t('compute.workbuddy.confirmDelete', { target: acc.email || acc.id }))) return
     setDeletingId(acc.id)
     try {
       await deleteAccount(site, acc.id)
@@ -512,7 +514,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setImportError(e?.message || '移除账号失败')
+      setImportError(e?.message || t('compute.common.errRemoveAccount'))
     } finally {
       setDeletingId(null)
     }
@@ -526,7 +528,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
     } catch (e: any) {
       setQuotaMap((prev) => ({
         ...prev,
-        [accId]: { ok: false, error: e?.message || '查询积分失败' },
+        [accId]: { ok: false, error: e?.message || t('compute.common.errQuota') },
       }))
     } finally {
       setQuotaLoadingId(null)
@@ -543,7 +545,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         setQuotaMap((prev) => ({ ...prev, [accId]: res.quota! }))
       }
     } catch (e: any) {
-      setCheckinBanner({ ok: false, message: e?.message || '每日签到失败' })
+      setCheckinBanner({ ok: false, message: e?.message || t('compute.common.errCheckin') })
     } finally {
       setCheckingInId(null)
     }
@@ -555,7 +557,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       const res = await testConnection(site)
       setTestResult(res)
     } catch (e: any) {
-      setTestResult({ ok: false, error: e?.message || '测速异常' })
+      setTestResult({ ok: false, error: e?.message || t('compute.common.errTest') })
     } finally {
       setTesting(false)
     }
@@ -566,9 +568,9 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
     try {
       await setEnabledModels(site, Array.from(next))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      flashNotice('模型配置已生效')
+      flashNotice(t('compute.common.modelsApplied'))
     } catch (e: any) {
-      setImportError(e?.message || '保存模型配置失败')
+      setImportError(e?.message || t('compute.common.errSaveModels'))
     }
   }
 
@@ -580,10 +582,10 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         setModels(res.models)
         setEnabledKeys(new Set(res.models.map((m) => m.id)))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-        flashNotice(`已同步 ${res.count} 款实时模型`)
+        flashNotice(t('compute.workbuddy.syncedModels', { count: res.count }))
       }
     } catch (e: any) {
-      setImportError(e?.message || '同步可用模型失败')
+      setImportError(e?.message || t('compute.common.errSyncModels'))
     } finally {
       setSyncingModels(false)
     }
@@ -609,7 +611,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               <h1 className="ca-compact-title">WorkBuddy ({siteMeta.label})</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已就绪 · 实验通道' : '未配置'}
+                {isConfigured ? t('compute.common.readyExperimental') : t('compute.common.unconfigured')}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -636,12 +638,12 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
             {startingLogin ? (
               <>
                 <Loader2 size={13} className="animate-spin" />
-                拉起授权...
+                {t('compute.common.launchingAuth')}
               </>
             ) : (
               <>
                 <UserPlus size={13} />
-                浏览器授权
+                {t('compute.common.browserAuth')}
               </>
             )}
           </button>
@@ -653,7 +655,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               setImportError(null)
             }}
             className="ca-btn ca-btn-secondary ca-btn-sm"
-            title="导入官网申请的 API Key"
+            title={t('compute.workbuddy.apiKeyBtnTip')}
           >
             <KeyRound size={13} />
             API Key
@@ -664,14 +666,14 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
             onClick={handleImportLocal}
             disabled={importingLocal}
             className="ca-btn ca-btn-secondary ca-btn-sm"
-            title="尝试从本机 WorkBuddy 桌面端读取登录态（5.6+ 加密版本请用浏览器授权）"
+            title={t('compute.workbuddy.importLocalTip')}
           >
             {importingLocal ? (
               <Loader2 size={13} className="animate-spin" />
             ) : (
               <FolderDown size={13} />
             )}
-            本机读取
+            {t('compute.workbuddy.importLocalBtn')}
           </button>
 
           {isConfigured && (
@@ -682,7 +684,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-sm"
             >
               <Zap size={13} style={{ color: 'var(--primary-color)' }} />
-              {testing ? '测速中...' : '测速'}
+              {testing ? t('compute.common.testingDots') : t('compute.common.speedTest')}
             </button>
           )}
 
@@ -691,7 +693,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
             onClick={() => void loadSiteData(site)}
             disabled={accountsLoading}
             className="ca-btn ca-btn-secondary ca-btn-sm ca-icon-only-btn"
-            title="刷新当前站点状态"
+            title={t('compute.common.refreshSiteTip')}
           >
             <RefreshCw size={13} className={accountsLoading ? 'animate-spin' : ''} />
           </button>
@@ -700,7 +702,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
 
       {/* 站点切换栏：国服 vs 国际版 */}
       <div className="ca-wb-site-switcher">
-        <div className="ca-wb-site-tabs" role="tablist" aria-label="WorkBuddy 站点选择">
+        <div className="ca-wb-site-tabs" role="tablist" aria-label={t('compute.workbuddy.siteTabsAria')}>
           {(['workbuddy', 'workbuddy-ai'] as WorkBuddySiteId[]).map((sid) => {
             const meta = SITES[sid]
             const active = site === sid
@@ -728,7 +730,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <label
             className="ca-pool-switch-wrap"
-            title="默认开启：每次对话结束后异步发送标准 /v2/report 桌面端活跃上报（仅匿名设备哈希与 token 计数，不含聊天原文）以降低异常风控概率；关闭后不再上报。"
+            title={t('compute.workbuddy.telemetryTip')}
           >
             <input
               type="checkbox"
@@ -741,11 +743,11 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               <span className="ca-pool-switch-knob" />
             </span>
             <span className={`ca-pool-switch-label ${telemetryEnabled ? 'on' : 'off'}`}>
-              客户端遥测上报（{telemetryEnabled ? '开' : '关'}）
+              {t('compute.workbuddy.telemetryLabel', { state: telemetryEnabled ? t('compute.common.onShort') : t('compute.common.offShort') })}
             </span>
           </label>
           <span className="ca-wb-site-hint">
-            设 LIURUYAN_DISABLE_WORKBUDDY=1 可停用
+            {t('compute.workbuddy.disableEnvHint')}
           </span>
         </div>
       </div>
@@ -756,18 +758,18 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
-              <span>等待浏览器完成 {SITES[loginSession.providerId].label} 授权...</span>
+              <span>{t('compute.workbuddy.waitingAuthTitle', { label: SITES[loginSession.providerId].label })}</span>
             </div>
             <button
               type="button"
               className="ca-btn ca-btn-ghost ca-btn-xs"
               onClick={() => setLoginSession(null)}
             >
-              取消
+              {t('compute.common.cancel')}
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            已在默认浏览器打开登录页，扫码或账号登录并确认授权后，此处会自动完成入池。
+            {t('compute.workbuddy.waitingAuthDesc')}
           </p>
           <div className="ca-auth-step-actions">
             <button
@@ -776,7 +778,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-xs"
             >
               <ExternalLink size={12} />
-              重新打开授权页
+              {t('compute.common.reopenAuthPage')}
             </button>
             <button
               type="button"
@@ -788,7 +790,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-xs"
             >
               {copiedAuthUrl ? <Check size={12} /> : <Copy size={12} />}
-              {copiedAuthUrl ? '已复制' : '复制授权链接'}
+              {copiedAuthUrl ? t('compute.common.copied') : t('compute.common.copyAuthLink')}
             </button>
           </div>
           {loginSession.error && <div className="ca-wb-inline-error">{loginSession.error}</div>}
@@ -801,7 +803,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <KeyRound size={14} />
-              <span>导入 {siteMeta.label} 官方 API Key</span>
+              <span>{t('compute.workbuddy.keyFormTitle', { label: siteMeta.label })}</span>
             </div>
             <button
               type="button"
@@ -809,7 +811,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               onClick={() => void openExternal(siteMeta.keysUrl)}
             >
               <ExternalLink size={11} />
-              前往获取 Key
+              {t('compute.workbuddy.getKeyLink')}
             </button>
           </div>
           <div className="ca-wb-inline-row">
@@ -817,14 +819,14 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               type="password"
               value={apiKeyInput}
               onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder={`粘贴 ${siteMeta.domain} API Key`}
+              placeholder={t('compute.workbuddy.keyPlaceholder', { domain: siteMeta.domain })}
               className="ca-wb-text-input"
             />
             <input
               type="text"
               value={apiKeyLabel}
               onChange={(e) => setApiKeyLabel(e.target.value)}
-              placeholder="备注名称（可选）"
+              placeholder={t('compute.common.remarkOptional')}
               className="ca-wb-text-input"
               style={{ maxWidth: '160px' }}
             />
@@ -834,7 +836,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
               disabled={importingKey || !apiKeyInput.trim()}
               className="ca-btn ca-btn-primary ca-btn-sm"
             >
-              {importingKey ? '验证中...' : '确认添加'}
+              {importingKey ? t('compute.workbuddy.verifyingDots') : t('compute.common.confirmAdd')}
             </button>
           </div>
         </div>
@@ -853,13 +855,13 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
           <span className="ca-test-alert-text">
             {testResult.ok ? (
               <>
-                <strong>连通性测试通过：</strong>延迟{' '}
-                <strong>{testResult.latency_ms}ms</strong>，当前激活模型{' '}
-                <strong>{testResult.model_count || models.length}</strong> 款。
+                <strong>{t('compute.common.testPassedPrefix')}</strong>{t('compute.common.testLatencyPrefix')}{' '}
+                <strong>{testResult.latency_ms}ms</strong>{t('compute.common.testModelsActiveMid')}{' '}
+                <strong>{testResult.model_count || models.length}</strong> {t('compute.common.testModelsShortSuffix')}
               </>
             ) : (
               <>
-                <strong>测速异常：</strong>
+                <strong>{t('compute.common.testErrorPrefix')}</strong>
                 {testResult.error}
               </>
             )}
@@ -880,7 +882,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
       {!accountsLoading && accounts.length > 0 && (
         <div className="ca-section-head">
           <span className="ca-section-head-title">
-            {siteMeta.label} 账号节点
+            {siteMeta.label} {t('compute.panel.accountNodes')}
             <span className="ca-section-head-count">{accounts.length}</span>
           </span>
         </div>
@@ -890,7 +892,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         {accountsLoading ? (
           <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-            <span>正在加载 {siteMeta.label} 算力池…</span>
+            <span>{t('compute.workbuddy.loadingPool', { label: siteMeta.label })}</span>
           </div>
         ) : accounts.length === 0 ? (
           <div className="ca-card-section ca-empty-account-card">
@@ -899,9 +901,9 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                 <WorkBuddyLogoIcon size={44} />
               </div>
               <div className="ca-empty-card-text">
-                <h3>尚未关联 {siteMeta.label} 账号</h3>
+                <h3>{t('compute.workbuddy.emptyTitle', { label: siteMeta.label })}</h3>
                 <p>
-                  推荐使用「浏览器授权」完成腾讯 WorkBuddy 登录，或在官网申请 API Key 直接导入。近期官方对高频并发有风控校验，建议使用非主力测试账号。
+                  {t('compute.workbuddy.emptyDesc')}
                 </p>
               </div>
               <button
@@ -911,7 +913,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                 className="ca-btn ca-btn-primary ca-btn-md"
               >
                 <UserPlus size={14} />
-                立即关联 {siteMeta.label}
+                {t('compute.workbuddy.emptyAction', { label: siteMeta.label })}
               </button>
             </div>
           </div>
@@ -941,7 +943,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                           isPrimary ? (
                             <span className="ca-role-badge primary">
                               <Star size={10} fill="currentColor" />
-                              主力节点
+                              {t('compute.common.primaryNode')}
                             </span>
                           ) : (
                             <button
@@ -955,13 +957,13 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                               ) : (
                                 <Star size={10} />
                               )}
-                              {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
+                              {settingPrimaryId === acc.id ? t('compute.common.setting') : t('compute.common.standbyNode')}
                             </button>
                           )
                         ) : (
-                          <span className="ca-role-badge paused">已暂停调度</span>
+                          <span className="ca-role-badge paused">{t('compute.common.paused')}</span>
                         )}
-                        {isCooling && <span className="ca-role-badge cooling">冷却避让中</span>}
+                        {isCooling && <span className="ca-role-badge cooling">{t('compute.common.cooling')}</span>}
                       </div>
                       <span className="ca-account-email-sub">
                         {acc.email}
@@ -977,14 +979,14 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                         onClick={() => void handleCheckin(acc.id)}
                         disabled={checkingInId === acc.id}
                         className="ca-btn ca-btn-secondary ca-btn-xs"
-                        title="执行 WorkBuddy 每日签到（连续签到可领额外积分）"
+                        title={t('compute.workbuddy.checkinTip')}
                       >
                         {checkingInId === acc.id ? (
                           <Loader2 size={11} className="animate-spin" />
                         ) : (
                           <CalendarCheck size={11} />
                         )}
-                        {checkingInId === acc.id ? '签到中…' : '每日签到'}
+                        {checkingInId === acc.id ? t('compute.common.checkingIn') : t('compute.common.dailyCheckin')}
                       </button>
                     )}
 
@@ -994,14 +996,14 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                         onClick={() => void handleLoadQuota(acc.id, Boolean(q))}
                         disabled={!isInPool || quotaLoadingId === acc.id}
                         className="ca-btn ca-btn-secondary ca-btn-xs"
-                        title="从官网计费接口查询当前积分包余量"
+                        title={t('compute.workbuddy.quotaBtnTip')}
                       >
                         {quotaLoadingId === acc.id ? (
                           <Loader2 size={11} className="animate-spin" />
                         ) : (
                           <RefreshCw size={11} />
                         )}
-                        {q ? '刷新积分' : '查积分'}
+                        {q ? t('compute.common.refreshCredits') : t('compute.common.checkCredits')}
                       </button>
                     )}
 
@@ -1017,7 +1019,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                         <span className="ca-pool-switch-knob" />
                       </span>
                       <span className={`ca-pool-switch-label ${isInPool ? 'on' : 'off'}`}>
-                        {isInPool ? '启用' : '未启用'}
+                        {isInPool ? t('compute.common.enabled') : t('compute.common.disabled')}
                       </span>
                     </label>
 
@@ -1026,7 +1028,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                       onClick={() => void handleDelete(acc)}
                       disabled={deletingId === acc.id}
                       className="ca-icon-btn-danger"
-                      title="移除账号"
+                      title={t('compute.common.removeAccount')}
                     >
                       {deletingId === acc.id ? (
                         <Loader2 size={13} className="animate-spin" />
@@ -1099,16 +1101,16 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
         >
           <div className="ca-card-models-title">
             <Sparkles size={13} style={{ color: 'var(--ca-accent)' }} />
-            <span>{siteMeta.label} 模型目录配置</span>
+            <span>{t('compute.workbuddy.modelsTitle', { label: siteMeta.label })}</span>
             <span className="ca-card-models-count-tag">
-              已启用 {enabledKeys.size} / {models.length} 款
+              {t('compute.common.enabledModelsCount', { enabled: enabledKeys.size, total: models.length })}
             </span>
             {modelsLoading && (
               <Loader2 size={11} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
             )}
           </div>
           <div className="ca-card-models-toggle-btn">
-            <span>{modelsExpanded ? '收起' : '展开选择模型'}</span>
+            <span>{modelsExpanded ? t('compute.common.collapse') : t('compute.common.expandSelectModels')}</span>
             <ChevronDown
               size={14}
               className={`ca-chevron-icon ${modelsExpanded ? 'expanded' : ''}`}
@@ -1125,7 +1127,7 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="搜索模型（deepseek, glm, kimi, gpt, gemini...）"
+                  placeholder={t('compute.workbuddy.searchModelsPlaceholder')}
                   className="ca-model-search-field"
                 />
               </div>
@@ -1137,21 +1139,21 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                   className="ca-btn ca-btn-primary ca-btn-xs"
                 >
                   <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
-                  {syncingModels ? '同步中...' : '同步可用模型'}
+                  {syncingModels ? t('compute.common.syncingDots') : t('compute.common.syncAvailableModels')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set(models.map((m) => m.id)))}
                   className="ca-btn ca-btn-secondary ca-btn-xs"
                 >
-                  全选
+                  {t('compute.common.selectAll')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set())}
                   className="ca-btn ca-btn-secondary ca-btn-xs"
                 >
-                  清空
+                  {t('compute.common.clearAll')}
                 </button>
               </div>
             </div>
@@ -1194,11 +1196,11 @@ export function WorkBuddySection({ onAccountsChanged }: WorkBuddySectionProps) {
                     </div>
                     <div className="ca-model-row-right">
                       <span className="ca-spec-pill">
-                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
+                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : t('compute.common.default')}
                       </span>
-                      {m.vision && <span className="ca-spec-pill">多模态</span>}
-                      {m.reasoning && <span className="ca-spec-pill">推理</span>}
-                      {m.tools && <span className="ca-spec-pill">工具</span>}
+                      {m.vision && <span className="ca-spec-pill">{t('compute.common.multimodal')}</span>}
+                      {m.reasoning && <span className="ca-spec-pill">{t('compute.common.reasoning')}</span>}
+                      {m.tools && <span className="ca-spec-pill">{t('compute.common.tools')}</span>}
                     </div>
                   </div>
                 )

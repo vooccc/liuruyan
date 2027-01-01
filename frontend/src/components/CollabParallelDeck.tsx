@@ -63,6 +63,7 @@ import {
   summarizeCollabToolsGrouped,
 } from './collabRuntime'
 import { formatCollabLanePlaceholder } from './collabUiText'
+import { useI18n } from '../i18n'
 import type { ChatAttachment } from './useChatAttachments'
 import { parseUserMessageAttachments } from './userAttachmentFooter'
 
@@ -183,6 +184,8 @@ interface CollabParallelDeckProps {
   onCritique: (agentIds: string[]) => void
   /** 一键结构化合流：按共识/分歧对比矩阵 + P0/P1/P2 优先级输出裁决 */
   onMatrixConverge?: (agentId: string) => void
+  /** 议事厅会话 ID（透传给泳道消息用于解析 outputs 图片与共创画布卡片） */
+  sessionId?: string | null
 }
 
 /**
@@ -225,7 +228,9 @@ function CollabParallelDeck({
   onSynthesize,
   onCritique,
   onMatrixConverge,
+  sessionId,
 }: CollabParallelDeckProps) {
+  const { locale, t } = useI18n()
   const [stacked, setStacked] = useState(false)
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null)
   const [pinnedAgentIds, setPinnedAgentIds] = useState<string[]>([])
@@ -329,7 +334,7 @@ function CollabParallelDeck({
         lane.hasError = Boolean(bubble.hasError)
         lane.isEmptyReply = Boolean(bubble.isEmptyReply)
         lane.latestAgentTextLen = (bubble.content || '').trim().length
-        const summary = summarizeCollabToolsGrouped(bubble.segments)
+        const summary = summarizeCollabToolsGrouped(bubble.segments, locale)
         lane.totalTools += summary.total
         if (summary.callingLabels.length > 0) {
           lane.activeCallingLabel = summary.callingLabels[0]
@@ -338,7 +343,7 @@ function CollabParallelDeck({
     }
 
     return order.map((id) => byAgent.get(id)!)
-  }, [agents, bubbles])
+  }, [agents, bubbles, locale])
 
   // 若聚焦或钉选的角色已不存在，自动清理防 stale
   const activeFocusedId = focusedAgentId && lanes.some((l) => l.agentId === focusedAgentId)
@@ -798,7 +803,7 @@ function CollabParallelDeck({
       data-wave-state={isActiveWave ? 'active' : 'merged'}
       data-stage-locked={isStageLocked ? 'true' : 'false'}
       data-layout-mode={layoutModeAttr}
-      aria-label={`并行盲答，共 ${totalLanes} 条独立支线`}
+      aria-label={t('collab.parallel.sectionAria', { count: totalLanes })}
     >
       <header className="collab-parallel-header">
         <div className="collab-parallel-header-left">
@@ -807,22 +812,22 @@ function CollabParallelDeck({
               className={`collab-parallel-dot${!allFinished ? ' is-live' : !isActiveWave ? ' is-merged' : ''}`}
               aria-hidden
             />
-            <span className="collab-parallel-eyebrow-title">并行盲答</span>
+            <span className="collab-parallel-eyebrow-title">{t('collab.parallel.eyebrow')}</span>
           </span>
           <span className="collab-parallel-sep" aria-hidden>·</span>
           <span className="collab-parallel-meta">
-            {totalLanes} 条独立支线
+            {t('collab.parallel.lanesCount', { count: totalLanes })}
           </span>
           {!allFinished ? (
             <span className="collab-parallel-status is-live">
               {streamingLanes === 1 && lanes.some((l) => l.agentTurnCount > 1 && l.isStreaming)
-                ? '支线追问中'
-                : `同步作答中 ${doneLanes}/${totalLanes}`}
+                ? t('collab.parallel.laneFollowUpRunning')
+                : t('collab.parallel.answeringProgress', { done: doneLanes, total: totalLanes })}
             </span>
           ) : !isActiveWave ? (
             <span className="collab-parallel-status is-merged">
               <CheckCircle2 size={11} />
-              <span>已合流</span>
+              <span>{t('collab.parallel.merged')}</span>
             </span>
           ) : null}
         </div>
@@ -833,21 +838,21 @@ function CollabParallelDeck({
               type="button"
               className="collab-parallel-layout-btn is-back"
               onClick={() => setFocusedAgentId(null)}
-              title="退出单列聚焦，返回多列对比"
+              title={t('collab.parallel.backAllLanesTitle')}
             >
               <ArrowLeft size={12.5} />
-              <span>返回全部 {totalLanes} 条支线</span>
+              <span>{t('collab.parallel.backAllLanes', { count: totalLanes })}</span>
             </button>
           ) : (
             <button
               type="button"
               className="collab-parallel-layout-btn"
               onClick={() => setStacked((prev) => !prev)}
-              title={stacked ? '切换为并列对比视图' : '切换为纵向展开视图'}
-              aria-label={stacked ? '切换为并列对比视图' : '切换为纵向展开视图'}
+              title={stacked ? t('collab.parallel.switchToGrid') : t('collab.parallel.switchToStacked')}
+              aria-label={stacked ? t('collab.parallel.switchToGrid') : t('collab.parallel.switchToStacked')}
             >
               {stacked ? <Columns size={12.5} /> : <Rows size={12.5} />}
-              <span>{stacked ? '并列对比' : '纵向展开'}</span>
+              <span>{stacked ? t('collab.parallel.viewGrid') : t('collab.parallel.viewStacked')}</span>
             </button>
           )}
         </div>
@@ -855,7 +860,7 @@ function CollabParallelDeck({
 
       {/* ── 聚焦模式顶部快捷切换条（全宽阅读时一键切到其他角色） ── */}
       {activeFocusedId && totalLanes >= 2 && (
-        <div className="collab-lane-dock is-focus-bar" role="tablist" aria-label="切换聚焦角色">
+        <div className="collab-lane-dock is-focus-bar" role="tablist" aria-label={t('collab.parallel.focusTabAria')}>
           <div className="collab-lane-dock-list">
             {lanes.map((lane) => {
               const isSelected = lane.agentId === activeFocusedId
@@ -894,18 +899,18 @@ function CollabParallelDeck({
 
       {/* ── 4+ 人泳道导航与钉选对比栏 ── */}
       {!activeFocusedId && !stacked && isManyLanes && (
-        <div className="collab-lane-dock" role="navigation" aria-label="多角色泳道导航">
+        <div className="collab-lane-dock" role="navigation" aria-label={t('collab.parallel.dockNavAria')}>
           <div className="collab-lane-dock-list">
             {lanes.map((lane) => {
               const isPinned = validPinnedIds.includes(lane.agentId)
               const avatarEntity = { avatar: lane.avatar, avatar_url: lane.avatarUrl }
               const dockModelShort = formatCollabModelShortName(lane.model)
               const dockDuration = formatCollabDuration(lane.durationMs)
-              const dockTitleParts = [`定位到 ${lane.agentName} 的独立支线`]
+              const dockTitleParts = [t('collab.parallel.dockJumpTitle', { name: lane.agentName })]
               if (dockModelShort) dockTitleParts.push(dockModelShort)
               if (dockDuration) dockTitleParts.push(dockDuration)
-              if (lane.hasError) dockTitleParts.push('本轮出错，可单列重试')
-              else if (lane.isEmptyReply) dockTitleParts.push('本轮未输出正文，可单列重试')
+              if (lane.hasError) dockTitleParts.push(t('collab.parallel.dockErrorHint'))
+              else if (lane.isEmptyReply) dockTitleParts.push(t('collab.parallel.dockEmptyHint'))
               return (
                 <div
                   key={lane.agentId}
@@ -936,7 +941,7 @@ function CollabParallelDeck({
                       <span className="collab-dock-dot is-done" aria-hidden />
                     )}
                     {lane.totalTools > 0 && (
-                      <span className="collab-dock-tools" title={`已调用 ${lane.totalTools} 次工具`}>
+                      <span className="collab-dock-tools" title={t('collab.parallel.dockToolsTitle', { count: lane.totalTools })}>
                         {lane.totalTools}
                       </span>
                     )}
@@ -946,8 +951,12 @@ function CollabParallelDeck({
                     className={`collab-dock-pin-btn${isPinned ? ' is-active' : ''}`}
                     onClick={() => handleTogglePin(lane.agentId)}
                     aria-pressed={isPinned}
-                    title={isPinned ? `取消钉选 ${lane.agentName}` : `钉选 ${lane.agentName} 到最左方便并列对比`}
-                    aria-label={isPinned ? `取消钉选 ${lane.agentName}` : `钉选 ${lane.agentName}`}
+                    title={isPinned
+                      ? t('collab.parallel.unpinAgent', { name: lane.agentName })
+                      : t('collab.parallel.pinAgentTitle', { name: lane.agentName })}
+                    aria-label={isPinned
+                      ? t('collab.parallel.unpinAgent', { name: lane.agentName })
+                      : t('collab.parallel.pinAgentAria', { name: lane.agentName })}
                   >
                     <Pin size={10.5} />
                   </button>
@@ -962,11 +971,11 @@ function CollabParallelDeck({
                 type="button"
                 className={`collab-dock-filter-btn${effectiveComparePinnedOnly ? ' is-active' : ''}`}
                 onClick={() => setComparePinnedOnly((prev) => !prev)}
-                title={effectiveComparePinnedOnly ? '恢复显示全部泳道' : '隐藏未钉选列，专注对比已钉选角色'}
+                title={effectiveComparePinnedOnly ? t('collab.parallel.showAllTitle') : t('collab.parallel.comparePinnedTitle')}
               >
                 {effectiveComparePinnedOnly
-                  ? `显示全部 (${totalLanes})`
-                  : `仅对比已钉选 (${validPinnedIds.length})`}
+                  ? t('collab.parallel.showAllLanes', { count: totalLanes })
+                  : t('collab.parallel.comparePinnedOnly', { count: validPinnedIds.length })}
               </button>
             )}
             {useHorizontalRail && (
@@ -975,8 +984,8 @@ function CollabParallelDeck({
                   type="button"
                   className="collab-rail-pan-btn"
                   onClick={() => handlePanRail(-1)}
-                  title="向左滚动泳道"
-                  aria-label="向左滚动泳道"
+                  title={t('collab.parallel.panLeft')}
+                  aria-label={t('collab.parallel.panLeft')}
                 >
                   <ChevronLeft size={13.5} />
                 </button>
@@ -984,8 +993,8 @@ function CollabParallelDeck({
                   type="button"
                   className="collab-rail-pan-btn"
                   onClick={() => handlePanRail(1)}
-                  title="向右滚动泳道"
-                  aria-label="向右滚动泳道"
+                  title={t('collab.parallel.panRight')}
+                  aria-label={t('collab.parallel.panRight')}
                 >
                   <ChevronRight size={13.5} />
                 </button>
@@ -1105,13 +1114,17 @@ function CollabParallelDeck({
                       {waveWorktrees?.lanes?.[lane.agentId] && (() => {
                         const wt = waveWorktrees.lanes[lane.agentId]
                         const st = wt.status || 'active'
-                        const label = st === 'merged' ? '已合并' : st === 'removed' ? '已清理' : '沙箱'
+                        const label = st === 'merged'
+                          ? t('collab.parallel.wtMerged')
+                          : st === 'removed'
+                          ? t('collab.parallel.wtRemoved')
+                          : t('collab.parallel.wtActive')
                         return (
                           <button
                             type="button"
                             className={`collab-lane-wt-chip is-${st}`}
                             onClick={() => onOpenWorktreeCompare?.(groupId, lane.agentId)}
-                            title={`独立 Git Worktree 沙箱\n分支：${wt.branch}\n目录：${wt.worktree_path}\n点击查看 Diff / 运行单测 / 合并入主仓`}
+                            title={t('collab.parallel.wtChipTitle', { branch: wt.branch, path: wt.worktree_path })}
                           >
                             <GitBranch size={10} />
                             <span>{label}</span>
@@ -1119,7 +1132,7 @@ function CollabParallelDeck({
                         )
                       })()}
                       {isManyLanes && isPinned && !isFocused && (
-                        <span className="collab-lane-pin-tag" title="已钉选">
+                        <span className="collab-lane-pin-tag" title={t('collab.parallel.pinnedTagTitle')}>
                           <Pin size={10} />
                         </span>
                       )}
@@ -1131,7 +1144,7 @@ function CollabParallelDeck({
                       )}
                       {!lane.isStreaming && !hasLaneIssue && onLaneDispatchToChat && (() => {
                         const latestAgentBubble = [...lane.turns].reverse().find(
-                          (t) => t.agentId !== '__user__' && Boolean((t.content || '').trim()),
+                          (turn) => turn.agentId !== '__user__' && Boolean((turn.content || '').trim()),
                         )
                         if (!latestAgentBubble) return null
                         return (
@@ -1140,8 +1153,8 @@ function CollabParallelDeck({
                             className="collab-lane-focus-btn collab-lane-handoff-btn"
                             disabled={isChatting}
                             onClick={() => onLaneDispatchToChat(latestAgentBubble)}
-                            title={`采纳 ${lane.agentName} 的方案并派去单聊执行`}
-                            aria-label={`采纳 ${lane.agentName} 的方案派去执行`}
+                            title={t('collab.parallel.dispatchTitle', { name: lane.agentName })}
+                            aria-label={t('collab.parallel.dispatchAria', { name: lane.agentName })}
                           >
                             <ArrowUpRight size={12.5} />
                           </button>
@@ -1151,8 +1164,12 @@ function CollabParallelDeck({
                         type="button"
                         className={`collab-lane-focus-btn${isFocused ? ' is-active' : ''}`}
                         onClick={() => setFocusedAgentId(isFocused ? null : lane.agentId)}
-                        title={isFocused ? '退出放大，恢复多列对比' : `全宽展开精读 ${lane.agentName} 的回复`}
-                        aria-label={isFocused ? '退出放大' : `放大查看 ${lane.agentName}`}
+                        title={isFocused
+                          ? t('collab.parallel.exitFocusTitle')
+                          : t('collab.parallel.focusTitle', { name: lane.agentName })}
+                        aria-label={isFocused
+                          ? t('collab.parallel.exitFocusAria')
+                          : t('collab.parallel.focusAria', { name: lane.agentName })}
                       >
                         {isFocused ? <Minimize2 size={12.5} /> : <Maximize2 size={12.5} />}
                       </button>
@@ -1171,7 +1188,7 @@ function CollabParallelDeck({
                           className="collab-lane-model-chip"
                           title={
                             lane.creditsUsed !== undefined
-                              ? `${displayModelFull} · 消耗 ${lane.creditsUsed} 积分`
+                              ? t('collab.message.modelCreditsTitle', { model: displayModelFull || '', credits: lane.creditsUsed })
                               : displayModelFull
                           }
                         >
@@ -1180,22 +1197,24 @@ function CollabParallelDeck({
                       )}
 
                       {lane.agentTurnCount > 1 && (
-                        <span className="collab-lane-turn-badge">{lane.agentTurnCount} 轮</span>
+                        <span className="collab-lane-turn-badge">
+                          {t('collab.parallel.turnsBadge', { count: lane.agentTurnCount })}
+                        </span>
                       )}
 
                       {lane.isStreaming && lane.activeCallingLabel ? (
                         <span className="collab-live-tool-pill">
                           <span className="collab-live-dot" aria-hidden />
-                          <span>{lane.activeCallingLabel}中…</span>
+                          <span>{t('collab.message.callingToolPill', { label: lane.activeCallingLabel })}</span>
                         </span>
                       ) : !lane.isStreaming && lane.totalTools > 0 ? (
                         <span className="collab-lane-meta-item">
-                          已调 {lane.totalTools} 次工具
+                          {t('collab.message.calledToolsCount', { count: lane.totalTools })}
                         </span>
                       ) : null}
 
                       {!lane.isStreaming && durationLabel && (
-                        <span className="collab-lane-duration" title="本轮响应耗时">
+                        <span className="collab-lane-duration" title={t('collab.parallel.durationTitle')}>
                           {durationLabel}
                         </span>
                       )}
@@ -1237,6 +1256,7 @@ function CollabParallelDeck({
                         onEditSave={onEditSave}
                         onDelete={onDelete}
                         busy={isChatting}
+                        sessionId={sessionId}
                       />
                     ))}
                   </div>
@@ -1248,17 +1268,19 @@ function CollabParallelDeck({
                       <div className="collab-lane-recovery-bar" role="status">
                         <span className="collab-lane-recovery-text">
                           <AlertCircle size={12.5} />
-                          <span>{lane.hasError ? '本轮出错（未写入历史）' : '本轮未输出正文（未写入历史）'}</span>
+                          <span>
+                            {lane.hasError ? t('collab.parallel.recoveryError') : t('collab.parallel.recoveryEmpty')}
+                          </span>
                         </span>
                         <button
                           type="button"
                           className="collab-card-action-btn is-retry"
                           onClick={handleTriggerLaneRetry}
                           disabled={isChatting}
-                          title={`单独重跑 ${lane.agentName} 的这一列（仍保持盲隔离，不影响其他已完成列）`}
+                          title={t('collab.parallel.retryLaneTitle', { name: lane.agentName })}
                         >
                           <RotateCcw size={12} />
-                          <span>重试本列</span>
+                          <span>{t('collab.parallel.retryLane')}</span>
                         </button>
                       </div>
                     )}
@@ -1270,10 +1292,10 @@ function CollabParallelDeck({
                             className="collab-card-action-btn is-verify"
                             onClick={() => onLaneToolVerify(groupId, lane.agentId)}
                             disabled={isChatting}
-                            title={`让 ${lane.agentName} 在本条独立支线内直接调用工具实地查证（互不见其他列）`}
+                            title={t('collab.parallel.laneVerifyTitle', { name: lane.agentName })}
                           >
                             <Wrench size={12} />
-                            <span>动手查证</span>
+                            <span>{t('collab.message.toolVerify')}</span>
                           </button>
                         )}
                         {showContinueChip && onLaneContinueConclusion && (
@@ -1282,10 +1304,10 @@ function CollabParallelDeck({
                             className="collab-card-action-btn is-continue"
                             onClick={() => onLaneContinueConclusion(groupId, lane.agentId)}
                             disabled={isChatting}
-                            title={`基于 ${lane.agentName} 刚才已执行的工具结果直接续写完整结论（无需重复调工具）`}
+                            title={t('collab.parallel.continueConclusionTitle', { name: lane.agentName })}
                           >
                             <FastForward size={12} />
-                            <span>续写结论</span>
+                            <span>{t('collab.parallel.continueConclusion')}</span>
                           </button>
                         )}
                       </div>
@@ -1329,10 +1351,10 @@ function CollabParallelDeck({
                         onChange={(event) => handleDraftChange(lane.agentId, event.target.value, event.currentTarget)}
                         onKeyDown={(event) => handleLaneKeyDown(lane.agentId, event)}
                         onPaste={(event) => handleLanePaste(lane.agentId, event)}
-                        placeholder={formatCollabLanePlaceholder(lane.agentName)}
+                        placeholder={formatCollabLanePlaceholder(lane.agentName, locale)}
                         disabled={isChatting}
                         className="collab-lane-input"
-                        aria-label={`向 ${lane.agentName} 单独追问`}
+                        aria-label={t('collab.parallel.laneInputAria', { name: lane.agentName })}
                       />
                       <div className="collab-lane-composer-toolbar">
                         <div className="collab-lane-composer-tools">
@@ -1341,8 +1363,8 @@ function CollabParallelDeck({
                             className="collab-lane-attach-btn"
                             disabled={isChatting}
                             onClick={() => laneFileInputsRef.current[lane.agentId]?.click()}
-                            title={`给 ${lane.agentName} 上传图片或文件附件（也支持直接粘贴截图 / 拖拽到此列）`}
-                            aria-label={`给 ${lane.agentName} 上传附件`}
+                            title={t('collab.parallel.laneAttachTitle', { name: lane.agentName })}
+                            aria-label={t('collab.parallel.laneAttachAria', { name: lane.agentName })}
                           >
                             <Paperclip size={13.5} />
                           </button>
@@ -1361,9 +1383,13 @@ function CollabParallelDeck({
                                   return { agentId: lane.agentId, agentName: lane.agentName, anchorEl: el }
                                 })
                               }}
-                              title={
-                                `${displayModelFull || '默认模型'}${lane.creditsUsed !== undefined ? ` · 消耗 ${lane.creditsUsed} 积分` : ''}\n点击切换 ${lane.agentName} 的大模型`
-                              }
+                              title={t('collab.parallel.laneModelBtnTitle', {
+                                model: displayModelFull || t('collab.model.defaultModel'),
+                                credits: lane.creditsUsed !== undefined
+                                  ? t('collab.parallel.laneModelCreditsSuffix', { credits: lane.creditsUsed })
+                                  : '',
+                                name: lane.agentName,
+                              })}
                             >
                               <span className="collab-lane-model-icon" aria-hidden="true">
                                 {laneProviderLike ? (
@@ -1374,8 +1400,8 @@ function CollabParallelDeck({
                               </span>
                               <span className="collab-lane-model-label">
                                 {savingModelAgentId === lane.agentId
-                                  ? '切换中…'
-                                  : (modelShort || '默认模型')}
+                                  ? t('collab.parallel.switchingModel')
+                                  : (modelShort || t('collab.model.defaultModel'))}
                               </span>
                               <ChevronDown size={11} className="collab-lane-model-chevron" />
                             </button>
@@ -1386,8 +1412,10 @@ function CollabParallelDeck({
                           className="collab-lane-send-btn"
                           onClick={() => handleSubmitLane(lane.agentId)}
                           disabled={!canSendLane}
-                          title={laneHasUploading ? '附件上传中…' : `发送给 ${lane.agentName}（独立支线）`}
-                          aria-label={`发送给 ${lane.agentName}`}
+                          title={laneHasUploading
+                            ? t('collab.composer.uploadingAttachments')
+                            : t('collab.parallel.laneSendTitle', { name: lane.agentName })}
+                          aria-label={t('collab.parallel.laneSendAria', { name: lane.agentName })}
                         >
                           <ArrowUp size={13.5} strokeWidth={2.4} />
                         </button>
@@ -1406,7 +1434,7 @@ function CollabParallelDeck({
           <div className="collab-parallel-footer-group">
             <span className="collab-parallel-footer-label">
               <Sparkles size={12} />
-              <span>合流收尾</span>
+              <span>{t('collab.parallel.convergeLabel')}</span>
             </span>
             <div className="collab-parallel-synth-picks">
               {lanes.map((lane) => (
@@ -1415,9 +1443,9 @@ function CollabParallelDeck({
                   type="button"
                   className="collab-parallel-action-btn"
                   onClick={() => onSynthesize(lane.agentId)}
-                  title={`合流上方独立支线，让 ${lane.agentName} 综合各方全部调研并给出最终建议`}
+                  title={t('collab.parallel.synthesizeTitle', { name: lane.agentName })}
                 >
-                  让 {lane.agentName} 汇总
+                  {t('collab.parallel.synthesizeBtn', { name: lane.agentName })}
                 </button>
               ))}
             </div>
@@ -1429,24 +1457,27 @@ function CollabParallelDeck({
                 type="button"
                 className="collab-parallel-action-btn is-worktree"
                 onClick={() => onOpenWorktreeCompare(groupId)}
-                title="横向对比本波各泳道沙箱的 Git Diff、并行跑单测并一键合并获胜分支"
+                title={t('collab.parallel.compareWorktreesTitle')}
               >
                 <GitMerge size={12.5} />
-                <span>对比 Diff / 合并沙箱 ({Object.keys(waveWorktrees.lanes).length})</span>
+                <span>{t('collab.parallel.compareWorktrees', { count: Object.keys(waveWorktrees.lanes).length })}</span>
               </button>
             )}
             {onMatrixConverge && lanes.length > 0 && (() => {
-              // 优先选角色分工含「裁判」的席位主持矩阵裁决，否则默认第一位
-              const judgeLane = lanes.find((l) => (roleAssignments?.[l.agentId]?.role || '').includes('裁判')) || lanes[0]
+              // 优先选角色分工含「裁判」或 Judge 的席位主持矩阵裁决，否则默认第一位
+              const judgeLane = lanes.find((l) => {
+                const role = roleAssignments?.[l.agentId]?.role || ''
+                return role.includes('裁判') || /judge/i.test(role)
+              }) || lanes[0]
               return (
                 <button
                   type="button"
                   className="collab-parallel-action-btn is-matrix"
                   onClick={() => onMatrixConverge(judgeLane.agentId)}
-                  title={`合流上方独立支线，由 ${judgeLane.agentName} 输出结构化「共识 / 核心分歧矩阵 / 拍板建议」`}
+                  title={t('collab.parallel.matrixTitle', { name: judgeLane.agentName })}
                 >
                   <Table2 size={12.5} />
-                  <span>共识/分歧矩阵</span>
+                  <span>{t('collab.parallel.matrixBtn')}</span>
                 </button>
               )
             })()}
@@ -1454,10 +1485,10 @@ function CollabParallelDeck({
               type="button"
               className="collab-parallel-action-btn is-critique"
               onClick={() => onCritique(laneAgentIds)}
-              title="合流上方独立支线，让各方互见彼此全部调研后互相点评与挑刺"
+              title={t('collab.parallel.critiqueTitle')}
             >
               <MessageSquareDiff size={12.5} />
-              <span>互相点评</span>
+              <span>{t('collab.parallel.critiqueBtn')}</span>
             </button>
           </div>
         </footer>
@@ -1466,7 +1497,7 @@ function CollabParallelDeck({
         <div className="collab-parallel-wt-bar">
           <span className="collab-parallel-wt-bar-info">
             <GitBranch size={12} />
-            <span>本波保留 {Object.keys(waveWorktrees.lanes).length} 个独立 Git Worktree 沙箱</span>
+            <span>{t('collab.parallel.wtBarInfo', { count: Object.keys(waveWorktrees.lanes).length })}</span>
           </span>
           <button
             type="button"
@@ -1474,7 +1505,7 @@ function CollabParallelDeck({
             onClick={() => onOpenWorktreeCompare(groupId)}
           >
             <GitMerge size={12} />
-            <span>查看 Diff / 合并或清理</span>
+            <span>{t('collab.parallel.wtBarBtn')}</span>
           </button>
         </div>
       )}

@@ -12,6 +12,7 @@ import {
   PenLine,
 } from 'lucide-react'
 import { renderChatMarkdown } from './chatMarkdown'
+import { t as translate, useI18n, type Locale } from '../i18n'
 
 // 与后端 ask_user_question_tool.py 的返回形状对齐
 export interface AskUserQuestionOption {
@@ -60,6 +61,7 @@ function answerString(
   question: AskUserQuestionItem,
   selected: Set<string>,
   otherText: string,
+  locale?: Locale,
 ): string {
   const labels: string[] = []
   for (const opt of question.options) {
@@ -67,7 +69,7 @@ function answerString(
   }
   if (selected.has(OTHER_SENTINEL)) {
     const txt = otherText.trim()
-    labels.push(txt ? txt : '(其他)')
+    labels.push(txt ? txt : translate('chatx.ask.otherParen', undefined, locale))
   }
   return labels.join(', ')
 }
@@ -98,7 +100,7 @@ function restoreFromResolvedAnswers(
           sel.add(exact.label)
         } else {
           sel.add(OTHER_SENTINEL)
-          customText = rawAnswer === '(其他)' ? '' : rawAnswer
+          customText = rawAnswer === '(其他)' || rawAnswer === '(Other)' ? '' : rawAnswer
         }
       } else {
         // 多选按 ", " 连接：先移除匹配到的预设选项，余下视为自定义文本
@@ -122,7 +124,7 @@ function restoreFromResolvedAnswers(
           .join(', ')
         if (leftover) {
           sel.add(OTHER_SENTINEL)
-          customText = leftover === '(其他)' ? '' : leftover
+          customText = leftover === '(其他)' || leftover === '(Other)' ? '' : leftover
         }
       }
     }
@@ -142,6 +144,7 @@ export default function AskUserQuestionCard({
   cancelReason,
   onSubmit,
 }: AskUserQuestionCardProps) {
+  const { t, locale } = useI18n()
   const { ask_id, questions } = payload
   const isMultiQuestion = questions.length > 1
   const isSubmitted = executionState === 'submitted' || payload.status === 'answered_user_choice'
@@ -256,7 +259,7 @@ export default function AskUserQuestionCard({
     if (!onSubmit || !allAnswered || isLocked) return
     const answers: AskUserAnswer[] = questions.map((q, i) => ({
       question: q.question,
-      answer: answerString(q, selectedByQ[i] ?? new Set(), otherTextByQ[i] ?? ''),
+      answer: answerString(q, selectedByQ[i] ?? new Set(), otherTextByQ[i] ?? '', locale),
     }))
     onSubmit(ask_id, toolUseId, answers)
   }
@@ -286,14 +289,14 @@ export default function AskUserQuestionCard({
   const submittedSummaries = useMemo(() => {
     return questions.map((q, i) => {
       const fromResolved = payload.resolvedAnswers?.find(a => a.question === q.question)?.answer
-      const fromLocal = answerString(q, selectedByQ[i] ?? new Set(), otherTextByQ[i] ?? '')
+      const fromLocal = answerString(q, selectedByQ[i] ?? new Set(), otherTextByQ[i] ?? '', locale)
       return {
         header: q.header,
         question: q.question,
-        answer: (fromResolved && fromResolved.trim()) || fromLocal || '已提交',
+        answer: (fromResolved && fromResolved.trim()) || fromLocal || t('chatx.ask.submittedFallback'),
       }
     })
-  }, [questions, payload.resolvedAnswers, selectedByQ, otherTextByQ])
+  }, [questions, payload.resolvedAnswers, selectedByQ, otherTextByQ, locale, t])
 
   const activeQuestion = questions[safeActiveIdx]
   const activeSel = selectedByQ[safeActiveIdx] ?? new Set<string>()
@@ -317,12 +320,12 @@ export default function AskUserQuestionCard({
   // ── 已跳过 / 已中断 / 已超时终态：安静紧凑的归档卡，不再误导为可点击提问 ──
   if (isCancelled || isTimeout) {
     const closedLabel = isTimeout
-      ? '已超时'
+      ? t('chatx.ask.timeout')
       : effectiveCancelReason === 'superseded'
-      ? '已改用下方回复'
+      ? t('chatx.ask.superseded')
       : effectiveCancelReason === 'interrupted'
-      ? '已中断'
-      : '已跳过'
+      ? t('chatx.ask.interrupted')
+      : t('chatx.ask.skipped')
     return (
       <div className={`ask-user-card is-submitted is-closed ${isTimeout ? 'is-timeout' : 'is-cancelled'}`}>
         <div className="ask-user-summary-bar">
@@ -347,7 +350,7 @@ export default function AskUserQuestionCard({
               onClick={() => setShowSubmittedDetails(prev => !prev)}
               aria-expanded={showSubmittedDetails}
             >
-              <span>{showSubmittedDetails ? '收起选项' : '查看选项'}</span>
+              <span>{showSubmittedDetails ? t('chatx.ask.hideOptions') : t('chatx.ask.viewOptions')}</span>
               {showSubmittedDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
           )}
@@ -416,12 +419,12 @@ export default function AskUserQuestionCard({
               <Check size={11} strokeWidth={2.8} />
             </span>
             <span className="ask-user-summary-title">
-              {isMultiQuestion ? '已回答' : submittedSummaries[0]?.header || '已回答'}
+              {isMultiQuestion ? t('chatx.ask.answered') : submittedSummaries[0]?.header || t('chatx.ask.answered')}
             </span>
             {!isMultiQuestion && (
               <>
                 <span className="ask-user-eyebrow-sep" aria-hidden="true">·</span>
-                <span className="ask-user-summary-state">已回答</span>
+                <span className="ask-user-summary-state">{t('chatx.ask.answered')}</span>
               </>
             )}
           </div>
@@ -431,7 +434,7 @@ export default function AskUserQuestionCard({
             onClick={() => setShowSubmittedDetails(prev => !prev)}
             aria-expanded={showSubmittedDetails}
           >
-            <span>{showSubmittedDetails ? '收起选项' : '查看选项'}</span>
+            <span>{showSubmittedDetails ? t('chatx.ask.hideOptions') : t('chatx.ask.viewOptions')}</span>
             {showSubmittedDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
         </div>
@@ -507,9 +510,9 @@ export default function AskUserQuestionCard({
                           </span>
                           <span className="ask-user-option-body">
                             <span className="ask-user-option-label">
-                              {customVal || '其他'}
+                              {customVal || t('chatx.ask.other')}
                             </span>
-                            <span className="ask-user-option-desc">自定义回答</span>
+                            <span className="ask-user-option-desc">{t('chatx.ask.customAnswer')}</span>
                           </span>
                         </div>
                       </div>
@@ -543,7 +546,7 @@ export default function AskUserQuestionCard({
     >
       {/* 多题步进顶栏（仅 2–4 题时呈现） */}
       {isMultiQuestion && (
-        <div className="ask-user-stepper" role="tablist" aria-label="问题步骤">
+        <div className="ask-user-stepper" role="tablist" aria-label={t('chatx.ask.stepperAria')}>
           <div className="ask-user-step-tabs">
             {questions.map((q, idx) => {
               const done = isQuestionAnswered(idx)
@@ -590,19 +593,19 @@ export default function AskUserQuestionCard({
                   <span className="ask-user-eyebrow-sep" aria-hidden="true">·</span>
                 )}
                 {activeQuestion.multiSelect && (
-                  <span className="ask-user-eyebrow-meta">可多选</span>
+                  <span className="ask-user-eyebrow-meta">{t('chatx.ask.multiSelect')}</span>
                 )}
               </div>
               {executionState === 'submitting' && (
                 <span className="ask-user-inline-status is-submitting">
                   <Loader2 size={12} className="spin" />
-                  <span>提交中</span>
+                  <span>{t('chatx.ask.submitting')}</span>
                 </span>
               )}
               {executionState === 'failed' && (
                 <span className="ask-user-inline-status is-failed">
                   <AlertCircle size={12} />
-                  <span>提交失败</span>
+                  <span>{t('chatx.ask.submitFailed')}</span>
                 </span>
               )}
             </div>
@@ -681,7 +684,7 @@ export default function AskUserQuestionCard({
                 className="ask-user-other-toggle"
                 role={activeQuestion.multiSelect ? 'checkbox' : 'radio'}
                 aria-checked={otherSelected}
-                aria-label="其他自定义回答"
+                aria-label={t('chatx.ask.otherAria')}
                 tabIndex={-1}
                 disabled={isLocked}
                 onClick={e => {
@@ -730,8 +733,8 @@ export default function AskUserQuestionCard({
                     handleSubmit()
                   }
                 }}
-                placeholder="其他，直接输入你的想法…"
-                aria-label="其他自定义回答输入"
+                placeholder={t('chatx.ask.otherPlaceholder')}
+                aria-label={t('chatx.ask.otherInputAria')}
                 disabled={isLocked}
               />
             </div>
@@ -769,11 +772,11 @@ export default function AskUserQuestionCard({
               disabled={isLocked}
             >
               <ChevronLeft size={14} />
-              <span>上一题</span>
+              <span>{t('chatx.ask.prevQuestion')}</span>
             </button>
           )}
           {!isMultiQuestion && activeQuestion.multiSelect && sel.size > 0 && (
-            <span className="ask-user-footer-hint">已选 {sel.size} 项</span>
+            <span className="ask-user-footer-hint">{t('chatx.ask.selectedCount', { count: sel.size })}</span>
           )}
           {isMultiQuestion && isLastStep && unansweredCount > 0 && (
             <button
@@ -782,7 +785,7 @@ export default function AskUserQuestionCard({
               onClick={jumpToFirstUnanswered}
               disabled={isLocked}
             >
-              还有 {unansweredCount} 题未选
+              {t('chatx.ask.unansweredCount', { count: unansweredCount })}
             </button>
           )}
         </div>
@@ -795,7 +798,7 @@ export default function AskUserQuestionCard({
               onClick={() => setActiveQIdx(safeActiveIdx + 1)}
               disabled={isLocked}
             >
-              <span>下一题</span>
+              <span>{t('chatx.ask.nextQuestion')}</span>
               <ArrowRight size={13} />
             </button>
           )}
@@ -812,10 +815,10 @@ export default function AskUserQuestionCard({
               )}
               <span>
                 {executionState === 'submitting'
-                  ? '提交中…'
+                  ? t('chatx.ask.submittingEllipsis')
                   : executionState === 'failed'
-                  ? '重新提交'
-                  : '提交回答'}
+                  ? t('chatx.ask.resubmit')
+                  : t('chatx.ask.submitAnswer')}
               </span>
             </button>
           )}

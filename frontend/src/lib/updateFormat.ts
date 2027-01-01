@@ -1,4 +1,5 @@
 import type { DownloadRoute } from '../hooks/useAutoUpdater'
+import { t, type Locale } from '../i18n'
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return '—'
@@ -17,13 +18,15 @@ export function formatSpeed(bps: number | null | undefined): string {
   return `${formatBytes(bps)}/s`
 }
 
-export function formatEta(seconds: number | null | undefined): string {
+export function formatEta(seconds: number | null | undefined, locale?: Locale): string {
   if (seconds === null || seconds === undefined || seconds < 0) return ''
-  if (seconds < 1) return '即将完成'
-  if (seconds < 60) return `约 ${Math.ceil(seconds)} 秒`
+  if (seconds < 1) return t('update.format.etaSoon', undefined, locale)
+  if (seconds < 60) return t('update.format.etaSeconds', { seconds: Math.ceil(seconds) }, locale)
   const mins = Math.floor(seconds / 60)
   const secs = Math.ceil(seconds % 60)
-  return secs > 0 ? `约 ${mins} 分 ${secs} 秒` : `约 ${mins} 分钟`
+  return secs > 0
+    ? t('update.format.etaMinSec', { mins, secs }, locale)
+    : t('update.format.etaMins', { mins }, locale)
 }
 
 export function formatReleaseDate(iso: string | null | undefined): string {
@@ -36,34 +39,34 @@ export function formatReleaseDate(iso: string | null | undefined): string {
   return `${y}-${m}-${day}`
 }
 
-export function formatRelativeCheckedAt(ts: number | null): string {
-  if (!ts) return '尚未检测'
+export function formatRelativeCheckedAt(ts: number | null, locale?: Locale): string {
+  if (!ts) return t('update.format.neverChecked', undefined, locale)
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
-  if (diffSec < 15) return '刚刚'
-  if (diffSec < 60) return `${diffSec} 秒前`
+  if (diffSec < 15) return t('common.time.justNow', undefined, locale)
+  if (diffSec < 60) return t('update.format.secondsAgo', { seconds: diffSec }, locale)
   const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `${diffMin} 分钟前`
+  if (diffMin < 60) return t('update.format.minutesAgo', { minutes: diffMin }, locale)
   const diffHour = Math.floor(diffMin / 60)
-  if (diffHour < 24) return `${diffHour} 小时前`
-  return `${Math.floor(diffHour / 24)} 天前`
+  if (diffHour < 24) return t('update.format.hoursAgo', { hours: diffHour }, locale)
+  return t('update.format.daysAgo', { days: Math.floor(diffHour / 24) }, locale)
 }
 
-export function formatRouteLabel(route: DownloadRoute): string {
+export function formatRouteLabel(route: DownloadRoute, locale?: Locale): string {
   switch (route) {
     case 'proxy':
-      return '代理加速通道'
+      return t('update.format.routeProxy', undefined, locale)
     case 'direct':
-      return 'GitHub 官方直连'
+      return t('update.format.routeDirect', undefined, locale)
     case 'mirror':
-      return '校验镜像加速'
+      return t('update.format.routeMirror', undefined, locale)
     case 'cache':
-      return '本地已校验缓存'
+      return t('update.format.routeCache', undefined, locale)
     default:
       return ''
   }
 }
 
-export function formatPlatformLabel(platform: string): string {
+export function formatPlatformLabel(platform: string, locale?: Locale): string {
   switch (platform) {
     case 'windows':
       return 'Windows x64'
@@ -72,6 +75,6 @@ export function formatPlatformLabel(platform: string): string {
     case 'linux':
       return 'Linux'
     default:
-      return 'Web 预览模式'
+      return t('update.format.webPreview', undefined, locale)
   }
 }

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { AlertTriangle, Trash2, Info } from 'lucide-react'
+import { t as tGlobal, useI18n } from '../i18n'
 
 /** 对话框类型 */
 export type ConfirmType = 'danger' | 'warning' | 'info'
@@ -18,10 +19,13 @@ interface ConfirmDialogProps {
 /** 自定义确认对话框 */
 export function ConfirmDialog({
   open, title, message, type = 'danger',
-  confirmText = '确认', cancelText = '取消',
+  confirmText, cancelText,
   onConfirm, onCancel
 }: ConfirmDialogProps) {
+  const { t } = useI18n()
   const dialogRef = useRef<HTMLDivElement>(null)
+  const resolvedConfirmText = confirmText ?? t('dialog.confirm')
+  const resolvedCancelText = cancelText ?? t('common.cancel')
 
   useEffect(() => {
     if (!open) return
@@ -50,8 +54,8 @@ export function ConfirmDialog({
         </div>
         <p className="confirm-message">{message}</p>
         <div className="confirm-actions">
-          <button className="confirm-btn cancel" onClick={onCancel}>{cancelText}</button>
-          <button className={`confirm-btn ${type}`} onClick={onConfirm}>{confirmText}</button>
+          <button className="confirm-btn cancel" onClick={onCancel}>{resolvedCancelText}</button>
+          <button className={`confirm-btn ${type}`} onClick={onConfirm}>{resolvedConfirmText}</button>
         </div>
       </div>
     </div>
@@ -66,6 +70,7 @@ interface AlertDialogProps {
 }
 
 export function AlertDialog({ open, message, onClose }: AlertDialogProps) {
+  const { t } = useI18n()
   useEffect(() => {
     if (!open) return
     const handler = (e: KeyboardEvent) => {
@@ -82,11 +87,11 @@ export function AlertDialog({ open, message, onClose }: AlertDialogProps) {
       <div className="confirm-dialog" onClick={e => e.stopPropagation()}>
         <div className="confirm-header">
           <Info size={20} className="confirm-icon info" />
-          <span className="confirm-title">提示</span>
+          <span className="confirm-title">{t('dialog.alertTitle')}</span>
         </div>
         <p className="confirm-message">{message}</p>
         <div className="confirm-actions">
-          <button className="confirm-btn info" onClick={onClose}>知道了</button>
+          <button className="confirm-btn info" onClick={onClose}>{t('dialog.gotIt')}</button>
         </div>
       </div>
     </div>
@@ -100,15 +105,22 @@ export function useConfirmDialog() {
     title: string
     message: string
     type: ConfirmType
-    confirmText: string
+    confirmText?: string
     resolver: ((value: boolean) => void) | null
   }>({
-    open: false, title: '', message: '', type: 'danger', confirmText: '确认', resolver: null
+    open: false, title: '', message: '', type: 'danger', confirmText: undefined, resolver: null
   })
 
-  const confirm = useCallback((title: string, message: string, type: ConfirmType = 'danger', confirmText = '确认') => {
+  const confirm = useCallback((title: string, message: string, type: ConfirmType = 'danger', confirmText?: string) => {
     return new Promise<boolean>(resolve => {
-      setState({ open: true, title, message, type, confirmText, resolver: resolve })
+      setState({
+        open: true,
+        title,
+        message,
+        type,
+        confirmText: confirmText ?? tGlobal('dialog.confirm'),
+        resolver: resolve,
+      })
     })
   }, [])
 

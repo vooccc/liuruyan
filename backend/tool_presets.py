@@ -36,6 +36,7 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "fast_context_search",
             "execute_command",
             "memory_hub",
+            "canvas_present",
         ],
     },
 }

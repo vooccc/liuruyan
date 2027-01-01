@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
+  BookmarkPlus,
   Brain,
   Check,
   CheckCircle2,
@@ -26,6 +27,7 @@ import {
   Sparkles,
   Terminal,
   Wrench,
+  X,
 } from 'lucide-react'
 import type { Agent } from '../api/chat'
 import type {
@@ -49,6 +51,7 @@ import {
   type RawPairedTool,
   type ToolSemanticCategory,
 } from './collabToolPresenter'
+import { useI18n } from '../i18n'
 
 export type CanvasMode = 'member' | 'artifact' | 'delivery'
 
@@ -56,6 +59,7 @@ interface CollabMemberInspectorProps {
   mode: CanvasMode
   maximized: boolean
   member: CollabRunMember | null
+  members?: CollabRunMember[]
   agent?: Agent
   runPhase: string
   isTerminal: boolean
@@ -63,18 +67,28 @@ interface CollabMemberInspectorProps {
   trace?: CollabMemberTraceResponse
   loadingTrace?: boolean
   artifacts: CollabRunArtifact[]
-  activeArtifact: { name: string; content: string; loading?: boolean } | null
+  activeArtifact: {
+    name: string
+    content: string
+    loading?: boolean
+    recordedVersion?: number | null
+  } | null
   pendingDecision: CollabRunDecision | null
   finalSummary: string | null
   deliverableArtifacts: string[]
+  deliveryTitle?: string | null
   completionKind?: 'full' | 'partial' | null
   incompleteRequiredTasks?: CollabRunIncompleteTask[]
   busyAction: boolean
+  hidePinnedDecision?: boolean
+  onClose?: () => void
   onToggleMaximized: () => void
   onOpenArtifact: (name: string) => void
   onToggleMemberPause: (agentId: string, currentlyPaused: boolean) => Promise<void>
   onFocusDirectMessage: (agentId: string) => void
-  onSubmitDecision: (answer: string, decisionId?: string) => Promise<void>
+  onSubmitDecision: (answer: string, decisionId?: string) => Promise<boolean | void>
+  onArchiveDelivery?: () => void
+  onDispatchDelivery?: () => void
 }
 
 interface WakeGroup {
@@ -262,6 +276,7 @@ function TimelineStepRow({
   step: PresentedToolStep
   onOpenArtifact: (name: string) => void
 }) {
+  const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const durLabel = formatMeaningfulDuration(step.durationMs)
   const hasInspectable = step.items.some(
@@ -309,7 +324,7 @@ function TimelineStepRow({
                     e.stopPropagation()
                     onOpenArtifact(artName)
                   }}
-                  title={`打开阅读 ${artName}`}
+                  title={t('collab.inspector.openArtifactTitle', { name: artName })}
                 >
                   <FileText size={10} /> {artName}
                 </button>
@@ -353,7 +368,7 @@ function TimelineStepRow({
                   )}
                   {raw.resultPreview && (
                     <div className="mc-kv-result">
-                      <span className="mc-kv-result-label">输出</span>
+                      <span className="mc-kv-result-label">{t('collab.inspector.outputLabel')}</span>
                       <pre className="mc-tool-pre">{raw.resultPreview}</pre>
                     </div>
                   )}
@@ -374,6 +389,7 @@ function WakeSection({
   wg: WakeGroup
   onOpenArtifact: (name: string) => void
 }) {
+  const { locale, t } = useI18n()
   // Completed wakes default to collapsed process pill (prose front-and-center!); live wakes stay open
   const [stepsExpanded, setStepsExpanded] = useState(Boolean(wg.isLive))
   const [thinkOpen, setThinkOpen] = useState(false)
@@ -382,15 +398,15 @@ function WakeSection({
     if (wg.isLive) setStepsExpanded(true)
   }, [wg.isLive])
 
-  const presentedSteps = useMemo(() => presentToolSteps(wg.tools), [wg.tools])
-  const processSummary = useMemo(() => summarizeWakeProcess(wg.tools), [wg.tools])
+  const presentedSteps = useMemo(() => presentToolSteps(wg.tools, locale), [locale, wg.tools])
+  const processSummary = useMemo(() => summarizeWakeProcess(wg.tools, locale), [locale, wg.tools])
 
   return (
     <section className={`mc-wake-block${wg.isLive ? ' is-live' : ''}`}>
       <header className="mc-wake-head">
         <span className="mc-wake-badge">
           {wg.isLive && <span className="mc-pulse-dot" />}
-          第 {wg.wake} 次唤醒
+          {t('collab.inspector.wakeBadge', { wake: wg.wake })}
         </span>
         {wg.trigger && (
           <span className="mc-wake-trigger" title={wg.trigger}>
@@ -399,9 +415,9 @@ function WakeSection({
         )}
         <span className="mc-wake-dur">
           {wg.isLive
-            ? '进行中'
+            ? t('collab.inspector.inProgress')
             : wg.interrupted
-              ? '已暂停'
+              ? t('collab.inspector.paused')
               : formatDuration(wg.durationMs)}
         </span>
       </header>
@@ -426,10 +442,10 @@ function WakeSection({
                 )}
               </span>
               <span className="mc-process-text">
-                {wg.tools.length > 0 ? processSummary.summaryText : '深度思考过程'}
+                {wg.tools.length > 0 ? processSummary.summaryText : t('collab.inspector.deepThinking')}
               </span>
               <span className="mc-process-chev">
-                {stepsExpanded ? '收起步骤' : '展开明细'}
+                {stepsExpanded ? t('collab.inspector.collapseSteps') : t('collab.inspector.expandSteps')}
                 {stepsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               </span>
             </button>
@@ -461,7 +477,7 @@ function WakeSection({
                     onClick={() => setThinkOpen((v) => !v)}
                   >
                     <Brain size={11} />
-                    <span>思考过程（{wg.thinking.length} 字）</span>
+                    <span>{t('collab.inspector.thinkingChars', { count: wg.thinking.length })}</span>
                     {thinkOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                   </button>
                   {thinkOpen && <div className="mc-think-body">{wg.thinking}</div>}
@@ -510,6 +526,7 @@ export default function CollabMemberInspector({
   mode,
   maximized,
   member,
+  members = [],
   agent,
   runPhase,
   isTerminal,
@@ -521,19 +538,57 @@ export default function CollabMemberInspector({
   pendingDecision,
   finalSummary,
   deliverableArtifacts,
+  deliveryTitle,
   completionKind,
   incompleteRequiredTasks = [],
   busyAction,
+  hidePinnedDecision = false,
+  onClose,
   onToggleMaximized,
   onOpenArtifact,
   onToggleMemberPause,
   onFocusDirectMessage,
   onSubmitDecision,
+  onArchiveDelivery,
+  onDispatchDelivery,
 }: CollabMemberInspectorProps) {
+  const { t } = useI18n()
   const [decisionInput, setDecisionInput] = useState('')
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const [artifactPickerOpen, setArtifactPickerOpen] = useState(false)
+  const artifactPickerRef = useRef<HTMLDivElement | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const stickyBottomRef = useRef(true)
+
+  const memberNameById = useMemo(
+    () => new Map(members.map((m) => [m.agent_id, m.name])),
+    [members],
+  )
+
+  useEffect(() => {
+    setArtifactPickerOpen(false)
+  }, [mode, activeArtifact?.name])
+
+  useEffect(() => {
+    if (!artifactPickerOpen) return undefined
+    const onPointerDown = (e: MouseEvent) => {
+      if (artifactPickerRef.current && !artifactPickerRef.current.contains(e.target as Node)) {
+        setArtifactPickerOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setArtifactPickerOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [artifactPickerOpen])
 
   const isRunning = runPhase === 'running' && member?.status === 'running'
   const wakeGroups = useMemo(
@@ -567,8 +622,10 @@ export default function CollabMemberInspector({
   const handleDecisionSend = async (val: string) => {
     const trimmed = val.trim()
     if (!trimmed || !pendingDecision || busyAction) return
-    await onSubmitDecision(trimmed, pendingDecision.id)
-    setDecisionInput('')
+    const ok = await onSubmitDecision(trimmed, pendingDecision.id)
+    if (ok !== false) {
+      setDecisionInput('')
+    }
   }
 
   const handleCopy = (key: string, text: string) => {
@@ -613,9 +670,9 @@ export default function CollabMemberInspector({
 
   return (
     <aside className="mc-inspector" data-testid="mc-inspector">
-      {pendingDecision && (
+      {!hidePinnedDecision && pendingDecision && (
         <div className="mc-pinned-card is-decision" data-testid="collab-auto-decision-card">
-          <div className="mc-pinned-head">等你拍板</div>
+          <div className="mc-pinned-head">{t('collab.inspector.decisionTitle')}</div>
           <div className="mc-pinned-question">{pendingDecision.question}</div>
           {pendingDecision.options.length > 0 && (
             <div className="mc-decision-options">
@@ -637,7 +694,7 @@ export default function CollabMemberInspector({
               className="mc-input"
               value={decisionInput}
               onChange={(e) => setDecisionInput(e.target.value)}
-              placeholder="输入你的决定并恢复推进..."
+              placeholder={t('collab.inspector.decisionPlaceholder')}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault()
@@ -651,7 +708,7 @@ export default function CollabMemberInspector({
               disabled={!decisionInput.trim() || busyAction}
               onClick={() => { void handleDecisionSend(decisionInput) }}
             >
-              确认
+              {t('collab.inspector.confirm')}
             </button>
           </div>
         </div>
@@ -668,20 +725,47 @@ export default function CollabMemberInspector({
                 <Sparkles size={14} className="mc-canvas-accent-icon" />
               )}
               <strong className="mc-canvas-title">
-                {isPartialDelivery ? '部分交付总结' : '最终交付总结'}
+                {deliveryTitle ||
+                  (isPartialDelivery
+                    ? t('collab.inspector.partialDeliveryTitle')
+                    : t('collab.inspector.finalDeliveryTitle'))}
               </strong>
               {isPartialDelivery && (
                 <span className="mc-badge is-warn">
-                  缺 {incompleteRequiredTasks.length} 项必选任务
+                  {t('collab.inspector.missingRequiredTasks', { count: incompleteRequiredTasks.length })}
                 </span>
               )}
               {formalDeliverables.length > 0 && (
                 <span className="mc-canvas-sub">
-                  {formalDeliverables.length} 份{deliverableArtifacts.length > 0 ? '正式交付' : '共享'}制品
+                  {deliverableArtifacts.length > 0
+                    ? t('collab.inspector.formalArtifactsCount', { count: formalDeliverables.length })
+                    : t('collab.inspector.sharedArtifactsCount', { count: formalDeliverables.length })}
                 </span>
               )}
             </div>
             <div className="mc-canvas-actions">
+              {finalSummary && onArchiveDelivery && (
+                <button
+                  type="button"
+                  className="mc-btn is-ghost"
+                  onClick={onArchiveDelivery}
+                  title={t('collab.auto.archiveDecisionTitle')}
+                >
+                  <BookmarkPlus size={12} />
+                  {t('collab.auto.archiveDecisionBtn')}
+                </button>
+              )}
+              {finalSummary && onDispatchDelivery && (
+                <button
+                  type="button"
+                  className="mc-btn is-ghost"
+                  onClick={onDispatchDelivery}
+                  title={t('collab.auto.dispatchToChatTitle')}
+                >
+                  <Send size={12} />
+                  {t('collab.auto.dispatchToChatBtn')}
+                </button>
+              )}
               {finalSummary && (
                 <button
                   type="button"
@@ -689,19 +773,30 @@ export default function CollabMemberInspector({
                   onClick={() => handleCopy('delivery', finalSummary)}
                 >
                   {copiedKey === 'delivery' ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedKey === 'delivery' ? '已复制' : '复制'}
+                  {copiedKey === 'delivery' ? t('collab.inspector.copied') : t('collab.inspector.copy')}
                 </button>
               )}
               <button
                 type="button"
                 className="mc-btn is-ghost"
                 onClick={onToggleMaximized}
-                title={maximized ? '还原双栏视图' : '全宽专注阅读'}
+                title={maximized ? t('collab.inspector.restoreSplitTitle') : t('collab.inspector.maximizeReadTitle')}
                 data-testid="mc-toggle-maximize"
               >
                 {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                {maximized ? '还原分栏' : '全宽阅读'}
+                {maximized ? t('collab.inspector.restoreSplit') : t('collab.inspector.fullWidthRead')}
               </button>
+              {onClose && (
+                <button
+                  type="button"
+                  className="mc-icon-btn"
+                  onClick={onClose}
+                  aria-label={t('collab.auto.drawerCloseAria')}
+                  title={t('collab.auto.drawerCloseAria')}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
           </>
         )}
@@ -711,7 +806,7 @@ export default function CollabMemberInspector({
             <div className="mc-canvas-title-group">
               <FileText size={14} className="mc-canvas-accent-icon" />
               <strong className="mc-canvas-title" title={activeArtifact?.name || ''}>
-                {activeArtifact?.name || '共享制品'}
+                {activeArtifact?.name || t('collab.inspector.sharedArtifactFallback')}
               </strong>
               {activeArtMeta && (
                 <span className="mc-canvas-sub">
@@ -720,29 +815,134 @@ export default function CollabMemberInspector({
               )}
             </div>
             <div className="mc-canvas-actions">
-              {artifacts.length > 1 && activeArtIdx >= 0 && (
-                <div className="mc-art-nav">
+              {artifacts.length > 0 && (
+                <div className="mc-art-nav" ref={artifactPickerRef}>
+                  {artifacts.length > 1 && activeArtIdx >= 0 && (
+                    <button
+                      type="button"
+                      className="mc-icon-btn"
+                      title={t('collab.inspector.prevArtifact')}
+                      disabled={activeArtIdx <= 0}
+                      onClick={() => onOpenArtifact(artifacts[activeArtIdx - 1].name)}
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="mc-icon-btn"
-                    title="上一份制品"
-                    disabled={activeArtIdx <= 0}
-                    onClick={() => onOpenArtifact(artifacts[activeArtIdx - 1].name)}
+                    className={`mc-art-picker-btn${artifactPickerOpen ? ' is-open' : ''}`}
+                    data-testid="mc-art-picker-trigger"
+                    aria-expanded={artifactPickerOpen}
+                    aria-haspopup="menu"
+                    aria-label={t('collab.inspector.artifactPickerAria')}
+                    title={t('collab.inspector.artifactPickerTitle')}
+                    onClick={() => setArtifactPickerOpen((v) => !v)}
                   >
-                    <ChevronLeft size={13} />
+                    <span className="mc-art-nav-idx">
+                      {activeArtIdx >= 0 ? activeArtIdx + 1 : 0}/{artifacts.length}
+                    </span>
+                    <ChevronDown size={11} />
                   </button>
-                  <span className="mc-art-nav-idx">
-                    {activeArtIdx + 1}/{artifacts.length}
-                  </span>
-                  <button
-                    type="button"
-                    className="mc-icon-btn"
-                    title="下一份制品"
-                    disabled={activeArtIdx >= artifacts.length - 1}
-                    onClick={() => onOpenArtifact(artifacts[activeArtIdx + 1].name)}
-                  >
-                    <ChevronRight size={13} />
-                  </button>
+                  {artifacts.length > 1 && activeArtIdx >= 0 && (
+                    <button
+                      type="button"
+                      className="mc-icon-btn"
+                      title={t('collab.inspector.nextArtifact')}
+                      disabled={activeArtIdx >= artifacts.length - 1}
+                      onClick={() => onOpenArtifact(artifacts[activeArtIdx + 1].name)}
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                  )}
+                  {artifactPickerOpen && (
+                    <div
+                      className="mc-art-picker-menu"
+                      role="menu"
+                      data-testid="mc-art-picker-menu"
+                      aria-label={t('collab.inspector.artifactPickerAria')}
+                    >
+                      {formalDeliverables.length > 0 && (
+                        <div className="mc-art-picker-group">
+                          {deliverableArtifacts.length > 0 && (
+                            <div className="mc-art-picker-group-label">
+                              {t('collab.inspector.artifactGroupFormal')}
+                            </div>
+                          )}
+                          {formalDeliverables.map((art) => {
+                            const authorName =
+                              memberNameById.get(art.updated_by || art.owner_id) ||
+                              art.updated_by ||
+                              art.owner_id
+                            const isCurrent = activeArtifact?.name === art.name
+                            return (
+                              <button
+                                key={art.name}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isCurrent}
+                                className={`mc-art-picker-item${isCurrent ? ' is-active' : ''}`}
+                                onClick={() => {
+                                  setArtifactPickerOpen(false)
+                                  onOpenArtifact(art.name)
+                                }}
+                              >
+                                <div className="mc-art-picker-item-head">
+                                  <FileText size={12} className="mc-art-picker-icon" />
+                                  <span className="mc-art-picker-name">{art.name}</span>
+                                  <span className="mc-art-picker-meta">
+                                    v{art.version}
+                                    {authorName ? ` · ${authorName}` : ''}
+                                  </span>
+                                </div>
+                                {art.summary && (
+                                  <div className="mc-art-picker-sum">{art.summary}</div>
+                                )}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                      {otherArtifacts.length > 0 && (
+                        <div className="mc-art-picker-group">
+                          <div className="mc-art-picker-group-label">
+                            {t('collab.inspector.artifactGroupDraft')}
+                          </div>
+                          {otherArtifacts.map((art) => {
+                            const authorName =
+                              memberNameById.get(art.updated_by || art.owner_id) ||
+                              art.updated_by ||
+                              art.owner_id
+                            const isCurrent = activeArtifact?.name === art.name
+                            return (
+                              <button
+                                key={art.name}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isCurrent}
+                                className={`mc-art-picker-item is-draft${isCurrent ? ' is-active' : ''}`}
+                                onClick={() => {
+                                  setArtifactPickerOpen(false)
+                                  onOpenArtifact(art.name)
+                                }}
+                              >
+                                <div className="mc-art-picker-item-head">
+                                  <FileText size={12} className="mc-art-picker-icon" />
+                                  <span className="mc-art-picker-name">{art.name}</span>
+                                  <span className="mc-art-picker-meta">
+                                    v{art.version}
+                                    {authorName ? ` · ${authorName}` : ''}
+                                  </span>
+                                </div>
+                                {art.summary && (
+                                  <div className="mc-art-picker-sum">{art.summary}</div>
+                                )}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               {activeArtifact?.content && (
@@ -752,19 +952,30 @@ export default function CollabMemberInspector({
                   onClick={() => handleCopy(activeArtifact.name, activeArtifact.content)}
                 >
                   {copiedKey === activeArtifact.name ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedKey === activeArtifact.name ? '已复制' : '复制'}
+                  {copiedKey === activeArtifact.name ? t('collab.inspector.copied') : t('collab.inspector.copy')}
                 </button>
               )}
               <button
                 type="button"
                 className="mc-btn is-ghost"
                 onClick={onToggleMaximized}
-                title={maximized ? '还原双栏视图' : '全宽专注阅读'}
+                title={maximized ? t('collab.inspector.restoreSplitTitle') : t('collab.inspector.maximizeReadTitle')}
                 data-testid="mc-toggle-maximize"
               >
                 {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                {maximized ? '还原分栏' : '全宽阅读'}
+                {maximized ? t('collab.inspector.restoreSplit') : t('collab.inspector.fullWidthRead')}
               </button>
+              {onClose && (
+                <button
+                  type="button"
+                  className="mc-icon-btn"
+                  onClick={onClose}
+                  aria-label={t('collab.auto.drawerCloseAria')}
+                  title={t('collab.auto.drawerCloseAria')}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
           </>
         )}
@@ -791,10 +1002,16 @@ export default function CollabMemberInspector({
                 <button
                   type="button"
                   className="mc-btn is-ghost"
+                  disabled={busyAction || (runPhase === 'paused' && !member.paused_by_user)}
+                  title={
+                    runPhase === 'paused' && !member.paused_by_user
+                      ? t('collab.auto.memberPauseDisabledWhileRunPaused')
+                      : undefined
+                  }
                   onClick={() => { void onToggleMemberPause(member.agent_id, member.paused_by_user) }}
                 >
                   {member.paused_by_user ? <Play size={11} /> : <Pause size={11} />}
-                  {member.paused_by_user ? '恢复' : '暂停'}
+                  {member.paused_by_user ? t('collab.inspector.resume') : t('collab.inspector.pause')}
                 </button>
               )}
               <button
@@ -802,17 +1019,28 @@ export default function CollabMemberInspector({
                 className="mc-btn is-ghost"
                 onClick={() => onFocusDirectMessage(member.agent_id)}
               >
-                <MessageSquare size={11} /> 私信
+                <MessageSquare size={11} /> {t('collab.inspector.directMsg')}
               </button>
               <button
                 type="button"
                 className="mc-btn is-ghost"
                 onClick={onToggleMaximized}
-                title={maximized ? '还原双栏视图' : '全宽查看工位'}
+                title={maximized ? t('collab.inspector.restoreSplitTitle') : t('collab.inspector.maximizeMemberTitle')}
                 data-testid="mc-toggle-maximize"
               >
                 {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
               </button>
+              {onClose && (
+                <button
+                  type="button"
+                  className="mc-icon-btn"
+                  onClick={onClose}
+                  aria-label={t('collab.auto.drawerCloseAria')}
+                  title={t('collab.auto.drawerCloseAria')}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
           </>
         )}
@@ -833,13 +1061,13 @@ export default function CollabMemberInspector({
                     <div className="mc-partial-banner-head">
                       <AlertTriangle size={14} />
                       <span>
-                        本次为部分交付：尚有 {incompleteRequiredTasks.length} 项必选任务未完成
+                        {t('collab.inspector.partialBannerHead', { count: incompleteRequiredTasks.length })}
                       </span>
                     </div>
                     <ul className="mc-partial-banner-list">
-                      {incompleteRequiredTasks.map((t) => (
-                        <li key={t.id}>
-                          <code>{t.id}</code> {t.title}（{t.owner_name || '未认领'} · {t.status}）
+                      {incompleteRequiredTasks.map((task) => (
+                        <li key={task.id}>
+                          <code>{task.id}</code> {task.title}（{task.owner_name || t('collab.inspector.unclaimed')} · {task.status}）
                         </li>
                       ))}
                     </ul>
@@ -853,8 +1081,8 @@ export default function CollabMemberInspector({
                   <div className="mc-delivery-files" data-testid="mc-formal-deliverables">
                     <div className="mc-delivery-files-title">
                       {deliverableArtifacts.length > 0
-                        ? `正式交付制品（${formalDeliverables.length} 份，点击阅读全文）`
-                        : '关联共享制品（点击阅读全文）'}
+                        ? t('collab.inspector.formalDeliverablesTitle', { count: formalDeliverables.length })
+                        : t('collab.inspector.linkedArtifactsTitle')}
                     </div>
                     <div className="mc-delivery-files-grid">
                       {formalDeliverables.map((art) => (
@@ -882,7 +1110,7 @@ export default function CollabMemberInspector({
                 {otherArtifacts.length > 0 && (
                   <div className="mc-delivery-files is-drafts" data-testid="mc-draft-artifacts">
                     <div className="mc-delivery-files-title">
-                      其他过程制品（{otherArtifacts.length} 份，未列入正式交付清单）
+                      {t('collab.inspector.draftArtifactsTitle', { count: otherArtifacts.length })}
                     </div>
                     <div className="mc-delivery-files-grid">
                       {otherArtifacts.map((art) => (
@@ -909,7 +1137,7 @@ export default function CollabMemberInspector({
                 )}
               </>
             ) : (
-              <div className="mc-empty-hint">协作尚未交付总结，可先浏览左侧任务进展或点击成员席位查看实时工位。</div>
+              <div className="mc-empty-hint">{t('collab.inspector.noDeliveryYet')}</div>
             )}
           </div>
         )}
@@ -919,16 +1147,34 @@ export default function CollabMemberInspector({
             {activeArtifact ? (
               activeArtifact.loading ? (
                 <div className="mc-empty-hint">
-                  <Loader2 size={14} className="mc-spin" /> 正在读取 {activeArtifact.name}…
+                  <Loader2 size={14} className="mc-spin" /> {t('collab.inspector.loadingArtifact', { name: activeArtifact.name })}
                 </div>
               ) : (
-                <div
-                  className="mc-markdown-body"
-                  dangerouslySetInnerHTML={{ __html: artifactHtml }}
-                />
+                <>
+                  {activeArtifact.recordedVersion != null &&
+                    activeArtMeta &&
+                    activeArtMeta.version > activeArtifact.recordedVersion && (
+                      <div
+                        className="mc-artifact-superseded-banner"
+                        data-testid="mc-artifact-superseded-banner"
+                      >
+                        <AlertTriangle size={13} />
+                        <span>
+                          {t('collab.inspector.supersededBanner', {
+                            latest: activeArtMeta.version,
+                            recorded: activeArtifact.recordedVersion,
+                          })}
+                        </span>
+                      </div>
+                    )}
+                  <div
+                    className="mc-markdown-body"
+                    dangerouslySetInnerHTML={{ __html: artifactHtml }}
+                  />
+                </>
               )
             ) : (
-              <div className="mc-empty-hint">从左侧选择任意共享制品即可在这里全高阅读。</div>
+              <div className="mc-empty-hint">{t('collab.inspector.selectArtifactHint')}</div>
             )}
           </div>
         )}
@@ -937,11 +1183,11 @@ export default function CollabMemberInspector({
           <div className="mc-doc-reader">
             {loadingTrace && wakeGroups.length === 0 ? (
               <div className="mc-empty-hint">
-                <Loader2 size={14} className="mc-spin" /> 正在加载执行轨迹…
+                <Loader2 size={14} className="mc-spin" /> {t('collab.inspector.loadingTrace')}
               </div>
             ) : wakeGroups.length === 0 ? (
               <div className="mc-empty-hint">
-                {member.name} 尚未执行任务，收到协作消息后将在这里实时展示工具调用与输出。
+                {t('collab.inspector.noTraceYet', { name: member.name })}
               </div>
             ) : (
               <div className="mc-wake-list">

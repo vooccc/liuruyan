@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type WheelEvent as Re
 import { ChevronRight } from 'lucide-react'
 import { renderChatMarkdown } from './chatMarkdown'
 import { formatGameThinkingMarkdown } from '../utils/gameSmoothStream'
+import { useI18n, type TranslationKey, type TranslationParams } from '../i18n'
 
 export interface GameThinkingBlockProps {
   content: string
@@ -19,14 +20,19 @@ export interface GameThinkingBlockProps {
   compact?: boolean
 }
 
-function formatThoughtDuration(ms?: number | null): string | null {
+function formatThoughtDuration(
+  ms: number | null | undefined,
+  t: (key: TranslationKey, params?: TranslationParams) => string,
+): string | null {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return null
-  if (ms < 1000) return '不到 1 秒'
+  if (ms < 1000) return t('collab.thinking.underOneSec')
   const sec = ms / 1000
   if (sec < 60) return `${sec.toFixed(1)}s`
   const mins = Math.floor(sec / 60)
   const rem = Math.round(sec % 60)
-  return rem > 0 ? `${mins}分${rem}秒` : `${mins}分钟`
+  return rem > 0
+    ? t('collab.thinking.minsSecs', { mins, secs: rem })
+    : t('collab.thinking.mins', { mins })
 }
 
 /**
@@ -40,11 +46,15 @@ function GameThinkingBlock({
   content,
   streaming = false,
   durationMs,
-  label = '内心独白',
-  subtitle = '（上帝视角）',
-  streamingLabel = '内心推演中…',
+  label,
+  subtitle,
+  streamingLabel,
   compact = false,
 }: GameThinkingBlockProps) {
+  const { t } = useI18n()
+  const resolvedLabel = label !== undefined ? label : t('collab.thinking.label')
+  const resolvedSubtitle = subtitle !== undefined ? subtitle : t('collab.thinking.subtitle')
+  const resolvedStreamingLabel = streamingLabel !== undefined ? streamingLabel : t('collab.thinking.streaming')
   // null = 跟随自动策略（streaming 展开 / 完成后折叠）；boolean = 用户当前阶段手动覆盖
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   const [prevStreaming, setPrevStreaming] = useState<boolean>(streaming)
@@ -94,7 +104,7 @@ function GameThinkingBlock({
 
   if (!content.trim()) return null
 
-  const durationText = !streaming ? formatThoughtDuration(durationMs) : null
+  const durationText = !streaming ? formatThoughtDuration(durationMs, t) : null
 
   const handleBodyScroll = () => {
     const el = scrollBodyRef.current
@@ -143,12 +153,12 @@ function GameThinkingBlock({
         {streaming ? (
           <span className="ug-thought-title-group">
             <span className="ug-thought-live-dot" aria-hidden="true" />
-            <span className="ug-thought-label agent-shimmer-text">{streamingLabel}</span>
+            <span className="ug-thought-label agent-shimmer-text">{resolvedStreamingLabel}</span>
           </span>
         ) : (
           <span className="ug-thought-title-group">
-            <span className="ug-thought-label">{label}</span>
-            {subtitle && <span className="ug-thought-subtitle">{subtitle}</span>}
+            <span className="ug-thought-label">{resolvedLabel}</span>
+            {resolvedSubtitle && <span className="ug-thought-subtitle">{resolvedSubtitle}</span>}
           </span>
         )}
         {durationText && <span className="ug-thought-duration">{durationText}</span>}

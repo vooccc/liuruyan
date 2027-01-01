@@ -25,6 +25,7 @@ import {
   type WorktreeDiffResult,
   type WorktreeVerifyResult,
 } from '../api/git'
+import { useI18n } from '../i18n'
 
 export interface CouncilWorktreeModalProps {
   open: boolean
@@ -41,13 +42,6 @@ export interface CouncilWorktreeModalProps {
   ) => void
   onMergedSuccess?: (summary: string) => void
 }
-
-const VERIFY_PRESETS = [
-  { label: 'pytest', cmd: 'pytest -q' },
-  { label: 'npm test', cmd: 'npm test' },
-  { label: 'tsc 校验', cmd: 'npx tsc --noEmit' },
-  { label: 'git status', cmd: 'git status -s' },
-]
 
 function classifyDiffLine(line: string): string {
   if (line.startsWith('diff --git ') || line.startsWith('index ') || line.startsWith('new file ')) {
@@ -76,6 +70,13 @@ export default function CouncilWorktreeModal({
   onWorktreeStatusChanged,
   onMergedSuccess,
 }: CouncilWorktreeModalProps) {
+  const { t } = useI18n()
+  const verifyPresets = useMemo(() => [
+    { label: 'pytest', cmd: 'pytest -q' },
+    { label: 'npm test', cmd: 'npm test' },
+    { label: t('collab.worktree.presetTsc'), cmd: 'npx tsc --noEmit' },
+    { label: 'git status', cmd: 'git status -s' },
+  ], [t])
   const laneEntries = useMemo(() => {
     if (!wave?.lanes) return [] as Array<{ agentId: string; agentName: string; info: LaneWorktreeInfo }>
     return Object.entries(wave.lanes).map(([agentId, info]) => ({
@@ -135,7 +136,7 @@ export default function CouncilWorktreeModal({
                 diff_text: '',
                 diff_truncated: false,
                 has_changes: false,
-                error: '该沙箱已清理',
+                error: t('collab.worktree.errRemoved'),
               } as WorktreeDiffResult,
             ] as const
           }
@@ -163,7 +164,7 @@ export default function CouncilWorktreeModal({
                 diff_text: '',
                 diff_truncated: false,
                 has_changes: false,
-                error: String(err?.message || err || '读取 Diff 失败'),
+                error: String(err?.message || err || t('collab.worktree.errReadDiff')),
               } as WorktreeDiffResult,
             ] as const
           }
@@ -173,7 +174,7 @@ export default function CouncilWorktreeModal({
     } finally {
       setLoadingDiffs(false)
     }
-  }, [laneEntries, wave])
+  }, [laneEntries, t, wave])
 
   useEffect(() => {
     if (!open) return
@@ -203,7 +204,7 @@ export default function CouncilWorktreeModal({
       return Boolean(info && info.status !== 'removed')
     })
     if (activeTargets.length === 0) {
-      setFeedback({ kind: 'err', text: '没有可执行的活跃沙箱泳道' })
+      setFeedback({ kind: 'err', text: t('collab.worktree.errNoActiveLane') })
       return
     }
     setVerifyingAgents((prev) => {
@@ -234,7 +235,7 @@ export default function CouncilWorktreeModal({
                 worktree_path: info.worktree_path,
                 branch: info.branch,
                 stdout: '',
-                stderr: String(err?.message || err || '执行失败'),
+                stderr: String(err?.message || err || t('collab.worktree.errExecFailed')),
               },
             }))
           } finally {
@@ -245,7 +246,7 @@ export default function CouncilWorktreeModal({
     } catch {
       // individual errors already stored per lane
     }
-  }, [verifyCmd, wave])
+  }, [t, verifyCmd, wave])
 
   const handleMergeSelected = useCallback(async () => {
     if (!selectedEntry || !wave?.repo_root || merging) return
@@ -262,7 +263,7 @@ export default function CouncilWorktreeModal({
         },
       )
       if (res.no_changes) {
-        setFeedback({ kind: 'err', text: res.message || '该泳道相对主分支暂无新增改动' })
+        setFeedback({ kind: 'err', text: res.message || t('collab.worktree.errNoChanges') })
         return
       }
       const nextStatus: 'merged' | 'removed' = res.cleaned_up ? 'removed' : 'merged'
@@ -271,14 +272,23 @@ export default function CouncilWorktreeModal({
       }
       onWorktreeStatusChanged?.(groupId, selectedEntry.agentId, nextStatus)
 
+      const cleaned = res.cleaned_up ? t('collab.worktree.cleanedSuffix') : ''
       const summary = res.strategy === 'squash'
-        ? `已将 ${selectedEntry.agentName} 的 ${(res.staged_files || []).length} 个改动文件暂存合并到主工作区${res.cleaned_up ? '，并自动清理沙箱' : ''}`
-        : `已将 ${selectedEntry.agentName} 的沙箱分支合并提交至主分支（${res.commit_hash || 'HEAD'}）${res.cleaned_up ? '，并自动清理沙箱' : ''}`
+        ? t('collab.worktree.squashSummary', {
+            name: selectedEntry.agentName,
+            count: (res.staged_files || []).length,
+            cleaned,
+          })
+        : t('collab.worktree.mergeSummary', {
+            name: selectedEntry.agentName,
+            commit: res.commit_hash || 'HEAD',
+            cleaned,
+          })
       setFeedback({ kind: 'ok', text: summary })
       onMergedSuccess?.(summary)
       void loadAllDiffs()
     } catch (err: any) {
-      setFeedback({ kind: 'err', text: String(err?.message || err || '合并沙箱失败') })
+      setFeedback({ kind: 'err', text: String(err?.message || err || t('collab.worktree.errMergeFailed')) })
     } finally {
       setMerging(false)
     }
@@ -292,6 +302,7 @@ export default function CouncilWorktreeModal({
     onWorktreeStatusChanged,
     sceneId,
     selectedEntry,
+    t,
     wave,
   ])
 
@@ -314,19 +325,19 @@ export default function CouncilWorktreeModal({
           }
           onWorktreeStatusChanged?.(groupId, aid, 'removed')
         } catch (err: any) {
-          errors.push(`${aid}: ${String(err?.message || err || '清理失败')}`)
+          errors.push(`${aid}: ${String(err?.message || err || t('collab.worktree.errCleanFailed'))}`)
         }
       }
       if (errors.length > 0) {
-        setFeedback({ kind: 'err', text: `部分清理失败：${errors.join('；')}` })
+        setFeedback({ kind: 'err', text: t('collab.worktree.errCleanPartial', { errors: errors.join(t('collab.auto.staleArtifactSep')) }) })
       } else if (removedCount > 0) {
-        setFeedback({ kind: 'ok', text: `已清理 ${removedCount} 个沙箱 Worktree 及临时分支` })
+        setFeedback({ kind: 'ok', text: t('collab.worktree.cleanedCount', { count: removedCount }) })
       }
       void loadAllDiffs()
     } finally {
       setCleaningKey(null)
     }
-  }, [cleaningKey, groupId, loadAllDiffs, onWorktreeStatusChanged, sceneId, wave])
+  }, [cleaningKey, groupId, loadAllDiffs, onWorktreeStatusChanged, sceneId, t, wave])
 
   const handleCopyDiff = useCallback(() => {
     const text = selectedDiff?.diff_text || ''
@@ -355,7 +366,7 @@ export default function CouncilWorktreeModal({
         className="council-modal-card council-worktree-modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="泳道 Worktree 沙箱 Diff 与单测横评"
+        aria-label={t('collab.worktree.dialogAria')}
       >
         <div className="council-modal-header">
           <div className="council-modal-title-group">
@@ -363,12 +374,12 @@ export default function CouncilWorktreeModal({
               <GitBranch size={15} />
             </span>
             <div>
-              <h3 className="council-modal-title">泳道沙箱横评 · Diff / 单测 / 一键合并</h3>
+              <h3 className="council-modal-title">{t('collab.worktree.title')}</h3>
               <p className="council-modal-subtitle">
-                基线分支 <code>{wave.base_branch || 'HEAD'}</code>
+                {t('collab.worktree.baseBranch')} <code>{wave.base_branch || 'HEAD'}</code>
                 {wave.base_commit ? ` (${wave.base_commit.slice(0, 7)})` : ''}
                 {' · '}
-                {laneEntries.length} 个隔离沙箱
+                {t('collab.worktree.isolatedCount', { count: laneEntries.length })}
               </p>
             </div>
           </div>
@@ -378,10 +389,10 @@ export default function CouncilWorktreeModal({
               className="council-modal-btn is-ghost is-compact"
               onClick={() => void loadAllDiffs()}
               disabled={loadingDiffs}
-              title="刷新各泳道最新 Diff"
+              title={t('collab.worktree.refreshDiffTitle')}
             >
               <RefreshCw size={12.5} className={loadingDiffs ? 'animate-spin' : ''} />
-              <span>刷新 Diff</span>
+              <span>{t('collab.worktree.refreshDiff')}</span>
             </button>
             {activeLaneIds.length > 0 && (
               <button
@@ -389,13 +400,13 @@ export default function CouncilWorktreeModal({
                 className="council-modal-btn is-ghost is-compact is-danger-text"
                 onClick={() => void handleRemoveLanes(activeLaneIds)}
                 disabled={Boolean(cleaningKey) || merging}
-                title="删除本波次全部临时沙箱 Worktree 与分支"
+                title={t('collab.worktree.cleanAllTitle')}
               >
                 <Trash2 size={12.5} />
-                <span>{cleaningKey === '__all__' ? '清理中…' : '清理全部沙箱'}</span>
+                <span>{cleaningKey === '__all__' ? t('collab.worktree.cleaning') : t('collab.worktree.cleanAll')}</span>
               </button>
             )}
-            <button type="button" className="council-modal-close" onClick={onClose} aria-label="关闭">
+            <button type="button" className="council-modal-close" onClick={onClose} aria-label={t('collab.ui.closeLabel')}>
               <X size={15} />
             </button>
           </div>
@@ -403,17 +414,17 @@ export default function CouncilWorktreeModal({
 
         <div className="council-modal-body council-wt-body">
           {/* 1. 各泳道横评概览卡片条 */}
-          <div className="council-wt-lanes-strip" role="tablist" aria-label="选择对比泳道">
+          <div className="council-wt-lanes-strip" role="tablist" aria-label={t('collab.worktree.tabsAria')}>
             {laneEntries.map(({ agentId, agentName, info }) => {
               const diff = diffsByAgent[agentId]
               const ver = verifyResults[agentId]
               const isVerifying = Boolean(verifyingAgents[agentId])
               const isSelected = selectedEntry?.agentId === agentId
               const statusLabel = info.status === 'merged'
-                ? '已合并'
+                ? t('collab.worktree.statusMerged')
                 : info.status === 'removed'
-                  ? '已清理'
-                  : '隔离中'
+                  ? t('collab.worktree.statusRemoved')
+                  : t('collab.worktree.statusActive')
               return (
                 <button
                   key={agentId}
@@ -437,25 +448,29 @@ export default function CouncilWorktreeModal({
                     {diff ? (
                       diff.exists ? (
                         <>
-                          <span>{diff.files_changed} 文件</span>
+                          <span>{t('collab.worktree.filesCount', { count: diff.files_changed })}</span>
                           <span className="is-add">+{diff.insertions}</span>
                           <span className="is-del">-{diff.deletions}</span>
                         </>
                       ) : (
-                        <span className="is-muted">{diff.error || '不可用'}</span>
+                        <span className="is-muted">{diff.error || t('collab.worktree.unavailable')}</span>
                       )
                     ) : (
-                      <span className="is-muted">{loadingDiffs ? '扫描中…' : '—'}</span>
+                      <span className="is-muted">{loadingDiffs ? t('collab.worktree.scanning') : '—'}</span>
                     )}
                     {isVerifying ? (
                       <span className="council-wt-verify-badge is-running">
                         <Loader2 size={10} className="animate-spin" />
-                        <span>验证中</span>
+                        <span>{t('collab.worktree.verifying')}</span>
                       </span>
                     ) : ver ? (
                       <span className={`council-wt-verify-badge ${ver.ok ? 'is-pass' : 'is-fail'}`}>
                         {ver.ok ? <CheckCircle2 size={10.5} /> : <XCircle size={10.5} />}
-                        <span>{ver.ok ? `通过 ${formatMs(ver.duration_ms)}` : `失败 (${ver.returncode})`}</span>
+                        <span>
+                          {ver.ok
+                            ? t('collab.worktree.verifyPass', { duration: formatMs(ver.duration_ms) })
+                            : t('collab.worktree.verifyFail', { code: ver.returncode })}
+                        </span>
                       </span>
                     ) : null}
                   </div>
@@ -473,8 +488,8 @@ export default function CouncilWorktreeModal({
                 className="council-wt-verify-input"
                 value={verifyCmd}
                 onChange={(e) => setVerifyCmd(e.target.value)}
-                placeholder="输入验证或单测命令（如 pytest -q、npm test）"
-                aria-label="沙箱验证命令"
+                placeholder={t('collab.worktree.verifyInputPlaceholder')}
+                aria-label={t('collab.worktree.verifyInputAria')}
               />
               <button
                 type="button"
@@ -483,7 +498,7 @@ export default function CouncilWorktreeModal({
                 onClick={() => selectedEntry && void handleRunVerify([selectedEntry.agentId])}
               >
                 <Play size={12} />
-                <span>验证当前泳道</span>
+                <span>{t('collab.worktree.verifyCurrent')}</span>
               </button>
               <button
                 type="button"
@@ -492,13 +507,13 @@ export default function CouncilWorktreeModal({
                 onClick={() => void handleRunVerify(activeLaneIds)}
               >
                 {anyVerifying ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
-                <span>全泳道并行跑单测</span>
+                <span>{t('collab.worktree.verifyAll')}</span>
               </button>
             </div>
             <div className="council-wt-verify-presets">
-              {VERIFY_PRESETS.map((preset) => (
+              {verifyPresets.map((preset) => (
                 <button
-                  key={preset.label}
+                  key={preset.cmd}
                   type="button"
                   className="council-wt-preset-chip"
                   onClick={() => setVerifyCmd(preset.cmd)}
@@ -519,10 +534,13 @@ export default function CouncilWorktreeModal({
                     {selectedEntry?.agentName} · <code>{selectedVerify.command}</code>
                     {' · '}
                     {selectedVerify.timed_out
-                      ? '执行超时'
+                      ? t('collab.worktree.verifyTimedOut')
                       : selectedVerify.ok
-                        ? `通过 (${formatMs(selectedVerify.duration_ms)})`
-                        : `退出码 ${selectedVerify.returncode} (${formatMs(selectedVerify.duration_ms)})`}
+                        ? t('collab.worktree.verifyOutputPass', { duration: formatMs(selectedVerify.duration_ms) })
+                        : t('collab.worktree.verifyOutputFail', {
+                            code: selectedVerify.returncode,
+                            duration: formatMs(selectedVerify.duration_ms),
+                          })}
                   </span>
                 </span>
               </div>
@@ -541,14 +559,16 @@ export default function CouncilWorktreeModal({
                 <div className="council-wt-diff-meta">
                   <FileCode2 size={13.5} />
                   <span>
-                    <strong>{selectedEntry.agentName}</strong> 的改动详情
+                    <strong>{selectedEntry.agentName}</strong>{t('collab.worktree.diffChangesOf')}
                     {selectedDiff?.exists ? (
                       <>
                         {' · '}
-                        {selectedDiff.files_changed} 个文件（
+                        {t('collab.worktree.diffFilesCount', { count: selectedDiff.files_changed })}
                         <span className="is-add">+{selectedDiff.insertions}</span> /{' '}
-                        <span className="is-del">-{selectedDiff.deletions}</span>）
-                        {selectedDiff.commit_count > 0 ? ` · ${selectedDiff.commit_count} 次提交` : ''}
+                        <span className="is-del">-{selectedDiff.deletions}</span>{t('collab.worktree.diffFilesEnd')}
+                        {selectedDiff.commit_count > 0
+                          ? t('collab.worktree.diffCommits', { count: selectedDiff.commit_count })
+                          : ''}
                       </>
                     ) : null}
                   </span>
@@ -560,7 +580,7 @@ export default function CouncilWorktreeModal({
                     onClick={handleCopyDiff}
                   >
                     {copiedDiff ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedDiff ? '已复制 Diff' : '复制 Diff'}</span>
+                    <span>{copiedDiff ? t('collab.worktree.copiedDiff') : t('collab.worktree.copyDiff')}</span>
                   </button>
                 )}
               </div>
@@ -586,15 +606,15 @@ export default function CouncilWorktreeModal({
                 {loadingDiffs && !selectedDiff ? (
                   <div className="council-wt-diff-empty">
                     <Loader2 size={15} className="animate-spin" />
-                    <span>正在读取沙箱 Diff…</span>
+                    <span>{t('collab.worktree.loadingDiff')}</span>
                   </div>
                 ) : !selectedDiff?.exists ? (
                   <div className="council-wt-diff-empty">
-                    <span>{selectedDiff?.error || '该沙箱目录不存在或已被清理'}</span>
+                    <span>{selectedDiff?.error || t('collab.worktree.sandboxMissing')}</span>
                   </div>
                 ) : !selectedDiff.diff_text ? (
                   <div className="council-wt-diff-empty">
-                    <span>该泳道尚未对代码文件产生修改（可直接在该列追问让其落码验证）。</span>
+                    <span>{t('collab.worktree.noFileChanges')}</span>
                   </div>
                 ) : (
                   <pre className="council-wt-diff-pre">
@@ -621,7 +641,7 @@ export default function CouncilWorktreeModal({
         {selectedEntry && (
           <div className="council-modal-footer council-wt-footer">
             <div className="council-wt-merge-options">
-              <div className="council-wt-strategy-seg" role="radiogroup" aria-label="合并策略">
+              <div className="council-wt-strategy-seg" role="radiogroup" aria-label={t('collab.worktree.mergeStrategyAria')}>
                 <button
                   type="button"
                   role="radio"
@@ -629,7 +649,7 @@ export default function CouncilWorktreeModal({
                   className={`council-wt-strategy-btn${mergeStrategy === 'squash' ? ' is-active' : ''}`}
                   onClick={() => setMergeStrategy('squash')}
                 >
-                  暂存合并 (Squash)
+                  {t('collab.worktree.strategySquash')}
                 </button>
                 <button
                   type="button"
@@ -638,7 +658,7 @@ export default function CouncilWorktreeModal({
                   className={`council-wt-strategy-btn${mergeStrategy === 'merge' ? ' is-active' : ''}`}
                   onClick={() => setMergeStrategy('merge')}
                 >
-                  生成合并提交 (Merge)
+                  {t('collab.worktree.strategyMerge')}
                 </button>
               </div>
               <label className="council-wt-cleanup-check">
@@ -647,7 +667,7 @@ export default function CouncilWorktreeModal({
                   checked={cleanupAfterMerge}
                   onChange={(e) => setCleanupAfterMerge(e.target.checked)}
                 />
-                <span>合并后清理该泳道沙箱</span>
+                <span>{t('collab.worktree.cleanupAfterMerge')}</span>
               </label>
             </div>
 
@@ -660,7 +680,7 @@ export default function CouncilWorktreeModal({
                   onClick={() => void handleRemoveLanes([selectedEntry.agentId])}
                 >
                   <Trash2 size={13} />
-                  <span>{cleaningKey === selectedEntry.agentId ? '清理中…' : '丢弃此沙箱'}</span>
+                  <span>{cleaningKey === selectedEntry.agentId ? t('collab.worktree.cleaning') : t('collab.worktree.discardSandbox')}</span>
                 </button>
               )}
               <button
@@ -676,7 +696,7 @@ export default function CouncilWorktreeModal({
               >
                 {merging ? <Loader2 size={13} className="animate-spin" /> : <GitMerge size={13} />}
                 <span>
-                  {merging ? '合并中…' : `采纳 ${selectedEntry.agentName} 并合并入主仓`}
+                  {merging ? t('collab.worktree.merging') : t('collab.worktree.adoptAndMerge', { name: selectedEntry.agentName })}
                 </span>
               </button>
             </div>

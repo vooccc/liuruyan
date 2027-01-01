@@ -6,12 +6,22 @@
  * - 绝对固定数值宽度零重排：统一三位有效数字（999K → 1.00M → 10.0M → 100M → 1.00B），跨数量级 0px 抖动
  * - 循环机械里程表滚轮（CyclicDigitWheel）：20 格双循环轨道，正常增长始终向前进位（9→0 只前进一步），
  *   高频更新从当前实时视觉位置平滑接续，不反向倒滚、不复位跳变
- * - 350ms 连续消费视觉合并：并发调用增量在胶囊左侧脱离文档流原位自然累计（如 +17.3K → +43.1K），
- *   停留后轻盈上浮消散；仅合并视觉反馈，底层计量保持每笔即时入账
- * - 克制动效主次：以滚轮与悬浮增量为主，火焰极轻呼吸（1.06x）与每波一次轻扫光为辅，禁止外框缩放
+ * - 「流金碎尘 · 磁吸焚炉」视觉入账动效（A × C 融合）：
+ *   1) 350ms 并发窗口内左侧无框鎏金字原位蓄能微弹并按体量分三档升温（T1 轻燃 / T2 炽金 / T3 熔炉，连击显 ×N）；
+ *   2) 停留后按右→左逐字剥离瓦解，经局部高 DPI Canvas 迸发流金碎尘沿磁力弧线卷入焰心；
+ *   3) 前锋金尘触焰瞬间同步触发：实心琥珀焰芯点燃 + T2/T3 流金绕边描边与暖金扫光 + 上升微余烬 + 滚轮顺势进位；
+ *   4) 底层 Store、aria-label 与展开浮层均保持 0ms 即时入账，仅胶囊表盘滚轮与撞击节拍对齐；静置时 Canvas 0% CPU。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
 import { Activity, ArrowUpRight, Flame, RefreshCw } from 'lucide-react'
 import { formatTokenCount, formatTokenExact } from '../api/tokenUsage'
 import { getAgentsLocal, type Agent } from '../api/chat'
@@ -19,6 +29,8 @@ import { useDailyTokenStore } from '../stores/dailyTokenStore'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import { parseAcpAvatarEngine } from './AcpEngineIcon'
+import { computeTokenHeatTier, GildedDustEngine, type TokenHeatTier } from './dailyTokenFx'
+import { useI18n } from '../i18n'
 import './DailyTokenBadge.css'
 
 const RANK_ROW_HEIGHT = 26
@@ -35,10 +47,14 @@ const CYCLIC_DIGIT_REEL = [
 ] as const
 
 const BURST_MERGE_WINDOW_MS = 350
-const DELTA_ENTER_MS = 120
-const DELTA_LINGER_MS = 850
-const DELTA_EXIT_MS = 400
+const DELTA_ENTER_MS = 180
+const DELTA_LINGER_MS = 500
+const CHAR_SHATTER_STAGGER_MS = 28
+const CHAR_SHATTER_DURATION_MS = 175
+const IMPACT_FALLBACK_MS = 260
+const IGNITION_DURATION_MS = 740
 const ROLL_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
+const ROLL_EASING_OVERSHOOT = 'cubic-bezier(0.22, 1.16, 0.36, 1)'
 
 function prefersReducedMotion(): boolean {
   try {
@@ -82,10 +98,11 @@ interface CyclicDigitWheelProps {
   digit: number
   direction: 1 | -1
   animate: boolean
+  overshoot: boolean
   delayMs: number
 }
 
-function CyclicDigitWheel({ digit, direction, animate, delayMs }: CyclicDigitWheelProps) {
+function CyclicDigitWheel({ digit, direction, animate, overshoot, delayMs }: CyclicDigitWheelProps) {
   const stripRef = useRef<HTMLSpanElement | null>(null)
   const posRef = useRef<number>(digit)
   const targetDigitRef = useRef<number>(digit)
@@ -169,10 +186,11 @@ function CyclicDigitWheel({ digit, direction, animate, delayMs }: CyclicDigitWhe
 
     const effectiveTravel = Math.abs(nextPos - startPos)
     const durationMs = Math.round(380 + Math.min(effectiveTravel, 5) * 20) // 380..480ms
+    const easing = overshoot ? ROLL_EASING_OVERSHOOT : ROLL_EASING
     posRef.current = nextPos
-    el.style.transition = `transform ${durationMs}ms ${ROLL_EASING} ${delayMs}ms`
+    el.style.transition = `transform ${durationMs}ms ${easing} ${delayMs}ms`
     el.style.transform = `translate3d(0, -${nextPos * 5}%, 0)`
-  }, [digit, direction, animate, delayMs])
+  }, [digit, direction, animate, overshoot, delayMs])
 
   const handleTransitionEnd = () => {
     const el = stripRef.current
@@ -206,6 +224,7 @@ interface RollingTokenNumberProps {
   value: string
   numericValue: number
   animate: boolean
+  overshoot?: boolean
   className?: string
 }
 
@@ -214,7 +233,13 @@ interface RollingTokenNumberProps {
  * - 屏幕阅读器与纯文本断言读取 `.daily-token-sr-only` 中的精确文本；
  * - 视觉层使用 20 格双循环数字盘，正常增长始终向前滚动、右起 20ms 微错峰。
  */
-function RollingTokenNumber({ value, numericValue, animate, className }: RollingTokenNumberProps) {
+function RollingTokenNumber({
+  value,
+  numericValue,
+  animate,
+  overshoot = false,
+  className,
+}: RollingTokenNumberProps) {
   const prevNumericRef = useRef<number>(numericValue)
   const direction: 1 | -1 = numericValue < prevNumericRef.current ? -1 : 1
   useEffect(() => {
@@ -247,6 +272,7 @@ function RollingTokenNumber({ value, numericValue, animate, className }: Rolling
                 digit={digit}
                 direction={direction}
                 animate={animate}
+                overshoot={overshoot}
                 delayMs={delayMs}
               />
             )
@@ -273,8 +299,16 @@ type FloatPhase = 'entering' | 'visible' | 'exiting'
 interface BurstDeltaState {
   sessionId: number
   accumulated: number
+  hitCount: number
+  tier: TokenHeatTier
   phase: FloatPhase
   mergeTick: number
+}
+
+interface IgnitionState {
+  seq: number
+  tier: TokenHeatTier
+  active: boolean
 }
 
 interface DailyTokenBadgeProps {
@@ -288,6 +322,7 @@ export function DailyTokenBadge({
   backendOnline = true,
   onOpenObservability,
 }: DailyTokenBadgeProps) {
+  const { t } = useI18n()
   const today = useDailyTokenStore((s) => s.today)
   const loading = useDailyTokenStore((s) => s.loading)
   const hydrated = useDailyTokenStore((s) => s.hydrated)
@@ -295,10 +330,12 @@ export function DailyTokenBadge({
   const lastDeltaTokens = useDailyTokenStore((s) => s.lastDeltaTokens)
   const refreshToday = useDailyTokenStore((s) => s.refreshToday)
 
+  const total = today?.total_tokens ?? 0
+
   const [isOpen, setIsOpen] = useState(false)
-  const [sheenSeq, setSheenSeq] = useState(0)
-  const [isActiveBurst, setIsActiveBurst] = useState(false)
+  const [ignition, setIgnition] = useState<IgnitionState>({ seq: 0, tier: 1, active: false })
   const [burstDelta, setBurstDelta] = useState<BurstDeltaState | null>(null)
+  const [visualTotal, setVisualTotal] = useState<number>(total)
   const [rollReady, setRollReady] = useState(false)
   const [breakdownMode, setBreakdownMode] = useState<'models' | 'agents'>('models')
   const [popoverMaxHeight, setPopoverMaxHeight] = useState<number | undefined>(undefined)
@@ -308,15 +345,26 @@ export function DailyTokenBadge({
   const anchorRef = useRef<HTMLDivElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const rankListRef = useRef<HTMLDivElement | null>(null)
+  const fxCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const deltaFloatRef = useRef<HTMLSpanElement | null>(null)
+  const flameWrapRef = useRef<HTMLSpanElement | null>(null)
+  const fxEngineRef = useRef<GildedDustEngine | null>(null)
+
   const burstSessionRef = useRef(0)
   const lastBurstAtRef = useRef(0)
+  const handledTickAtRef = useRef(0)
   const activeBurstRef = useRef<BurstDeltaState | null>(null)
+  const latestTotalRef = useRef<number>(total)
+  latestTotalRef.current = total
+
   const enterTimerRef = useRef<number | null>(null)
   const lingerTimerRef = useRef<number | null>(null)
   const exitTimerRef = useRef<number | null>(null)
-  const sheenTimerRef = useRef<number | null>(null)
+  const impactTimerRef = useRef<number | null>(null)
+  const shatterTimersRef = useRef<number[]>([])
+  const ignitionTimerRef = useRef<number | null>(null)
 
-  const clearBurstTimers = () => {
+  const clearBurstTimers = useCallback(() => {
     if (enterTimerRef.current !== null) {
       window.clearTimeout(enterTimerRef.current)
       enterTimerRef.current = null
@@ -329,7 +377,26 @@ export function DailyTokenBadge({
       window.clearTimeout(exitTimerRef.current)
       exitTimerRef.current = null
     }
-  }
+    if (impactTimerRef.current !== null) {
+      window.clearTimeout(impactTimerRef.current)
+      impactTimerRef.current = null
+    }
+    if (shatterTimersRef.current.length > 0) {
+      shatterTimersRef.current.forEach((id) => window.clearTimeout(id))
+      shatterTimersRef.current = []
+    }
+  }, [])
+
+  // 挂载局部流金碎尘 Canvas 引擎（静置时 0% CPU，卸载时彻底释放）
+  useEffect(() => {
+    const engine = new GildedDustEngine()
+    engine.attach(fxCanvasRef.current)
+    fxEngineRef.current = engine
+    return () => {
+      engine.dispose()
+      fxEngineRef.current = null
+    }
+  }, [])
 
   // 首次就绪与后端恢复在线时自动水合今日快照
   useEffect(() => {
@@ -353,23 +420,68 @@ export function DailyTokenBadge({
     return () => window.removeEventListener('focus', onFocus)
   }, [backendOnline, refreshToday])
 
-  // 350ms 连续消费视觉合并：同波并发消耗在原位自然累计（如 +17.3K → +43.1K），
-  // 不重复重启淡入动画；底层的每笔统计仍即时入账不受任何影响。
+  // 合并累加时触发原地微弹（复用同一 DOM 节点，不重播入场淡入）；进入碎裂态时清理微弹类
+  useLayoutEffect(() => {
+    const el = deltaFloatRef.current
+    if (!el) return
+    if (burstDelta?.phase === 'exiting') {
+      el.classList.remove('is-bump')
+      return
+    }
+    const tick = burstDelta?.mergeTick ?? 0
+    if (tick <= 0 || prefersReducedMotion()) return
+    el.classList.remove('is-bump')
+    void el.offsetWidth
+    el.classList.add('is-bump')
+  }, [burstDelta?.mergeTick, burstDelta?.phase])
+
+  const fireIgnition = useCallback((sessionSeq: number, tier: TokenHeatTier, targetTotal: number) => {
+    setVisualTotal(targetTotal)
+    setIgnition({ seq: sessionSeq, tier, active: true })
+
+    if (!prefersReducedMotion()) {
+      const flameEl = flameWrapRef.current
+      if (flameEl) {
+        const fr = flameEl.getBoundingClientRect()
+        if (fr.width > 0 && fr.height > 0) {
+          fxEngineRef.current?.spawnIgnitionEmbers(
+            { x: fr.left + fr.width * 0.5, y: fr.top + fr.height * 0.52 },
+            tier,
+          )
+        }
+      }
+    }
+
+    if (ignitionTimerRef.current !== null) window.clearTimeout(ignitionTimerRef.current)
+    ignitionTimerRef.current = window.setTimeout(() => {
+      ignitionTimerRef.current = null
+      setIgnition((prev) => (prev.seq === sessionSeq ? { ...prev, active: false } : prev))
+    }, IGNITION_DURATION_MS)
+  }, [])
+
+  // 「流金碎尘 · 磁吸焚炉」四节拍编排（必须声明在 total 同步 effect 之前，避免同次更新提前抢滚）：
+  // 1) 350ms 并发窗口内原位蓄能微弹与分级升温（T1/T2/T3 + ×N）；
+  // 2) 停留读清后右→左逐字剥离瓦解并向焰心迸发流金碎尘；
+  // 3) 前锋金尘撞击焰心瞬间（或保底计时器到达时）点燃焰芯、扫流金边并同步滚动表盘数字。
   useEffect(() => {
+    handledTickAtRef.current = lastTickAt
     if (!lastTickAt) {
       clearBurstTimers()
-      if (sheenTimerRef.current !== null) {
-        window.clearTimeout(sheenTimerRef.current)
-        sheenTimerRef.current = null
+      if (ignitionTimerRef.current !== null) {
+        window.clearTimeout(ignitionTimerRef.current)
+        ignitionTimerRef.current = null
       }
+      fxEngineRef.current?.clear()
       activeBurstRef.current = null
       lastBurstAtRef.current = 0
       setBurstDelta(null)
-      setIsActiveBurst(false)
+      setIgnition({ seq: 0, tier: 1, active: false })
+      setVisualTotal(latestTotalRef.current)
       return
     }
     if (lastDeltaTokens <= 0) return
 
+    const reduced = prefersReducedMotion()
     const now = Date.now()
     const prev = activeBurstRef.current
     const canMerge =
@@ -380,34 +492,45 @@ export function DailyTokenBadge({
     lastBurstAtRef.current = now
 
     if (canMerge && prev) {
+      const nextAccum = prev.accumulated + lastDeltaTokens
+      const nextHits = prev.hitCount + 1
       const merged: BurstDeltaState = {
         ...prev,
-        accumulated: prev.accumulated + lastDeltaTokens,
+        accumulated: nextAccum,
+        hitCount: nextHits,
+        tier: computeTokenHeatTier(nextAccum, nextHits),
         mergeTick: prev.mergeTick + 1,
       }
       activeBurstRef.current = merged
       setBurstDelta(merged)
+      if (reduced) {
+        setVisualTotal(latestTotalRef.current)
+      }
     } else {
+      // 上一波若尚未完成撞击入账时又开启新一波（无论正处停留期或碎裂期）：
+      // 先把上一波对应基线结算到表盘，确保前后两波数值严格接续不丢账
+      if (prev) {
+        const baselineBeforeNew = Math.max(0, latestTotalRef.current - lastDeltaTokens)
+        setVisualTotal(baselineBeforeNew)
+      }
       clearBurstTimers()
       burstSessionRef.current += 1
       const nextSession = burstSessionRef.current
+      const nextTier = computeTokenHeatTier(lastDeltaTokens, 1)
       const fresh: BurstDeltaState = {
         sessionId: nextSession,
         accumulated: lastDeltaTokens,
+        hitCount: 1,
+        tier: nextTier,
         phase: 'entering',
         mergeTick: 0,
       }
       activeBurstRef.current = fresh
       setBurstDelta(fresh)
 
-      // 轻扫光与火焰微呼吸每波消费只触发一次，保持克制与呼吸感
-      setSheenSeq(nextSession)
-      setIsActiveBurst(true)
-      if (sheenTimerRef.current !== null) window.clearTimeout(sheenTimerRef.current)
-      sheenTimerRef.current = window.setTimeout(() => {
-        setIsActiveBurst(false)
-        sheenTimerRef.current = null
-      }, 720)
+      if (reduced) {
+        setVisualTotal(latestTotalRef.current)
+      }
 
       enterTimerRef.current = window.setTimeout(() => {
         enterTimerRef.current = null
@@ -420,21 +543,80 @@ export function DailyTokenBadge({
       }, DELTA_ENTER_MS)
     }
 
-    // 重置本波最后一笔后的停留计时（首笔计入 120ms 淡入 + 850ms 停留；合并笔直接从当前起停留 850ms）
+    // 重置本波最后一笔后的蓄能停留计时
     if (lingerTimerRef.current !== null) window.clearTimeout(lingerTimerRef.current)
     if (exitTimerRef.current !== null) {
       window.clearTimeout(exitTimerRef.current)
       exitTimerRef.current = null
     }
+    if (impactTimerRef.current !== null) {
+      window.clearTimeout(impactTimerRef.current)
+      impactTimerRef.current = null
+    }
+
     const targetSession = activeBurstRef.current?.sessionId
     const lingerWaitMs = canMerge ? DELTA_LINGER_MS : DELTA_ENTER_MS + DELTA_LINGER_MS
+
     lingerTimerRef.current = window.setTimeout(() => {
       lingerTimerRef.current = null
       const cur = activeBurstRef.current
       if (!cur || cur.sessionId !== targetSession) return
+
       const exiting: BurstDeltaState = { ...cur, phase: 'exiting' }
       activeBurstRef.current = exiting
       setBurstDelta(exiting)
+
+      let impactFired = false
+      const fireImpactOnce = () => {
+        if (impactFired || burstSessionRef.current !== cur.sessionId) return
+        impactFired = true
+        if (impactTimerRef.current !== null) {
+          window.clearTimeout(impactTimerRef.current)
+          impactTimerRef.current = null
+        }
+        fireIgnition(cur.sessionId, cur.tier, latestTotalRef.current)
+      }
+
+      const floatEl = deltaFloatRef.current
+      const flameEl = flameWrapRef.current
+      const charEls = floatEl
+        ? Array.from(floatEl.querySelectorAll<HTMLElement>('.daily-token-delta-char'))
+        : []
+      const reversedChars = charEls.slice().reverse()
+      const charCount = Math.max(reversedChars.length, 4)
+
+      if (!reduced && reversedChars.length > 0 && flameEl) {
+        const fr = flameEl.getBoundingClientRect()
+        const charRects = reversedChars.map((el) => el.getBoundingClientRect())
+        const hasLayout = fr.width > 0 && fr.height > 0 && charRects.some((r) => r.width > 0)
+        if (hasLayout) {
+          const targetPt = { x: fr.left + fr.width * 0.5, y: fr.top + fr.height * 0.52 }
+          reversedChars.forEach((_, rIdx) => {
+            const rect = charRects[rIdx]
+            if (rect.width <= 0 && rect.height <= 0) return
+            const tid = window.setTimeout(() => {
+              fxEngineRef.current?.spawnCharDust(
+                rect,
+                targetPt,
+                cur.tier,
+                rIdx === 0,
+                rIdx === 0 ? fireImpactOnce : undefined,
+              )
+            }, rIdx * CHAR_SHATTER_STAGGER_MS)
+            shatterTimersRef.current.push(tid)
+          })
+        }
+      }
+
+      // 保底撞击触发：无动效模式即时触发；正常模式兜底后台标签页 rAF 降频或无 Canvas 场景
+      impactTimerRef.current = window.setTimeout(() => {
+        impactTimerRef.current = null
+        fireImpactOnce()
+      }, reduced ? 0 : IMPACT_FALLBACK_MS)
+
+      const cleanupMs = reduced
+        ? 180
+        : charCount * CHAR_SHATTER_STAGGER_MS + CHAR_SHATTER_DURATION_MS + 45
 
       exitTimerRef.current = window.setTimeout(() => {
         exitTimerRef.current = null
@@ -442,9 +624,20 @@ export function DailyTokenBadge({
           activeBurstRef.current = null
           setBurstDelta(null)
         }
-      }, DELTA_EXIT_MS)
+      }, cleanupMs)
     }, lingerWaitMs)
-  }, [lastTickAt, lastDeltaTokens])
+  }, [lastTickAt, lastDeltaTokens, clearBurstTimers, fireIgnition])
+
+  // 非蓄能态、降噪模式或跨午夜回落时，胶囊视觉读数与真实总量立即同步
+  useEffect(() => {
+    if (
+      (activeBurstRef.current === null && lastTickAt === handledTickAtRef.current) ||
+      prefersReducedMotion() ||
+      total < visualTotal
+    ) {
+      setVisualTotal(total)
+    }
+  }, [total, visualTotal, lastTickAt])
 
   // Esc / 点击外部 / 焦点移出收起浮层（捕获阶段监听，避免被页面内 stopPropagation 吞掉）
   useEffect(() => {
@@ -482,9 +675,9 @@ export function DailyTokenBadge({
   useEffect(() => {
     return () => {
       clearBurstTimers()
-      if (sheenTimerRef.current !== null) window.clearTimeout(sheenTimerRef.current)
+      if (ignitionTimerRef.current !== null) window.clearTimeout(ignitionTimerRef.current)
     }
-  }, [])
+  }, [clearBurstTimers])
 
   const agentMap = useMemo(() => {
     const map: Record<string, Agent> = {}
@@ -516,7 +709,6 @@ export function DailyTokenBadge({
     } catch { /* ignore */ }
   }
 
-  const total = today?.total_tokens ?? 0
   const calls = today?.call_count ?? 0
   const inputTokens = today?.input_tokens ?? 0
   const outputTokens = today?.output_tokens ?? 0
@@ -532,7 +724,19 @@ export function DailyTokenBadge({
 
   const allModels = today?.top_models ?? []
   const allAgents = today?.top_agents ?? []
-  const displayValue = !hydrated && loading ? '…' : formatTokenCount(total)
+  const displayValue = !hydrated && loading ? '…' : formatTokenCount(visualTotal)
+
+  const deltaChars = useMemo(() => {
+    if (!burstDelta) return []
+    const text = `+${formatTokenCount(burstDelta.accumulated)}`
+    return Array.from(text)
+  }, [burstDelta?.accumulated])
+
+  const isChargingHeat = Boolean(
+    burstDelta && burstDelta.phase !== 'exiting' && burstDelta.tier >= 2,
+  )
+  const isIgniting = ignition.active
+  const ignitionTier = ignition.tier
 
   const syncScrollFade = useCallback(() => {
     const el = rankListRef.current
@@ -617,37 +821,101 @@ export function DailyTokenBadge({
       data-tauri-drag-region={false}
       onMouseDown={(e) => e.stopPropagation()}
     >
-      {/* 脱离文档流的左侧悬浮微光增量：350ms 内并发消耗原位累计，绝不撑动胶囊 */}
+      {/* 局部透明流金碎尘画布（仅在打散吸入与余烬期间运转，静置 0% CPU） */}
+      <canvas ref={fxCanvasRef} className="daily-token-fx-canvas" aria-hidden="true" />
+
+      {/* 脱离文档流的左侧无框鎏金增量：蓄能分级升温 → 从右向左逐字剥离打散化尘吸入焰心 */}
       {burstDelta && (
         <span
           key={burstDelta.sessionId}
-          className={`daily-token-delta-float is-${burstDelta.phase}`}
+          ref={deltaFloatRef}
+          className={`daily-token-delta-float is-${burstDelta.phase} tier-${burstDelta.tier}`}
           data-merge-tick={burstDelta.mergeTick}
+          data-tier={burstDelta.tier}
           aria-hidden="true"
         >
-          <span className="daily-token-delta-float__plus">+</span>
-          {formatTokenCount(burstDelta.accumulated)}
+          {deltaChars.map((ch, idx) => {
+            const totalUnits = deltaChars.length + (burstDelta.hitCount >= 2 ? 1 : 0)
+            const orderFromRight = totalUnits - 1 - idx
+            const isShattering = burstDelta.phase === 'exiting'
+            const jy = (((idx * 7) % 5) - 2) * 1.1
+            const jy2 = (((idx * 11) % 7) - 3) * 1.4
+            return (
+              <span
+                key={`${idx}-${ch}`}
+                className={`daily-token-delta-char${ch === '+' ? ' daily-token-delta-float__plus' : ''}${isShattering ? ' is-shattering' : ''}`}
+                style={
+                  isShattering
+                    ? ({
+                        animationDelay: `${orderFromRight * CHAR_SHATTER_STAGGER_MS}ms`,
+                        '--dtb-jy': `${jy.toFixed(1)}px`,
+                        '--dtb-jy2': `${jy2.toFixed(1)}px`,
+                      } as CSSProperties)
+                    : undefined
+                }
+              >
+                {ch}
+              </span>
+            )
+          })}
+          {burstDelta.hitCount >= 2 && (
+            <span
+              className={`daily-token-delta-char daily-token-delta-combo${burstDelta.phase === 'exiting' ? ' is-shattering' : ''}`}
+              style={
+                burstDelta.phase === 'exiting'
+                  ? ({
+                      animationDelay: '0ms',
+                      '--dtb-jy': '-2px',
+                      '--dtb-jy2': '-3.5px',
+                    } as CSSProperties)
+                  : undefined
+              }
+            >
+              ×{burstDelta.hitCount}
+            </span>
+          )}
+          <span className="daily-token-delta-underline" aria-hidden="true" />
         </span>
       )}
 
-      <button
-        type="button"
-        className={`daily-token-pill${isActiveBurst ? ' is-pulsing' : ''}${total === 0 ? ' is-empty' : ''}${isOpen ? ' is-active' : ''}`}
-        onClick={() => setIsOpen((v) => !v)}
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
-        aria-label={`今日已消耗 ${formatTokenExact(total)} tokens，共 ${calls} 次调用`}
-        title="今日实时 Token 消耗 · 点击查看详情"
-      >
-        {sheenSeq > 0 && isActiveBurst && (
-          <span key={`sheen-${sheenSeq}`} className="daily-token-pill__sheen" aria-hidden="true" />
+      <div className="daily-token-pill-wrap">
+        {isIgniting && ignitionTier >= 2 && (
+          <span
+            key={`rim-${ignition.seq}`}
+            className={`daily-token-pill__rim tier-${ignitionTier}`}
+            aria-hidden="true"
+          />
         )}
-        <Flame size={12.5} strokeWidth={2} className="daily-token-pill__icon" aria-hidden="true" />
-        <span className="daily-token-pill__prefix">今日</span>
-        <span className="daily-token-pill__value">
-          <RollingTokenNumber value={displayValue} numericValue={total} animate={rollReady} />
-        </span>
-      </button>
+        <button
+          type="button"
+          className={`daily-token-pill${isChargingHeat ? ' is-charging' : ''}${isIgniting ? ` is-pulsing tier-${ignitionTier}` : ''}${total === 0 ? ' is-empty' : ''}${isOpen ? ' is-active' : ''}`}
+          onClick={() => setIsOpen((v) => !v)}
+          aria-expanded={isOpen}
+          aria-haspopup="dialog"
+          aria-label={t('tokenBadge.ariaLabel', { exact: formatTokenExact(total), calls })}
+          title={t('tokenBadge.title')}
+        >
+          {isIgniting && (
+            <span
+              key={`sheen-${ignition.seq}`}
+              className={`daily-token-pill__sheen tier-${ignitionTier}`}
+              aria-hidden="true"
+            />
+          )}
+          <span ref={flameWrapRef} className="daily-token-pill__flame-wrap" aria-hidden="true">
+            <Flame size={12.5} strokeWidth={2} className="daily-token-pill__icon" />
+          </span>
+          <span className="daily-token-pill__prefix">{t('tokenBadge.prefix')}</span>
+          <span className="daily-token-pill__value">
+            <RollingTokenNumber
+              value={displayValue}
+              numericValue={visualTotal}
+              animate={rollReady}
+              overshoot={isIgniting && ignitionTier >= 2}
+            />
+          </span>
+        </button>
+      </div>
 
       {isOpen && (
         <div
@@ -655,13 +923,13 @@ export function DailyTokenBadge({
           className="daily-token-popover"
           style={popoverMaxHeight !== undefined ? { maxHeight: `${popoverMaxHeight}px` } : undefined}
           role="dialog"
-          aria-label="今日 Token 用量详情"
+          aria-label={t('tokenBadge.dialogAria')}
           onDoubleClick={(e) => e.stopPropagation()}
         >
           <div className="daily-token-pop__header">
             <div className="daily-token-pop__title-group">
-              <span className="daily-token-pop__title">今日实时用量</span>
-              <span className="daily-token-pop__date">{today?.date ?? '今日'}</span>
+              <span className="daily-token-pop__title">{t('tokenBadge.headerTitle')}</span>
+              <span className="daily-token-pop__date">{today?.date ?? t('tokenBadge.today')}</span>
             </div>
             <div className="daily-token-pop__header-actions">
               <button
@@ -669,8 +937,8 @@ export function DailyTokenBadge({
                 className="daily-token-pop__icon-btn"
                 onClick={() => void refreshToday()}
                 disabled={loading}
-                title="立即校准"
-                aria-label="刷新今日用量"
+                title={t('tokenBadge.refreshTitle')}
+                aria-label={t('tokenBadge.refreshAria')}
               >
                 <RefreshCw size={12} className={loading ? 'daily-token-spin' : undefined} />
               </button>
@@ -688,11 +956,11 @@ export function DailyTokenBadge({
               <span className="daily-token-pop__exact">{formatTokenExact(total)}</span>
             </div>
             <div className="daily-token-pop__hero-meta">
-              <span>{calls} 次调用</span>
+              <span>{t('tokenBadge.calls', { count: calls })}</span>
               {today && today.active_sessions > 0 && (
                 <>
                   <span className="sep">·</span>
-                  <span>{today.active_sessions} 个会话</span>
+                  <span>{t('tokenBadge.sessions', { count: today.active_sessions })}</span>
                 </>
               )}
             </div>
@@ -721,21 +989,21 @@ export function DailyTokenBadge({
             <div className={`daily-token-pop__cell${inputTokens === 0 ? ' is-zero' : ''}`}>
               <span className="daily-token-pop__cell-label">
                 <i className="swatch dot-input" />
-                未缓存输入
+                {t('tokenBadge.uncachedInput')}
               </span>
               <span className="daily-token-pop__cell-val">{formatTokenCount(inputTokens)}</span>
             </div>
             <div className={`daily-token-pop__cell${outputTokens === 0 ? ' is-zero' : ''}`}>
               <span className="daily-token-pop__cell-label">
                 <i className="swatch dot-output" />
-                模型输出
+                {t('tokenBadge.modelOutput')}
               </span>
               <span className="daily-token-pop__cell-val">{formatTokenCount(outputTokens)}</span>
             </div>
             <div className={`daily-token-pop__cell${cacheRead === 0 ? ' is-zero' : ''}`}>
               <span className="daily-token-pop__cell-label">
                 <i className="swatch dot-cache-read" />
-                缓存命中
+                {t('tokenBadge.cacheHit')}
               </span>
               <span className="daily-token-pop__cell-val">
                 {formatTokenCount(cacheRead)}
@@ -745,7 +1013,7 @@ export function DailyTokenBadge({
             <div className={`daily-token-pop__cell${cacheCreate === 0 ? ' is-zero' : ''}`}>
               <span className="daily-token-pop__cell-label">
                 <i className="swatch dot-cache-create" />
-                缓存写入
+                {t('tokenBadge.cacheWrite')}
               </span>
               <span className="daily-token-pop__cell-val">{formatTokenCount(cacheCreate)}</span>
             </div>
@@ -755,7 +1023,7 @@ export function DailyTokenBadge({
           {(allModels.length > 0 || allAgents.length > 0) && (
             <div className="daily-token-pop__section">
               <div className="daily-token-pop__section-head">
-                <span className="daily-token-pop__section-title">今日分布</span>
+                <span className="daily-token-pop__section-title">{t('tokenBadge.breakdownTitle')}</span>
                 <div className="daily-token-pop__mini-tabs" role="tablist">
                   <button
                     type="button"
@@ -764,7 +1032,7 @@ export function DailyTokenBadge({
                     className={breakdownMode === 'models' ? 'active' : ''}
                     onClick={() => setBreakdownMode('models')}
                   >
-                    按模型
+                    {t('tokenBadge.byModel')}
                     {allModels.length > 0 && (
                       <span className="daily-token-pop__tab-count">{allModels.length}</span>
                     )}
@@ -776,7 +1044,7 @@ export function DailyTokenBadge({
                     className={breakdownMode === 'agents' ? 'active' : ''}
                     onClick={() => setBreakdownMode('agents')}
                   >
-                    按角色
+                    {t('tokenBadge.byAgent')}
                     {allAgents.length > 0 && (
                       <span className="daily-token-pop__tab-count">{allAgents.length}</span>
                     )}
@@ -875,7 +1143,7 @@ export function DailyTokenBadge({
 
           {total === 0 && (
             <div className="daily-token-pop__empty">
-              今天还没有模型消耗，发起对话后这里会实时跳动。
+              {t('tokenBadge.empty')}
             </div>
           )}
 
@@ -886,7 +1154,7 @@ export function DailyTokenBadge({
           >
             <span className="daily-token-pop__cta-lead">
               <Activity size={12.5} className="daily-token-pop__cta-icon" />
-              查看每日趋势与完整运行观测
+              {t('tokenBadge.openObservability')}
             </span>
             <ArrowUpRight size={12.5} className="daily-token-pop__cta-arrow" />
           </button>

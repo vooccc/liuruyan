@@ -9,6 +9,7 @@ import InplaceMessageEditor from './InplaceMessageEditor'
 import UserMessageAttachments from './UserMessageAttachments'
 import { parseUserMessageAttachments } from './userAttachmentFooter'
 import { renderChatMarkdown, renderUserMessageHtml } from './chatMarkdown'
+import { formatThinkingPlainText } from './thinkingFormat'
 import {
   RuntimeChainSegments,
   isToolCallBlockingAutoCollapse,
@@ -26,6 +27,7 @@ import {
   type CollabTimelineItem,
 } from './collabRuntime'
 import { COLLAB_UI_TEXT } from './collabUiText'
+import { useI18n } from '../i18n'
 
 export interface CollabBubble {
   id: string
@@ -109,6 +111,8 @@ interface CollabMessageItemProps {
   roleInstruction?: string
   /** 协作进行中禁用编辑/删除 */
   busy?: boolean
+  /** 议事厅会话 ID：透传给 Markdown 图片解析与共创画布卡片 */
+  sessionId?: string | null
 }
 
 function normalizeBubbleContent(text: string): string {
@@ -154,6 +158,7 @@ function CollabThinkingItemBlock({
   external = false,
   onToggle,
 }: CollabThinkingItemBlockProps) {
+  const { t } = useI18n()
   const thoughtProseRef = useRef<HTMLDivElement | null>(null)
   const userScrolledUpInProseRef = useRef(false)
 
@@ -187,7 +192,7 @@ function CollabThinkingItemBlock({
         <ChevronRight size={13} className="collab-chain-toggle-icon" aria-hidden="true" />
         <span className="collab-chain-toggle-main">
           <span className={`collab-chain-toggle-label${isLive ? ' agent-shimmer-text' : ''}`}>
-            {isLive ? '思考中…' : '思考过程'}
+            {isLive ? t('collab.message.thinkingLive') : t('collab.message.thinkingDone')}
           </span>
         </span>
       </button>
@@ -199,7 +204,7 @@ function CollabThinkingItemBlock({
             onScroll={isLive ? handleThoughtProseScroll : undefined}
             className={`collab-thought-prose${isLive ? ' is-streaming' : ''}`}
           >
-            {content}
+            {formatThinkingPlainText(content, { streaming: isLive })}
           </div>
         </div>
       )}
@@ -219,6 +224,7 @@ interface CollabToolBatchBlockProps {
   onToggleThinking: (key: string) => void
   expandedToolCalls: Set<string>
   onToggleToolCall: (key: string) => void
+  sessionId?: string | null
 }
 
 function CollabToolBatchBlock({
@@ -233,8 +239,10 @@ function CollabToolBatchBlock({
   onToggleThinking,
   expandedToolCalls,
   onToggleToolCall,
+  sessionId,
 }: CollabToolBatchBlockProps) {
-  const groupedTools = useMemo(() => summarizeCollabToolsGrouped(segments), [segments])
+  const { locale, t } = useI18n()
+  const groupedTools = useMemo(() => summarizeCollabToolsGrouped(segments, locale), [locale, segments])
   const visibleToolGroups = groupedTools.groups.slice(0, 3)
   const overflowGroupCount = Math.max(0, groupedTools.groups.length - visibleToolGroups.length)
   const hasActiveTools = groupedTools.callingLabels.length > 0
@@ -248,6 +256,7 @@ function CollabToolBatchBlock({
           segments={segments}
           variant="collab"
           messageId={messageId}
+          sessionId={sessionId}
           streaming={isStreaming}
           expandedThinking={expandedThinking}
           onToggleThinking={onToggleThinking}
@@ -274,11 +283,11 @@ function CollabToolBatchBlock({
           {hasActiveTools ? (
             <span className="collab-chain-live-state">
               <span className="collab-live-dot" aria-hidden />
-              <span>正在执行 · {groupedTools.callingLabels.join('、')}</span>
+              <span>{t('collab.message.runningTools', { labels: groupedTools.callingLabels.join(t('collab.ui.listSep')) })}</span>
             </span>
           ) : (
             <>
-              <span className="collab-chain-toggle-label">调用过程</span>
+              <span className="collab-chain-toggle-label">{t('collab.message.toolBatchLabel')}</span>
               {!expanded && groupedTools.groups.length > 0 && (
                 <span className="collab-chain-tool-summary">
                   {visibleToolGroups.map((group) => (
@@ -302,6 +311,7 @@ function CollabToolBatchBlock({
             segments={segments}
             variant="collab"
             messageId={messageId}
+            sessionId={sessionId}
             streaming={isStreaming}
             expandedThinking={expandedThinking}
             onToggleThinking={onToggleThinking}
@@ -338,18 +348,20 @@ function CollabMessageItem({
   roleLabel,
   roleInstruction,
   busy = false,
+  sessionId,
 }: CollabMessageItemProps) {
+  const { locale, t } = useI18n()
   // 与单聊对齐的工具展示停留锁（500ms）：确保高速本地 read_file/grep 不会在 5ms 内瞬折，
   // 到点自动触发一次重渲染平滑收拢为单行。
   useToolCallDisplayLockTick(bubble.segments)
 
-  const groupedTools = useMemo(() => summarizeCollabToolsGrouped(bubble.segments), [bubble.segments])
+  const groupedTools = useMemo(() => summarizeCollabToolsGrouped(bubble.segments, locale), [bubble.segments, locale])
   // 与单聊对齐的扁平时间线项：思考独立、单工具直展不套娃、多工具聚合、正文顺流穿插
   const timelineItems = useMemo<CollabTimelineItem[]>(
     () => (!isMe && !isSystem ? partitionCollabTimelineItems(bubble.segments) : []),
     [bubble.segments, isMe, isSystem],
   )
-  const displayName = isMe ? '我' : bubble.agentName
+  const displayName = isMe ? t('collab.ui.userName') : bubble.agentName
   const sourceAgent = useMemo(
     () => (!isMe && !isSystem ? agents.find((agent) => agent.id === bubble.agentId) || null : null),
     [agents, bubble.agentId, isMe, isSystem],
@@ -376,8 +388,8 @@ function CollabMessageItem({
     }
     if (!isSystem && timelineItems.length > 0) return ''
     const rawBody = normalizeMarkdownContent(bubble.content || '')
-    return rawBody.trim() ? renderChatMarkdown(rawBody) : ''
-  }, [bubble.content, isMe, isSystem, parsedUserMessage, timelineItems.length])
+    return rawBody.trim() ? renderChatMarkdown(rawBody, sessionId) : ''
+  }, [bubble.content, isMe, isSystem, parsedUserMessage, sessionId, timelineItems.length])
 
   const timelineTextHtmlById = useMemo(() => {
     if (isMe || isSystem || timelineItems.length === 0) return null
@@ -385,10 +397,10 @@ function CollabMessageItem({
     for (const item of timelineItems) {
       if (item.kind !== 'text') continue
       const raw = normalizeMarkdownContent(item.content)
-      if (raw.trim()) map.set(item.id, renderChatMarkdown(raw))
+      if (raw.trim()) map.set(item.id, renderChatMarkdown(raw, sessionId))
     }
     return map
-  }, [isMe, isSystem, timelineItems])
+  }, [isMe, isSystem, sessionId, timelineItems])
 
   const modelShortName = useMemo(() => formatCollabModelShortName(bubble.model), [bubble.model])
   const durationLabel = useMemo(() => formatCollabDuration(bubble.durationMs), [bubble.durationMs])
@@ -530,7 +542,7 @@ function CollabMessageItem({
     }
 
     if (item.kind === 'tools') {
-      const batchToolSummary = summarizeCollabToolsGrouped(item.segments)
+      const batchToolSummary = summarizeCollabToolsGrouped(item.segments, locale)
       const batchActive = batchToolSummary.callingLabels.length > 0
       const nowMs = Date.now()
       const batchBlocksCollapse = item.segments.some((seg) => {
@@ -561,6 +573,7 @@ function CollabMessageItem({
           onToggleThinking={toggleThinking}
           expandedToolCalls={expandedToolCalls}
           onToggleToolCall={toggleToolCall}
+          sessionId={sessionId}
         />
       )
     }
@@ -572,6 +585,7 @@ function CollabMessageItem({
             segments={[item.segment]}
             variant="collab"
             messageId={`${bubble.id}-${item.id}`}
+            sessionId={sessionId}
             streaming={bubble.isStreaming && isLastItem}
             expandedThinking={expandedThinking}
             onToggleThinking={toggleThinking}
@@ -625,21 +639,21 @@ function CollabMessageItem({
         ) : isMe ? (
           <div className="collab-lane-user-turn">
             <div className="collab-lane-user-head">
-              <span className="collab-lane-user-label">你追问</span>
+              <span className="collab-lane-user-label">{t('collab.message.laneUserLabel')}</span>
               {!bubble.isStreaming && bubble.content && (
                 <div className="collab-lane-turn-actions">
                   {canMutate && onEditSave && (
                     <InplaceEditButton
                       onInplaceEdit={() => setIsEditing(true)}
                       disabled={busy}
-                      title="编辑这条追问"
+                      title={t('collab.message.editFollowUpTitle')}
                     />
                   )}
                   {canMutate && onDelete && (
                     <DeleteMessageButton
                       onDelete={handleDelete}
                       disabled={busy}
-                      title="删除这条泳道追问及回复"
+                      title={t('collab.message.deleteLaneTurnTitle')}
                     />
                   )}
                   <CopyMessageButton copied={copied} onCopy={handleCopy} />
@@ -713,14 +727,14 @@ function CollabMessageItem({
                     <InplaceEditButton
                       onInplaceEdit={() => setIsEditing(true)}
                       disabled={busy}
-                      title="编辑这条发言（只改文字，不影响之后对话）"
+                      title={t('collab.message.editAgentTitle')}
                     />
                   )}
                   {canMutate && onDelete && (
                     <DeleteMessageButton
                       onDelete={handleDelete}
                       disabled={busy}
-                      title="删除这条发言"
+                      title={t('collab.message.deleteAgentSingleTitle')}
                     />
                   )}
                   <CopyMessageButton copied={copied} onCopy={handleCopy} />
@@ -747,9 +761,11 @@ function CollabMessageItem({
       bubble.id.startsWith('system-empty') ||
       /^[⚠️⚠]/.test(rawText) ||
       rawText.includes('请求失败') ||
-      rawText.includes('未收到角色回复')
+      rawText.includes(t('collab.ui.requestFailedPrefix')) ||
+      rawText.includes('未收到角色回复') ||
+      rawText.includes(t('collab.ui.noReplyMessage'))
     const cleanText = rawText.replace(/^(?:[ⓘ⚠️⚠]\s*)+/, '').trim()
-    const isSummon = cleanText.startsWith('已邀请')
+    const isSummon = cleanText.startsWith('已邀请') || cleanText.startsWith('Invited ')
     const SystemIcon = isWarn ? AlertCircle : isSummon ? UserPlus : Info
 
     return (
@@ -805,7 +821,7 @@ function CollabMessageItem({
                       className="collab-model-chip"
                       title={
                         !bubble.isStreaming && bubble.creditsUsed !== undefined
-                          ? `${bubble.model} · 消耗 ${bubble.creditsUsed} 积分`
+                          ? t('collab.message.modelCreditsTitle', { model: bubble.model || '', credits: bubble.creditsUsed })
                           : bubble.model
                       }
                     >
@@ -844,7 +860,7 @@ function CollabMessageItem({
                   hasActiveTools ? (
                     <span className="collab-live-tool-pill">
                       <span className="collab-live-dot" aria-hidden />
-                      <span>{groupedTools.callingLabels[0]}中…</span>
+                      <span>{t('collab.message.callingToolPill', { label: groupedTools.callingLabels[0] })}</span>
                     </span>
                   ) : (
                     <Loader2 size={12} className="animate-spin collab-stream-loader" />
@@ -853,7 +869,7 @@ function CollabMessageItem({
                   <>
                     {groupedTools.total > 0 && (
                       <span className="collab-compact-meta-badge">
-                        已调 {groupedTools.total} 次工具
+                        {t('collab.message.calledToolsCount', { count: groupedTools.total })}
                       </span>
                     )}
                     {bubble.content && (
@@ -862,14 +878,14 @@ function CollabMessageItem({
                           <InplaceEditButton
                             onInplaceEdit={() => setIsEditing(true)}
                             disabled={busy}
-                            title="编辑这条发言（只改文字，不影响之后对话）"
+                            title={t('collab.message.editAgentTitle')}
                           />
                         )}
                         {canMutate && onDelete && (
                           <DeleteMessageButton
                             onDelete={handleDelete}
                             disabled={busy}
-                            title="删除该角色在本轮的这条发言（其他角色保留）"
+                            title={t('collab.message.deleteAgentRoundTitle')}
                           />
                         )}
                         <CopyMessageButton copied={copied} onCopy={handleCopy} />
@@ -949,10 +965,10 @@ function CollabMessageItem({
                       className="collab-card-action-btn"
                       onClick={handleFollowUp}
                       disabled={busy}
-                      title={`只向 ${displayName} 定向追问、要求补充或深入讨论`}
+                      title={t('collab.message.followUpCardTitle', { name: displayName })}
                     >
                       <CornerDownRight size={12.5} />
-                      <span>追问</span>
+                      <span>{t('collab.message.followUp')}</span>
                     </button>
                   )}
                   {onToolVerify && groupedTools.total === 0 && (
@@ -961,10 +977,10 @@ function CollabMessageItem({
                       className="collab-card-action-btn is-verify"
                       onClick={handleToolVerify}
                       disabled={busy}
-                      title={`让 ${displayName} 调用工具实地核查目标后再补充基于证据的判断`}
+                      title={t('collab.message.toolVerifyTitle', { name: displayName })}
                     >
                       <Wrench size={12} />
-                      <span>动手查证</span>
+                      <span>{t('collab.message.toolVerify')}</span>
                     </button>
                   )}
                 </div>
@@ -981,10 +997,10 @@ function CollabMessageItem({
                 className="collab-inline-followup-btn"
                 onClick={handleFollowUp}
                 disabled={busy}
-                title={`只向 ${displayName} 定向追问`}
+                title={t('collab.message.followUpInlineTitle', { name: displayName })}
               >
                 <CornerDownRight size={12} />
-                <span>追问</span>
+                <span>{t('collab.message.followUp')}</span>
               </button>
             )}
             {!isMe && !isSystem && !bubble.hasError && !bubble.isEmptyReply && onDispatchToChat && (
@@ -993,10 +1009,10 @@ function CollabMessageItem({
                 className="collab-inline-followup-btn is-handoff"
                 onClick={() => onDispatchToChat(bubble)}
                 disabled={busy}
-                title={`采纳 ${displayName} 的方案，打包任务书派去单聊执行`}
+                title={t('collab.message.dispatchToChatTitle', { name: displayName })}
               >
                 <ArrowUpRight size={12} />
-                <span>派去执行</span>
+                <span>{t('collab.message.dispatchToChat')}</span>
               </button>
             )}
             {!isMe && !isSystem && !bubble.hasError && !bubble.isEmptyReply && onArchiveDecision && (
@@ -1005,10 +1021,10 @@ function CollabMessageItem({
                 className="collab-inline-followup-btn"
                 onClick={() => onArchiveDecision(bubble)}
                 disabled={busy}
-                title="以此条结论为核心沉淀决议纪要到 .lry/"
+                title={t('collab.message.archiveDecisionTitle')}
               >
                 <BookmarkPlus size={12} />
-                <span>存决议</span>
+                <span>{t('collab.message.archiveDecision')}</span>
               </button>
             )}
             {canMutate && onEditSave && (
@@ -1016,8 +1032,8 @@ function CollabMessageItem({
                 onInplaceEdit={() => setIsEditing(true)}
                 disabled={busy}
                 title={isMe
-                  ? '编辑本条（保存=只改文字 / 发送=截断之后重跑一轮）'
-                  : '编辑这条发言（只改文字，不影响之后对话）'}
+                  ? t('collab.message.editUserTitle')
+                  : t('collab.message.editAgentTitle')}
               />
             )}
             {canMutate && onDelete && (
@@ -1025,8 +1041,8 @@ function CollabMessageItem({
                 onDelete={handleDelete}
                 disabled={busy}
                 title={isMe
-                  ? '删除这一轮（你的消息 + 本轮全部角色回复），之后对话保留'
-                  : '删除该角色在本轮的这条发言（其他角色保留）'}
+                  ? t('collab.message.deleteUserRoundTitle')
+                  : t('collab.message.deleteAgentRoundTitle')}
               />
             )}
             <CopyMessageButton copied={copied} onCopy={handleCopy} />
@@ -1034,7 +1050,7 @@ function CollabMessageItem({
         )}
       </div>
 
-      {isMe && <span className="collab-message-avatar is-user">我</span>}
+      {isMe && <span className="collab-message-avatar is-user">{t('collab.ui.userAvatar')}</span>}
     </div>
   )
 }

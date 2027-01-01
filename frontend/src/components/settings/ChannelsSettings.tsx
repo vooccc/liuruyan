@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, Plus, Trash2, X } from
 import { API_BASE } from '../../api/base'
 import { DingTalkIcon, FeishuIcon, MatrixIcon, TelegramIcon, QQIcon, WeChatIcon } from './channelIcons'
 import { useConfirmDialog } from '../ConfirmDialog'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 // 跟后端 _v2_channels_routes.MASK_VALUE 一致；漏一边即泄密 / 凭据丢失
 const MASK_VALUE = '••••••••'
@@ -20,18 +21,18 @@ interface ChannelDef {
 const CHANNELS: ChannelDef[] = [
   {
     id: 'feishu',
-    name: '飞书',
+    get name() { return tGlobal('settingsConnect.channels.feishu.name') },
     logo: <FeishuIcon />,
     accent: '#3370ff',
-    description: '通过 WebSocket 使用飞书 / Lark 机器人，接入企业群与私聊',
+    get description() { return tGlobal('settingsConnect.channels.feishu.desc') },
     status: 'ready',
   },
   {
     id: 'dingtalk',
-    name: '钉钉',
+    get name() { return tGlobal('settingsConnect.channels.dingtalk.name') },
     logo: <DingTalkIcon />,
     accent: '#007fff',
-    description: '通过钉钉机器人 WebSocket 接入，支持企业群机器人与单聊',
+    get description() { return tGlobal('settingsConnect.channels.dingtalk.desc') },
     status: 'ready',
   },
   {
@@ -39,7 +40,7 @@ const CHANNELS: ChannelDef[] = [
     name: 'Matrix',
     logo: <MatrixIcon />,
     accent: '#0DBD8B',
-    description: '通过自建 Synapse 接入，跨平台 + 端到端加密，移动远程的私有方案',
+    get description() { return tGlobal('settingsConnect.channels.matrix.desc') },
     status: 'ready',
   },
   {
@@ -47,7 +48,7 @@ const CHANNELS: ChannelDef[] = [
     name: 'Telegram',
     logo: <TelegramIcon />,
     accent: '#229ed9',
-    description: '通过 Telegram 机器人使用长轮询，支持私聊与群聊',
+    get description() { return tGlobal('settingsConnect.channels.telegram.desc') },
     status: 'planned',
   },
   {
@@ -55,15 +56,15 @@ const CHANNELS: ChannelDef[] = [
     name: 'QQ',
     logo: <QQIcon />,
     accent: '#12b7f5',
-    description: '通过 QQ 机器人官方 API 接收和回复消息',
+    get description() { return tGlobal('settingsConnect.channels.qq.desc') },
     status: 'planned',
   },
   {
     id: 'wechat',
-    name: '微信',
+    get name() { return tGlobal('settingsConnect.channels.wechat.name') },
     logo: <WeChatIcon />,
     accent: '#07c160',
-    description: '通过企业微信 / 微信插件互通，支持手机普通微信远程对话',
+    get description() { return tGlobal('settingsConnect.channels.wechat.desc') },
     status: 'ready',
   },
 ]
@@ -91,6 +92,7 @@ interface AgentItem {
 }
 
 export default function ChannelsSettings() {
+  const { t } = useI18n()
   const [health, setHealth] = useState<HealthzResponse | null>(null)
   const [healthErr, setHealthErr] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string>('dingtalk')
@@ -106,9 +108,9 @@ export default function ChannelsSettings() {
 
   return (
     <div className="settings-models">
-      <aside className="settings-models-providers" aria-label="频道列表">
+      <aside className="settings-models-providers" aria-label={t('settingsConnect.channels.listAria')}>
         <div className="settings-providers-header">
-          <span className="settings-channels-header-title">通讯频道</span>
+          <span className="settings-channels-header-title">{t('settingsConnect.channels.headerTitle')}</span>
         </div>
         <div className="settings-providers-list settings-channels-cards">
           {CHANNELS.map((ch) => (
@@ -125,7 +127,7 @@ export default function ChannelsSettings() {
                 <span className="settings-channel-desc">{ch.description}</span>
               </span>
               <span className={`settings-channel-status ${ch.status}`}>
-                {ch.status === 'ready' ? '后端就绪' : '规划中'}
+                {ch.status === 'ready' ? t('settingsConnect.channels.statusReady') : t('settingsConnect.channels.statusPlanned')}
               </span>
             </button>
           ))}
@@ -138,7 +140,7 @@ export default function ChannelsSettings() {
             <span className="settings-detail-logo">{selected.logo}</span>
             <h2>{selected.name}</h2>
             <span className={`settings-channel-status ${selected.status}`}>
-              {selected.status === 'ready' ? '后端就绪' : '规划中'}
+              {selected.status === 'ready' ? t('settingsConnect.channels.statusReady') : t('settingsConnect.channels.statusPlanned')}
             </span>
           </div>
           <p className="settings-detail-sub">{selected.description}</p>
@@ -170,6 +172,7 @@ function DingTalkConfigPanel({ health, healthErr }: {
   health: HealthzResponse | null
   healthErr: string | null
 }) {
+  const { t } = useI18n()
   const [configs, setConfigs] = useState<ChannelConfigDTO[]>([])
   const [agents, setAgents] = useState<AgentItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -191,7 +194,7 @@ function DingTalkConfigPanel({ health, healthErr }: {
       setConfigs(await res.json())
       setLoadErr(null)
     } catch (e: any) {
-      setLoadErr(e.message || '读取失败')
+      setLoadErr(e.message || t('settingsConnect.channels.common.readFailed'))
     } finally {
       setLoading(false)
     }
@@ -220,15 +223,15 @@ function DingTalkConfigPanel({ health, healthErr }: {
       <div className="settings-coming-soon">
         <AlertCircle size={20} style={{ flexShrink: 0 }} />
         <div className="settings-coming-soon-text">
-          <strong>v2 channels 未启用</strong>
+          <strong>{t('settingsConnect.channels.v2DisabledTitle')}</strong>
           <p>
             {healthErr
-              ? `读取后端状态失败：${healthErr}`
-              : <>当前 <code>v2_channels = {health?.v2_channels || 'unknown'}</code>。设置环境变量 <code>LIURUYAN_V2_CHANNELS=1</code> 后重启即可启用。</>
+              ? t('settingsConnect.channels.v2HealthError', { error: healthErr })
+              : <>{t('settingsConnect.channels.v2DisabledPre')} <code>v2_channels = {health?.v2_channels || 'unknown'}</code>{t('settingsConnect.channels.v2DisabledMid')} <code>LIURUYAN_V2_CHANNELS=1</code> {t('settingsConnect.channels.v2DisabledPost')}</>
             }
           </p>
           <p className="settings-coming-soon-current">
-            启用后这里会列出钉钉账号配置（AppKey / AppSecret / 默认角色），可在线增删改启停。
+            {t('settingsConnect.channels.dingtalk.v2Hint')}
           </p>
         </div>
       </div>
@@ -239,18 +242,18 @@ function DingTalkConfigPanel({ health, healthErr }: {
     <>
       <div className="settings-channels-status">
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">后端 v2 channels</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2StatusLabel')}</span>
           <span className="settings-channels-status-value ok">running</span>
         </div>
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">已启动频道总数</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2CountLabel')}</span>
           <span className="settings-channels-status-value">{health?.v2_channels_count ?? 0}</span>
         </div>
       </div>
 
       <section className="settings-dingtalk-list">
         <div className="settings-table-header">
-          <span className="settings-table-title">钉钉账号 ({configs.length})</span>
+          <span className="settings-table-title">{t('settingsConnect.channels.dingtalk.listTitle', { count: configs.length })}</span>
           <div className="settings-table-actions">
             <button
               type="button"
@@ -258,14 +261,14 @@ function DingTalkConfigPanel({ health, healthErr }: {
               onClick={() => setEditing('create')}
               disabled={editing === 'create'}
             >
-              <Plus size={13} /> 新增账号
+              <Plus size={13} /> {t('settingsConnect.channels.common.addAccount')}
             </button>
           </div>
         </div>
 
         {loading && (
           <div className="settings-fetcher-loading">
-            <Loader2 size={14} className="spin" /> 加载中…
+            <Loader2 size={14} className="spin" /> {t('settingsConnect.channels.common.loading')}
           </div>
         )}
         {loadErr && (
@@ -278,8 +281,8 @@ function DingTalkConfigPanel({ health, healthErr }: {
           <div className="settings-coming-soon" style={{ marginTop: 8 }}>
             <AlertCircle size={18} style={{ flexShrink: 0 }} />
             <div className="settings-coming-soon-text">
-              <strong>还没有钉钉账号</strong>
-              <p>点击右上角"新增账号"配置一个钉钉应用的 AppKey / AppSecret，机器人即可上线。</p>
+              <strong>{t('settingsConnect.channels.dingtalk.emptyTitle')}</strong>
+              <p>{t('settingsConnect.channels.dingtalk.emptyDesc')}</p>
             </div>
           </div>
         )}
@@ -336,6 +339,7 @@ function DingTalkConfigCard({ config, agents, onEdit, onChanged }: {
   onEdit: () => void
   onChanged: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   // Tauri webview 不支持 window.confirm
@@ -343,7 +347,7 @@ function DingTalkConfigCard({ config, agents, onEdit, onChanged }: {
 
   const agentName = agents.find((a) => a.id === config.config.default_agent)?.name
     || config.config.default_agent
-    || '未设置'
+    || t('settingsConnect.channels.common.notSet')
   const clientId = String(config.config.client_id || '')
   const maskedClientId = clientId.length > 6
     ? `${clientId.slice(0, 4)}***${clientId.slice(-4)}`
@@ -360,7 +364,7 @@ function DingTalkConfigCard({ config, agents, onEdit, onChanged }: {
       }
       await onChanged()
     } catch (e: any) {
-      setErr(e.message || '操作失败')
+      setErr(e.message || t('settingsConnect.channels.common.actionFailed'))
     } finally {
       setBusy(false)
     }
@@ -377,7 +381,7 @@ function DingTalkConfigCard({ config, agents, onEdit, onChanged }: {
 
   const handleDelete = async () => {
     if (busy) return
-    const ok = await askConfirm('删除钉钉账号', `确定删除钉钉账号 「${config.id}」 吗？`, 'danger', '删除')
+    const ok = await askConfirm(t('settingsConnect.channels.dingtalk.deleteTitle'), t('settingsConnect.channels.dingtalk.deleteMsg', { id: config.id }), 'danger', t('settingsConnect.channels.common.delete'))
     if (!ok) return
     await callAndRefresh(`/v2/channels/configs/${encodeURIComponent(config.id)}`, 'DELETE')
   }
@@ -400,7 +404,7 @@ function DingTalkConfigCard({ config, agents, onEdit, onChanged }: {
               onChange={toggleEnabled}
               disabled={busy}
             />
-            <span>{config.enabled ? '已启用' : '已停用'}</span>
+            <span>{config.enabled ? t('settingsConnect.channels.common.enabled') : t('settingsConnect.channels.common.disabled')}</span>
           </label>
           <button
             type="button"
@@ -408,14 +412,14 @@ function DingTalkConfigCard({ config, agents, onEdit, onChanged }: {
             onClick={onEdit}
             disabled={busy}
           >
-            编辑
+            {t('settingsConnect.channels.common.edit')}
           </button>
           <button
             type="button"
             className="settings-dingtalk-btn settings-dingtalk-btn-danger"
             onClick={handleDelete}
             disabled={busy}
-            title="删除"
+            title={t('settingsConnect.channels.common.delete')}
           >
             <Trash2 size={12} />
           </button>
@@ -427,7 +431,7 @@ function DingTalkConfigCard({ config, agents, onEdit, onChanged }: {
           <span className="settings-dingtalk-value"><code>{maskedClientId || '—'}</code></span>
         </div>
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">默认角色</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.common.defaultAgent')}</span>
           <span className="settings-dingtalk-value">{agentName}</span>
         </div>
         {config.config.robot_code && (
@@ -477,6 +481,7 @@ function DingTalkConfigForm({
   onCancel: () => void
   onSaved: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const isCreate = mode === 'create'
   const hasExistingSecret = !isCreate && Boolean(initial?.config.client_secret)
 
@@ -514,14 +519,14 @@ function DingTalkConfigForm({
     setErr(null)
     if (isCreate) {
       const id = form.id.trim()
-      if (!id) return setErr('账号 ID 不能为空（用于本地唯一标识，建议 dingtalk-公司名）')
-      if (existingIds.has(id)) return setErr(`账号 ID "${id}" 已存在`)
+      if (!id) return setErr(t('settingsConnect.channels.dingtalk.errIdEmpty'))
+      if (existingIds.has(id)) return setErr(t('settingsConnect.channels.common.errIdExists', { id: id }))
     }
-    if (!form.client_id.trim()) return setErr('AppKey 不能为空')
-    if (isCreate && !form.client_secret.trim()) return setErr('AppSecret 不能为空')
-    if (!form.default_agent) return setErr('请选择默认角色（角色列表加载中？）')
+    if (!form.client_id.trim()) return setErr(t('settingsConnect.channels.dingtalk.errKeyEmpty'))
+    if (isCreate && !form.client_secret.trim()) return setErr(t('settingsConnect.channels.dingtalk.errSecretEmpty'))
+    if (!form.default_agent) return setErr(t('settingsConnect.channels.common.errNoDefaultAgent'))
     if (agents.length > 0 && !agents.some((a) => a.id === form.default_agent)) {
-      return setErr(`默认角色 "${form.default_agent}" 不在当前 agents 列表（已删除？请重选）`)
+      return setErr(t('settingsConnect.channels.common.errAgentMissing', { id: form.default_agent }))
     }
 
     const configPayload: Record<string, any> = {
@@ -564,7 +569,7 @@ function DingTalkConfigForm({
       }
       await onSaved()
     } catch (e: any) {
-      setErr(e.message || '保存失败')
+      setErr(e.message || t('settingsConnect.channels.common.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -573,7 +578,7 @@ function DingTalkConfigForm({
   return (
     <div className="settings-dingtalk-form">
       <div className="settings-dingtalk-form-head">
-        <span>{isCreate ? '新增钉钉账号' : `编辑：${initial?.id}`}</span>
+        <span>{isCreate ? t('settingsConnect.channels.dingtalk.addTitle') : t('settingsConnect.channels.common.editHeading', { id: initial?.id })}</span>
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
           <X size={12} />
         </button>
@@ -582,7 +587,7 @@ function DingTalkConfigForm({
       <div className="settings-dingtalk-form-body">
         {isCreate && (
           <div className="settings-conn-row">
-            <label className="settings-conn-label">账号 ID</label>
+            <label className="settings-conn-label">{t('settingsConnect.channels.common.accountId')}</label>
             <div className="settings-conn-input">
               <input
                 type="text"
@@ -600,7 +605,7 @@ function DingTalkConfigForm({
             <input
               type="text"
               value={form.client_id}
-              placeholder="钉钉应用 AppKey（client_id）"
+              placeholder={t('settingsConnect.channels.dingtalk.keyPlaceholder')}
               onChange={(e) => update('client_id', e.target.value)}
             />
           </div>
@@ -612,7 +617,7 @@ function DingTalkConfigForm({
             <input
               type={showSecret ? 'text' : 'password'}
               value={form.client_secret}
-              placeholder={hasExistingSecret ? '已设置 · 留空保留原值' : '钉钉应用 AppSecret'}
+              placeholder={hasExistingSecret ? t('settingsConnect.channels.common.secretKeepPlaceholder') : t('settingsConnect.channels.dingtalk.secretPlaceholder')}
               onChange={(e) => update('client_secret', e.target.value)}
               autoComplete="new-password"
             />
@@ -620,7 +625,7 @@ function DingTalkConfigForm({
               type="button"
               className="settings-conn-eye"
               onClick={() => setShowSecret((v) => !v)}
-              title={showSecret ? '隐藏' : '显示'}
+              title={showSecret ? t('settingsConnect.channels.common.hide') : t('settingsConnect.channels.common.show')}
             >
               {showSecret ? <Eye size={14} /> : <EyeOff size={14} />}
             </button>
@@ -628,20 +633,20 @@ function DingTalkConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">默认角色</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.common.defaultAgent')}</label>
           <select
             className="settings-dingtalk-select"
             value={form.default_agent}
             onChange={(e) => update('default_agent', e.target.value)}
             disabled={agents.length === 0}
           >
-            {agents.length === 0 && <option value="">加载角色列表中…</option>}
+            {agents.length === 0 && <option value="">{t('settingsConnect.channels.common.loadingAgents')}</option>}
             {/* 历史配置的 default_agent 已被删除时，仍把它当一个特殊选项展示，
                 避免 select.value 与 option.value 脱节（不然浏览器会把 state
                 和"视觉首项"错位） */}
             {form.default_agent && !agents.some((a) => a.id === form.default_agent) && (
               <option value={form.default_agent}>
-                {form.default_agent}（已删除？）
+                {t('settingsConnect.channels.common.deletedAgentOption', { id: form.default_agent })}
               </option>
             )}
             {agents.map((a) => (
@@ -651,19 +656,19 @@ function DingTalkConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">RobotCode <span className="settings-dingtalk-optional">（可选）</span></label>
+          <label className="settings-conn-label">RobotCode <span className="settings-dingtalk-optional">{t('settingsConnect.channels.common.optionalParen')}</span></label>
           <div className="settings-conn-input">
             <input
               type="text"
               value={form.robot_code}
-              placeholder="留空使用 AppKey 作为 robotCode"
+              placeholder={t('settingsConnect.channels.dingtalk.robotCodePlaceholder')}
               onChange={(e) => update('robot_code', e.target.value)}
             />
           </div>
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">启用状态</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.common.enableStatus')}</label>
           <div className="settings-conn-input">
             <label className="settings-dingtalk-toggle">
               <input
@@ -671,7 +676,7 @@ function DingTalkConfigForm({
                 checked={form.enabled}
                 onChange={(e) => update('enabled', e.target.checked)}
               />
-              <span>{form.enabled ? '保存后立即启动' : '保存后停止'}</span>
+              <span>{form.enabled ? t('settingsConnect.channels.common.startAfterSave') : t('settingsConnect.channels.common.stopAfterSave')}</span>
             </label>
           </div>
         </div>
@@ -685,7 +690,7 @@ function DingTalkConfigForm({
 
       <div className="settings-dingtalk-form-foot">
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
-          取消
+          {t('settingsConnect.channels.common.cancel')}
         </button>
         <button
           type="button"
@@ -694,7 +699,7 @@ function DingTalkConfigForm({
           disabled={saving}
         >
           {saving ? <Loader2 size={12} className="spin" /> : <CheckCircle2 size={12} />}
-          {isCreate ? '创建并启动' : '保存修改'}
+          {isCreate ? t('settingsConnect.channels.common.createAndStart') : t('settingsConnect.channels.common.saveChanges')}
         </button>
       </div>
     </div>
@@ -709,6 +714,7 @@ function MatrixConfigPanel({ health, healthErr }: {
   health: HealthzResponse | null
   healthErr: string | null
 }) {
+  const { t } = useI18n()
   const [configs, setConfigs] = useState<ChannelConfigDTO[]>([])
   const [agents, setAgents] = useState<AgentItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -729,7 +735,7 @@ function MatrixConfigPanel({ health, healthErr }: {
       setConfigs(await res.json())
       setLoadErr(null)
     } catch (e: any) {
-      setLoadErr(e.message || '读取失败')
+      setLoadErr(e.message || t('settingsConnect.channels.common.readFailed'))
     } finally {
       setLoading(false)
     }
@@ -757,15 +763,15 @@ function MatrixConfigPanel({ health, healthErr }: {
       <div className="settings-coming-soon">
         <AlertCircle size={20} style={{ flexShrink: 0 }} />
         <div className="settings-coming-soon-text">
-          <strong>v2 channels 未启用</strong>
+          <strong>{t('settingsConnect.channels.v2DisabledTitle')}</strong>
           <p>
             {healthErr
-              ? `读取后端状态失败：${healthErr}`
-              : <>当前 <code>v2_channels = {health?.v2_channels || 'unknown'}</code>。设置环境变量 <code>LIURUYAN_V2_CHANNELS=1</code> 后重启即可启用。</>
+              ? t('settingsConnect.channels.v2HealthError', { error: healthErr })
+              : <>{t('settingsConnect.channels.v2DisabledPre')} <code>v2_channels = {health?.v2_channels || 'unknown'}</code>{t('settingsConnect.channels.v2DisabledMid')} <code>LIURUYAN_V2_CHANNELS=1</code> {t('settingsConnect.channels.v2DisabledPost')}</>
             }
           </p>
           <p className="settings-coming-soon-current">
-            启用后这里会列出 Matrix 账号配置（Homeserver / Bot User ID / Access Token / 默认角色），可在线增删改启停。
+            {t('settingsConnect.channels.matrix.v2Hint')}
           </p>
         </div>
       </div>
@@ -776,18 +782,18 @@ function MatrixConfigPanel({ health, healthErr }: {
     <>
       <div className="settings-channels-status">
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">后端 v2 channels</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2StatusLabel')}</span>
           <span className="settings-channels-status-value ok">running</span>
         </div>
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">已启动频道总数</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2CountLabel')}</span>
           <span className="settings-channels-status-value">{health?.v2_channels_count ?? 0}</span>
         </div>
       </div>
 
       <section className="settings-dingtalk-list">
         <div className="settings-table-header">
-          <span className="settings-table-title">Matrix 账号 ({configs.length})</span>
+          <span className="settings-table-title">{t('settingsConnect.channels.matrix.listTitle', { count: configs.length })}</span>
           <div className="settings-table-actions">
             <button
               type="button"
@@ -795,14 +801,14 @@ function MatrixConfigPanel({ health, healthErr }: {
               onClick={() => setEditing('create')}
               disabled={editing === 'create'}
             >
-              <Plus size={13} /> 新增账号
+              <Plus size={13} /> {t('settingsConnect.channels.common.addAccount')}
             </button>
           </div>
         </div>
 
         {loading && (
           <div className="settings-fetcher-loading">
-            <Loader2 size={14} className="spin" /> 加载中…
+            <Loader2 size={14} className="spin" /> {t('settingsConnect.channels.common.loading')}
           </div>
         )}
         {loadErr && (
@@ -815,8 +821,8 @@ function MatrixConfigPanel({ health, healthErr }: {
           <div className="settings-coming-soon" style={{ marginTop: 8 }}>
             <AlertCircle size={18} style={{ flexShrink: 0 }} />
             <div className="settings-coming-soon-text">
-              <strong>还没有 Matrix 账号</strong>
-              <p>点击右上角"新增账号"配置 Synapse Homeserver 和 bot 凭据，机器人即可上线。</p>
+              <strong>{t('settingsConnect.channels.matrix.emptyTitle')}</strong>
+              <p>{t('settingsConnect.channels.matrix.emptyDesc')}</p>
             </div>
           </div>
         )}
@@ -873,6 +879,7 @@ function MatrixConfigCard({ config, agents, onEdit, onChanged }: {
   onEdit: () => void
   onChanged: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   // Tauri webview 不支持 window.confirm
@@ -880,7 +887,7 @@ function MatrixConfigCard({ config, agents, onEdit, onChanged }: {
 
   const agentName = agents.find((a) => a.id === config.config.default_agent)?.name
     || config.config.default_agent
-    || '未设置'
+    || t('settingsConnect.channels.common.notSet')
   const homeserver = String(config.config.homeserver_url || '')
   const userId = String(config.config.user_id || '')
 
@@ -895,7 +902,7 @@ function MatrixConfigCard({ config, agents, onEdit, onChanged }: {
       }
       await onChanged()
     } catch (e: any) {
-      setErr(e.message || '操作失败')
+      setErr(e.message || t('settingsConnect.channels.common.actionFailed'))
     } finally {
       setBusy(false)
     }
@@ -912,7 +919,7 @@ function MatrixConfigCard({ config, agents, onEdit, onChanged }: {
 
   const handleDelete = async () => {
     if (busy) return
-    const ok = await askConfirm('删除 Matrix 账号', `确定删除 Matrix 账号 「${config.id}」 吗？`, 'danger', '删除')
+    const ok = await askConfirm(t('settingsConnect.channels.matrix.deleteTitle'), t('settingsConnect.channels.matrix.deleteMsg', { id: config.id }), 'danger', t('settingsConnect.channels.common.delete'))
     if (!ok) return
     await callAndRefresh(`/v2/channels/configs/${encodeURIComponent(config.id)}`, 'DELETE')
   }
@@ -935,7 +942,7 @@ function MatrixConfigCard({ config, agents, onEdit, onChanged }: {
               onChange={toggleEnabled}
               disabled={busy}
             />
-            <span>{config.enabled ? '已启用' : '已停用'}</span>
+            <span>{config.enabled ? t('settingsConnect.channels.common.enabled') : t('settingsConnect.channels.common.disabled')}</span>
           </label>
           <button
             type="button"
@@ -943,14 +950,14 @@ function MatrixConfigCard({ config, agents, onEdit, onChanged }: {
             onClick={onEdit}
             disabled={busy}
           >
-            编辑
+            {t('settingsConnect.channels.common.edit')}
           </button>
           <button
             type="button"
             className="settings-dingtalk-btn settings-dingtalk-btn-danger"
             onClick={handleDelete}
             disabled={busy}
-            title="删除"
+            title={t('settingsConnect.channels.common.delete')}
           >
             <Trash2 size={12} />
           </button>
@@ -966,7 +973,7 @@ function MatrixConfigCard({ config, agents, onEdit, onChanged }: {
           <span className="settings-dingtalk-value"><code>{userId || '—'}</code></span>
         </div>
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">默认角色</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.common.defaultAgent')}</span>
           <span className="settings-dingtalk-value">{agentName}</span>
         </div>
         {config.last_error && (
@@ -1010,6 +1017,7 @@ function MatrixConfigForm({
   onCancel: () => void
   onSaved: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const isCreate = mode === 'create'
   const hasExistingToken = !isCreate && Boolean(initial?.config.access_token)
 
@@ -1041,22 +1049,22 @@ function MatrixConfigForm({
     setErr(null)
     if (isCreate) {
       const id = form.id.trim()
-      if (!id) return setErr('账号 ID 不能为空（用于本地唯一标识，建议 matrix-个人 / matrix-工作）')
-      if (existingIds.has(id)) return setErr(`账号 ID "${id}" 已存在`)
+      if (!id) return setErr(t('settingsConnect.channels.matrix.errIdEmpty'))
+      if (existingIds.has(id)) return setErr(t('settingsConnect.channels.common.errIdExists', { id: id }))
     }
-    if (!form.homeserver_url.trim()) return setErr('Homeserver URL 不能为空')
+    if (!form.homeserver_url.trim()) return setErr(t('settingsConnect.channels.matrix.errHomeserverEmpty'))
     // 简单 URL 格式校验：必须 http:// 或 https://
     if (!/^https?:\/\//.test(form.homeserver_url.trim())) {
-      return setErr('Homeserver URL 必须以 http:// 或 https:// 开头')
+      return setErr(t('settingsConnect.channels.matrix.errHomeserverProto'))
     }
-    if (!form.user_id.trim()) return setErr('Bot User ID 不能为空')
+    if (!form.user_id.trim()) return setErr(t('settingsConnect.channels.matrix.errUserIdEmpty'))
     if (!form.user_id.startsWith('@') || !form.user_id.includes(':')) {
-      return setErr('Bot User ID 格式应为 @username:server.com')
+      return setErr(t('settingsConnect.channels.matrix.errUserIdFormat'))
     }
-    if (isCreate && !form.access_token.trim()) return setErr('Access Token 不能为空')
-    if (!form.default_agent) return setErr('请选择默认角色（角色列表加载中？）')
+    if (isCreate && !form.access_token.trim()) return setErr(t('settingsConnect.channels.matrix.errTokenEmpty'))
+    if (!form.default_agent) return setErr(t('settingsConnect.channels.common.errNoDefaultAgent'))
     if (agents.length > 0 && !agents.some((a) => a.id === form.default_agent)) {
-      return setErr(`默认角色 "${form.default_agent}" 不在当前 agents 列表（已删除？请重选）`)
+      return setErr(t('settingsConnect.channels.common.errAgentMissing', { id: form.default_agent }))
     }
 
     const configPayload: Record<string, any> = {
@@ -1097,7 +1105,7 @@ function MatrixConfigForm({
       }
       await onSaved()
     } catch (e: any) {
-      setErr(e.message || '保存失败')
+      setErr(e.message || t('settingsConnect.channels.common.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -1106,7 +1114,7 @@ function MatrixConfigForm({
   return (
     <div className="settings-dingtalk-form">
       <div className="settings-dingtalk-form-head">
-        <span>{isCreate ? '新增 Matrix 账号' : `编辑：${initial?.id}`}</span>
+        <span>{isCreate ? t('settingsConnect.channels.matrix.addTitle') : t('settingsConnect.channels.common.editHeading', { id: initial?.id })}</span>
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
           <X size={12} />
         </button>
@@ -1115,7 +1123,7 @@ function MatrixConfigForm({
       <div className="settings-dingtalk-form-body">
         {isCreate && (
           <div className="settings-conn-row">
-            <label className="settings-conn-label">账号 ID</label>
+            <label className="settings-conn-label">{t('settingsConnect.channels.common.accountId')}</label>
             <div className="settings-conn-input">
               <input
                 type="text"
@@ -1157,7 +1165,7 @@ function MatrixConfigForm({
             <input
               type={showToken ? 'text' : 'password'}
               value={form.access_token}
-              placeholder={hasExistingToken ? '已设置 · 留空保留原值' : 'bot 账号的 Matrix access_token'}
+              placeholder={hasExistingToken ? t('settingsConnect.channels.common.secretKeepPlaceholder') : t('settingsConnect.channels.matrix.tokenPlaceholder')}
               onChange={(e) => update('access_token', e.target.value)}
               autoComplete="new-password"
             />
@@ -1165,7 +1173,7 @@ function MatrixConfigForm({
               type="button"
               className="settings-conn-eye"
               onClick={() => setShowToken((v) => !v)}
-              title={showToken ? '隐藏' : '显示'}
+              title={showToken ? t('settingsConnect.channels.common.hide') : t('settingsConnect.channels.common.show')}
             >
               {showToken ? <Eye size={14} /> : <EyeOff size={14} />}
             </button>
@@ -1173,17 +1181,17 @@ function MatrixConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">默认角色</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.common.defaultAgent')}</label>
           <select
             className="settings-dingtalk-select"
             value={form.default_agent}
             onChange={(e) => update('default_agent', e.target.value)}
             disabled={agents.length === 0}
           >
-            {agents.length === 0 && <option value="">加载角色列表中…</option>}
+            {agents.length === 0 && <option value="">{t('settingsConnect.channels.common.loadingAgents')}</option>}
             {form.default_agent && !agents.some((a) => a.id === form.default_agent) && (
               <option value={form.default_agent}>
-                {form.default_agent}（已删除？）
+                {t('settingsConnect.channels.common.deletedAgentOption', { id: form.default_agent })}
               </option>
             )}
             {agents.map((a) => (
@@ -1193,7 +1201,7 @@ function MatrixConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">启用状态</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.common.enableStatus')}</label>
           <div className="settings-conn-input">
             <label className="settings-dingtalk-toggle">
               <input
@@ -1201,7 +1209,7 @@ function MatrixConfigForm({
                 checked={form.enabled}
                 onChange={(e) => update('enabled', e.target.checked)}
               />
-              <span>{form.enabled ? '保存后立即启动' : '保存后停止'}</span>
+              <span>{form.enabled ? t('settingsConnect.channels.common.startAfterSave') : t('settingsConnect.channels.common.stopAfterSave')}</span>
             </label>
           </div>
         </div>
@@ -1215,7 +1223,7 @@ function MatrixConfigForm({
 
       <div className="settings-dingtalk-form-foot">
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
-          取消
+          {t('settingsConnect.channels.common.cancel')}
         </button>
         <button
           type="button"
@@ -1224,7 +1232,7 @@ function MatrixConfigForm({
           disabled={saving}
         >
           {saving ? <Loader2 size={12} className="spin" /> : <CheckCircle2 size={12} />}
-          {isCreate ? '创建并启动' : '保存修改'}
+          {isCreate ? t('settingsConnect.channels.common.createAndStart') : t('settingsConnect.channels.common.saveChanges')}
         </button>
       </div>
     </div>
@@ -1239,6 +1247,7 @@ function FeishuConfigPanel({ health, healthErr }: {
   health: HealthzResponse | null
   healthErr: string | null
 }) {
+  const { t } = useI18n()
   const [configs, setConfigs] = useState<ChannelConfigDTO[]>([])
   const [agents, setAgents] = useState<AgentItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -1259,7 +1268,7 @@ function FeishuConfigPanel({ health, healthErr }: {
       setConfigs(await res.json())
       setLoadErr(null)
     } catch (e: any) {
-      setLoadErr(e.message || '读取失败')
+      setLoadErr(e.message || t('settingsConnect.channels.common.readFailed'))
     } finally {
       setLoading(false)
     }
@@ -1287,15 +1296,15 @@ function FeishuConfigPanel({ health, healthErr }: {
       <div className="settings-coming-soon">
         <AlertCircle size={20} style={{ flexShrink: 0 }} />
         <div className="settings-coming-soon-text">
-          <strong>v2 channels 未启用</strong>
+          <strong>{t('settingsConnect.channels.v2DisabledTitle')}</strong>
           <p>
             {healthErr
-              ? `读取后端状态失败：${healthErr}`
-              : <>当前 <code>v2_channels = {health?.v2_channels || 'unknown'}</code>。设置环境变量 <code>LIURUYAN_V2_CHANNELS=1</code> 后重启即可启用。</>
+              ? t('settingsConnect.channels.v2HealthError', { error: healthErr })
+              : <>{t('settingsConnect.channels.v2DisabledPre')} <code>v2_channels = {health?.v2_channels || 'unknown'}</code>{t('settingsConnect.channels.v2DisabledMid')} <code>LIURUYAN_V2_CHANNELS=1</code> {t('settingsConnect.channels.v2DisabledPost')}</>
             }
           </p>
           <p className="settings-coming-soon-current">
-            启用后这里会列出飞书账号配置（AppID / AppSecret / 默认角色 / 国际版 toggle），可在线增删改启停。
+            {t('settingsConnect.channels.feishu.v2Hint')}
           </p>
         </div>
       </div>
@@ -1306,18 +1315,18 @@ function FeishuConfigPanel({ health, healthErr }: {
     <>
       <div className="settings-channels-status">
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">后端 v2 channels</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2StatusLabel')}</span>
           <span className="settings-channels-status-value ok">running</span>
         </div>
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">已启动频道总数</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2CountLabel')}</span>
           <span className="settings-channels-status-value">{health?.v2_channels_count ?? 0}</span>
         </div>
       </div>
 
       <section className="settings-dingtalk-list">
         <div className="settings-table-header">
-          <span className="settings-table-title">飞书账号 ({configs.length})</span>
+          <span className="settings-table-title">{t('settingsConnect.channels.feishu.listTitle', { count: configs.length })}</span>
           <div className="settings-table-actions">
             <button
               type="button"
@@ -1325,14 +1334,14 @@ function FeishuConfigPanel({ health, healthErr }: {
               onClick={() => setEditing('create')}
               disabled={editing === 'create'}
             >
-              <Plus size={13} /> 新增账号
+              <Plus size={13} /> {t('settingsConnect.channels.common.addAccount')}
             </button>
           </div>
         </div>
 
         {loading && (
           <div className="settings-fetcher-loading">
-            <Loader2 size={14} className="spin" /> 加载中…
+            <Loader2 size={14} className="spin" /> {t('settingsConnect.channels.common.loading')}
           </div>
         )}
         {loadErr && (
@@ -1345,8 +1354,8 @@ function FeishuConfigPanel({ health, healthErr }: {
           <div className="settings-coming-soon" style={{ marginTop: 8 }}>
             <AlertCircle size={18} style={{ flexShrink: 0 }} />
             <div className="settings-coming-soon-text">
-              <strong>还没有飞书账号</strong>
-              <p>点击右上角"新增账号"配置飞书企业自建应用的 AppID / AppSecret，机器人即可上线。</p>
+              <strong>{t('settingsConnect.channels.feishu.emptyTitle')}</strong>
+              <p>{t('settingsConnect.channels.feishu.emptyDesc')}</p>
             </div>
           </div>
         )}
@@ -1403,6 +1412,7 @@ function FeishuConfigCard({ config, agents, onEdit, onChanged }: {
   onEdit: () => void
   onChanged: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   // Tauri webview 不支持 window.confirm
@@ -1410,7 +1420,7 @@ function FeishuConfigCard({ config, agents, onEdit, onChanged }: {
 
   const agentName = agents.find((a) => a.id === config.config.default_agent)?.name
     || config.config.default_agent
-    || '未设置'
+    || t('settingsConnect.channels.common.notSet')
   const appId = String(config.config.app_id || '')
   const maskedAppId = appId.length > 6
     ? `${appId.slice(0, 4)}***${appId.slice(-4)}`
@@ -1428,7 +1438,7 @@ function FeishuConfigCard({ config, agents, onEdit, onChanged }: {
       }
       await onChanged()
     } catch (e: any) {
-      setErr(e.message || '操作失败')
+      setErr(e.message || t('settingsConnect.channels.common.actionFailed'))
     } finally {
       setBusy(false)
     }
@@ -1445,7 +1455,7 @@ function FeishuConfigCard({ config, agents, onEdit, onChanged }: {
 
   const handleDelete = async () => {
     if (busy) return
-    const ok = await askConfirm('删除飞书账号', `确定删除飞书账号 「${config.id}」 吗？`, 'danger', '删除')
+    const ok = await askConfirm(t('settingsConnect.channels.feishu.deleteTitle'), t('settingsConnect.channels.feishu.deleteMsg', { id: config.id }), 'danger', t('settingsConnect.channels.common.delete'))
     if (!ok) return
     await callAndRefresh(`/v2/channels/configs/${encodeURIComponent(config.id)}`, 'DELETE')
   }
@@ -1468,7 +1478,7 @@ function FeishuConfigCard({ config, agents, onEdit, onChanged }: {
               onChange={toggleEnabled}
               disabled={busy}
             />
-            <span>{config.enabled ? '已启用' : '已停用'}</span>
+            <span>{config.enabled ? t('settingsConnect.channels.common.enabled') : t('settingsConnect.channels.common.disabled')}</span>
           </label>
           <button
             type="button"
@@ -1476,14 +1486,14 @@ function FeishuConfigCard({ config, agents, onEdit, onChanged }: {
             onClick={onEdit}
             disabled={busy}
           >
-            编辑
+            {t('settingsConnect.channels.common.edit')}
           </button>
           <button
             type="button"
             className="settings-dingtalk-btn settings-dingtalk-btn-danger"
             onClick={handleDelete}
             disabled={busy}
-            title="删除"
+            title={t('settingsConnect.channels.common.delete')}
           >
             <Trash2 size={12} />
           </button>
@@ -1495,12 +1505,12 @@ function FeishuConfigCard({ config, agents, onEdit, onChanged }: {
           <span className="settings-dingtalk-value"><code>{maskedAppId || '—'}</code></span>
         </div>
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">默认角色</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.common.defaultAgent')}</span>
           <span className="settings-dingtalk-value">{agentName}</span>
         </div>
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">版本</span>
-          <span className="settings-dingtalk-value">{isIntl ? '国际版 Lark' : '中国版飞书'}</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.feishu.editionLabel')}</span>
+          <span className="settings-dingtalk-value">{isIntl ? t('settingsConnect.channels.feishu.editionLark') : t('settingsConnect.channels.feishu.editionFeishu')}</span>
         </div>
         {config.last_error && (
           <div className="settings-dingtalk-row settings-dingtalk-error">
@@ -1543,6 +1553,7 @@ function FeishuConfigForm({
   onCancel: () => void
   onSaved: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const isCreate = mode === 'create'
   const hasExistingSecret = !isCreate && Boolean(initial?.config.app_secret)
 
@@ -1574,14 +1585,14 @@ function FeishuConfigForm({
     setErr(null)
     if (isCreate) {
       const id = form.id.trim()
-      if (!id) return setErr('账号 ID 不能为空（用于本地唯一标识，建议 feishu-公司名）')
-      if (existingIds.has(id)) return setErr(`账号 ID "${id}" 已存在`)
+      if (!id) return setErr(t('settingsConnect.channels.feishu.errIdEmpty'))
+      if (existingIds.has(id)) return setErr(t('settingsConnect.channels.common.errIdExists', { id: id }))
     }
-    if (!form.app_id.trim()) return setErr('AppID 不能为空')
-    if (isCreate && !form.app_secret.trim()) return setErr('AppSecret 不能为空')
-    if (!form.default_agent) return setErr('请选择默认角色（角色列表加载中？）')
+    if (!form.app_id.trim()) return setErr(t('settingsConnect.channels.feishu.errAppIdEmpty'))
+    if (isCreate && !form.app_secret.trim()) return setErr(t('settingsConnect.channels.dingtalk.errSecretEmpty'))
+    if (!form.default_agent) return setErr(t('settingsConnect.channels.common.errNoDefaultAgent'))
     if (agents.length > 0 && !agents.some((a) => a.id === form.default_agent)) {
-      return setErr(`默认角色 "${form.default_agent}" 不在当前 agents 列表（已删除？请重选）`)
+      return setErr(t('settingsConnect.channels.common.errAgentMissing', { id: form.default_agent }))
     }
 
     const configPayload: Record<string, any> = {
@@ -1621,7 +1632,7 @@ function FeishuConfigForm({
       }
       await onSaved()
     } catch (e: any) {
-      setErr(e.message || '保存失败')
+      setErr(e.message || t('settingsConnect.channels.common.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -1630,7 +1641,7 @@ function FeishuConfigForm({
   return (
     <div className="settings-dingtalk-form">
       <div className="settings-dingtalk-form-head">
-        <span>{isCreate ? '新增飞书账号' : `编辑：${initial?.id}`}</span>
+        <span>{isCreate ? t('settingsConnect.channels.feishu.addTitle') : t('settingsConnect.channels.common.editHeading', { id: initial?.id })}</span>
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
           <X size={12} />
         </button>
@@ -1639,7 +1650,7 @@ function FeishuConfigForm({
       <div className="settings-dingtalk-form-body">
         {isCreate && (
           <div className="settings-conn-row">
-            <label className="settings-conn-label">账号 ID</label>
+            <label className="settings-conn-label">{t('settingsConnect.channels.common.accountId')}</label>
             <div className="settings-conn-input">
               <input
                 type="text"
@@ -1657,7 +1668,7 @@ function FeishuConfigForm({
             <input
               type="text"
               value={form.app_id}
-              placeholder="飞书应用 AppID（cli_xxx）"
+              placeholder={t('settingsConnect.channels.feishu.appIdPlaceholder')}
               onChange={(e) => update('app_id', e.target.value)}
             />
           </div>
@@ -1669,7 +1680,7 @@ function FeishuConfigForm({
             <input
               type={showSecret ? 'text' : 'password'}
               value={form.app_secret}
-              placeholder={hasExistingSecret ? '已设置 · 留空保留原值' : '飞书应用 AppSecret'}
+              placeholder={hasExistingSecret ? t('settingsConnect.channels.common.secretKeepPlaceholder') : t('settingsConnect.channels.feishu.secretPlaceholder')}
               onChange={(e) => update('app_secret', e.target.value)}
               autoComplete="new-password"
             />
@@ -1677,7 +1688,7 @@ function FeishuConfigForm({
               type="button"
               className="settings-conn-eye"
               onClick={() => setShowSecret((v) => !v)}
-              title={showSecret ? '隐藏' : '显示'}
+              title={showSecret ? t('settingsConnect.channels.common.hide') : t('settingsConnect.channels.common.show')}
             >
               {showSecret ? <Eye size={14} /> : <EyeOff size={14} />}
             </button>
@@ -1685,17 +1696,17 @@ function FeishuConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">默认角色</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.common.defaultAgent')}</label>
           <select
             className="settings-dingtalk-select"
             value={form.default_agent}
             onChange={(e) => update('default_agent', e.target.value)}
             disabled={agents.length === 0}
           >
-            {agents.length === 0 && <option value="">加载角色列表中…</option>}
+            {agents.length === 0 && <option value="">{t('settingsConnect.channels.common.loadingAgents')}</option>}
             {form.default_agent && !agents.some((a) => a.id === form.default_agent) && (
               <option value={form.default_agent}>
-                {form.default_agent}（已删除？）
+                {t('settingsConnect.channels.common.deletedAgentOption', { id: form.default_agent })}
               </option>
             )}
             {agents.map((a) => (
@@ -1705,7 +1716,7 @@ function FeishuConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">版本</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.feishu.editionLabel')}</label>
           <div className="settings-conn-input">
             <label className="settings-dingtalk-toggle">
               <input
@@ -1713,13 +1724,13 @@ function FeishuConfigForm({
                 checked={form.domain === 'lark'}
                 onChange={(e) => update('domain', e.target.checked ? 'lark' : 'feishu')}
               />
-              <span>{form.domain === 'lark' ? '国际版 Lark' : '中国版飞书'}</span>
+              <span>{form.domain === 'lark' ? t('settingsConnect.channels.feishu.editionLark') : t('settingsConnect.channels.feishu.editionFeishu')}</span>
             </label>
           </div>
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">启用状态</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.common.enableStatus')}</label>
           <div className="settings-conn-input">
             <label className="settings-dingtalk-toggle">
               <input
@@ -1727,7 +1738,7 @@ function FeishuConfigForm({
                 checked={form.enabled}
                 onChange={(e) => update('enabled', e.target.checked)}
               />
-              <span>{form.enabled ? '保存后立即启动' : '保存后停止'}</span>
+              <span>{form.enabled ? t('settingsConnect.channels.common.startAfterSave') : t('settingsConnect.channels.common.stopAfterSave')}</span>
             </label>
           </div>
         </div>
@@ -1741,7 +1752,7 @@ function FeishuConfigForm({
 
       <div className="settings-dingtalk-form-foot">
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
-          取消
+          {t('settingsConnect.channels.common.cancel')}
         </button>
         <button
           type="button"
@@ -1750,7 +1761,7 @@ function FeishuConfigForm({
           disabled={saving}
         >
           {saving ? <Loader2 size={12} className="spin" /> : <CheckCircle2 size={12} />}
-          {isCreate ? '创建并启动' : '保存修改'}
+          {isCreate ? t('settingsConnect.channels.common.createAndStart') : t('settingsConnect.channels.common.saveChanges')}
         </button>
       </div>
     </div>
@@ -1765,6 +1776,7 @@ function WeChatConfigPanel({ health, healthErr }: {
   health: HealthzResponse | null
   healthErr: string | null
 }) {
+  const { t } = useI18n()
   const [configs, setConfigs] = useState<ChannelConfigDTO[]>([])
   const [agents, setAgents] = useState<AgentItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -1786,7 +1798,7 @@ function WeChatConfigPanel({ health, healthErr }: {
       setConfigs(await res.json())
       setLoadErr(null)
     } catch (e: any) {
-      setLoadErr(e.message || '读取失败')
+      setLoadErr(e.message || t('settingsConnect.channels.common.readFailed'))
     } finally {
       setLoading(false)
     }
@@ -1814,15 +1826,15 @@ function WeChatConfigPanel({ health, healthErr }: {
       <div className="settings-coming-soon">
         <AlertCircle size={20} style={{ flexShrink: 0 }} />
         <div className="settings-coming-soon-text">
-          <strong>v2 channels 未启用</strong>
+          <strong>{t('settingsConnect.channels.v2DisabledTitle')}</strong>
           <p>
             {healthErr
-              ? `读取后端状态失败：${healthErr}`
-              : <>当前 <code>v2_channels = {health?.v2_channels || 'unknown'}</code>。设置环境变量 <code>LIURUYAN_V2_CHANNELS=1</code> 后重启即可启用。</>
+              ? t('settingsConnect.channels.v2HealthError', { error: healthErr })
+              : <>{t('settingsConnect.channels.v2DisabledPre')} <code>v2_channels = {health?.v2_channels || 'unknown'}</code>{t('settingsConnect.channels.v2DisabledMid')} <code>LIURUYAN_V2_CHANNELS=1</code> {t('settingsConnect.channels.v2DisabledPost')}</>
             }
           </p>
           <p className="settings-coming-soon-current">
-            启用后这里会列出微信/企业微信账号配置（CorpID / Secret / AgentId / 默认角色），可在线增删改启停。
+            {t('settingsConnect.channels.wechat.v2Hint')}
           </p>
         </div>
       </div>
@@ -1833,11 +1845,11 @@ function WeChatConfigPanel({ health, healthErr }: {
     <>
       <div className="settings-channels-status">
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">后端 v2 channels</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2StatusLabel')}</span>
           <span className="settings-channels-status-value ok">running</span>
         </div>
         <div className="settings-channels-status-row">
-          <span className="settings-channels-status-label">已启动频道总数</span>
+          <span className="settings-channels-status-label">{t('settingsConnect.channels.v2CountLabel')}</span>
           <span className="settings-channels-status-value">{health?.v2_channels_count ?? 0}</span>
         </div>
       </div>
@@ -1865,22 +1877,22 @@ function WeChatConfigPanel({ health, healthErr }: {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={{ fontSize: '15px' }}>💡</span>
             <strong style={{ fontSize: '13px', color: '#07c160' }}>
-              如何用手机「普通微信」直接与柳如烟 Agent 聊天？（企业微信插件通道）
+              {t('settingsConnect.channels.wechat.guideTitle')}
             </strong>
           </div>
           <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-            {showGuide ? '收起指引 ▲' : '查看 1 分钟接入步骤 ▼'}
+            {showGuide ? t('settingsConnect.channels.wechat.guideCollapse') : t('settingsConnect.channels.wechat.guideExpand')}
           </span>
         </div>
 
         {showGuide && (
           <div style={{ marginTop: '10px', fontSize: '12px', lineHeight: '1.8', color: 'var(--text-secondary)' }}>
-            <div>1. 电脑浏览器访问 <a href="https://work.weixin.qq.com" target="_blank" rel="noreferrer" style={{ color: '#07c160', fontWeight: 600 }}>work.weixin.qq.com</a> 免费注册一个企业（个人 1 分钟微信扫码即开，无需企业执照）。</div>
-            <div>2. 在管理后台「应用管理」→「自建」点击创建应用（如“柳如烟助手”），填入名称上传头像即可获得 <code>AgentId</code> 与 <code>Secret</code>。</div>
-            <div>3. 在「我的企业」页面底部，复制 <code>企业 ID (CorpID)</code>。</div>
-            <div>4. 在「微工作台」中找到「微信插件」，<strong>直接用手机普通微信扫描企业二维码</strong>关注！</div>
+            <div>{t('settingsConnect.channels.wechat.guideStep1Pre')} <a href="https://work.weixin.qq.com" target="_blank" rel="noreferrer" style={{ color: '#07c160', fontWeight: 600 }}>work.weixin.qq.com</a> {t('settingsConnect.channels.wechat.guideStep1Post')}</div>
+            <div>{t('settingsConnect.channels.wechat.guideStep2Pre')} <code>AgentId</code> {t('settingsConnect.channels.wechat.guideStep2Mid')} <code>Secret</code>。</div>
+            <div>{t('settingsConnect.channels.wechat.guideStep3Pre')} <code>{t('settingsConnect.channels.wechat.guideStep3Code')}</code>。</div>
+            <div>{t('settingsConnect.channels.wechat.guideStep4Pre')}<strong>{t('settingsConnect.channels.wechat.guideStep4Strong')}</strong>{t('settingsConnect.channels.wechat.guideStep4Post')}</div>
             <div style={{ color: 'var(--text-color)', marginTop: '4px', fontWeight: 600 }}>
-              ✨ 接入后手机普通微信会增加一个应用聊天窗，随时随地与柳如烟的角色对话，享受官方标准接口与 0 封号保障。
+              {t('settingsConnect.channels.wechat.guideTip')}
             </div>
           </div>
         )}
@@ -1888,7 +1900,7 @@ function WeChatConfigPanel({ health, healthErr }: {
 
       <section className="settings-dingtalk-list">
         <div className="settings-table-header">
-          <span className="settings-table-title">微信账号 ({configs.length})</span>
+          <span className="settings-table-title">{t('settingsConnect.channels.wechat.listTitle', { count: configs.length })}</span>
           <div className="settings-table-actions">
             <button
               type="button"
@@ -1896,14 +1908,14 @@ function WeChatConfigPanel({ health, healthErr }: {
               onClick={() => setEditing('create')}
               disabled={editing === 'create'}
             >
-              <Plus size={13} /> 新增账号
+              <Plus size={13} /> {t('settingsConnect.channels.common.addAccount')}
             </button>
           </div>
         </div>
 
         {loading && (
           <div className="settings-fetcher-loading">
-            <Loader2 size={14} className="spin" /> 加载中…
+            <Loader2 size={14} className="spin" /> {t('settingsConnect.channels.common.loading')}
           </div>
         )}
         {loadErr && (
@@ -1916,8 +1928,8 @@ function WeChatConfigPanel({ health, healthErr }: {
           <div className="settings-coming-soon" style={{ marginTop: 8 }}>
             <AlertCircle size={18} style={{ flexShrink: 0 }} />
             <div className="settings-coming-soon-text">
-              <strong>还没有微信账号</strong>
-              <p>点击右上角"新增账号"配置企业微信自建应用的 CorpID / Secret / AgentId，机器人即可上线并推送至普通微信。</p>
+              <strong>{t('settingsConnect.channels.wechat.emptyTitle')}</strong>
+              <p>{t('settingsConnect.channels.wechat.emptyDesc')}</p>
             </div>
           </div>
         )}
@@ -1974,13 +1986,14 @@ function WeChatConfigCard({ config, agents, onEdit, onChanged }: {
   onEdit: () => void
   onChanged: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog()
 
   const agentName = agents.find((a) => a.id === config.config.default_agent)?.name
     || config.config.default_agent
-    || '未设置'
+    || t('settingsConnect.channels.common.notSet')
   const corpId = String(config.config.corp_id || '')
   const maskedCorpId = corpId.length > 8
     ? `${corpId.slice(0, 4)}***${corpId.slice(-4)}`
@@ -1998,14 +2011,14 @@ function WeChatConfigCard({ config, agents, onEdit, onChanged }: {
       }
       await onChanged()
     } catch (e: any) {
-      setErr(e.message || '操作失败')
+      setErr(e.message || t('settingsConnect.channels.common.actionFailed'))
     } finally {
       setBusy(false)
     }
   }, [onChanged])
 
   const handleDelete = async () => {
-    const ok = await askConfirm('删除微信账号', `确定删除微信账号 「${config.id}」 吗？如果正在运行会立即停止。`, 'danger', '删除')
+    const ok = await askConfirm(t('settingsConnect.channels.wechat.deleteTitle'), t('settingsConnect.channels.wechat.deleteMsg', { id: config.id }), 'danger', t('settingsConnect.channels.common.delete'))
     if (!ok) return
     await callAndRefresh(`/v2/channels/configs/${encodeURIComponent(config.id)}`, 'DELETE')
   }
@@ -2031,7 +2044,7 @@ function WeChatConfigCard({ config, agents, onEdit, onChanged }: {
           </span>
         </div>
         <div className="settings-dingtalk-card-actions">
-          <label className="settings-dingtalk-switch" title={config.enabled ? '点击禁用' : '点击启用'}>
+          <label className="settings-dingtalk-switch" title={config.enabled ? t('settingsConnect.channels.wechat.switchDisableTitle') : t('settingsConnect.channels.wechat.switchEnableTitle')}>
             <input
               type="checkbox"
               checked={config.enabled}
@@ -2045,16 +2058,16 @@ function WeChatConfigCard({ config, agents, onEdit, onChanged }: {
             className="settings-dingtalk-btn"
             onClick={onEdit}
             disabled={busy}
-            title="编辑"
+            title={t('settingsConnect.channels.common.edit')}
           >
-            编辑
+            {t('settingsConnect.channels.common.edit')}
           </button>
           <button
             type="button"
             className="settings-dingtalk-btn settings-dingtalk-btn-danger"
             onClick={handleDelete}
             disabled={busy}
-            title="删除"
+            title={t('settingsConnect.channels.common.delete')}
           >
             <Trash2 size={12} />
           </button>
@@ -2063,19 +2076,19 @@ function WeChatConfigCard({ config, agents, onEdit, onChanged }: {
 
       <div className="settings-dingtalk-card-body">
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">企业 ID (CorpID)</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.wechat.guideStep3Code')}</span>
           <span className="settings-dingtalk-value font-mono">{maskedCorpId}</span>
         </div>
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">应用 AgentId</span>
-          <span className="settings-dingtalk-value font-mono">{agentId || '未配置'}</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.wechat.agentIdLabel')}</span>
+          <span className="settings-dingtalk-value font-mono">{agentId || t('settingsConnect.channels.wechat.notConfigured')}</span>
         </div>
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">默认路由角色</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.wechat.defaultRouteLabel')}</span>
           <span className="settings-dingtalk-value">{agentName}</span>
         </div>
         <div className="settings-dingtalk-row">
-          <span className="settings-dingtalk-label">消息推送目标</span>
+          <span className="settings-dingtalk-label">{t('settingsConnect.channels.wechat.touserLabel')}</span>
           <span className="settings-dingtalk-value font-mono">{config.config.touser || '@all'}</span>
         </div>
         {config.last_error && (
@@ -2120,6 +2133,7 @@ function WeChatConfigForm({
   onCancel: () => void
   onSaved: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const isCreate = mode === 'create'
   const hasExistingSecret = !isCreate && Boolean(initial?.config.corp_secret)
 
@@ -2155,11 +2169,11 @@ function WeChatConfigForm({
     const corpSecret = form.corp_secret.trim()
 
     if (!corpId) {
-      setTestResult({ ok: false, message: '请先填写企业 ID (CorpID)' })
+      setTestResult({ ok: false, message: t('settingsConnect.channels.wechat.testErrCorpId') })
       return
     }
     if (!corpSecret && !hasExistingSecret) {
-      setTestResult({ ok: false, message: '请先填写应用 Secret' })
+      setTestResult({ ok: false, message: t('settingsConnect.channels.wechat.testErrSecret') })
       return
     }
 
@@ -2174,12 +2188,12 @@ function WeChatConfigForm({
         }),
       })
       if (!res.ok) {
-        throw new Error(`测试接口返回 HTTP ${res.status}`)
+        throw new Error(t('settingsConnect.channels.wechat.testErrHttp', { status: res.status }))
       }
       const data = await res.json()
       setTestResult(data)
     } catch (e: any) {
-      setTestResult({ ok: false, message: e.message || '网络连接失败' })
+      setTestResult({ ok: false, message: e.message || t('settingsConnect.channels.wechat.testErrNetwork') })
     } finally {
       setTesting(false)
     }
@@ -2189,15 +2203,15 @@ function WeChatConfigForm({
     setErr(null)
     if (isCreate) {
       const id = form.id.trim()
-      if (!id) return setErr('账号 ID 不能为空（用于本地唯一标识，建议 wechat-公司名）')
-      if (existingIds.has(id)) return setErr(`账号 ID "${id}" 已存在`)
+      if (!id) return setErr(t('settingsConnect.channels.wechat.errIdEmpty'))
+      if (existingIds.has(id)) return setErr(t('settingsConnect.channels.common.errIdExists', { id: id }))
     }
-    if (!form.corp_id.trim()) return setErr('企业 ID (CorpID) 不能为空')
-    if (isCreate && !form.corp_secret.trim()) return setErr('应用 Secret 不能为空')
-    if (!form.agent_id.trim()) return setErr('应用 AgentId 不能为空')
-    if (!form.default_agent) return setErr('请选择默认角色（角色列表加载中？）')
+    if (!form.corp_id.trim()) return setErr(t('settingsConnect.channels.wechat.errCorpIdEmpty'))
+    if (isCreate && !form.corp_secret.trim()) return setErr(t('settingsConnect.channels.wechat.errSecretEmpty'))
+    if (!form.agent_id.trim()) return setErr(t('settingsConnect.channels.wechat.errAgentIdEmpty'))
+    if (!form.default_agent) return setErr(t('settingsConnect.channels.common.errNoDefaultAgent'))
     if (agents.length > 0 && !agents.some((a) => a.id === form.default_agent)) {
-      return setErr(`默认角色 "${form.default_agent}" 不在当前 agents 列表`)
+      return setErr(t('settingsConnect.channels.common.errAgentMissingShort', { id: form.default_agent }))
     }
 
     const configPayload: Record<string, any> = {
@@ -2238,7 +2252,7 @@ function WeChatConfigForm({
       }
       await onSaved()
     } catch (e: any) {
-      setErr(e.message || '保存失败')
+      setErr(e.message || t('settingsConnect.channels.common.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -2247,7 +2261,7 @@ function WeChatConfigForm({
   return (
     <div className="settings-dingtalk-form">
       <div className="settings-dingtalk-form-head">
-        <span>{isCreate ? '新增微信 / 企业微信账号' : `编辑：${initial?.id}`}</span>
+        <span>{isCreate ? t('settingsConnect.channels.wechat.addTitle') : t('settingsConnect.channels.common.editHeading', { id: initial?.id })}</span>
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
           <X size={12} />
         </button>
@@ -2256,7 +2270,7 @@ function WeChatConfigForm({
       <div className="settings-dingtalk-form-body">
         {isCreate && (
           <div className="settings-conn-row">
-            <label className="settings-conn-label">账号 ID</label>
+            <label className="settings-conn-label">{t('settingsConnect.channels.common.accountId')}</label>
             <div className="settings-conn-input">
               <input
                 type="text"
@@ -2269,7 +2283,7 @@ function WeChatConfigForm({
         )}
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">企业 ID (CorpID)</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.wechat.guideStep3Code')}</label>
           <div className="settings-conn-input">
             <input
               type="text"
@@ -2281,12 +2295,12 @@ function WeChatConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">应用 Secret</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.wechat.secretLabel')}</label>
           <div className="settings-conn-input" style={{ position: 'relative' }}>
             <input
               type={showSecret ? 'text' : 'password'}
               value={form.corp_secret}
-              placeholder={hasExistingSecret ? '••••••••（未修改）' : '自建应用 Secret'}
+              placeholder={hasExistingSecret ? t('settingsConnect.channels.wechat.secretKeepPlaceholder') : t('settingsConnect.channels.wechat.secretPlaceholder')}
               onChange={(e) => update('corp_secret', e.target.value)}
             />
             <button
@@ -2301,7 +2315,7 @@ function WeChatConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">应用 AgentId</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.wechat.agentIdLabel')}</label>
           <div className="settings-conn-input">
             <input
               type="text"
@@ -2313,7 +2327,7 @@ function WeChatConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">默认路由角色</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.wechat.defaultRouteLabel')}</label>
           <div className="settings-conn-input">
             <select
               value={form.default_agent}
@@ -2329,19 +2343,19 @@ function WeChatConfigForm({
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">消息推送目标</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.wechat.touserLabel')}</label>
           <div className="settings-conn-input">
             <input
               type="text"
               value={form.touser}
-              placeholder="@all 或具体成员账号"
+              placeholder={t('settingsConnect.channels.wechat.touserPlaceholder')}
               onChange={(e) => update('touser', e.target.value)}
             />
           </div>
         </div>
 
         <div className="settings-conn-row">
-          <label className="settings-conn-label">开机即启动</label>
+          <label className="settings-conn-label">{t('settingsConnect.channels.wechat.autoStartLabel')}</label>
           <div className="settings-conn-input" style={{ display: 'flex', alignItems: 'center', height: '32px' }}>
             <label className="settings-dingtalk-switch">
               <input
@@ -2364,7 +2378,7 @@ function WeChatConfigForm({
             style={{ width: '100%', justifyContent: 'center', padding: '6px 12px' }}
           >
             {testing ? <Loader2 size={13} className="spin" /> : null}
-            <span>{testing ? '正在测试企业微信 API 认证…' : '🔍 测试凭证连通性'}</span>
+            <span>{testing ? t('settingsConnect.channels.wechat.testingBtn') : t('settingsConnect.channels.wechat.testBtn')}</span>
           </button>
 
           {testResult && (
@@ -2393,7 +2407,7 @@ function WeChatConfigForm({
 
       <div className="settings-dingtalk-form-foot">
         <button type="button" className="settings-dingtalk-btn" onClick={onCancel} disabled={saving}>
-          取消
+          {t('settingsConnect.channels.common.cancel')}
         </button>
         <button
           type="button"
@@ -2403,7 +2417,7 @@ function WeChatConfigForm({
           style={{ background: '#07c160', borderColor: '#07c160' }}
         >
           {saving ? <Loader2 size={12} className="spin" /> : <CheckCircle2 size={12} />}
-          {isCreate ? '创建并启动' : '保存修改'}
+          {isCreate ? t('settingsConnect.channels.common.createAndStart') : t('settingsConnect.channels.common.saveChanges')}
         </button>
       </div>
     </div>
@@ -2415,17 +2429,18 @@ function WeChatConfigForm({
    ======================================================================== */
 
 function PlannedChannelDetail({ channel }: { channel: ChannelDef }) {
+  const { t } = useI18n()
   return (
     <div className="settings-coming-soon">
       <AlertCircle size={20} style={{ flexShrink: 0 }} />
       <div className="settings-coming-soon-text">
-        <strong>{channel.name}：规划中</strong>
+        <strong>{t('settingsConnect.channels.planned.title', { name: channel.name })}</strong>
         <p>
-          这个频道还没有后端实现。等 v2 channels 系统接入 {channel.name} 适配器后，会出现在这里供你配置。
+          {t('settingsConnect.channels.planned.desc', { name: channel.name })}
         </p>
         <p className="settings-coming-soon-current">
-          关注后续版本，或在 <code>backend/channels/</code> 下贡献一个 adapter——参考现有的
-          <code> dingtalk.py</code> / <code>web.py</code> 实现即可。
+          {t('settingsConnect.channels.planned.contribPre')} <code>backend/channels/</code> {t('settingsConnect.channels.planned.contribMid')}
+          <code> dingtalk.py</code> / <code>web.py</code> {t('settingsConnect.channels.planned.contribPost')}
         </p>
       </div>
     </div>

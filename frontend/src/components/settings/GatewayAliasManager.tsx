@@ -31,6 +31,7 @@ import {
   listGatewayAliases,
   updateGatewayAlias,
 } from '../../api/gateway'
+import { useI18n } from '../../i18n'
 
 export interface GatewayAliasManagerProps {
   enabled: boolean
@@ -43,6 +44,7 @@ export default function GatewayAliasManager({
   models,
   onAliasesChange,
 }: GatewayAliasManagerProps) {
+  const { t } = useI18n()
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog()
   const [aliases, setAliases] = useState<GatewayAliasMap>({})
   const [unhealthy, setUnhealthy] = useState<Record<string, GatewayHealthState>>({})
@@ -132,10 +134,10 @@ export default function GatewayAliasManager({
 
   const onDelete = async (name: string) => {
     const ok = await askConfirm(
-      '删除模型映射',
-      `删除别名「${name}」？\n\n使用此别名的外部客户端将立即返回 404。`,
+      t('settingsConnect.gwAliases.confirmDeleteTitle'),
+      t('settingsConnect.gwAliases.confirmDeleteBody', { name: name }),
       'danger',
-      '删除',
+      t('settingsConnect.gwAliases.confirmDeleteBtn'),
     )
     if (!ok) return
     setError(null)
@@ -187,10 +189,10 @@ export default function GatewayAliasManager({
       <section className="gw-section">
         <div className="gw-section-head">
           <div className="gw-section-title-group">
-            <span className="gw-section-title">模型别名与故障切换链</span>
+            <span className="gw-section-title">{t('settingsConnect.gwAliases.sectionTitle')}</span>
             <span className="gw-count-pill">{aliasNames.length}</span>
             {unhealthyEntries.length > 0 && (
-              <span className="gw-pill-danger">{unhealthyEntries.length} 个服务商冷却中</span>
+              <span className="gw-pill-danger">{t('settingsConnect.gwAliases.coolingCount', { count: unhealthyEntries.length })}</span>
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -199,8 +201,8 @@ export default function GatewayAliasManager({
               className="gw-btn-icon is-bordered"
               onClick={() => void refresh()}
               disabled={loading}
-              title="刷新映射与节点状态"
-              aria-label="刷新映射与节点状态"
+              title={t('settingsConnect.gwAliases.refreshAria')}
+              aria-label={t('settingsConnect.gwAliases.refreshAria')}
             >
               <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             </button>
@@ -211,7 +213,7 @@ export default function GatewayAliasManager({
               disabled={editing === '__new__'}
             >
               <Plus size={13} />
-              <span>新建映射</span>
+              <span>{t('settingsConnect.gwAliases.newAlias')}</span>
             </button>
           </div>
         </div>
@@ -220,7 +222,7 @@ export default function GatewayAliasManager({
           <div className="gw-alert is-error">
             <AlertCircle size={14} />
             <span className="gw-alert-text">{error}</span>
-            <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label="关闭错误">
+            <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label={t('settingsConnect.gateway.closeErrorAria')}>
               ×
             </button>
           </div>
@@ -248,21 +250,20 @@ export default function GatewayAliasManager({
         {loading && aliasNames.length === 0 ? (
           <div className="gw-card gw-loading">
             <Loader2 size={14} className="spin" />
-            <span>正在加载映射规则…</span>
+            <span>{t('settingsConnect.gwAliases.loading')}</span>
           </div>
         ) : aliasNames.length === 0 && editing !== '__new__' ? (
           <div className="gw-card gw-empty-card">
             <div className="gw-empty-icon">
               <Layers size={18} />
             </div>
-            <div className="gw-empty-title">还没有模型映射</div>
+            <div className="gw-empty-title">{t('settingsConnect.gwAliases.emptyTitle')}</div>
             <p className="gw-empty-desc">
-              为外部客户端定义逻辑别名（如 <code className="gw-inline-code">claude-opus</code>），
-              并配置多个候选模型；主节点异常时自动无缝降级切换。
+              {t('settingsConnect.gwAliases.emptyDescPre')} <code className="gw-inline-code">claude-opus</code>{t('settingsConnect.gwAliases.emptyDescPost')}
             </p>
             <button type="button" className="gw-btn-primary" onClick={startCreate}>
               <Plus size={13} />
-              <span>新建映射</span>
+              <span>{t('settingsConnect.gwAliases.newAlias')}</span>
             </button>
           </div>
         ) : aliasNames.length > 0 ? (
@@ -299,20 +300,20 @@ export default function GatewayAliasManager({
                       <code className="gw-alias-badge">{name}</code>
                       <span className="gw-meta-chip">
                         {entry.candidates.length === 1
-                          ? '固定路由'
-                          : `${entry.candidates.length} 级故障切换`}
+                          ? t('settingsConnect.gwAliases.fixedRoute')
+                          : t('settingsConnect.gwAliases.failoverTiers', { count: entry.candidates.length })}
                       </span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                       <button type="button" className="gw-btn-ghost" onClick={() => startEdit(name)}>
-                        编辑
+                        {t('settingsConnect.gwAliases.edit')}
                       </button>
                       <button
                         type="button"
                         className="gw-btn-icon is-danger"
                         onClick={() => void onDelete(name)}
-                        title="删除此映射"
-                        aria-label={`删除映射 ${name}`}
+                        title={t('settingsConnect.gwAliases.deleteTitle')}
+                        aria-label={t('settingsConnect.gwAliases.deleteAria', { name: name })}
                       >
                         <Trash2 size={13.5} />
                       </button>
@@ -337,7 +338,7 @@ export default function GatewayAliasManager({
                             className={`gw-chain-node ${bad ? 'is-unhealthy' : ''}`}
                             title={
                               bad
-                                ? `${c} · 冷却中（${bad.failure_kind}，剩余 ${bad.remaining_secs}s）`
+                                ? t('settingsConnect.gwAliases.nodeCoolingTitle', { id: c, kind: bad.failure_kind, secs: bad.remaining_secs })
                                 : c
                             }
                           >
@@ -349,7 +350,7 @@ export default function GatewayAliasManager({
                             </span>
                             {bad && (
                               <span style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
-                                · 冷却 {bad.remaining_secs}s
+                                {t('settingsConnect.gwAliases.nodeCoolingBadge', { secs: bad.remaining_secs })}
                               </span>
                             )}
                           </span>
@@ -364,8 +365,7 @@ export default function GatewayAliasManager({
         ) : null}
 
         <p className="gw-foot-note">
-          外部客户端的 <code className="gw-inline-code">model</code> 字段填写别名后，网关将按候选顺序自动尝试；
-          遇 401 / 429 / 5xx 或超时自动切至下一候选，客户端无感知。
+          {t('settingsConnect.gwAliases.footPre')} <code className="gw-inline-code">model</code> {t('settingsConnect.gwAliases.footPost')}
         </p>
       </section>
 
@@ -376,12 +376,12 @@ export default function GatewayAliasManager({
             <div className="gw-section-title-group">
               <AlertCircle size={13.5} style={{ color: 'var(--gw-danger)' }} />
               <span className="gw-section-title" style={{ color: 'var(--gw-danger)' }}>
-                暂不可用 · 冷却中的服务商
+                {t('settingsConnect.gwAliases.unhealthyTitle')}
               </span>
             </div>
             <button type="button" className="gw-btn-ghost" onClick={() => void onClearHealth()}>
               <RotateCcw size={12} />
-              <span>全部恢复</span>
+              <span>{t('settingsConnect.gwAliases.resetAll')}</span>
             </button>
           </div>
           <div className="gw-card is-clipped gw-divider-y">
@@ -390,7 +390,7 @@ export default function GatewayAliasManager({
                 <code className="gw-inline-code">{pid}</code>
                 <span className="gw-pill-danger">{st.failure_kind}</span>
                 <span className="gw-tabular" style={{ color: 'var(--gw-text-2)' }}>
-                  剩余 {st.remaining_secs}s
+                  {t('settingsConnect.gwAliases.remainingSecs', { secs: st.remaining_secs })}
                 </span>
                 {st.error_message && (
                   <span style={{ color: 'var(--gw-text-3)', marginLeft: 'auto', overflowWrap: 'anywhere' }}>
@@ -433,6 +433,7 @@ function stripProvider(id: string): string {
 }
 
 function AliasEditor(props: EditorProps) {
+  const { t } = useI18n()
   const {
     isNew,
     name,
@@ -458,40 +459,40 @@ function AliasEditor(props: EditorProps) {
     <div className="gw-form-drawer">
       <div className="gw-section-head" style={{ padding: 0 }}>
         <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--gw-text)' }}>
-          {isNew ? '新建模型映射' : `编辑映射：${name}`}
+          {isNew ? t('settingsConnect.gwAliases.editorNewTitle') : t('settingsConnect.gwAliases.editorEditTitle', { name: name })}
         </span>
         <div className="gw-form-actions">
           <button type="button" className="gw-btn-ghost" onClick={onCancel}>
-            取消
+            {t('settingsConnect.gwAliases.cancel')}
           </button>
           <button type="button" className="gw-btn-primary" onClick={onSave} disabled={!canSave}>
             <CheckCircle2 size={13} />
-            <span>保存映射</span>
+            <span>{t('settingsConnect.gwAliases.save')}</span>
           </button>
         </div>
       </div>
 
       <div className="gw-field-group">
-        <label className="gw-field-label">别名名称（外部客户端 model 字段填写此值）</label>
+        <label className="gw-field-label">{t('settingsConnect.gwAliases.nameLabel')}</label>
         <input
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
           disabled={!isNew}
-          placeholder="例如：claude-opus / fast / cheap"
+          placeholder={t('settingsConnect.gwAliases.namePlaceholder')}
           className="gw-input gw-mono"
         />
         <span className="gw-field-hint">
-          仅允许字母、数字、<code className="gw-inline-code">.</code>{' '}
-          <code className="gw-inline-code">_</code> <code className="gw-inline-code">-</code>，1–64 字符，不能包含{' '}
-          <code className="gw-inline-code">:</code> 或 <code className="gw-inline-code">/</code>
+          {t('settingsConnect.gwAliases.nameHintPre')}<code className="gw-inline-code">.</code>{' '}
+          <code className="gw-inline-code">_</code> <code className="gw-inline-code">-</code>{t('settingsConnect.gwAliases.nameHintMid')}{' '}
+          <code className="gw-inline-code">:</code> {t('settingsConnect.gwAliases.nameHintOr')} <code className="gw-inline-code">/</code>
         </span>
       </div>
 
       <div className="gw-field-group">
-        <label className="gw-field-label">候选优先级（从上到下依次降级尝试）</label>
+        <label className="gw-field-label">{t('settingsConnect.gwAliases.candidatesLabel')}</label>
         {candidates.length === 0 && (
-          <span className="gw-field-hint">尚未添加候选模型，请从下方下拉菜单加入。</span>
+          <span className="gw-field-hint">{t('settingsConnect.gwAliases.candidatesEmpty')}</span>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {candidates.map((c, idx) => {
@@ -521,14 +522,14 @@ function AliasEditor(props: EditorProps) {
                     {c}
                   </code>
                 </div>
-                {bad && <span className="gw-pill-danger">冷却中（{bad.failure_kind}）</span>}
+                {bad && <span className="gw-pill-danger">{t('settingsConnect.gwAliases.coolingKind', { kind: bad.failure_kind })}</span>}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                   <button
                     type="button"
                     className="gw-btn-icon is-sm"
                     onClick={() => onMoveCandidate(idx, -1)}
                     disabled={idx === 0}
-                    title="上移优先级"
+                    title={t('settingsConnect.gwAliases.moveUpTitle')}
                   >
                     <ArrowUp size={12.5} />
                   </button>
@@ -537,7 +538,7 @@ function AliasEditor(props: EditorProps) {
                     className="gw-btn-icon is-sm"
                     onClick={() => onMoveCandidate(idx, 1)}
                     disabled={idx === candidates.length - 1}
-                    title="下移优先级"
+                    title={t('settingsConnect.gwAliases.moveDownTitle')}
                   >
                     <ArrowDown size={12.5} />
                   </button>
@@ -545,7 +546,7 @@ function AliasEditor(props: EditorProps) {
                     type="button"
                     className="gw-btn-icon is-sm is-danger"
                     onClick={() => onRemoveCandidate(idx)}
-                    title="移除候选"
+                    title={t('settingsConnect.gwAliases.removeCandidateTitle')}
                   >
                     <X size={12.5} />
                   </button>
@@ -562,7 +563,7 @@ function AliasEditor(props: EditorProps) {
             className="gw-select"
             style={{ flex: 1 }}
           >
-            <option value="">— 选择一个模型加入候选链 —</option>
+            <option value="">{t('settingsConnect.gwAliases.pickPlaceholder')}</option>
             {available.map((m) => {
               const provider = m.provider_name || m.provider || ''
               const model = stripProvider(m.id)
@@ -586,18 +587,18 @@ function AliasEditor(props: EditorProps) {
             disabled={!pickValue}
           >
             <Plus size={13} />
-            <span>加入</span>
+            <span>{t('settingsConnect.gwAliases.addCandidate')}</span>
           </button>
         </div>
       </div>
 
       <div className="gw-field-group">
-        <label className="gw-field-label">备注说明（可选）</label>
+        <label className="gw-field-label">{t('settingsConnect.gwAliases.descLabel')}</label>
         <input
           type="text"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder="例如：首选主中转，异常自动切官方直连"
+          placeholder={t('settingsConnect.gwAliases.descPlaceholder')}
           className="gw-input"
         />
       </div>

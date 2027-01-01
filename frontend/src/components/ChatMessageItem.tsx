@@ -16,6 +16,7 @@ import {
   isSameArchivedTaskBatches,
   type ArchivedTaskBatch,
 } from './ArchivedTasksBadge'
+import { useI18n } from '../i18n'
 
 interface AskUserAnswerPayload {
   kind: 'ask_user_answer'
@@ -47,17 +48,18 @@ function parseAskUserAnswerPayload(segments: ContentSegment[]): AskUserAnswerPay
 }
 
 function AskUserAnswerSummary({ payload }: { payload: AskUserAnswerPayload }) {
+  const { t } = useI18n()
   return (
-    <div className="ask-answer-summary" aria-label="已提交回答">
+    <div className="ask-answer-summary" aria-label={t('chat.msg.askSubmitted')}>
       <div className="ask-answer-summary-head">
         <CheckCircle2 size={14} />
-        <span>已提交回答</span>
+        <span>{t('chat.msg.askSubmitted')}</span>
       </div>
       <div className="ask-answer-summary-list">
         {payload.answers.map((item, index) => (
           <div key={index} className="ask-answer-summary-item">
             {item.question && <div className="ask-answer-summary-question">{item.question}</div>}
-            <div className="ask-answer-summary-answer">{item.answer || '未填写'}</div>
+            <div className="ask-answer-summary-answer">{item.answer || t('chat.msg.askEmpty')}</div>
           </div>
         ))}
       </div>
@@ -129,6 +131,7 @@ function ChatMessageItem({
   isBusy,
   sessionId,
 }: ChatMessageItemProps) {
+  const { locale, t } = useI18n()
   // v4 (2026-05-22) L2 原地编辑：本地展开/收起 state，不上提到父级
   // （编辑器是组件局部 UI 模态，没必要污染父级 store / re-render）
   const [isInplaceEditing, setIsInplaceEditing] = useState(false)
@@ -178,9 +181,10 @@ function ChatMessageItem({
           segments: message.segments,
           content: message.content,
           askStatesByAskId,
+          locale,
         })
       : null),
-    [askStatesByAskId, message.content, message.isStreaming, message.role, message.segments],
+    [askStatesByAskId, locale, message.content, message.isStreaming, message.role, message.segments],
   )
   const isWaitingFirstChunk = waitingStatus?.phase === 'waiting_first'
   return (
@@ -198,7 +202,7 @@ function ChatMessageItem({
             imageClassName="message-avatar-img"
             plainClassName="message-avatar-fallback"
           />
-        ) : '我'}
+        ) : t('chat.msg.me')}
       </div>
 
       <div className="message-body">
@@ -206,7 +210,7 @@ function ChatMessageItem({
           className="message-header"
           nameClassName="message-name"
           timeClassName="message-time"
-          name={message.role === 'assistant' ? (sourceAgent?.name || '助手') : '我'}
+          name={message.role === 'assistant' ? (sourceAgent?.name || t('chat.msg.assistantFallback')) : t('chat.msg.me')}
           time={timeLabel}
           order={message.role === 'assistant' ? 'name-first' : 'time-first'}
         />
@@ -308,7 +312,7 @@ function ChatMessageItem({
                     active={isInplaceEditing}
                     disabled={isBusy}
                     title={message.role === 'user'
-                      ? '编辑消息：保存 = 只改文字；发送 = 替换之后对话重新提问'
+                      ? t('chat.msg.editUserTitle')
                       : undefined}
                   />
                 )}
@@ -321,9 +325,9 @@ function ChatMessageItem({
             {message.role === 'assistant' && typeof message.credits_used === 'number' && Number.isFinite(message.credits_used) && (
               <span
                 className="message-credit-cost"
-                title={`本轮回复共消耗 ${message.credits_used.toFixed(2)} credits`}
+                title={t('chat.msg.creditsCostTitle', { credits: message.credits_used.toFixed(2) })}
               >
-                <span>共消耗</span>
+                <span>{t('chat.msg.creditsCostLabel')}</span>
                 <svg className="message-credit-diamond" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M8 1.5L13.5 8L8 14.5L2.5 8L8 1.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
                 </svg>

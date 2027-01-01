@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { useI18n } from '../i18n'
 import {
   formatFileSize,
   getCachedUploadedFileMeta,
@@ -86,6 +87,7 @@ interface ImageLightboxProps {
  *  - 通过 React portal 挂到 document.body，规避祖先 stacking context
  */
 export default function ImageLightbox({ src, alt, caption, subCaption, onClose }: ImageLightboxProps) {
+  const { t } = useI18n()
   const [view, setView] = useState<LightboxViewState>({ scale: 1, x: 0, y: 0 })
   const [dragging, setDragging] = useState(false)
   const [probedMeta, setProbedMeta] = useState<UploadedFileMeta | null>(() =>
@@ -280,8 +282,8 @@ export default function ImageLightbox({ src, alt, caption, subCaption, onClose }
           onClose()
         }}
         onMouseDown={stop}
-        aria-label="关闭预览"
-        title="关闭 (Esc)"
+        aria-label={t('chatx.lightbox.closePreviewAria')}
+        title={t('chatx.lightbox.closeTitle')}
       >
         <X size={16} />
       </button>
@@ -310,14 +312,14 @@ export default function ImageLightbox({ src, alt, caption, subCaption, onClose }
             {effectiveSubCaption && <span className="lr-image-lightbox-caption-sub">{effectiveSubCaption}</span>}
           </div>
         )}
-        <div className="lr-image-lightbox-toolbar" role="toolbar" aria-label="图片缩放控制">
+        <div className="lr-image-lightbox-toolbar" role="toolbar" aria-label={t('chatx.lightbox.zoomToolbarAria')}>
           <button
             type="button"
             className="lr-image-lightbox-tool-btn"
             onClick={() => zoomByFactorAtCenter(1 / LIGHTBOX_BUTTON_STEP)}
             disabled={view.scale <= LIGHTBOX_MIN_ZOOM}
-            aria-label="缩小"
-            title="缩小 (-)"
+            aria-label={t('chatx.lightbox.zoomOutAria')}
+            title={t('chatx.lightbox.zoomOutTitle')}
           >
             <ZoomOut size={14} />
           </button>
@@ -325,8 +327,8 @@ export default function ImageLightbox({ src, alt, caption, subCaption, onClose }
             type="button"
             className="lr-image-lightbox-zoom-readout"
             onClick={resetView}
-            title="点击重置为 100% (0)"
-            aria-label={`当前缩放 ${zoomPercent}%，点击重置`}
+            title={t('chatx.lightbox.reset100Title')}
+            aria-label={t('chatx.lightbox.currentZoomAria', { pct: zoomPercent })}
           >
             {zoomPercent}%
           </button>
@@ -335,8 +337,8 @@ export default function ImageLightbox({ src, alt, caption, subCaption, onClose }
             className="lr-image-lightbox-tool-btn"
             onClick={() => zoomByFactorAtCenter(LIGHTBOX_BUTTON_STEP)}
             disabled={view.scale >= LIGHTBOX_MAX_ZOOM}
-            aria-label="放大"
-            title="放大 (+)"
+            aria-label={t('chatx.lightbox.zoomInAria')}
+            title={t('chatx.lightbox.zoomInTitle')}
           >
             <ZoomIn size={14} />
           </button>
@@ -345,8 +347,8 @@ export default function ImageLightbox({ src, alt, caption, subCaption, onClose }
             className="lr-image-lightbox-tool-btn"
             onClick={resetView}
             disabled={!isModified}
-            aria-label="重置缩放"
-            title="重置缩放 (0)"
+            aria-label={t('chatx.lightbox.resetZoomAria')}
+            title={t('chatx.lightbox.resetZoomTitle')}
           >
             <RotateCcw size={13} />
           </button>

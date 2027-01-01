@@ -10,6 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import {
+  AlertTriangle,
   AtSign,
   Check,
   ChevronDown,
@@ -33,10 +34,11 @@ import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import ChatAttachmentChips from './ChatAttachmentChips'
 import {
-  EXECUTION_PERMISSION_OPTIONS,
-  getExecutionPermissionOption,
+  getLocalizedExecutionPermissionOption,
+  getLocalizedExecutionPermissionOptions,
   type ExecutionPermissionMode,
 } from './chatInputModes'
+import { useI18n } from '../i18n'
 import { extractDraggedFiles, hasDraggedFiles } from './ChatInputComposer'
 import { CollabTeamModelsButton } from './CollabAgentModelSwitcher'
 import CollabSpeakerPicker, { CollabSpeakerTrigger } from './CollabSpeakerPicker'
@@ -80,6 +82,10 @@ interface CollabInputComposerProps {
   /** 可选自主协作模式（后台事件驱动自主分工、互助、等待与交付） */
   autonomousMode?: boolean
   onAutonomousModeChange?: (next: boolean) => void
+  /** 自主协作预检态：即将统筹的主理人姓名、参与人数与阻塞原因 */
+  autonomousLeadName?: string | null
+  autonomousMemberCount?: number
+  autonomousBlockReason?: 'min_members' | 'need_lead' | 'has_attachments' | null
   /** 纯净盲审开关：开启后屏蔽角色历史长期记忆（MEMORY.md）与跨会话感知 */
   cleanBlind?: boolean
   onCleanBlindChange?: (next: boolean) => void
@@ -104,6 +110,8 @@ interface CollabInputComposerProps {
   /** 定向追问目标角色（一次性覆盖，发送后自动清空，不改粘性模式） */
   followUpAgent?: Agent | null
   onClearFollowUp?: () => void
+  /** 挂在输入框上方的结构化画布引用胶囊插槽 */
+  canvasQuotesSlot?: ReactNode
   /** 递增即主动聚焦输入框（如点击卡片「追问」后） */
   focusSignal?: number
   onCollabModeChange: (next: CollabComposerMode) => void
@@ -167,30 +175,6 @@ interface ParallelPolicyOption {
   icon: typeof Shield
 }
 
-const PARALLEL_POLICY_OPTIONS: ParallelPolicyOption[] = [
-  {
-    key: 'readonly',
-    label: '只读护栏',
-    description: '默认仅允许只读调研，拦截写文件与命令执行，防止多角色并发写坏同一工作区',
-    accent: 'readonly',
-    icon: Shield,
-  },
-  {
-    key: 'sandbox',
-    label: '沙箱并跑',
-    description: '每路独立 Git Worktree 分支并发改码与跑单测，支持 Diff 横评与一键合并（非 Git 时降级只读）',
-    accent: 'confirm',
-    icon: GitBranch,
-  },
-  {
-    key: 'direct',
-    label: '直写主区',
-    description: '解除并行护栏，各角色按右侧执行权限操作同一工作区（注意并发写文件可能互相覆盖）',
-    accent: 'auto',
-    icon: ShieldOff,
-  },
-]
-
 /**
  * 协作模式输入框（多人聊天）。
  *
@@ -223,6 +207,9 @@ export default function CollabInputComposer({
   collabMode,
   autonomousMode = false,
   onAutonomousModeChange,
+  autonomousLeadName = null,
+  autonomousMemberCount = 0,
+  autonomousBlockReason = null,
   cleanBlind = false,
   onCleanBlindChange,
   permissionMode = 'auto',
@@ -239,6 +226,7 @@ export default function CollabInputComposer({
   hasActiveParallelWave = false,
   followUpAgent = null,
   onClearFollowUp,
+  canvasQuotesSlot,
   focusSignal = 0,
   onCollabModeChange,
   onSpeakersChange,
@@ -246,6 +234,7 @@ export default function CollabInputComposer({
   onSend,
   onStop,
 }: CollabInputComposerProps) {
+  const { locale, t } = useI18n()
   const canParallel = participants.length >= 2
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -265,15 +254,49 @@ export default function CollabInputComposer({
   const [activeMention, setActiveMention] = useState<ActiveCollabMention | null>(null)
   const [mentionIdx, setMentionIdx] = useState(0)
 
-  const selectedPermOption = getExecutionPermissionOption(permissionMode)
+  const executionPermissionOptions = useMemo(
+    () => getLocalizedExecutionPermissionOptions(locale),
+    [locale],
+  )
+  const selectedPermOption = useMemo(
+    () => getLocalizedExecutionPermissionOption(permissionMode, locale),
+    [locale, permissionMode],
+  )
   const SelectedPermIcon = selectedPermOption.icon
+
+  const allParallelPolicyOptions = useMemo<ParallelPolicyOption[]>(
+    () => [
+      {
+        key: 'readonly',
+        label: t('collab.composer.policy.readonly.label'),
+        description: t('collab.composer.policy.readonly.desc'),
+        accent: 'readonly',
+        icon: Shield,
+      },
+      {
+        key: 'sandbox',
+        label: t('collab.composer.policy.sandbox.label'),
+        description: t('collab.composer.policy.sandbox.desc'),
+        accent: 'confirm',
+        icon: GitBranch,
+      },
+      {
+        key: 'direct',
+        label: t('collab.composer.policy.direct.label'),
+        description: t('collab.composer.policy.direct.desc'),
+        accent: 'auto',
+        icon: ShieldOff,
+      },
+    ],
+    [t],
+  )
 
   const parallelPolicyOptions = useMemo(
     () =>
-      PARALLEL_POLICY_OPTIONS.filter((opt) =>
+      allParallelPolicyOptions.filter((opt) =>
         opt.key === 'sandbox' ? Boolean(onWorktreeSandboxChange) : Boolean(onBlindReadOnlyGuardChange),
       ),
-    [onBlindReadOnlyGuardChange, onWorktreeSandboxChange],
+    [allParallelPolicyOptions, onBlindReadOnlyGuardChange, onWorktreeSandboxChange],
   )
   const parallelPolicyKey: ParallelPolicyKey = worktreeSandbox
     ? 'sandbox'
@@ -282,11 +305,11 @@ export default function CollabInputComposer({
       : 'direct'
   const selectedParallelPolicy =
     parallelPolicyOptions.find((opt) => opt.key === parallelPolicyKey)
-    || PARALLEL_POLICY_OPTIONS.find((opt) => opt.key === parallelPolicyKey)
-    || PARALLEL_POLICY_OPTIONS[0]
+    || allParallelPolicyOptions.find((opt) => opt.key === parallelPolicyKey)
+    || allParallelPolicyOptions[0]
   const SelectedPolicyIcon = selectedParallelPolicy.icon
   const showParallelPolicy =
-    parallelPolicyOptions.length > 0 && (collabMode === 'parallel' || hasActiveParallelWave)
+    !autonomousMode && parallelPolicyOptions.length > 0 && (collabMode === 'parallel' || hasActiveParallelWave)
   const speakersKey = speakers.join(',')
 
   const syncToolbarCompactLevel = useCallback(() => {
@@ -321,6 +344,7 @@ export default function CollabInputComposer({
     syncToolbarCompactLevel()
   }, [
     syncToolbarCompactLevel,
+    autonomousMode,
     showParallelPolicy,
     selectedParallelPolicy.key,
     permissionMode,
@@ -417,10 +441,16 @@ export default function CollabInputComposer({
   }, [permPickerOpen])
 
   const readyAttachmentCount = attachments.filter((att) => att.status === 'ok' && Boolean(att.path)).length
+  const effectiveAutonomousBlockReason: 'min_members' | 'need_lead' | 'has_attachments' | null =
+    autonomousMode && !followUpAgent
+      ? (autonomousBlockReason ?? (attachments.length > 0 ? 'has_attachments' : null))
+      : null
   const canSubmit = !isChatting
     && !disabled
     && !hasUploadingAttachments
-    && (Boolean(input.trim()) || readyAttachmentCount > 0)
+    && (autonomousMode && !followUpAgent
+      ? Boolean(input.trim()) && !effectiveAutonomousBlockReason && attachments.length === 0
+      : (Boolean(input.trim()) || readyAttachmentCount > 0))
 
   // @提及候选池：仅限当前场景参与者，支持按角色名或 ID 实时过滤
   const mentionCandidates = useMemo(() => {
@@ -566,7 +596,7 @@ export default function CollabInputComposer({
   }
 
   const handlePaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    if (!onChooseFiles || isChatting || disabled) return
+    if (!onChooseFiles || isChatting || disabled || (autonomousMode && !followUpAgent)) return
     const items = event.clipboardData?.items
     if (!items || items.length === 0) return
     const files: File[] = []
@@ -583,7 +613,7 @@ export default function CollabInputComposer({
   }
 
   const handleDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!onChooseFiles || isChatting || disabled || !hasDraggedFiles(event.dataTransfer)) return
+    if (!onChooseFiles || isChatting || disabled || (autonomousMode && !followUpAgent) || !hasDraggedFiles(event.dataTransfer)) return
     event.preventDefault()
     event.stopPropagation()
     dragDepthRef.current += 1
@@ -591,7 +621,7 @@ export default function CollabInputComposer({
   }
 
   const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!onChooseFiles || isChatting || disabled || !hasDraggedFiles(event.dataTransfer)) return
+    if (!onChooseFiles || isChatting || disabled || (autonomousMode && !followUpAgent) || !hasDraggedFiles(event.dataTransfer)) return
     event.preventDefault()
     event.stopPropagation()
     if (event.dataTransfer) {
@@ -613,7 +643,7 @@ export default function CollabInputComposer({
   const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
     dragDepthRef.current = 0
     setIsDragOver(false)
-    if (!onChooseFiles || isChatting || disabled || !hasDraggedFiles(event.dataTransfer)) return
+    if (!onChooseFiles || isChatting || disabled || (autonomousMode && !followUpAgent) || !hasDraggedFiles(event.dataTransfer)) return
     event.preventDefault()
     event.stopPropagation()
     const files = extractDraggedFiles(event.dataTransfer)
@@ -673,10 +703,10 @@ export default function CollabInputComposer({
           onDrop={handleDrop}
         >
           {activeMention && mentionCandidates.length > 0 && (
-            <div className="collab-mention-menu" role="listbox" aria-label="@提及角色">
+            <div className="collab-mention-menu" role="listbox" aria-label={t('collab.composer.mentionMenuAria')}>
               <div className="collab-mention-menu-head">
                 <AtSign size={11.5} />
-                <span>快速点名（仅所 @ 角色回应本轮）</span>
+                <span>{t('collab.composer.mentionMenuHead')}</span>
               </div>
               <div className="collab-mention-menu-list">
                 {mentionCandidates.map((cand, idx) => (
@@ -715,7 +745,7 @@ export default function CollabInputComposer({
           <div className="collab-followup-bar" role="status">
             <div className="collab-followup-bar-left">
               <CornerDownRight size={13} className="collab-followup-icon" />
-              <span className="collab-followup-label">定向追问</span>
+              <span className="collab-followup-label">{t('collab.composer.followUpLabel')}</span>
               <span className="collab-followup-agent-chip">
                 <span className="collab-followup-avatar">
                   <AgentAvatar
@@ -729,28 +759,57 @@ export default function CollabInputComposer({
                 </span>
                 <span className="collab-followup-agent-name">{followUpAgent.name}</span>
               </span>
-              <span className="collab-followup-hint">本轮仅 TA 独立回应</span>
+              <span className="collab-followup-hint">{t('collab.composer.followUpHint')}</span>
             </div>
             <button
               type="button"
               className="collab-followup-close"
               onClick={onClearFollowUp}
-              title="取消定向追问（Esc）"
-              aria-label="取消定向追问"
+              title={t('collab.composer.followUpCancelTitle')}
+              aria-label={t('collab.composer.followUpCancelAria')}
             >
               <X size={13} />
             </button>
+          </div>
+        ) : autonomousMode ? (
+          <div
+            className={`collab-autonomous-bar${effectiveAutonomousBlockReason ? ' is-warn' : ''}`}
+            role="status"
+            data-testid="collab-autonomous-precheck-bar"
+          >
+            {effectiveAutonomousBlockReason ? (
+              <AlertTriangle size={12.5} className="collab-autonomous-bar-icon is-warn" />
+            ) : (
+              <Sparkles size={12.5} className="collab-autonomous-bar-icon" />
+            )}
+            <span className="collab-autonomous-bar-label">
+              {t('collab.composer.autonomousReadyLabel')}
+            </span>
+            <span className="collab-autonomous-bar-hint">
+              {effectiveAutonomousBlockReason === 'has_attachments'
+                ? t('collab.composer.autonomousAttachUnsupportedHint')
+                : effectiveAutonomousBlockReason === 'min_members'
+                  ? t('collab.composer.autonomousNeedMembersHint')
+                  : effectiveAutonomousBlockReason === 'need_lead'
+                    ? t('collab.composer.autonomousNeedLeadHint')
+                    : autonomousLeadName
+                      ? t('collab.composer.autonomousReadyHint', {
+                          leadName: autonomousLeadName,
+                          count: autonomousMemberCount || participants.length,
+                        })
+                      : t('collab.composer.modeAutonomousTitle')}
+            </span>
           </div>
         ) : hasActiveParallelWave ? (
           <div className="collab-merge-bar" role="status">
             <GitMerge size={12.5} className="collab-merge-icon" />
             <span className="collab-merge-label">
-              {collabMode === 'parallel' ? '合流并开启新一波盲答' : '合流讨论'}
+              {collabMode === 'parallel' ? t('collab.composer.mergeForkLabel') : t('collab.composer.mergeLabel')}
             </span>
             <span className="collab-merge-hint">
               {collabMode === 'parallel'
-                ? '上方支线将先合流，再围绕新议题重新分叉'
-                : '在此发送将封口上方独立支线，各方互见全部结论（单人追问请用各列小输入框）'}
+                ? t('collab.composer.mergeForkHint')
+                : t('collab.composer.mergeHint')}
             </span>
           </div>
         ) : null}
@@ -759,13 +818,15 @@ export default function CollabInputComposer({
           <div className="collab-mention-preview-bar" role="status">
             <AtSign size={12} />
             <span>
-              本轮点名：<strong>{mentionedNames.join(' → ')}</strong>
+              {t('collab.composer.mentionPreviewPrefix')}<strong>{mentionedNames.join(' → ')}</strong>
               {collabMode === 'parallel' && new Set(mentionedIds).size >= 2
-                ? '（并行盲答）'
-                : '（仅所 @ 角色回应）'}
+                ? t('collab.composer.mentionPreviewParallel')
+                : t('collab.composer.mentionPreviewOnly')}
             </span>
           </div>
         )}
+
+        {canvasQuotesSlot}
 
         {attachments.length > 0 && onRemoveAttachment && (
           <div className="collab-attachment-strip">
@@ -818,10 +879,14 @@ export default function CollabInputComposer({
                   type="button"
                   className="collab-attach-btn"
                   data-toolbar-item="true"
-                  disabled={isChatting || disabled}
+                  disabled={isChatting || disabled || (autonomousMode && !followUpAgent)}
                   onClick={() => fileInputRef.current?.click()}
-                  title="上传图片或文件附件（也支持直接粘贴截图 / 拖拽文件到输入框）"
-                  aria-label="上传附件"
+                  title={
+                    autonomousMode && !followUpAgent
+                      ? t('collab.composer.attachDisabledAutonomousTitle')
+                      : t('collab.composer.attachTitle')
+                  }
+                  aria-label={t('collab.composer.attachAria')}
                 >
                   <Paperclip size={13.5} />
                 </button>
@@ -831,7 +896,7 @@ export default function CollabInputComposer({
               className={`collab-mode-switch${!autonomousMode && collabMode === 'parallel' ? ' is-parallel' : ''}${followUpAgent ? ' is-muted' : ''}`}
               data-toolbar-item="true"
               role="group"
-              aria-label="发言协作模式"
+              aria-label={t('collab.composer.modeGroupAria')}
             >
               <button
                 type="button"
@@ -839,10 +904,10 @@ export default function CollabInputComposer({
                 disabled={isChatting || disabled}
                 aria-pressed={!autonomousMode && collabMode === 'sequential'}
                 onClick={() => handleModeClick('sequential')}
-                title="依次轮答：角色按顺序发言，后发言者能看到前面角色的回复"
+                title={t('collab.composer.modeSequentialTitle')}
               >
                 <ListOrdered size={12.5} />
-                <span>依次轮答</span>
+                <span>{t('collab.composer.modeSequential')}</span>
               </button>
               <button
                 type="button"
@@ -852,12 +917,12 @@ export default function CollabInputComposer({
                 onClick={() => handleModeClick('parallel')}
                 title={
                   canParallel
-                    ? '并行盲答：多位角色同时独立思考与回复，互不见本轮他人答案，避免从众'
-                    : '至少需要 2 位参与者才能开启并行盲答'
+                    ? t('collab.composer.modeParallelTitle')
+                    : t('collab.composer.modeParallelDisabledTitle')
                 }
               >
                 <Columns size={12.5} />
-                <span>并行盲答</span>
+                <span>{t('collab.composer.modeParallel')}</span>
               </button>
               {onAutonomousModeChange && (
                 <button
@@ -868,12 +933,12 @@ export default function CollabInputComposer({
                   onClick={handleAutonomousClick}
                   title={
                     canParallel
-                      ? '自主协作：交待目标后由团队后台自主拆解、互助、等待交接与验收，随时查看「你离开后」进展'
-                      : '至少需要 2 位参与者才能开启自主协作'
+                      ? t('collab.composer.modeAutonomousTitle')
+                      : t('collab.composer.modeAutonomousDisabledTitle')
                   }
                 >
                   <Sparkles size={12.5} />
-                  <span>自主协作</span>
+                  <span>{t('collab.composer.modeAutonomous')}</span>
                 </button>
               )}
             </div>
@@ -898,12 +963,12 @@ export default function CollabInputComposer({
                 onClick={() => onCleanBlindChange(!cleanBlind)}
                 title={
                   cleanBlind
-                    ? '纯净盲审已开启：不注入角色历史记忆（MEMORY.md）与跨会话感知，避免直接复述旧结论；再次点击恢复携带记忆'
-                    : '纯净盲审：开启后本场对话跳过角色历史长期记忆，强制基于当前问题与现场工具重新判断'
+                    ? t('collab.composer.cleanBlindOnTitle')
+                    : t('collab.composer.cleanBlindOffTitle')
                 }
               >
                 <EyeOff size={12.5} />
-                <span>纯净盲审</span>
+                <span>{t('collab.composer.cleanBlind')}</span>
               </button>
             )}
             {showParallelPolicy && (
@@ -915,13 +980,16 @@ export default function CollabInputComposer({
                   disabled={isChatting || disabled}
                   aria-expanded={policyPickerOpen}
                   aria-haspopup="menu"
-                  aria-label={`并行隔离策略：${selectedParallelPolicy.label}`}
+                  aria-label={t('collab.composer.policyAria', { label: selectedParallelPolicy.label })}
                   onClick={() => {
                     setPickerOpen(false)
                     setPermPickerOpen(false)
                     setPolicyPickerOpen((prev) => !prev)
                   }}
-                  title={`并行隔离策略：${selectedParallelPolicy.label}（${selectedParallelPolicy.description}）`}
+                  title={t('collab.composer.policyTitle', {
+                    label: selectedParallelPolicy.label,
+                    desc: selectedParallelPolicy.description,
+                  })}
                 >
                   <SelectedPolicyIcon size={12.5} strokeWidth={1.9} className="collab-parallel-policy-icon" />
                   <span className="collab-parallel-policy-label">{selectedParallelPolicy.label}</span>
@@ -931,10 +999,10 @@ export default function CollabInputComposer({
                   <div
                     className="mode-picker-panel perm-picker-panel collab-parallel-policy-panel"
                     role="menu"
-                    aria-label="并行隔离策略"
+                    aria-label={t('collab.composer.policyHeading')}
                   >
                     <div className="perm-picker-header">
-                      <span className="perm-picker-heading">并行隔离策略</span>
+                      <span className="perm-picker-heading">{t('collab.composer.policyHeading')}</span>
                     </div>
                     <div className="perm-picker-list">
                       {parallelPolicyOptions.map((option) => {
@@ -991,7 +1059,10 @@ export default function CollabInputComposer({
                     setPolicyPickerOpen(false)
                     setPermPickerOpen((prev) => !prev)
                   }}
-                  title={`当前执行权限：${selectedPermOption.label}（${selectedPermOption.description}）`}
+                  title={t('collab.composer.permTitle', {
+                    label: selectedPermOption.label,
+                    desc: selectedPermOption.description,
+                  })}
                   aria-expanded={permPickerOpen}
                   aria-haspopup="menu"
                 >
@@ -1002,10 +1073,10 @@ export default function CollabInputComposer({
                 {permPickerOpen && (
                   <div className="mode-picker-panel perm-picker-panel collab-perm-picker-panel" role="menu">
                     <div className="perm-picker-header">
-                      <span className="perm-picker-heading">议事厅执行权限</span>
+                      <span className="perm-picker-heading">{t('collab.composer.permHeading')}</span>
                     </div>
                     <div className="perm-picker-list">
-                      {EXECUTION_PERMISSION_OPTIONS.map((option) => {
+                      {executionPermissionOptions.map((option) => {
                         const Icon = option.icon
                         const isActive = option.key === permissionMode
                         return (
@@ -1055,7 +1126,7 @@ export default function CollabInputComposer({
                   onSend()
                 }}
                 disabled={!canSubmit}
-                title={hasUploadingAttachments ? '附件上传中…' : sendLabel}
+                title={hasUploadingAttachments ? t('collab.composer.uploadingAttachments') : sendLabel}
                 aria-label={sendLabel}
               >
                 <SendGlyph />

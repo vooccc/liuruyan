@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 import type { Agent, EditMessagePayload, Message as MessageType } from '../api/chat'
+import { useI18n, type Locale } from '../i18n'
 import { deriveArchivedTaskBatches } from './ArchivedTasksBadge'
 import ChatMessageItem from './ChatMessageItem'
 import ChatOverlayScrollbar from './ChatOverlayScrollbar'
@@ -58,6 +59,7 @@ interface ChatTimelineProps {
 
 /** 切会话超 180ms 才露出的极简品牌线稿过渡态（与主界面 Rail/欢迎水印同源，避免通用灰块骨架的割裂感） */
 function ChatSessionLoadingState() {
+  const { t } = useI18n()
   return (
     <div className="chat-session-loading" role="status" aria-live="polite">
       <svg
@@ -72,15 +74,15 @@ function ChatSessionLoadingState() {
         <circle className="chat-session-loading-ring" cx="40" cy="21" r="14" />
         <circle className="chat-session-loading-core" cx="32" cy="21" r="2.2" />
       </svg>
-      <span className="chat-session-loading-hint">正在加载会话记录…</span>
+      <span className="chat-session-loading-hint">{t('chatx.timeline.loadingSession')}</span>
     </div>
   )
 }
 
-function formatTime(timestamp?: string) {
+function formatTime(timestamp?: string, locale: Locale = 'zh-CN') {
   if (!timestamp) return ''
   try {
-    return new Date(timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    return new Date(timestamp).toLocaleTimeString(locale === 'en-US' ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' })
   } catch {
     return ''
   }
@@ -119,6 +121,7 @@ function ChatTimeline({
   sessionId,
   userTitle,
 }: ChatTimelineProps) {
+  const { t, locale } = useI18n()
   // 记上一次 onScroll 的 scrollTop，并配合真实用户手势时间戳判定主动上滑：
   // 输入区收缩（发送多行消息/删行）或思考块/工具卡折叠会导致浏览器自动向下 clamp scrollTop，
   // 仅当存在真实滚轮/悬浮滚动条/指针拖拽/触控/键盘手势时才锁定 userScrolledUpRef。
@@ -609,10 +612,10 @@ function ChatTimeline({
               <ChevronUp size={13} />
               <span>
                 {isLoadingOlderHistory
-                  ? '正在加载更早的历史记录…'
+                  ? t('chatx.timeline.loadingOlder')
                   : (hiddenCount > 0
-                      ? `查看更早的历史记录 · 剩余 ${hiddenCount} 条`
-                      : '查看更早的历史记录')}
+                      ? t('chatx.timeline.loadOlderRemaining', { count: hiddenCount })
+                      : t('chatx.timeline.loadOlder'))}
               </span>
             </button>
           </div>
@@ -645,7 +648,7 @@ function ChatTimeline({
               message={message}
               sourceAgent={sourceAgent}
               avatarSrc={getAvatarSrc(sourceAgent)}
-              timeLabel={formatTime(message.timestamp)}
+              timeLabel={formatTime(message.timestamp, locale)}
               copied={copiedId === message.id}
               onCopy={() => latestCallbacksRef.current.copyContent(message.id, message.content || '')}
               expandedThinking={expandedThinking}
@@ -720,8 +723,8 @@ function ChatTimeline({
             type="button"
             className="chat-scroll-bottom-btn"
             onClick={handleScrollToBottom}
-            title="回到底部"
-            aria-label="回到底部"
+            title={t('chatx.timeline.scrollToBottom')}
+            aria-label={t('chatx.timeline.scrollToBottom')}
           >
             <ChevronDown size={18} strokeWidth={2.2} />
           </button>

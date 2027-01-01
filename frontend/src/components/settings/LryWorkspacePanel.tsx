@@ -79,6 +79,7 @@ import {
   type CreateAssetKind,
 } from './lry/LryWorkspaceDrawers'
 import './LryWorkspacePanel.css'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 /* ============================================================================
    常量与工具函数
@@ -91,28 +92,28 @@ const RECENT_WORKSPACES_KEY = 'lry_recent_workspaces'
 const NARROW_WIDTH_PX = 700
 
 const SEVERITY_META: Record<string, { label: string; dotClass: string; badgeClass: string }> = {
-  critical: { label: '红线', dotClass: 'is-critical', badgeClass: 'lry-badge-critical' },
-  high: { label: '高优', dotClass: 'is-high', badgeClass: 'lry-badge-high' },
-  warning: { label: '提醒', dotClass: 'is-warning', badgeClass: 'lry-badge-warn' },
-  info: { label: '说明', dotClass: 'is-info', badgeClass: 'lry-badge-neutral' },
-  unknown: { label: '未分级', dotClass: 'is-info', badgeClass: 'lry-badge-neutral' },
+  critical: { get label() { return tGlobal('settingsOps.lry.severity.critical') }, dotClass: 'is-critical', badgeClass: 'lry-badge-critical' },
+  high: { get label() { return tGlobal('settingsOps.lry.severity.high') }, dotClass: 'is-high', badgeClass: 'lry-badge-high' },
+  warning: { get label() { return tGlobal('settingsOps.lry.severity.warning') }, dotClass: 'is-warning', badgeClass: 'lry-badge-warn' },
+  info: { get label() { return tGlobal('settingsOps.lry.severity.info') }, dotClass: 'is-info', badgeClass: 'lry-badge-neutral' },
+  unknown: { get label() { return tGlobal('settingsOps.lry.severity.unknown') }, dotClass: 'is-info', badgeClass: 'lry-badge-neutral' },
 }
 
 const MEMORY_KIND_LABEL: Record<string, string> = {
-  adr: '决策',
-  insight: '洞察',
-  handover: '交接',
-  note: '备忘',
+  get adr() { return tGlobal('settingsOps.lry.memKind.adr') },
+  get insight() { return tGlobal('settingsOps.lry.memKind.insight') },
+  get handover() { return tGlobal('settingsOps.lry.memKind.handover') },
+  get note() { return tGlobal('settingsOps.lry.memKind.note') },
 }
 
 const ARCHIVE_KIND_LABEL: Record<LryArchiveKind, string> = {
-  rule: '规则',
-  workflow: '工作流',
-  memory: '记忆',
+  get rule() { return tGlobal('settingsOps.lry.archKind.rule') },
+  get workflow() { return tGlobal('settingsOps.lry.archKind.workflow') },
+  get memory() { return tGlobal('settingsOps.lry.archKind.memory') },
 }
 
 function getBasename(path?: string | null): string {
-  if (!path) return '未识别工作区'
+  if (!path) return tGlobal('settingsOps.lry.unknownWorkspace')
   const clean = path.replace(/[\\/]+$/, '')
   const parts = clean.split(/[\\/]/)
   return parts[parts.length - 1] || clean
@@ -162,21 +163,21 @@ function splitLeadingHeading(markdown: string): { heading: string | null; body: 
 
 function renderInjectionBadge(status?: LryInjectionStatus, injectedChars?: number, totalChars?: number) {
   if (status === 'dropped') {
-    return <span className="lry-badge lry-badge-critical">未注入</span>
+    return <span className="lry-badge lry-badge-critical">{tGlobal('settingsOps.lry.badge.dropped')}</span>
   }
   if (status === 'truncated') {
     const ratio =
-      injectedChars !== undefined && totalChars ? `${formatChars(injectedChars)}/${formatChars(totalChars)}` : '部分截断'
+      injectedChars !== undefined && totalChars ? `${formatChars(injectedChars)}/${formatChars(totalChars)}` : tGlobal('settingsOps.lry.badge.truncatedPartial')
     return (
-      <span className="lry-badge lry-badge-high" title={`仅前 ${ratio} 进入上下文`}>
-        被截断
+      <span className="lry-badge lry-badge-high" title={tGlobal('settingsOps.lry.badge.truncatedTitle', { ratio: ratio })}>
+        {tGlobal('settingsOps.lry.badge.truncated')}
       </span>
     )
   }
   if (status === 'empty') {
-    return <span className="lry-badge lry-badge-neutral">空文件</span>
+    return <span className="lry-badge lry-badge-neutral">{tGlobal('settingsOps.lry.badge.empty')}</span>
   }
-  return <span className="lry-badge lry-badge-ok">已注入</span>
+  return <span className="lry-badge lry-badge-ok">{tGlobal('settingsOps.lry.badge.injected')}</span>
 }
 
 interface ToastState {
@@ -193,6 +194,7 @@ export default function LryWorkspacePanel({
 }: {
   activeSessionId?: string | null
 }) {
+  const { t: tr } = useI18n()
   const shellRef = useRef<HTMLDivElement>(null)
   const [isNarrow, setIsNarrow] = useState(false)
 
@@ -337,7 +339,7 @@ export default function LryWorkspacePanel({
     try {
       const runtime = await getRuntime()
       const picked = await runtime.dialog.pickDirectory({
-        title: '选择要查看的项目工作区目录',
+        title: tr('settingsOps.lry.pickDirTitle'),
         defaultPath: status?.workspace_root || undefined,
       })
       if (picked) {
@@ -347,7 +349,7 @@ export default function LryWorkspacePanel({
       const msg = e instanceof Error ? e.message : String(e)
       setWsSwitchErr(
         msg.includes('pickDirectory') || msg.includes('不可用')
-          ? '当前运行环境不支持原生目录弹窗，请在下方粘贴项目绝对路径。'
+          ? tr('settingsOps.lry.pickDirUnsupported')
           : msg,
       )
     }
@@ -357,10 +359,10 @@ export default function LryWorkspacePanel({
     setInitBusy(true)
     try {
       await initLryWorkspace(workspaceOverride)
-      showToast({ message: '已初始化 .lry/ 工作区结构' })
+      showToast({ message: tr('settingsOps.lry.initSuccess') })
       triggerRefreshAll()
     } catch (e) {
-      showToast({ message: `初始化失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.lry.initFailed', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setInitBusy(false)
     }
@@ -375,8 +377,8 @@ export default function LryWorkspacePanel({
         showToast({
           message:
             issue.fix_action === 'sync_index'
-              ? '已重新生成并同步 .lry/INDEX.md'
-              : '已导入代码地图至 .lry/CODE_MAP.md',
+              ? tr('settingsOps.lry.fixSyncIndex')
+              : tr('settingsOps.lry.fixImportCodemap'),
         })
         if (issue.fix_action === 'import_codemap') {
           setTab('codemap')
@@ -384,7 +386,7 @@ export default function LryWorkspacePanel({
         setHealthPopoverOpen(false)
         triggerRefreshAll()
       } catch (e) {
-        showToast({ message: `执行失败：${e instanceof Error ? e.message : String(e)}` })
+        showToast({ message: tr('settingsOps.lry.fixFailed', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
       } finally {
         setFixingAction(null)
       }
@@ -438,7 +440,7 @@ export default function LryWorkspacePanel({
                 setHealthPopoverOpen(false)
                 setWsSwitchErr(null)
               }}
-              title={activeWsPath || '切换项目工作区'}
+              title={activeWsPath || tr('settingsOps.lry.switchWorkspace')}
             >
               <span className="lry-ws-icon">
                 <FolderOpen size={15} />
@@ -462,11 +464,11 @@ export default function LryWorkspacePanel({
                   budgetTone === 'danger' ? 'is-danger' : budgetTone === 'warn' ? 'is-warn' : ''
                 }`}
                 onClick={() => setPromptDrawerOpen(true)}
-                title={`静态缓存段：规则 ${formatChars(budget.rules_chars)} / ${formatChars(
+                title={tr('settingsOps.lry.budgetTooltip', { rulesChars: formatChars(budget.rules_chars), rulesMax: formatChars(
                   budget.rules_max_chars,
-                )}（${rulesPct}%），工作流索引 ${formatChars(budget.workflow_index_chars)}；动态段 NOTES ${formatChars(
+                ), pct: rulesPct, wfChars: formatChars(budget.workflow_index_chars), notesChars: formatChars(
                   budget.notes_chars,
-                )} / ${formatChars(budget.notes_max_chars)}。点击透视编译后的完整上下文`}
+                ), notesMax: formatChars(budget.notes_max_chars) })}
               >
                 <span className="lry-mini-meter" aria-hidden="true">
                   <span
@@ -490,10 +492,10 @@ export default function LryWorkspacePanel({
                   setHealthPopoverOpen((v) => !v)
                   setWsPopoverOpen(false)
                 }}
-                title="查看工作区健康诊断与快捷修复"
+                title={tr('settingsOps.lry.healthTooltip')}
               >
                 <AlertTriangle size={12.5} />
-                <span>{healthIssues.length} 项建议</span>
+                <span>{tr('settingsOps.lry.healthCount', { count: healthIssues.length })}</span>
               </button>
             )}
 
@@ -503,7 +505,7 @@ export default function LryWorkspacePanel({
                   type="button"
                   className="lry-icon-btn"
                   onClick={() => setPromptDrawerOpen(true)}
-                  title="透视编译后的 System Prompt"
+                  title={tr('settingsOps.lry.inspectPromptTitle')}
                 >
                   <FileCode2 size={14.5} />
                 </button>
@@ -511,7 +513,7 @@ export default function LryWorkspacePanel({
                   type="button"
                   className="lry-icon-btn"
                   onClick={() => setAuditDrawerOpen(true)}
-                  title="查看 AI 与手动写入审计日志"
+                  title={tr('settingsOps.lry.auditLogTitle')}
                 >
                   <Clock size={14.5} />
                 </button>
@@ -523,7 +525,7 @@ export default function LryWorkspacePanel({
               className="lry-icon-btn"
               onClick={triggerRefreshAll}
               disabled={statusLoading}
-              title="刷新工作区状态"
+              title={tr('settingsOps.lry.refreshTitle')}
             >
               <RefreshCw size={14} className={statusLoading ? 'spin' : ''} />
             </button>
@@ -533,7 +535,7 @@ export default function LryWorkspacePanel({
         {/* 工作区切换浮层 */}
         {wsPopoverOpen && (
           <div className="lry-popover lry-popover-left" role="menu">
-            <div className="lry-pop-section-label">切换项目工作区</div>
+            <div className="lry-pop-section-label">{tr('settingsOps.lry.switchWorkspace')}</div>
             <div className="lry-pop-list">
               {mergedWorkspaceOptions.map((wsPath) => {
                 const isCurrent = activeWsPath.toLowerCase() === wsPath.toLowerCase()
@@ -550,7 +552,7 @@ export default function LryWorkspacePanel({
                     <div className="lry-pop-ws-item-info">
                       <div className="lry-pop-ws-item-name">
                         <span>{getBasename(wsPath)}</span>
-                        {isDefault && <span className="lry-badge lry-badge-neutral">默认</span>}
+                        {isDefault && <span className="lry-badge lry-badge-neutral">{tr('settingsOps.lry.defaultBadge')}</span>}
                       </div>
                       <div className="lry-pop-ws-item-path">{wsPath}</div>
                     </div>
@@ -567,7 +569,7 @@ export default function LryWorkspacePanel({
                 className="lry-input"
                 value={manualWsInput}
                 onChange={(e) => setManualWsInput(e.target.value)}
-                placeholder="输入或粘贴本地项目路径…"
+                placeholder={tr('settingsOps.lry.pathPlaceholder')}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && manualWsInput.trim()) {
                     void handleSelectWorkspace(manualWsInput.trim().replace(/^["']|["']$/g, ''))
@@ -582,7 +584,7 @@ export default function LryWorkspacePanel({
                   void handleSelectWorkspace(manualWsInput.trim().replace(/^["']|["']$/g, ''))
                 }
               >
-                打开
+                {tr('settingsOps.lry.openBtn')}
               </button>
             </div>
 
@@ -597,7 +599,7 @@ export default function LryWorkspacePanel({
             <div className="lry-pop-actions">
               <button type="button" className="lry-btn-ghost" onClick={() => void handlePickFolder()}>
                 <FolderOpen size={13} />
-                浏览目录…
+                {tr('settingsOps.lry.browseDir')}
               </button>
               {activeWsPath && (
                 <>
@@ -609,19 +611,19 @@ export default function LryWorkspacePanel({
                       setWsPopoverOpen(false)
                     }}
                   >
-                    在文件夹中打开
+                    {tr('settingsOps.lry.openInFolder')}
                   </button>
                   <button
                     type="button"
                     className="lry-btn-ghost"
                     onClick={() => {
                       void navigator.clipboard.writeText(activeWsPath)
-                      showToast({ message: '已复制工作区路径' })
+                      showToast({ message: tr('settingsOps.lry.copiedPath') })
                       setWsPopoverOpen(false)
                     }}
                   >
                     <Copy size={12.5} />
-                    复制路径
+                    {tr('settingsOps.lry.copyPath')}
                   </button>
                 </>
               )}
@@ -631,8 +633,8 @@ export default function LryWorkspacePanel({
 
         {/* 健康诊断浮层 */}
         {healthPopoverOpen && (
-          <div className="lry-popover lry-popover-right" role="dialog" aria-label="工作区健康诊断">
-            <div className="lry-pop-section-label">工作区健康诊断（{healthIssues.length}）</div>
+          <div className="lry-popover lry-popover-right" role="dialog" aria-label={tr('settingsOps.lry.healthAria')}>
+            <div className="lry-pop-section-label">{tr('settingsOps.lry.healthDialogTitle', { count: healthIssues.length })}</div>
             {healthIssues.map((issue) => (
               <div key={issue.code} className="lry-health-item">
                 <div className="lry-health-item-head">
@@ -659,7 +661,7 @@ export default function LryWorkspacePanel({
                       {fixingAction === issue.fix_action ? (
                         <Loader2 size={11} className="spin" />
                       ) : null}
-                      {issue.fix_label || '修复'}
+                      {issue.fix_label || tr('settingsOps.lry.fixBtn')}
                     </button>
                   )}
                 </div>
@@ -670,7 +672,7 @@ export default function LryWorkspacePanel({
         )}
 
         {/* 轻胶囊导航栏 */}
-        <nav className="lry-navbar" aria-label="工作区内容分类">
+        <nav className="lry-navbar" aria-label={tr('settingsOps.lry.navAria')}>
           <div className="lry-nav-group">
             <button
               type="button"
@@ -678,7 +680,7 @@ export default function LryWorkspacePanel({
               onClick={() => setTab('rules')}
             >
               <ScrollText size={13.5} />
-              <span>规则</span>
+              <span>{tr('settingsOps.lry.archKind.rule')}</span>
               {status?.exists && (
                 <span className="lry-nav-count">{status.counts?.rules ?? 0}</span>
               )}
@@ -690,7 +692,7 @@ export default function LryWorkspacePanel({
               onClick={() => setTab('workflows')}
             >
               <Workflow size={13.5} />
-              <span>工作流</span>
+              <span>{tr('settingsOps.lry.archKind.workflow')}</span>
               {status?.exists && (
                 <span className="lry-nav-count">{status.counts?.workflows ?? 0}</span>
               )}
@@ -702,7 +704,7 @@ export default function LryWorkspacePanel({
               onClick={() => setTab('notes')}
             >
               <FileText size={13.5} />
-              <span>当下进度</span>
+              <span>{tr('settingsOps.lry.tab.notes')}</span>
               {status?.exists && (
                 <span className={`lry-nav-presence ${status.has_notes ? '' : 'is-missing'}`} />
               )}
@@ -714,12 +716,12 @@ export default function LryWorkspacePanel({
               onClick={() => setTab('memory')}
             >
               <BookOpen size={13.5} />
-              <span>记忆</span>
+              <span>{tr('settingsOps.lry.archKind.memory')}</span>
               {status?.exists && (
                 <span className="lry-nav-count">{status.counts?.memory ?? 0}</span>
               )}
               {status?.exists && (status.counts?.private_memory ?? 0) > 0 && (
-                <span className="lry-nav-lock-count" title="含私密记忆（不入 git）">
+                <span className="lry-nav-lock-count" title={tr('settingsOps.lry.privateLockTitle')}>
                   <Lock size={10} />
                   {status.counts?.private_memory}
                 </span>
@@ -732,7 +734,7 @@ export default function LryWorkspacePanel({
               onClick={() => setTab('codemap')}
             >
               <MapIcon size={13.5} />
-              <span>代码地图</span>
+              <span>{tr('settingsOps.lry.tab.codemap')}</span>
               {status?.exists && (
                 <span className={`lry-nav-presence ${status.has_codemap ? '' : 'is-missing'}`} />
               )}
@@ -746,7 +748,7 @@ export default function LryWorkspacePanel({
               onClick={() => setTab('archive')}
             >
               <Archive size={13.5} />
-              <span>已归档</span>
+              <span>{tr('settingsOps.lry.tab.archive')}</span>
               {status?.exists && (status.counts?.archived ?? 0) > 0 && (
                 <span className="lry-nav-count">{status.counts?.archived}</span>
               )}
@@ -760,19 +762,19 @@ export default function LryWorkspacePanel({
         {statusLoading && !status ? (
           <div className="lry-empty">
             <Loader2 size={18} className="spin" />
-            <span style={{ fontSize: 12.5 }}>正在读取 .lry/ 工作区…</span>
+            <span style={{ fontSize: 12.5 }}>{tr('settingsOps.lry.loadingWorkspace')}</span>
           </div>
         ) : statusErr ? (
           <div className="lry-empty">
             <div className="lry-empty-icon" style={{ color: 'var(--lry-critical)' }}>
               <AlertCircle size={20} />
             </div>
-            <p className="lry-empty-title">无法读取工作区</p>
+            <p className="lry-empty-title">{tr('settingsOps.lry.readErrorTitle')}</p>
             <p className="lry-empty-desc">{statusErr}</p>
             <div className="lry-empty-actions">
               <button type="button" className="lry-btn-ghost" onClick={triggerRefreshAll}>
                 <RefreshCw size={13} />
-                重试
+                {tr('settingsOps.common.retry')}
               </button>
               {workspaceOverride && (
                 <button
@@ -780,7 +782,7 @@ export default function LryWorkspacePanel({
                   className="lry-btn-ink"
                   onClick={() => void handleSelectWorkspace(null)}
                 >
-                  切回默认工作区
+                  {tr('settingsOps.lry.switchDefaultBtn')}
                 </button>
               )}
             </div>
@@ -790,9 +792,9 @@ export default function LryWorkspacePanel({
             <div className="lry-empty-icon">
               <FolderOpen size={20} />
             </div>
-            <p className="lry-empty-title">当前项目尚未建立 .lry/ 认知工作区</p>
+            <p className="lry-empty-title">{tr('settingsOps.lry.uninitTitle')}</p>
             <p className="lry-empty-desc">
-              初始化后，项目规则、工作流 SOP、阶段进度与历史决策将以纯 Markdown 沉淀在项目目录中，随代码一同演进，并按静态缓存 / 动态尾部两层精准注入对话。
+              {tr('settingsOps.lry.uninitDesc')}
             </p>
             <div className="lry-empty-actions">
               <button
@@ -802,14 +804,14 @@ export default function LryWorkspacePanel({
                 onClick={() => void handleInitWorkspace()}
               >
                 {initBusy ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
-                立即初始化 .lry/
+                {tr('settingsOps.lry.initBtn')}
               </button>
               <button
                 type="button"
                 className="lry-btn-ghost"
                 onClick={() => setWsPopoverOpen(true)}
               >
-                切换其他项目
+                {tr('settingsOps.lry.switchOtherBtn')}
               </button>
             </div>
           </div>
@@ -912,7 +914,7 @@ export default function LryWorkspacePanel({
           if (createKind === 'rule') setTab('rules')
           else if (createKind === 'workflow') setTab('workflows')
           else if (createKind === 'memory') setTab('memory')
-          showToast({ message: '已创建并同步索引' })
+          showToast({ message: tr('settingsOps.lry.createdAndSynced') })
           triggerRefreshAll()
         }}
       />
@@ -964,6 +966,7 @@ function EditorialBody({
   cacheHint?: string
   centered?: boolean
 }) {
+  const { t: tr } = useI18n()
   const [previewDraft, setPreviewDraft] = useState(false)
 
   useEffect(() => {
@@ -1043,10 +1046,10 @@ function EditorialBody({
               onClick={() => setPreviewDraft((v) => !v)}
             >
               {previewDraft ? <Edit3 size={12.5} /> : <Eye size={12.5} />}
-              {previewDraft ? '返回源码' : '实时预览'}
+              {previewDraft ? tr('settingsOps.lry.editor.backSource') : tr('settingsOps.lry.editor.preview')}
             </button>
             <button type="button" className="lry-btn-ghost" onClick={onCancel} disabled={saving}>
-              取消
+              {tr('settingsOps.common.cancel')}
             </button>
             <button
               type="button"
@@ -1055,7 +1058,7 @@ function EditorialBody({
               disabled={saving || !draft.trim()}
             >
               {saving ? <Loader2 size={12.5} className="spin" /> : <Save size={12.5} />}
-              保存 (Ctrl+S)
+              {tr('settingsOps.lry.editor.saveShortcut')}
             </button>
           </div>
         </div>
@@ -1085,6 +1088,7 @@ function RulesSplitView({
   onMutated: () => void
   showToast: (t: ToastState) => void
 }) {
+  const { t: tr } = useI18n()
   const [items, setItems] = useState<LryRuleListItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -1189,10 +1193,10 @@ function RulesSplitView({
       setDetail(updated)
       setDraft(updated.content)
       setEditing(false)
-      showToast({ message: `已保存规则 ${selectedSlug}` })
+      showToast({ message: tr('settingsOps.lry.rules.saved', { slug: selectedSlug }) })
       onMutated()
     } catch (e) {
-      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.common.saveFailedDetail', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setSaving(false)
     }
@@ -1205,9 +1209,9 @@ function RulesSplitView({
     try {
       await archiveLryItem('rule', slugToArchive, workspace)
       showToast({
-        message: `已停用并归档规则 ${slugToArchive}`,
+        message: tr('settingsOps.lry.rules.archived', { slug: slugToArchive }),
         undo: {
-          label: '撤销',
+          label: tr('settingsOps.lry.undo'),
           run: async () => {
             await restoreLryItem('rule', slugToArchive, workspace)
             setSelectedSlug(slugToArchive)
@@ -1217,7 +1221,7 @@ function RulesSplitView({
       })
       onMutated()
     } catch (e) {
-      showToast({ message: `归档失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.lry.archiveFailed', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setArchiving(false)
     }
@@ -1245,14 +1249,14 @@ function RulesSplitView({
         <div className="lry-empty-icon">
           <ScrollText size={20} />
         </div>
-        <p className="lry-empty-title">还没有项目规则</p>
+        <p className="lry-empty-title">{tr('settingsOps.lry.rules.emptyTitle')}</p>
         <p className="lry-empty-desc">
-          将架构红线、踩坑复盘与编码纪律沉淀在这里，每次对话都将稳定注入静态缓存段，让 AI 持续遵守项目约定。
+          {tr('settingsOps.lry.rules.emptyDesc')}
         </p>
         <div className="lry-empty-actions">
           <button type="button" className="lry-btn-ink" onClick={onOpenCreate}>
             <Plus size={13} />
-            新建第一条规则
+            {tr('settingsOps.lry.rules.createFirst')}
           </button>
         </div>
       </div>
@@ -1280,7 +1284,7 @@ function RulesSplitView({
                 className="lry-search-input"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选规则、主题或编号…"
+                placeholder={tr('settingsOps.lry.rules.searchPlaceholder')}
               />
               {query && (
                 <button type="button" className="lry-search-clear" onClick={() => setQuery('')}>
@@ -1292,7 +1296,7 @@ function RulesSplitView({
               type="button"
               className="lry-icon-btn"
               onClick={onOpenCreate}
-              title="新建规则"
+              title={tr('settingsOps.lry.rules.createTitle')}
             >
               <Plus size={15} />
             </button>
@@ -1304,7 +1308,7 @@ function RulesSplitView({
               className={`lry-filter-chip ${filter === 'all' ? 'is-active' : ''}`}
               onClick={() => setFilter('all')}
             >
-              全部 {items.length}
+              {tr('settingsOps.obs.range.all')} {items.length}
             </button>
             <button
               type="button"
@@ -1312,7 +1316,7 @@ function RulesSplitView({
               onClick={() => setFilter('critical')}
             >
               <span className="lry-dot is-critical" />
-              红线
+              {tr('settingsOps.lry.severity.critical')}
             </button>
             <button
               type="button"
@@ -1320,7 +1324,7 @@ function RulesSplitView({
               onClick={() => setFilter('high')}
             >
               <span className="lry-dot is-high" />
-              高优
+              {tr('settingsOps.lry.severity.high')}
             </button>
             {issueCount > 0 && (
               <button
@@ -1328,7 +1332,7 @@ function RulesSplitView({
                 className={`lry-filter-chip ${filter === 'issues' ? 'is-active' : ''}`}
                 onClick={() => setFilter('issues')}
               >
-                待修 {issueCount}
+                {tr('settingsOps.lry.rules.filterIssues', { count: issueCount })}
               </button>
             )}
           </div>
@@ -1336,7 +1340,7 @@ function RulesSplitView({
 
         <div className="lry-list">
           {filteredItems.length === 0 ? (
-            <div className="lry-rail-empty">没有匹配「{query || filter}」的规则</div>
+            <div className="lry-rail-empty">{tr('settingsOps.lry.rules.noMatch', { query: query || filter })}</div>
           ) : (
             filteredItems.map((item) => {
               const sm = SEVERITY_META[item.severity.toLowerCase()] ?? SEVERITY_META.unknown
@@ -1354,13 +1358,13 @@ function RulesSplitView({
                     <span className={`lry-dot ${sm.dotClass}`} title={sm.label} />
                     <span className="lry-row-title">{displayTitle}</span>
                     {item.injection_status === 'dropped' && (
-                      <span className="lry-badge lry-badge-critical">未注入</span>
+                      <span className="lry-badge lry-badge-critical">{tr('settingsOps.lry.badge.dropped')}</span>
                     )}
                     {item.injection_status === 'truncated' && (
-                      <span className="lry-badge lry-badge-high">截断</span>
+                      <span className="lry-badge lry-badge-high">{tr('settingsOps.lry.badge.truncatedShort')}</span>
                     )}
                     {item.injection_status === 'injected' && item.has_frontmatter === false && (
-                      <span className="lry-badge lry-badge-neutral">无头部</span>
+                      <span className="lry-badge lry-badge-neutral">{tr('settingsOps.lry.badge.noFrontmatter')}</span>
                     )}
                   </div>
                   <div className="lry-row-sub">
@@ -1387,7 +1391,7 @@ function RulesSplitView({
           </div>
         ) : !detail ? (
           <div className="lry-empty">
-            <span style={{ fontSize: 12.5 }}>请从左侧选择一条规则查看</span>
+            <span style={{ fontSize: 12.5 }}>{tr('settingsOps.lry.rules.selectPrompt')}</span>
           </div>
         ) : (
           <>
@@ -1397,7 +1401,7 @@ function RulesSplitView({
                   <button
                     type="button"
                     className="lry-doc-crumb"
-                    title="点击复制文件绝对路径"
+                    title={tr('settingsOps.lry.rules.copyAbsPathTitle')}
                     onClick={() => {
                       void navigator.clipboard.writeText(detail.path)
                       setCopiedPath(true)
@@ -1420,17 +1424,17 @@ function RulesSplitView({
                           }}
                         >
                           <Edit3 size={12.5} />
-                          编辑
+                          {tr('settingsOps.common.edit')}
                         </button>
                         <button
                           type="button"
                           className="lry-btn-ghost lry-btn-danger-ghost"
                           disabled={archiving}
                           onClick={() => void handleArchive()}
-                          title="移入 .lry/archive/ 停用（可随时一键恢复）"
+                          title={tr('settingsOps.lry.rules.disableTitle')}
                         >
                           {archiving ? <Loader2 size={12.5} className="spin" /> : <Archive size={12.5} />}
-                          停用
+                          {tr('settingsOps.lry.rules.disableBtn')}
                         </button>
                       </>
                     )}
@@ -1471,7 +1475,7 @@ function RulesSplitView({
               <div className="lry-inline-alert is-danger">
                 <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
                 <span>
-                  该规则当前<strong>完全未注入</strong>模型上下文：前置规则累计字符已超出静态上限。建议停用过时规则或精简内容以释放预算。
+                  {tr('settingsOps.lry.rules.droppedLead')}<strong>{tr('settingsOps.lry.rules.droppedStrong')}</strong>{tr('settingsOps.lry.rules.droppedTail')}
                 </span>
               </div>
             )}
@@ -1480,7 +1484,7 @@ function RulesSplitView({
               <div className="lry-inline-alert">
                 <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
                 <span>
-                  该规则在静态预算边界被<strong>部分截断</strong>：仅前 {formatChars(detail.injected_chars ?? 0)} / {formatChars(detail.chars ?? 0)} 进入上下文，尾部条款当前不会生效。
+                  {tr('settingsOps.lry.rules.truncatedLead')}<strong>{tr('settingsOps.lry.badge.truncatedPartial')}</strong>{tr('settingsOps.lry.rules.truncatedTail', { injected: formatChars(detail.injected_chars ?? 0), total: formatChars(detail.chars ?? 0) })}
                 </span>
               </div>
             )}
@@ -1496,7 +1500,7 @@ function RulesSplitView({
                 setEditing(false)
               }}
               saving={saving}
-              cacheHint="保存后将在下轮对话刷新 Prompt Cache"
+              cacheHint={tr('settingsOps.lry.rules.cacheHint')}
             />
           </>
         )}
@@ -1526,6 +1530,7 @@ function WorkflowsSplitView({
   onMutated: () => void
   showToast: (t: ToastState) => void
 }) {
+  const { t: tr } = useI18n()
   const [items, setItems] = useState<LryWorkflowListItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -1605,10 +1610,10 @@ function WorkflowsSplitView({
       setDetail(updated)
       setDraft(updated.content)
       setEditing(false)
-      showToast({ message: `已保存工作流 /${selectedName}` })
+      showToast({ message: tr('settingsOps.lry.wf.saved', { name: selectedName }) })
       onMutated()
     } catch (e) {
-      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.common.saveFailedDetail', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setSaving(false)
     }
@@ -1620,9 +1625,9 @@ function WorkflowsSplitView({
     try {
       await archiveLryItem('workflow', target, workspace)
       showToast({
-        message: `已归档工作流 /${target}`,
+        message: tr('settingsOps.lry.wf.archived', { name: target }),
         undo: {
-          label: '撤销',
+          label: tr('settingsOps.lry.undo'),
           run: async () => {
             await restoreLryItem('workflow', target, workspace)
             setSelectedName(target)
@@ -1632,7 +1637,7 @@ function WorkflowsSplitView({
       })
       onMutated()
     } catch (e) {
-      showToast({ message: `归档失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.lry.archiveFailed', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     }
   }
 
@@ -1656,14 +1661,14 @@ function WorkflowsSplitView({
         <div className="lry-empty-icon">
           <Workflow size={20} />
         </div>
-        <p className="lry-empty-title">还没有项目工作流</p>
+        <p className="lry-empty-title">{tr('settingsOps.lry.wf.emptyTitle')}</p>
         <p className="lry-empty-desc">
-          将重复性研发流程写成 SOP，常驻上下文仅占一行索引，聊天输入 <code>/名称</code> 即可按需召回完整步骤。
+          {tr('settingsOps.lry.wf.emptyDescLead')} <code>{tr('settingsOps.lry.wf.emptyDescCode')}</code> {tr('settingsOps.lry.wf.emptyDescTail')}
         </p>
         <div className="lry-empty-actions">
           <button type="button" className="lry-btn-ink" onClick={onOpenCreate}>
             <Plus size={13} />
-            新建工作流
+            {tr('settingsOps.lry.wf.createBtn')}
           </button>
         </div>
       </div>
@@ -1683,10 +1688,10 @@ function WorkflowsSplitView({
                 className="lry-search-input"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选工作流…"
+                placeholder={tr('settingsOps.lry.wf.searchPlaceholder')}
               />
             </div>
-            <button type="button" className="lry-icon-btn" onClick={onOpenCreate} title="新建工作流">
+            <button type="button" className="lry-icon-btn" onClick={onOpenCreate} title={tr('settingsOps.lry.wf.createBtn')}>
               <Plus size={15} />
             </button>
           </div>
@@ -1721,7 +1726,7 @@ function WorkflowsSplitView({
           </div>
         ) : !detail ? (
           <div className="lry-empty">
-            <span style={{ fontSize: 12.5 }}>请从左侧选择一个工作流</span>
+            <span style={{ fontSize: 12.5 }}>{tr('settingsOps.lry.wf.selectPrompt')}</span>
           </div>
         ) : (
           <>
@@ -1741,11 +1746,11 @@ function WorkflowsSplitView({
                             void navigator.clipboard.writeText(`/${detail.name} `)
                             setCopiedCmd(true)
                             window.setTimeout(() => setCopiedCmd(false), 1600)
-                            showToast({ message: `已复制触发命令 /${detail.name}` })
+                            showToast({ message: tr('settingsOps.lry.wf.copiedCmd', { name: detail.name }) })
                           }}
                         >
                           {copiedCmd ? <Check size={12.5} /> : <Copy size={12.5} />}
-                          复制 /{detail.name}
+                          {tr('settingsOps.lry.wf.copyCmd', { name: detail.name })}
                         </button>
                         <button
                           type="button"
@@ -1756,7 +1761,7 @@ function WorkflowsSplitView({
                           }}
                         >
                           <Edit3 size={12.5} />
-                          编辑
+                          {tr('settingsOps.common.edit')}
                         </button>
                         <button
                           type="button"
@@ -1764,7 +1769,7 @@ function WorkflowsSplitView({
                           onClick={() => void handleArchive()}
                         >
                           <Archive size={12.5} />
-                          归档
+                          {tr('settingsOps.lry.audit.action.archived')}
                         </button>
                       </>
                     )}
@@ -1774,14 +1779,14 @@ function WorkflowsSplitView({
                 <h2 className="lry-doc-title">{detail.title || detail.name}</h2>
 
                 <div className="lry-meta-strip">
-                  <span className="lry-badge lry-badge-indigo">按需召回 · 仅索引常驻</span>
+                  <span className="lry-badge lry-badge-indigo">{tr('settingsOps.lry.wf.indexBadge')}</span>
                   {detail.frontmatter?.description && (
                     <span>{detail.frontmatter.description}</span>
                   )}
                   <span className="lry-meta-sep">·</span>
                   <span className="lry-meta-mono">{formatChars(detail.chars ?? detail.content.length)}</span>
                   <span className="lry-meta-sep">·</span>
-                  <span>更新于 {formatRelativeTime(detail.mtime)}</span>
+                  <span>{tr('settingsOps.lry.updatedAt', { time: formatRelativeTime(detail.mtime) })}</span>
                 </div>
               </div>
             </header>
@@ -1797,7 +1802,7 @@ function WorkflowsSplitView({
                 setEditing(false)
               }}
               saving={saving}
-              cacheHint="正文按需加载，不增加常驻 Token"
+              cacheHint={tr('settingsOps.lry.wf.cacheHint')}
             />
           </>
         )}
@@ -1834,6 +1839,7 @@ function MemorySplitView({
   onMutated: () => void
   showToast: (t: ToastState) => void
 }) {
+  const { t: tr } = useI18n()
   const [items, setItems] = useState<LryMemoryListItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -1932,10 +1938,10 @@ function MemorySplitView({
       setDetail(updated)
       setDraft(updated.content)
       setEditing(false)
-      showToast({ message: `已保存记忆 ${selected.filename}` })
+      showToast({ message: tr('settingsOps.lry.mem.saved', { filename: selected.filename }) })
       onMutated()
     } catch (e) {
-      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.common.saveFailedDetail', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setSaving(false)
     }
@@ -1947,9 +1953,9 @@ function MemorySplitView({
     try {
       await archiveLryItem('memory', filename, workspace)
       showToast({
-        message: `已归档记忆 ${filename}`,
+        message: tr('settingsOps.lry.mem.archived', { filename: filename }),
         undo: {
-          label: '撤销',
+          label: tr('settingsOps.lry.undo'),
           run: async () => {
             await restoreLryItem('memory', filename, workspace)
             onMutated()
@@ -1958,7 +1964,7 @@ function MemorySplitView({
       })
       onMutated()
     } catch (e) {
-      showToast({ message: `归档失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.lry.archiveFailed', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     }
   }
 
@@ -1984,15 +1990,15 @@ function MemorySplitView({
           <BookOpen size={20} />
         </div>
         <p className="lry-empty-title">
-          {showPrivate ? '暂无公开或私密项目记忆' : '暂无公开项目记忆'}
+          {showPrivate ? tr('settingsOps.lry.mem.emptyAllTitle') : tr('settingsOps.lry.mem.emptyPublicTitle')}
         </p>
         <p className="lry-empty-desc">
-          用于沉淀架构决策（ADR）、阶段交接与排障洞察。对话时由 AI 按关键词按需召回，零常驻 Token 负担；私密条目自动写入 <code>.gitignore</code> 隔离。
+          {tr('settingsOps.lry.mem.emptyDescLead')} <code>.gitignore</code> {tr('settingsOps.lry.mem.emptyDescTail')}
         </p>
         <div className="lry-empty-actions">
           <button type="button" className="lry-btn-ink" onClick={onOpenCreate}>
             <Plus size={13} />
-            沉淀第一条记忆
+            {tr('settingsOps.lry.mem.createFirst')}
           </button>
           <button
             type="button"
@@ -2000,7 +2006,7 @@ function MemorySplitView({
             onClick={() => setShowPrivate((v) => !v)}
           >
             {showPrivate ? <EyeOff size={13} /> : <Eye size={13} />}
-            {showPrivate ? '隐藏私密记忆' : '查看私密记忆'}
+            {showPrivate ? tr('settingsOps.lry.mem.hidePrivate') : tr('settingsOps.lry.mem.showPrivate')}
           </button>
         </div>
       </div>
@@ -2020,19 +2026,19 @@ function MemorySplitView({
                 className="lry-search-input"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索记忆主题或类型…"
+                placeholder={tr('settingsOps.lry.mem.searchPlaceholder')}
               />
             </div>
             <button
               type="button"
               className="lry-icon-btn"
               onClick={() => setShowPrivate((v) => !v)}
-              title={showPrivate ? '当前已显示私密记忆，点击隐藏' : '点击显示 .lry/private/memory/ 私密记忆'}
+              title={showPrivate ? tr('settingsOps.lry.mem.togglePrivateOnTitle') : tr('settingsOps.lry.mem.togglePrivateOffTitle')}
               style={showPrivate ? { color: 'var(--lry-warn)' } : undefined}
             >
               {showPrivate ? <Eye size={14} /> : <EyeOff size={14} />}
             </button>
-            <button type="button" className="lry-icon-btn" onClick={onOpenCreate} title="新建记忆">
+            <button type="button" className="lry-icon-btn" onClick={onOpenCreate} title={tr('settingsOps.lry.mem.createTitle')}>
               <Plus size={15} />
             </button>
           </div>
@@ -2078,7 +2084,7 @@ function MemorySplitView({
           </div>
         ) : !detail ? (
           <div className="lry-empty">
-            <span style={{ fontSize: 12.5 }}>请从左侧选择一条记忆查看</span>
+            <span style={{ fontSize: 12.5 }}>{tr('settingsOps.lry.mem.selectPrompt')}</span>
           </div>
         ) : (
           <>
@@ -2101,7 +2107,7 @@ function MemorySplitView({
                           }}
                         >
                           <Edit3 size={12.5} />
-                          编辑
+                          {tr('settingsOps.common.edit')}
                         </button>
                         <button
                           type="button"
@@ -2109,7 +2115,7 @@ function MemorySplitView({
                           onClick={() => void handleArchive()}
                         >
                           <Archive size={12.5} />
-                          归档
+                          {tr('settingsOps.lry.audit.action.archived')}
                         </button>
                       </>
                     )}
@@ -2127,7 +2133,7 @@ function MemorySplitView({
                   {detail.private && (
                     <span className="lry-badge lry-badge-warn">
                       <Lock size={10} />
-                      私密 · 不入 Git
+                      {tr('settingsOps.lry.mem.privateBadge')}
                     </span>
                   )}
                   <span className="lry-meta-mono">{formatChars(detail.chars ?? detail.content.length)}</span>
@@ -2138,7 +2144,7 @@ function MemorySplitView({
                     </>
                   )}
                   <span className="lry-meta-sep">·</span>
-                  <span>更新于 {formatRelativeTime(detail.mtime)}</span>
+                  <span>{tr('settingsOps.lry.updatedAt', { time: formatRelativeTime(detail.mtime) })}</span>
                 </div>
               </div>
             </header>
@@ -2154,7 +2160,7 @@ function MemorySplitView({
                 setEditing(false)
               }}
               saving={saving}
-              cacheHint="按需检索召回，不占用常驻上下文"
+              cacheHint={tr('settingsOps.lry.mem.cacheHint')}
             />
           </>
         )}
@@ -2182,6 +2188,7 @@ function SingleDocView({
   onMutated: () => void
   showToast: (t: ToastState) => void
 }) {
+  const { t: tr } = useI18n()
   const [notesData, setNotesData] = useState<LryNotesResponse | null>(null)
   const [mapData, setMapData] = useState<LryCodemapResponse | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -2238,11 +2245,11 @@ function SingleDocView({
       }
       setEditing(false)
       showToast({
-        message: kind === 'notes' ? '已保存 PROJECT_NOTES.md' : '已保存 CODE_MAP.md',
+        message: kind === 'notes' ? tr('settingsOps.lry.doc.savedNotes') : tr('settingsOps.lry.doc.savedCodemap'),
       })
       onMutated()
     } catch (e) {
-      showToast({ message: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.common.saveFailedDetail', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setSaving(false)
     }
@@ -2252,10 +2259,10 @@ function SingleDocView({
     setImporting(true)
     try {
       await fixLryHealth('import_codemap', workspace)
-      showToast({ message: '已导入代码地图到 .lry/CODE_MAP.md' })
+      showToast({ message: tr('settingsOps.lry.doc.importedCodemap') })
       onMutated()
     } catch (e) {
-      showToast({ message: `导入失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.lry.doc.importFailed', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setImporting(false)
     }
@@ -2285,12 +2292,12 @@ function SingleDocView({
           {kind === 'notes' ? <FileText size={20} /> : <MapIcon size={20} />}
         </div>
         <p className="lry-empty-title">
-          {kind === 'notes' ? '还没有 PROJECT_NOTES.md' : '还没有 CODE_MAP.md'}
+          {kind === 'notes' ? tr('settingsOps.lry.doc.emptyNotesTitle') : tr('settingsOps.lry.doc.emptyCodemapTitle')}
         </p>
         <p className="lry-empty-desc">
           {kind === 'notes'
-            ? '记录项目当下阶段目标、进行中事项与遗留问题。它会被注入每轮对话尾部，让跨会话接力无缝衔接。'
-            : '用一份精炼的架构与目录地图指引 AI 定位关键模块。日常仅以一行指针常驻上下文，零 Token 膨胀。'}
+            ? tr('settingsOps.lry.doc.emptyNotesDesc')
+            : tr('settingsOps.lry.doc.emptyCodemapDesc')}
         </p>
         <div className="lry-empty-actions">
           {resolvedImportSource && (
@@ -2301,7 +2308,7 @@ function SingleDocView({
               onClick={() => void handleImportCodemap()}
             >
               {importing ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
-              从 {resolvedImportSource} 一键导入
+              {tr('settingsOps.lry.doc.importFrom', { source: resolvedImportSource })}
             </button>
           )}
           <button
@@ -2317,7 +2324,7 @@ function SingleDocView({
             }}
           >
             <Plus size={13} />
-            {kind === 'notes' ? '创建当下进度笔记' : '新建空白代码地图'}
+            {kind === 'notes' ? tr('settingsOps.lry.doc.createNotes') : tr('settingsOps.lry.doc.createCodemap')}
           </button>
         </div>
       </div>
@@ -2348,31 +2355,31 @@ function SingleDocView({
                   }}
                 >
                   <Edit3 size={12.5} />
-                  编辑
+                  {tr('settingsOps.common.edit')}
                 </button>
               )}
             </div>
           </div>
 
           <h2 className="lry-doc-title">
-            {splitSingleDoc.heading || data.title || (kind === 'notes' ? '当下进度' : '项目代码地图')}
+            {splitSingleDoc.heading || data.title || (kind === 'notes' ? tr('settingsOps.lry.tab.notes') : tr('settingsOps.lry.doc.defaultCodemapTitle'))}
           </h2>
 
           <div className="lry-meta-strip">
             {kind === 'notes' ? (
               <span className={`lry-badge ${isNotesTruncated ? 'lry-badge-high' : 'lry-badge-ok'}`}>
-                动态段 · 每轮注入 · {formatChars(chars)} / {formatChars(maxNotesChars)}
+                {tr('settingsOps.lry.doc.notesBadge', { chars: formatChars(chars), max: formatChars(maxNotesChars) })}
               </span>
             ) : (
               <span className="lry-badge lry-badge-indigo">
-                按需指针 · 仅索引常驻 · {formatChars(chars)}
+                {tr('settingsOps.lry.doc.codemapBadge', { chars: formatChars(chars) })}
               </span>
             )}
             <span className="lry-meta-mono">{formatApproxTokens(chars)}</span>
             {data.mtime && (
               <>
                 <span className="lry-meta-sep">·</span>
-                <span>更新于 {formatRelativeTime(data.mtime)}</span>
+                <span>{tr('settingsOps.lry.updatedAt', { time: formatRelativeTime(data.mtime) })}</span>
               </>
             )}
           </div>
@@ -2383,7 +2390,7 @@ function SingleDocView({
         <div className="lry-inline-alert" style={{ alignSelf: 'center', width: '100%' }}>
           <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
           <span>
-            PROJECT_NOTES.md 已超过 {formatChars(maxNotesChars)} 动态注入上限，尾部内容将被截断。建议将历史阶段记录沉淀到「记忆」中，只保留当下活跃进展。
+            {tr('settingsOps.lry.doc.notesTruncated', { max: formatChars(maxNotesChars) })}
           </span>
         </div>
       )}
@@ -2401,8 +2408,8 @@ function SingleDocView({
         saving={saving}
         cacheHint={
           kind === 'notes'
-            ? `动态段上限 ${formatChars(maxNotesChars)}`
-            : '保存后 AI 可按需 read_file 读取'
+            ? tr('settingsOps.lry.doc.notesCacheHint', { max: formatChars(maxNotesChars) })
+            : tr('settingsOps.lry.doc.codemapCacheHint')
         }
         centered
       />
@@ -2425,6 +2432,7 @@ function ArchiveSplitView({
   onRestored: (kind: LryArchiveKind) => void
   showToast: (t: ToastState) => void
 }) {
+  const { t: tr } = useI18n()
   const [items, setItems] = useState<LryArchiveListItem[] | null>(null)
   const [selected, setSelected] = useState<LryArchiveListItem | null>(null)
   const [detail, setDetail] = useState<LryArchiveDetail | null>(null)
@@ -2481,10 +2489,10 @@ function ArchiveSplitView({
     setRestoring(true)
     try {
       await restoreLryItem(selected.kind, selected.filename, workspace)
-      showToast({ message: `已恢复 ${selected.original_name}` })
+      showToast({ message: tr('settingsOps.lry.arch.restored', { name: selected.original_name }) })
       onRestored(selected.kind)
     } catch (e) {
-      showToast({ message: `恢复失败：${e instanceof Error ? e.message : String(e)}` })
+      showToast({ message: tr('settingsOps.lry.arch.restoreFailed', { err: String(e instanceof Error ? e.message : String(e) ?? '') }) })
     } finally {
       setRestoring(false)
     }
@@ -2504,9 +2512,9 @@ function ArchiveSplitView({
         <div className="lry-empty-icon">
           <Archive size={20} />
         </div>
-        <p className="lry-empty-title">归档回收站为空</p>
+        <p className="lry-empty-title">{tr('settingsOps.lry.arch.emptyTitle')}</p>
         <p className="lry-empty-desc">
-          停用过时的规则、工作流或记忆时，它们会安全移至 <code>.lry/archive/</code>（不进入对话上下文、默认不入 Git），随时可在此预览并一键恢复。
+          {tr('settingsOps.lry.arch.emptyDescLead')} <code>.lry/archive/</code>{tr('settingsOps.lry.arch.emptyDescTail')}
         </p>
       </div>
     )
@@ -2553,7 +2561,7 @@ function ArchiveSplitView({
           </div>
         ) : !detail ? (
           <div className="lry-empty">
-            <span style={{ fontSize: 12.5 }}>请从左侧选择已归档条目</span>
+            <span style={{ fontSize: 12.5 }}>{tr('settingsOps.lry.arch.selectPrompt')}</span>
           </div>
         ) : (
           (() => {
@@ -2574,16 +2582,16 @@ function ArchiveSplitView({
                           onClick={() => void handleRestore()}
                         >
                           {restoring ? <Loader2 size={12.5} className="spin" /> : <RotateCcw size={12.5} />}
-                          恢复到工作区
+                          {tr('settingsOps.lry.arch.restoreBtn')}
                         </button>
                       </div>
                     </div>
                     <h2 className="lry-doc-title">{splitArch.heading || detail.title}</h2>
                     <div className="lry-meta-strip">
-                      <span className="lry-badge lry-badge-neutral">已停用 · 不注入上下文</span>
+                      <span className="lry-badge lry-badge-neutral">{tr('settingsOps.lry.arch.disabledBadge')}</span>
                       <span className="lry-meta-mono">{formatChars(detail.chars)}</span>
                       <span className="lry-meta-sep">·</span>
-                      <span>归档于 {formatRelativeTime(detail.mtime)}</span>
+                      <span>{tr('settingsOps.lry.arch.archivedAt', { time: formatRelativeTime(detail.mtime) })}</span>
                     </div>
                   </div>
                 </header>

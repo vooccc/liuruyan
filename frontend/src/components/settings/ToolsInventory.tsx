@@ -35,9 +35,10 @@ import {
 } from '../../api/toolsInventory'
 import { getAvatarSrc, getAvatarFallback } from '../avatarUtils'
 import { useConfirmDialog } from '../ConfirmDialog'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 /** 工具来源的中文显示名（分组标题 / 过滤 pill / 详情页共用） */
-const SOURCE_LABEL: Record<ToolSource, string> = { builtin: '内置', ide: 'IDE', mcp: 'MCP' }
+const SOURCE_LABEL: Record<ToolSource, string> = { get builtin() { return tGlobal('settingsCore.tools.sourceBuiltin') }, ide: 'IDE', mcp: 'MCP' }
 
 /** 角色实际首轮发送的 token 估算（延迟加载生效时按首轮实际值计，避免把 200+ 已折叠 MCP 误报成超标） */
 function getEffectiveTokens(a: AgentInventoryItem): number {
@@ -108,6 +109,7 @@ function useNarrow(
  * - 普通模式下后端 PUT /tools/inventory/{name}/description 返 403
  */
 export default function ToolsInventory() {
+  const { t: tr } = useI18n()
   const [data, setData] = useState<ToolsInventoryResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
@@ -160,7 +162,7 @@ export default function ToolsInventory() {
     return (
       <div className="settings-permissions">
         <div className="settings-permissions-loading">
-          <Loader2 size={14} className="spin" /> 加载工具清单中…
+          <Loader2 size={14} className="spin" /> {tr('settingsCore.tools.loading')}
         </div>
       </div>
     )
@@ -171,7 +173,7 @@ export default function ToolsInventory() {
       <div className="settings-permissions">
         <div className="settings-permissions-load-err">
           <AlertCircle size={14} /> {err}
-          <button type="button" className="guardian-bar-btn" onClick={refresh}>重试</button>
+          <button type="button" className="guardian-bar-btn" onClick={refresh}>{tr('settingsCore.common.retry')}</button>
         </div>
       </div>
     )
@@ -216,17 +218,17 @@ export default function ToolsInventory() {
   const handleExitDev = async () => {
     if (!devState.can_toggle_off) return
     const ok = await askConfirm(
-      '退出开发者模式',
-      '退出开发者模式？已存在的 description 覆盖仍然生效，只是不能再编辑。',
+      tr('settingsCore.tools.exitDevBtn'),
+      tr('settingsCore.tools.exitDevMessage'),
       'warning',
-      '退出',
+      tr('settingsCore.tools.exitDevConfirm'),
     )
     if (!ok) return
     setDevToggleErr(null)
     try {
       await toggleDevMode(false)
       await refresh()
-      setDevFlash('已退出开发者模式')
+      setDevFlash(tr('settingsCore.tools.exitedDevFlash'))
       window.setTimeout(() => setDevFlash(null), 2500)
     } catch (exc) {
       setDevToggleErr(exc instanceof Error ? exc.message : String(exc))
@@ -246,7 +248,7 @@ export default function ToolsInventory() {
         {/* flex-basis 360 让窗口较窄时 stats wrap 到下一行（默认 min-width:0 会让 text 一直挤压 stats） */}
         <div className="settings-permissions-hero-text" style={{ flex: '1 1 360px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 4 }}>
-            <h2 style={{ margin: 0 }}>工具</h2>
+            <h2 style={{ margin: 0 }}>{tr('settingsCore.tools.title')}</h2>
             {(overBudgetAgents.length > 0 || dangerAgents.length > 0) && (
               <BudgetNotice
                 dangerCount={dangerAgents.length}
@@ -259,7 +261,7 @@ export default function ToolsInventory() {
             )}
           </div>
           <p>
-            列出系统当前可用的所有工具（内置 / MCP / IDE 桥接），可查看每个工具注入给模型的 description 与参数 schema。
+            {tr('settingsCore.tools.subtitle')}
           </p>
           {devToggleErr && (
             <div style={{ ...errorBannerStyle, marginTop: 8, marginBottom: 0 }}>
@@ -303,9 +305,9 @@ export default function ToolsInventory() {
             >
               <ShieldAlert size={13} />
               <span>
-                <strong>开发者模式已开启</strong>
-                {devState.via_env ? '（env LIURUYAN_DEV_MODE）' : '（手势激活）'}
-                ：可编辑内置工具 description。
+                <strong>{tr('settingsCore.tools.devModeActive')}</strong>
+                {devState.via_env ? '（env LIURUYAN_DEV_MODE）' : tr('settingsCore.tools.devModeViaGesture')}
+                {tr('settingsCore.tools.devModeToolsHint')}
               </span>
               {devState.can_toggle_off && (
                 <button
@@ -321,7 +323,7 @@ export default function ToolsInventory() {
                     cursor: 'pointer',
                   }}
                 >
-                  退出开发者模式
+                  {tr('settingsCore.tools.exitDevBtn')}
                 </button>
               )}
             </div>
@@ -338,9 +340,9 @@ export default function ToolsInventory() {
             justifyContent: 'flex-end',
           }}
         >
-          <Stat label="总工具" value={data.totals.total} />
+          <Stat label={tr('settingsCore.tools.statTotal')} value={data.totals.total} />
           <Stat
-            label="内置"
+            label={tr('settingsCore.tools.sourceBuiltin')}
             value={data.totals.builtin}
             onClick={devState.enabled || devState.via_env ? undefined : handleSecretClick}
           />
@@ -362,13 +364,13 @@ export default function ToolsInventory() {
           active={viewMode === 'agents'}
           onClick={() => setViewMode('agents')}
           icon={<Users size={13} />}
-          label="按角色"
+          label={tr('settingsCore.tools.viewByAgent')}
         />
         <ViewModeTab
           active={viewMode === 'tools'}
           onClick={() => setViewMode('tools')}
           icon={<Wrench size={13} />}
-          label="按工具"
+          label={tr('settingsCore.tools.viewByTool')}
         />
       </div>
 
@@ -425,6 +427,7 @@ function BudgetNotice({
   warnCount: number
   onFocusDanger: () => void
 }) {
+  const { t: tr } = useI18n()
   const danger = dangerCount > 0
   return (
     <div
@@ -442,9 +445,9 @@ function BudgetNotice({
     >
       <AlertTriangle size={12} style={{ flexShrink: 0 }} />
       <span>
-        工具预算：{danger && <strong>{dangerCount} 个角色超标</strong>}
+        {tr('settingsCore.tools.budgetPrefix')}{danger && <strong>{tr('settingsCore.tools.budgetDanger', { count: dangerCount })}</strong>}
         {danger && warnCount > 0 && '、'}
-        {warnCount > 0 && <span>{warnCount} 个偏高</span>}
+        {warnCount > 0 && <span>{tr('settingsCore.tools.budgetWarn', { count: warnCount })}</span>}
       </span>
       <button
         type="button"
@@ -459,7 +462,7 @@ function BudgetNotice({
           cursor: 'pointer',
         }}
       >
-        只看超标
+        {tr('settingsCore.tools.budgetFocusDanger')}
       </button>
     </div>
   )
@@ -511,6 +514,7 @@ function ToolsView({
   data: ToolsInventoryResponse
   onMutated: () => Promise<void> | void
 }) {
+  const { t: tr } = useI18n()
   const sectionRef = useRef<HTMLElement>(null)
   const narrow = useNarrow(sectionRef)
   const [query, setQuery] = useState('')
@@ -590,7 +594,7 @@ function ToolsView({
             />
             <input
               type="text"
-              placeholder="按名称 / 描述搜索…"
+              placeholder={tr('settingsCore.tools.searchPlaceholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               style={searchInputStyle}
@@ -604,7 +608,7 @@ function ToolsView({
                 onClick={() => setSourceFilter(s)}
                 style={pillStyle(sourceFilter === s)}
               >
-                {s === 'all' ? '全部' : SOURCE_LABEL[s]}
+                {s === 'all' ? tr('settingsCore.common.all') : SOURCE_LABEL[s]}
               </button>
             ))}
           </div>
@@ -626,7 +630,7 @@ function ToolsView({
                   >
                     <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, wordBreak: 'break-all' }}>
                       {t.is_overridden && (
-                        <Edit3 size={11} style={{ color: '#b58900', flexShrink: 0 }} aria-label="已被 dev 覆盖" />
+                        <Edit3 size={11} style={{ color: '#b58900', flexShrink: 0 }} aria-label={tr('settingsCore.tools.overriddenAria')} />
                       )}
                       {t.name}
                     </span>
@@ -637,7 +641,7 @@ function ToolsView({
             )
           })}
           {filteredTools.length === 0 && (
-            <div style={{ padding: 12, fontSize: 12, color: 'var(--text-secondary)' }}>无匹配工具</div>
+            <div style={{ padding: 12, fontSize: 12, color: 'var(--text-secondary)' }}>{tr('settingsCore.tools.noMatchingTools')}</div>
           )}
         </div>
       </aside>
@@ -659,7 +663,7 @@ function ToolsView({
           />
         ) : (
           <div style={{ padding: 24, fontSize: 13, color: 'var(--text-secondary)' }}>
-            从左侧选择一个工具查看详情
+            {tr('settingsCore.tools.selectToolHint')}
           </div>
         )}
       </div>
@@ -679,6 +683,7 @@ interface ToolDetailProps {
 }
 
 function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
+  const { t: tr } = useI18n()
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null)
   const [opErr, setOpErr] = useState<string | null>(null)
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog()
@@ -768,10 +773,10 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
 
   const resetToBaseline = async () => {
     const ok = await askConfirm(
-      '恢复默认 description',
-      `确认把 ${tool.name} 的 description 恢复到源码原版？`,
+      tr('settingsCore.tools.resetDescTitle'),
+      tr('settingsCore.tools.resetDescMessage', { name: tool.name }),
       'warning',
-      '恢复',
+      tr('settingsCore.tools.resetDescConfirm'),
     )
     if (!ok) return
     setSavingDesc(true)
@@ -796,7 +801,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
             <span style={{ wordBreak: 'break-all' }}>{tool.name}</span>
             {tool.is_overridden && (
               <span
-                title="此工具的 description 已被 dev override 覆盖"
+                title={tr('settingsCore.tools.overriddenTitle')}
                 style={{ fontSize: 10, padding: '1px 6px', borderRadius: 8, background: 'rgba(181,137,0,0.18)', color: '#b58900' }}
               >
                 overridden
@@ -804,13 +809,13 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
             )}
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-            {SOURCE_LABEL[tool.source]} · 并发类 {tool.concurrency_class} · description {tool.description_chars} 字 · 约 {tool.approx_tokens} token（含 schema）
+            {tr('settingsCore.tools.toolMeta', { source: SOURCE_LABEL[tool.source], concurrency: tool.concurrency_class, chars: tool.description_chars, tokens: tool.approx_tokens })}
           </div>
         </div>
         {!canEdit && (
           <>
             <Lock size={12} style={{ color: 'var(--text-tertiary, #888)' }} />
-            <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #888)' }}>只读</span>
+            <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #888)' }}>{tr('settingsCore.tools.readOnly')}</span>
           </>
         )}
       </div>
@@ -818,16 +823,16 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
       <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px' }}>
         {/* Description（编辑/只读） */}
         <Section
-          title="Description（注入给模型的提示语）"
+          title={tr('settingsCore.tools.descSectionTitle')}
           right={
             canEdit && !editing ? (
               <div style={{ display: 'inline-flex', gap: 6 }}>
                 <button type="button" style={chipBtnStyle()} onClick={startEditing}>
-                  <Edit3 size={11} /> 编辑
+                  <Edit3 size={11} /> {tr('settingsCore.tools.editBtn')}
                 </button>
                 {tool.is_overridden && (
                   <button type="button" style={chipBtnStyle()} onClick={resetToBaseline} disabled={savingDesc}>
-                    <RotateCcw size={11} /> 重置为源码版
+                    <RotateCcw size={11} /> {tr('settingsCore.tools.resetToSourceBtn')}
                   </button>
                 )}
               </div>
@@ -846,7 +851,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
               }}
             >
               <Lock size={11} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-              本工具为{SOURCE_LABEL[tool.source]}来源，description 来自外部源不能在此编辑。
+              {tr('settingsCore.tools.externalDescNotice', { source: SOURCE_LABEL[tool.source] })}
             </div>
           )}
           {opErr && editing && (
@@ -883,7 +888,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
                   onClick={saveEdit}
                   disabled={savingDesc}
                 >
-                  {savingDesc ? <Loader2 size={11} className="spin" /> : <Save size={11} />} 保存覆盖
+                  {savingDesc ? <Loader2 size={11} className="spin" /> : <Save size={11} />} {tr('settingsCore.tools.saveOverrideBtn')}
                 </button>
                 <button
                   type="button"
@@ -895,10 +900,10 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
                   }}
                   disabled={savingDesc}
                 >
-                  取消
+                  {tr('settingsCore.common.cancel')}
                 </button>
                 <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #888)' }}>
-                  保存后立即生效，写入 data/tool_overrides.json
+                  {tr('settingsCore.tools.saveOverrideHint')}
                 </span>
               </div>
             </>
@@ -908,7 +913,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
           {tool.is_overridden && tool.baseline_description && !editing && (
             <details style={{ marginTop: 6 }}>
               <summary style={{ fontSize: 11, color: 'var(--text-tertiary, #888)', cursor: 'pointer' }}>
-                查看源码原版 description（已被覆盖）
+                {tr('settingsCore.tools.viewBaselineDesc')}
               </summary>
               <pre style={{ ...preBlockStyle(220), marginTop: 4, opacity: 0.75 }}>{tool.baseline_description}</pre>
             </details>
@@ -921,7 +926,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
         </Section>
 
         {/* 白名单 */}
-        <Section title="按角色启用此工具">
+        <Section title={tr('settingsCore.tools.agentsSectionTitle')}>
           {opErr && !editing && (
             <div style={errorBannerStyle}>
               <AlertCircle size={12} style={{ marginRight: 4, verticalAlign: '-2px' }} />
@@ -930,8 +935,8 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
           )}
 
           <SubGroup
-            title="已显式启用"
-            empty="暂无角色显式启用此工具"
+            title={tr('settingsCore.tools.explicitlyEnabled')}
+            empty={tr('settingsCore.tools.explicitlyEnabledEmpty')}
             items={buckets.allowedExplicit.map((a) => (
               <AgentChip
                 key={a.id}
@@ -943,8 +948,8 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
             ))}
           />
           <SubGroup
-            title="未启用（点击加入白名单）"
-            empty="所有有白名单的角色都已启用"
+            title={tr('settingsCore.tools.notEnabledTitle')}
+            empty={tr('settingsCore.tools.notEnabledEmpty')}
             items={buckets.notAllowed.map((a) => (
               <AgentChip
                 key={a.id}
@@ -957,7 +962,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
           />
           {buckets.presetIncluded.length > 0 && (
             <SubGroup
-              title="随档位生效"
+              title={tr('settingsCore.tools.presetIncludedTitle')}
               empty=""
               items={buckets.presetIncluded.map((a) => (
                 <AgentChip
@@ -965,7 +970,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
                   agent={a}
                   busy={false}
                   action="locked"
-                  titleOverride={`${a.name} 通过档位预设启用此工具；请在「按角色」调整档位`}
+                  titleOverride={tr('settingsCore.tools.presetIncludedTooltip', { name: a.name })}
                   onClick={() => {}}
                 />
               ))}
@@ -973,7 +978,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
           )}
           {buckets.presetExcluded.length > 0 && (
             <SubGroup
-              title="档位未包含"
+              title={tr('settingsCore.tools.presetExcludedTitle')}
               empty=""
               items={buckets.presetExcluded.map((a) => (
                 <AgentChip
@@ -981,7 +986,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
                   agent={a}
                   busy={false}
                   action="locked"
-                  titleOverride={`${a.name} 的档位未包含此工具；请在「按角色」调档位或转自定义白名单`}
+                  titleOverride={tr('settingsCore.tools.presetExcludedTooltip', { name: a.name })}
                   onClick={() => {}}
                 />
               ))}
@@ -989,7 +994,7 @@ function ToolDetail({ tool, agents, devMode, onMutated }: ToolDetailProps) {
           )}
           {buckets.allOpen.length > 0 && (
             <SubGroup
-              title="全开模式（默认包含此工具，不在此处单独切换）"
+              title={tr('settingsCore.tools.allOpenTitle')}
               empty=""
               items={buckets.allOpen.map((a) => (
                 <AgentChip key={a.id} agent={a} busy={false} action="locked" onClick={() => {}} />
@@ -1019,6 +1024,7 @@ function AgentsView({
   filter: 'all' | 'danger' | 'warn'
   onFilterChange: (f: 'all' | 'danger' | 'warn') => void
 }) {
+  const { t: tr } = useI18n()
   const sectionRef = useRef<HTMLElement>(null)
   const narrow = useNarrow(sectionRef)
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(() => {
@@ -1083,13 +1089,13 @@ function AgentsView({
       >
         <div style={{ padding: '8px 10px 8px', borderBottom: '1px solid var(--border-color)' }}>
           <div style={{ fontSize: 11, color: 'var(--text-tertiary, #888)', textTransform: 'uppercase', letterSpacing: 0.4 }}>
-            角色 · {data.agents.length}
+            {tr('settingsCore.tools.agentsHeader', { count: data.agents.length })}
           </div>
           <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
             {([
-              ['all', `全部 ${data.agents.length}`],
-              ['danger', `超标 ${dangerCount}`],
-              ['warn', `偏高 ${warnCount}`],
+              ['all', tr('settingsCore.tools.filterAll', { count: data.agents.length })],
+              ['danger', tr('settingsCore.tools.filterDanger', { count: dangerCount })],
+              ['warn', tr('settingsCore.tools.filterWarn', { count: warnCount })],
             ] as const).map(([f, label]) => (
               <button key={f} type="button" onClick={() => onFilterChange(f)} style={pillStyle(filter === f)}>
                 {label}
@@ -1106,10 +1112,10 @@ function AgentsView({
               ? data.presets.find((p) => p.id === a.tool_preset)?.name ?? a.tool_preset
               : null
             const modeLabel = a.scope === 'all'
-              ? '全开'
+              ? tr('settingsCore.tools.modeAllShort')
               : presetName
                 ? `${presetName} · ${a.tool_count}`
-                : `白名单 · ${a.tool_count}`
+                : tr('settingsCore.tools.modeAllowlistShort', { count: a.tool_count })
             const savedPct = a.deferred_active && a.approx_tokens > 0
               ? Math.max(0, Math.round((1 - effTokens / a.approx_tokens) * 100))
               : 0
@@ -1148,10 +1154,10 @@ function AgentsView({
                   </span>
                   {a.deferred_active && (
                     <span
-                      title={`延迟加载生效：首轮仅发 ${a.initial_tool_count ?? 0} 工具（~${effTokens}t），其余 ${a.deferred_count ?? 0} 个按需加载（原全量 ~${a.approx_tokens}t）`}
+                      title={tr('settingsCore.tools.deferredTooltip', { initial: a.initial_tool_count ?? 0, effTokens: effTokens, deferred: a.deferred_count ?? 0, fullTokens: a.approx_tokens })}
                       style={{ marginLeft: 5, color: '#2e9e5f', fontSize: 10.5 }}
                     >
-                      按需{savedPct > 0 ? ` -${savedPct}%` : ''}
+                      {tr('settingsCore.tools.deferredBadge')}{savedPct > 0 ? ` -${savedPct}%` : ''}
                     </span>
                   )}
                 </span>
@@ -1160,7 +1166,7 @@ function AgentsView({
           })}
           {visibleAgents.length === 0 && (
             <div style={{ padding: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
-              该筛选下没有角色
+              {tr('settingsCore.tools.noMatchingAgents')}
             </div>
           )}
         </div>
@@ -1184,7 +1190,7 @@ function AgentsView({
           />
         ) : (
           <div style={{ padding: 24, fontSize: 13, color: 'var(--text-secondary)' }}>
-            从左侧选择一个角色
+            {tr('settingsCore.tools.selectAgentHint')}
           </div>
         )}
       </div>
@@ -1213,6 +1219,7 @@ function AgentToolsPanel({
   deferredThreshold: number
   onMutated: () => Promise<void> | void
 }) {
+  const { t: tr } = useI18n()
   const [saving, setSaving] = useState(false)
   const [savingDeferred, setSavingDeferred] = useState(false)
   const [opErr, setOpErr] = useState<string | null>(null)
@@ -1391,10 +1398,10 @@ function AgentToolsPanel({
   const switchToAll = async () => {
     if (draft.mode === 'all') return
     const ok = await askConfirm(
-      '切换全开模式',
-      '切换到全开模式后，该角色将拥有全部已注册工具的权限（默认自动启用延迟加载，首轮仅发核心工具，其余按需激活）。继续？',
+      tr('settingsCore.tools.switchAllTitle'),
+      tr('settingsCore.tools.switchAllMessage'),
       'warning',
-      '继续全开',
+      tr('settingsCore.tools.switchAllConfirm'),
     )
     if (!ok) return
     setDraft({ mode: 'all' })
@@ -1449,10 +1456,10 @@ function AgentToolsPanel({
     // 空白名单 = 角色零工具，容易误触且破坏性大，保存前确认一次
     if (draft.mode === 'custom' && draft.tools.length === 0) {
       const ok = await askConfirm(
-        '保存空白名单？',
-        '该角色将没有任何工具可用（连读文件都不行）。确定继续？',
+        tr('settingsCore.tools.emptyAllowlistTitle'),
+        tr('settingsCore.tools.emptyAllowlistMessage'),
         'warning',
-        '仍要保存',
+        tr('settingsCore.tools.emptyAllowlistConfirm'),
       )
       if (!ok) return
     }
@@ -1486,10 +1493,10 @@ function AgentToolsPanel({
 
   const activePreset = draft.mode === 'preset' ? presets.find((p) => p.id === draft.id) : null
   const modeLabel = draft.mode === 'all'
-    ? '全开（所有工具）'
+    ? tr('settingsCore.tools.modeAllFull')
     : draft.mode === 'preset'
-      ? `${activePreset?.name ?? draft.id}（${activePreset?.tool_count ?? draftSet?.size ?? 0} 个工具）`
-      : `自定义白名单（${draft.tools.length} 个工具）`
+      ? tr('settingsCore.tools.modePresetFull', { name: activePreset?.name ?? draft.id, count: activePreset?.tool_count ?? draftSet?.size ?? 0 })
+      : tr('settingsCore.tools.modeCustomFull', { count: draft.tools.length })
 
   const visibleSources: ToolSource[] = query.trim()
     ? (['builtin', 'ide', 'mcp'] as ToolSource[])
@@ -1531,7 +1538,7 @@ function AgentToolsPanel({
             <span>{displayName}</span>
             {t.is_core && t.name !== 'tool_search' && (
               <span style={{ fontSize: 9.5, padding: '0 4px', borderRadius: 4, background: 'rgba(46,158,95,0.14)', color: '#2e9e5f', fontFamily: 'inherit' }}>
-                核心
+                {tr('settingsCore.tools.coreBadge')}
               </span>
             )}
           </span>
@@ -1558,24 +1565,24 @@ function AgentToolsPanel({
             <span>{agent.name}</span>
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.5 }}>
-            模式：{modeLabel} ·{' '}
+            {tr('settingsCore.tools.modePrefix', { mode: modeLabel })}
             {effectiveDeferredActive ? (
               <>
-                首轮实际发送：
+                {tr('settingsCore.tools.firstTurnPrefix')}
                 <span style={{ color: danger ? '#e5484d' : warn ? '#d99e2b' : '#2e9e5f', fontWeight: 600 }}>
                   ~{effectiveInitialTokens} token
                 </span>
                 <span style={{ color: 'var(--text-tertiary, #888)', marginLeft: 4 }}>
-                  （{effectiveInitialCount} 预加载 + {effectiveDeferredCount} 按需加载 · 原全量 ~{draftFullTokenEstimate}t，省 {savedPct}%）
+                  {tr('settingsCore.tools.deferredSummary', { initial: effectiveInitialCount, deferred: effectiveDeferredCount, full: draftFullTokenEstimate, pct: savedPct })}
                 </span>
               </>
             ) : (
               <>
-                首轮实际发送：
+                {tr('settingsCore.tools.firstTurnPrefix')}
                 <span style={{ color: danger ? '#e5484d' : warn ? '#d99e2b' : 'inherit', fontWeight: 600 }}>
                   ~{draftFullTokenEstimate} token
                 </span>
-                <span style={{ color: 'var(--text-tertiary, #888)', marginLeft: 4 }}>（全量直出）</span>
+                <span style={{ color: 'var(--text-tertiary, #888)', marginLeft: 4 }}>{tr('settingsCore.tools.directSummary')}</span>
               </>
             )}
           </div>
@@ -1593,10 +1600,10 @@ function AgentToolsPanel({
             </button>
           ))}
           <button type="button" onClick={switchToCustom} style={modeChipStyle(draft.mode === 'custom')}>
-            自定义
+            {tr('settingsCore.tools.customBtn')}
           </button>
           <button type="button" onClick={switchToAll} style={modeChipStyle(draft.mode === 'all')}>
-            全开
+            {tr('settingsCore.tools.modeAllShort')}
           </button>
         </div>
       </div>
@@ -1617,20 +1624,20 @@ function AgentToolsPanel({
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text-secondary)' }}>
           <Zap size={12} style={{ color: effectiveDeferredActive ? '#2e9e5f' : 'var(--text-tertiary, #888)' }} />
-          <span>延迟加载（Deferred Tools）：</span>
+          <span>{tr('settingsCore.tools.deferredLabel')}</span>
           <span style={{ color: 'var(--text-tertiary, #888)' }}>
             {deferredMode === 'auto'
-              ? `自动（>${deferredThreshold} 工具时仅预加载核心，其余与 MCP 按需发现）`
+              ? tr('settingsCore.tools.deferredDescAuto', { threshold: deferredThreshold })
               : deferredMode === 'on'
-                ? '始终按需（仅预加载核心工具，非核心与 MCP 全部按需发现）'
-                : '关闭（该角色白名单内全部工具首轮一次发完）'}
+                ? tr('settingsCore.tools.deferredDescOn')
+                : tr('settingsCore.tools.deferredDescOff')}
           </span>
         </span>
         <div style={{ display: 'inline-flex', gap: 4 }}>
           {([
-            ['auto', '自动'],
-            ['on', '始终按需'],
-            ['off', '全量直出'],
+            ['auto', tr('settingsCore.tools.deferredAuto')],
+            ['on', tr('settingsCore.tools.deferredOn')],
+            ['off', tr('settingsCore.tools.deferredOff')],
           ] as const).map(([m, label]) => (
             <button
               key={m}
@@ -1656,17 +1663,17 @@ function AgentToolsPanel({
         {draft.mode === 'all' && (
           <div style={hintBoxStyle}>
             <Lock size={12} style={{ verticalAlign: '-2px', marginRight: 6 }} />
-            此角色当前为<strong>全开模式</strong>（拥有全部已注册工具权限）。
+            {tr('settingsCore.tools.allModeHintPrefix')}<strong>{tr('settingsCore.tools.allModeHintStrong')}</strong>{tr('settingsCore.tools.allModeHintSuffix')}
             {effectiveDeferredActive
-              ? <>已自动启用<strong>延迟加载</strong>，首轮只发 {effectiveInitialCount} 个核心工具（~{effectiveInitialTokens}t），其余 {effectiveDeferredCount} 个（含全部 MCP）按需通过 <code style={{ fontFamily: 'var(--font-mono, monospace)' }}>tool_search</code> 加载。</>
-              : <>当前未开启延迟加载，全部工具 schema 会直接进首轮 prompt；可点上方「始终按需」或「极简/自定义」收紧。</>}
+              ? <>{tr('settingsCore.tools.allModeDeferredOn1')}<strong>{tr('settingsCore.tools.allModeDeferredOnStrong')}</strong>{tr('settingsCore.tools.allModeDeferredOn2', { initial: effectiveInitialCount, tokens: effectiveInitialTokens, deferred: effectiveDeferredCount })} <code style={{ fontFamily: 'var(--font-mono, monospace)' }}>tool_search</code> {tr('settingsCore.tools.allModeDeferredOn3')}</>
+              : <>{tr('settingsCore.tools.allModeDeferredOff')}</>}
           </div>
         )}
         {draft.mode === 'preset' && activePreset && (
           <div style={hintBoxStyle}>
             <Check size={12} style={{ verticalAlign: '-2px', marginRight: 6 }} />
-            <strong>{activePreset.name}档</strong>：{activePreset.description}
-            点「自定义」可在此基础上微调（会转为普通白名单）。
+            <strong>{tr('settingsCore.tools.presetHintName', { name: activePreset.name })}</strong>：{activePreset.description}
+            {tr('settingsCore.tools.presetHintTail')}
           </div>
         )}
 
@@ -1677,7 +1684,7 @@ function AgentToolsPanel({
               ['builtin', `内置 ${sourceCounts.builtin.selected}/${sourceCounts.builtin.total}`],
               ['ide', `IDE ${sourceCounts.ide.selected}/${sourceCounts.ide.total}`],
               ['mcp', `MCP ${sourceCounts.mcp.selected}/${sourceCounts.mcp.total}`],
-              ['all', `全部 ${tools.length}`],
+              ['all', tr('settingsCore.tools.filterAll', { count: tools.length })],
             ] as const).map(([key, label]) => (
               <button
                 key={key}
@@ -1702,7 +1709,7 @@ function AgentToolsPanel({
             />
             <input
               type="text"
-              placeholder="按名称 / 描述 / MCP 服务名过滤…"
+              placeholder={tr('settingsCore.tools.agentSearchPlaceholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               style={searchInputStyle}
@@ -1719,24 +1726,22 @@ function AgentToolsPanel({
             return (
               <Section
                 key="mcp"
-                title={`MCP · ${items.length}（${mcpByServer.length} 个服务）`}
+                title={tr('settingsCore.tools.mcpSectionTitle', { count: items.length, servers: mcpByServer.length })}
                 right={
                   isWhitelistMode ? (
                     <span style={{ display: 'inline-flex', gap: 4 }}>
                       <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(itemNames, true)}>
-                        全部 MCP 全选
+                        {tr('settingsCore.tools.mcpSelectAll')}
                       </button>
                       <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(itemNames, false)}>
-                        全部 MCP 清空
+                        {tr('settingsCore.tools.mcpClearAll')}
                       </button>
                     </span>
                   ) : null
                 }
               >
                 <div style={{ ...hintBoxStyle, marginBottom: 10 }}>
-                  MCP 工具均不属于首轮常驻核心：当延迟加载生效时（自动 &gt;{deferredThreshold} 工具或切到「始终按需」），
-                  已勾选的 MCP 工具只保留极简服务目录，由模型按需通过 <code style={{ fontFamily: 'var(--font-mono, monospace)' }}>tool_search</code> 加载完整 schema；
-                  此处勾选控制该角色<strong>是否有权访问</strong>对应 MCP 工具。
+                  {tr('settingsCore.tools.mcpHintPart1', { threshold: deferredThreshold })} <code style={{ fontFamily: 'var(--font-mono, monospace)' }}>tool_search</code> {tr('settingsCore.tools.mcpHintPart2')}<strong>{tr('settingsCore.tools.mcpHintStrong')}</strong>{tr('settingsCore.tools.mcpHintPart3')}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {mcpByServer.map(([srv, srvTools]) => {
@@ -1786,16 +1791,16 @@ function AgentToolsPanel({
                             {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                             <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{srv}</span>
                             <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-tertiary, #888)' }}>
-                              {selectedInSrv}/{srvTools.length} 已选 · ~{srvTokens}t
+                              {tr('settingsCore.tools.mcpServerCount', { selected: selectedInSrv, total: srvTools.length, tokens: srvTokens })}
                             </span>
                           </button>
                           {isWhitelistMode && (
                             <span style={{ display: 'inline-flex', gap: 4 }}>
                               <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(srvNames, true)}>
-                                全选
+                                {tr('settingsCore.tools.selectAll')}
                               </button>
                               <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(srvNames, false)}>
-                                清空
+                                {tr('settingsCore.tools.clearAll')}
                               </button>
                             </span>
                           )}
@@ -1821,10 +1826,10 @@ function AgentToolsPanel({
                 isWhitelistMode ? (
                   <span style={{ display: 'inline-flex', gap: 4 }}>
                     <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(itemNames, true)}>
-                      全选
+                      {tr('settingsCore.tools.selectAll')}
                     </button>
                     <button type="button" style={chipBtnStyle()} onClick={() => mutateTools(itemNames, false)}>
-                      清空
+                      {tr('settingsCore.tools.clearAll')}
                     </button>
                   </span>
                 ) : null
@@ -1850,11 +1855,11 @@ function AgentToolsPanel({
         }}
       >
         <span style={{ fontSize: 11.5, color: dirty ? '#d99e2b' : 'var(--text-tertiary, #888)' }}>
-          {dirty ? '有未保存修改' : '与服务端同步'}
+          {dirty ? tr('settingsCore.tools.unsavedChanges') : tr('settingsCore.tools.synced')}
         </span>
         <div style={{ display: 'flex', gap: 6 }}>
           <button type="button" style={chipBtnStyle()} onClick={handleReset} disabled={!dirty || saving}>
-            <RotateCcw size={11} /> 撤销
+            <RotateCcw size={11} /> {tr('settingsCore.tools.revert')}
           </button>
           <button
             type="button"
@@ -1862,7 +1867,7 @@ function AgentToolsPanel({
             onClick={handleSave}
             disabled={!dirty || saving}
           >
-            {saving ? <Loader2 size={11} className="spin" /> : <Save size={11} />} 保存
+            {saving ? <Loader2 size={11} className="spin" /> : <Save size={11} />} {tr('settingsCore.common.save')}
           </button>
         </div>
       </footer>
@@ -1925,14 +1930,15 @@ function AgentChip({
   titleOverride?: string
   onClick: () => void
 }) {
+  const { t: tr } = useI18n()
   const isLocked = action === 'locked'
   const isRemove = action === 'remove'
   const title = titleOverride
     ?? (isLocked
-      ? '该角色当前为全开模式（无白名单）。要单独管理工具，请在「按角色」里改为自定义白名单。'
+      ? tr('settingsCore.tools.chipLockedTitle')
       : isRemove
-        ? '从该角色白名单移除'
-        : '加入该角色白名单')
+        ? tr('settingsCore.tools.chipRemoveTitle')
+        : tr('settingsCore.tools.chipAddTitle'))
   return (
     <button
       type="button"

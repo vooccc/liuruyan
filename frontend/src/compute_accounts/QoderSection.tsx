@@ -47,6 +47,7 @@ import type {
   ConnectionTestResult,
   ModelCatalogItem,
 } from './types'
+import { useI18n, t as tGlobal } from '../i18n'
 
 type QoderSiteId = 'qoder-cn' | 'qoder' | 'qoder-team'
 type EnterpriseMode = 'vpc' | 'dedicated'
@@ -83,28 +84,28 @@ interface QoderSiteMeta {
 const SITES: Record<QoderSiteId, QoderSiteMeta> = {
   'qoder-cn': {
     id: 'qoder-cn',
-    label: '国内版',
+    get label() { return tGlobal('compute.site.cn') },
     domain: 'qoder.cn',
     patUrl: 'https://qoder.cn/account/integrations',
-    subtitle: 'Qoder CN · 阿里云/手机号/PAT/企业 VPC & 专属域 · 积分配额与每日签到',
+    get subtitle() { return tGlobal('compute.qoder.siteCnSub') },
     supportsEnterprise: true,
     supportsPaidContinue: true,
   },
   qoder: {
     id: 'qoder',
-    label: '国际版',
+    get label() { return tGlobal('compute.site.global') },
     domain: 'qoder.com',
     patUrl: 'https://qoder.com/account/integrations',
-    subtitle: 'Qoder Global · 个人版 & 企业版（Google / GitHub / 邮箱 / PAT）',
+    get subtitle() { return tGlobal('compute.qoder.siteGlobalSub') },
     supportsEnterprise: false,
     supportsPaidContinue: true,
   },
   'qoder-team': {
     id: 'qoder-team',
-    label: '团队版',
+    get label() { return tGlobal('compute.site.team') },
     domain: 'qoder.com.cn',
     patUrl: 'https://qoder.com.cn/account/integrations',
-    subtitle: 'Qoder Teams · 企业团队席位（手机号 / 邮箱 / 组织 SSO / PAT / VPC）',
+    get subtitle() { return tGlobal('compute.qoder.siteTeamSub') },
     supportsEnterprise: true,
     supportsPaidContinue: false,
   },
@@ -143,7 +144,7 @@ async function startQoderLogin(
     body: JSON.stringify(payload || { mode: 'standard' }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '发起 Qoder 登录失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.qoder.errStartLogin')))
   }
   return res.json()
 }
@@ -155,7 +156,7 @@ async function pollQoderLogin(loginId: string): Promise<{
 }> {
   const res = await fetch(`${PREFIX}/qoder-plugin/login/poll/${encodeURIComponent(loginId)}`)
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '查询授权状态失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.common.errPollAuth')))
   }
   return res.json()
 }
@@ -177,7 +178,7 @@ async function importQoderPat(
     body: JSON.stringify({ pat, label }),
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '导入 PAT 失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.qoder.errImportPat')))
   }
   return res.json()
 }
@@ -192,14 +193,14 @@ async function fetchQoderQuota(
   if (forceRefresh) params.set('force_refresh', 'true')
   const res = await fetch(`${PREFIX}/${providerId}/quota?${params.toString()}`)
   if (!res.ok) {
-    throw new Error(`查询积分失败 (${res.status})`)
+    throw new Error(tGlobal('compute.common.errQuotaStatus', { status: res.status }))
   }
   return res.json()
 }
 
 async function fetchQoderSettings(): Promise<{ continue_with_credits: boolean }> {
   const res = await fetch(`${PREFIX}/qoder-plugin/settings`)
-  if (!res.ok) throw new Error(`读取设置失败 (${res.status})`)
+  if (!res.ok) throw new Error(tGlobal('compute.common.errLoadSettings', { status: res.status }))
   return res.json()
 }
 
@@ -209,7 +210,7 @@ async function updateQoderSettings(continue_with_credits: boolean): Promise<{ co
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ continue_with_credits }),
   })
-  if (!res.ok) throw new Error(`保存设置失败 (${res.status})`)
+  if (!res.ok) throw new Error(tGlobal('compute.common.errSaveSettingsStatus', { status: res.status }))
   return res.json()
 }
 
@@ -233,7 +234,7 @@ async function checkinQoderAccount(
     headers: { 'Content-Type': 'application/json' },
   })
   if (!res.ok) {
-    throw new Error(await parseApiError(res, '每日签到失败'))
+    throw new Error(await parseApiError(res, tGlobal('compute.common.errCheckin')))
   }
   return res.json()
 }
@@ -250,6 +251,7 @@ export interface QoderSectionProps {
 }
 
 export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
+  const { t } = useI18n()
   const [site, setSite] = useState<QoderSiteId>('qoder-cn')
   const siteMeta = SITES[site]
 
@@ -383,7 +385,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         if (cancelled) return
         if (res.status === 'success') {
           setLoginSession(null)
-          flashNotice(`${SITES[loginSession.providerId].label} 授权成功，账号已入池`)
+          flashNotice(t('compute.common.siteAuthSuccess', { label: SITES[loginSession.providerId].label }))
           window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
           onAccountsChanged?.()
           await loadSiteData(loginSession.providerId)
@@ -394,8 +396,8 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                   ...prev,
                   error:
                     res.status === 'timeout'
-                      ? '授权超时，请重新点击「浏览器授权」'
-                      : res.error || '授权失败',
+                      ? t('compute.common.errAuthTimeoutBrowser')
+                      : res.error || t('compute.common.errAuthFailed'),
                 }
               : null
           )
@@ -405,7 +407,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       } catch (err: any) {
         if (!cancelled) {
           setLoginSession((prev) =>
-            prev ? { ...prev, error: err?.message || '轮询状态失败' } : null
+            prev ? { ...prev, error: err?.message || t('compute.common.errPollFailed') } : null
           )
         }
       }
@@ -431,7 +433,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         setCopiedAuthUrl(false)
       }
     } catch (e: any) {
-      setActionError(e?.message || '发起 Qoder 浏览器授权失败')
+      setActionError(e?.message || t('compute.qoder.errStartBrowserAuth'))
     } finally {
       setStartingLogin(false)
     }
@@ -451,7 +453,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       if (data.completed) {
         setShowEntForm(false)
         setEntHostInput('')
-        flashNotice(data.message || '企业专属域账号已导入')
+        flashNotice(data.message || t('compute.qoder.entImported'))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
         onAccountsChanged?.()
         await loadSiteData(site)
@@ -467,7 +469,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         setCopiedAuthUrl(false)
       }
     } catch (e: any) {
-      setActionError(e?.message || '发起企业登录失败')
+      setActionError(e?.message || t('compute.qoder.errStartEnt'))
     } finally {
       setStartingEnt(false)
     }
@@ -490,12 +492,12 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       setShowPatForm(false)
       setPatInput('')
       setPatLabel('')
-      flashNotice(`${siteMeta.label} PAT 导入成功，账号已入池`)
+      flashNotice(t('compute.qoder.patSuccess', { label: siteMeta.label }))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setActionError(e?.message || '导入 PAT 失败')
+      setActionError(e?.message || t('compute.qoder.errImportPat'))
     } finally {
       setImportingPat(false)
     }
@@ -505,7 +507,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
     if (
       nextVal &&
       !window.confirm(
-        '开启后，当模型当日免费次数用完（Qoder 145/146）时，系统将自动附带 Cosy-Paid-Confirmed 确认头并按对应倍率扣减账号 Credits，不再逐次询问。确定开启吗？'
+        t('compute.qoder.confirmPaidContinue')
       )
     ) {
       return
@@ -515,10 +517,10 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
     try {
       const saved = await updateQoderSettings(nextVal)
       setContinueWithCredits(Boolean(saved.continue_with_credits))
-      flashNotice(nextVal ? '已开启：免费次数用尽后自动使用 Credits 继续' : '已关闭 Credits 自动续用')
+      flashNotice(nextVal ? t('compute.qoder.paidContinueEnabled') : t('compute.qoder.paidContinueDisabled'))
     } catch (e: any) {
       setContinueWithCredits(!nextVal)
-      setActionError(e?.message || '保存设置失败')
+      setActionError(e?.message || t('compute.common.errSaveSettings'))
     } finally {
       setSavingSettings(false)
     }
@@ -532,7 +534,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged?.()
     } catch (e: any) {
-      setActionError(e?.message || '切换账号状态失败')
+      setActionError(e?.message || t('compute.common.errToggleStatus'))
       await loadSiteData(site)
     } finally {
       setTogglingId(null)
@@ -547,14 +549,14 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setActionError(e?.message || '设置主力节点失败')
+      setActionError(e?.message || t('compute.common.errSetPrimaryNode'))
     } finally {
       setSettingPrimaryId(null)
     }
   }
 
   const handleDelete = async (acc: ComputeAccountItem) => {
-    if (!window.confirm(`确定解除 Qoder 账号【${acc.name || acc.email || acc.id}】的关联吗？`)) return
+    if (!window.confirm(t('compute.qoder.confirmDelete', { target: acc.name || acc.email || acc.id }))) return
     setDeletingId(acc.id)
     try {
       await deleteAccount(site, acc.id)
@@ -562,7 +564,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       onAccountsChanged?.()
       await loadSiteData(site)
     } catch (e: any) {
-      setActionError(e?.message || '移除账号失败')
+      setActionError(e?.message || t('compute.common.errRemoveAccount'))
     } finally {
       setDeletingId(null)
     }
@@ -576,7 +578,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
     } catch (e: any) {
       setQuotaMap((prev) => ({
         ...prev,
-        [accId]: { ok: false, error: e?.message || '查询积分失败' },
+        [accId]: { ok: false, error: e?.message || t('compute.common.errQuota') },
       }))
     } finally {
       setQuotaLoadingId(null)
@@ -593,7 +595,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         setQuotaMap((prev) => ({ ...prev, [accId]: res.quota! }))
       }
     } catch (e: any) {
-      setCheckinBanner({ ok: false, message: e?.message || '每日签到失败' })
+      setCheckinBanner({ ok: false, message: e?.message || t('compute.common.errCheckin') })
     } finally {
       setCheckingInId(null)
     }
@@ -605,7 +607,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       const res = await testConnection(site)
       setTestResult(res)
     } catch (e: any) {
-      setTestResult({ ok: false, error: e?.message || '测速异常' })
+      setTestResult({ ok: false, error: e?.message || t('compute.common.errTest') })
     } finally {
       setTesting(false)
     }
@@ -616,9 +618,9 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
     try {
       await setEnabledModels(site, Array.from(next))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      flashNotice('模型配置已生效')
+      flashNotice(t('compute.common.modelsApplied'))
     } catch (e: any) {
-      setActionError(e?.message || '保存模型配置失败')
+      setActionError(e?.message || t('compute.common.errSaveModels'))
     }
   }
 
@@ -631,10 +633,10 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         setModels(res.models)
         setEnabledKeys(new Set(res.models.map((m) => m.id)))
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-        flashNotice(`已同步 ${res.count} 款可用模型`)
+        flashNotice(t('compute.common.syncedAvailableModels', { count: res.count }))
       }
     } catch (e: any) {
-      setActionError(e?.message || '同步可用模型失败')
+      setActionError(e?.message || t('compute.common.errSyncModels'))
     } finally {
       setSyncingModels(false)
     }
@@ -660,7 +662,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               <h1 className="ca-compact-title">Qoder ({siteMeta.label})</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已就绪 · 实验通道' : '未配置'}
+                {isConfigured ? t('compute.common.readyExperimental') : t('compute.common.unconfigured')}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -687,12 +689,12 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
             {startingLogin ? (
               <>
                 <Loader2 size={13} className="animate-spin" />
-                拉起授权...
+                {t('compute.common.launchingAuth')}
               </>
             ) : (
               <>
                 <UserPlus size={13} />
-                浏览器授权
+                {t('compute.common.browserAuth')}
               </>
             )}
           </button>
@@ -705,7 +707,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               setActionError(null)
             }}
             className="ca-btn ca-btn-secondary ca-btn-sm"
-            title="使用 Personal Access Token (pt-...) 免浏览器登录"
+            title={t('compute.qoder.patBtnTip')}
           >
             <KeyRound size={13} />
             PAT
@@ -720,10 +722,10 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                 setActionError(null)
               }}
               className="ca-btn ca-btn-secondary ca-btn-sm"
-              title="连接企业 VPC 实例或企业版专属域（支持自动识别 Lingma 1.0）"
+              title={t('compute.qoder.entBtnTip')}
             >
               <Building2 size={13} />
-              企业域
+              {t('compute.qoder.entBtn')}
             </button>
           )}
 
@@ -735,7 +737,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-sm"
             >
               <Zap size={13} style={{ color: 'var(--primary-color)' }} />
-              {testing ? '测速中...' : '测速'}
+              {testing ? t('compute.common.testingDots') : t('compute.common.speedTest')}
             </button>
           )}
 
@@ -744,7 +746,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
             onClick={() => void loadSiteData(site)}
             disabled={accountsLoading}
             className="ca-btn ca-btn-secondary ca-btn-sm ca-icon-only-btn"
-            title="刷新当前站点状态"
+            title={t('compute.common.refreshSiteTip')}
           >
             <RefreshCw size={13} className={accountsLoading ? 'animate-spin' : ''} />
           </button>
@@ -753,7 +755,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
 
       {/* 站点切换栏：国内版 vs 国际版 vs 团队版 */}
       <div className="ca-wb-site-switcher">
-        <div className="ca-wb-site-tabs" role="tablist" aria-label="Qoder 站点选择">
+        <div className="ca-wb-site-tabs" role="tablist" aria-label={t('compute.qoder.siteTabsAria')}>
           {(['qoder-cn', 'qoder', 'qoder-team'] as QoderSiteId[]).map((sid) => {
             const meta = SITES[sid]
             const active = site === sid
@@ -784,7 +786,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
           {siteMeta.supportsPaidContinue && (
             <label
               className="ca-pool-switch-wrap"
-              title="模型当日免费次数用尽且 Qoder 返回 145/146 询问是否消耗 Credits 继续时，自动附带 Cosy-Paid-Confirmed 确认并重发。"
+              title={t('compute.qoder.paidContinueTip')}
             >
               <input
                 type="checkbox"
@@ -797,11 +799,11 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                 <span className="ca-pool-switch-knob" />
               </span>
               <span className={`ca-pool-switch-label ${continueWithCredits ? 'on' : 'off'}`}>
-                用尽免费后扣 Credits（{continueWithCredits ? '开' : '关'}）
+                {t('compute.qoder.paidContinueLabel', { state: continueWithCredits ? t('compute.common.onShort') : t('compute.common.offShort') })}
               </span>
             </label>
           )}
-          <span className="ca-wb-site-hint">设 LIURUYAN_DISABLE_QODER=1 可停用</span>
+          <span className="ca-wb-site-hint">{t('compute.qoder.disableEnvHint')}</span>
         </div>
       </div>
 
@@ -811,18 +813,18 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
-              <span>等待浏览器完成 Qoder {SITES[loginSession.providerId].label} 授权...</span>
+              <span>{t('compute.qoder.waitingAuthTitle', { label: SITES[loginSession.providerId].label })}</span>
             </div>
             <button
               type="button"
               className="ca-btn ca-btn-ghost ca-btn-xs"
               onClick={() => void handleCancelLogin()}
             >
-              取消
+              {t('compute.common.cancel')}
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            已在默认浏览器打开 {SITES[loginSession.providerId].domain} 设备授权页，登录后点击确认授权，系统会自动轮询完成入池并同步模型目录。
+            {t('compute.qoder.waitingAuthDesc', { domain: SITES[loginSession.providerId].domain })}
           </p>
           <div className="ca-auth-step-actions">
             <button
@@ -831,7 +833,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-xs"
             >
               <ExternalLink size={12} />
-              重新打开授权页
+              {t('compute.common.reopenAuthPage')}
             </button>
             <button
               type="button"
@@ -843,7 +845,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               className="ca-btn ca-btn-secondary ca-btn-xs"
             >
               {copiedAuthUrl ? <Check size={12} /> : <Copy size={12} />}
-              {copiedAuthUrl ? '已复制' : '复制授权链接'}
+              {copiedAuthUrl ? t('compute.common.copied') : t('compute.common.copyAuthLink')}
             </button>
           </div>
           {loginSession.error && <div className="ca-wb-inline-error">{loginSession.error}</div>}
@@ -856,7 +858,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <KeyRound size={14} />
-              <span>导入 Qoder {siteMeta.label} Personal Access Token（PAT）</span>
+              <span>{t('compute.qoder.patFormTitle', { label: siteMeta.label })}</span>
             </div>
             <button
               type="button"
@@ -864,25 +866,25 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               onClick={() => void openExternal(siteMeta.patUrl)}
             >
               <ExternalLink size={11} />
-              前往生成 PAT
+              {t('compute.qoder.genPatLink')}
             </button>
           </div>
           <p className="ca-wb-inline-sub">
-            PAT 有效期最长 1 年；Job Token 过期时将自动使用 PAT 重新兑换，同样支持配额查询与每日签到。
+            {t('compute.qoder.patFormDesc')}
           </p>
           <div className="ca-wb-inline-row">
             <input
               type="password"
               value={patInput}
               onChange={(e) => setPatInput(e.target.value)}
-              placeholder="粘贴 pt-... 开头的 Personal Access Token"
+              placeholder={t('compute.qoder.patPlaceholder')}
               className="ca-wb-text-input"
             />
             <input
               type="text"
               value={patLabel}
               onChange={(e) => setPatLabel(e.target.value)}
-              placeholder="备注名称（可选）"
+              placeholder={t('compute.common.remarkOptional')}
               className="ca-wb-text-input"
               style={{ maxWidth: '160px' }}
             />
@@ -892,7 +894,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               disabled={importingPat || !patInput.trim()}
               className="ca-btn ca-btn-primary ca-btn-sm"
             >
-              {importingPat ? '兑换验证中...' : '确认添加'}
+              {importingPat ? t('compute.qoder.verifyingPat') : t('compute.common.confirmAdd')}
             </button>
           </div>
         </div>
@@ -904,14 +906,14 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
           <div className="ca-wb-inline-header">
             <div className="ca-wb-inline-title">
               <Building2 size={14} />
-              <span>连接 {siteMeta.label} 企业 VPC / 企业版专属域</span>
+              <span>{t('compute.qoder.entFormTitle', { label: siteMeta.label })}</span>
             </div>
             <button
               type="button"
               className="ca-btn ca-btn-ghost ca-btn-xs"
               onClick={() => setShowEntForm(false)}
             >
-              收起
+              {t('compute.common.collapse')}
             </button>
           </div>
           <div className="ca-auth-step-actions" style={{ marginBottom: '8px' }}>
@@ -920,20 +922,20 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               className={`ca-btn ca-btn-xs ${entMode === 'vpc' ? 'ca-btn-primary' : 'ca-btn-secondary'}`}
               onClick={() => setEntMode('vpc')}
             >
-              企业 VPC 实例
+              {t('compute.qoder.entModeVpc')}
             </button>
             <button
               type="button"
               className={`ca-btn ca-btn-xs ${entMode === 'dedicated' ? 'ca-btn-primary' : 'ca-btn-secondary'}`}
               onClick={() => setEntMode('dedicated')}
             >
-              企业版专属域（含 Lingma 1.0）
+              {t('compute.qoder.entModeDedicated')}
             </button>
           </div>
           <p className="ca-wb-inline-sub">
             {entMode === 'vpc'
-              ? '输入企业 VPC 实例名（如 acme）或完整地址（acme.vpc.qoder.com.cn），授权后所有调用与配额将路由至企业 VPC 网关。'
-              : '输入 Qoder IDE 设置中的企业版专属域（如 your-corp.rdc.aliyuncs.com）；若探测为通义灵码 Lingma 1.0 将自动读取本机 Qoder CN IDE 登录缓存。'}
+              ? t('compute.qoder.entVpcDesc')
+              : t('compute.qoder.entDedicatedDesc')}
           </p>
           <div className="ca-wb-inline-row">
             <input
@@ -942,7 +944,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               onChange={(e) => setEntHostInput(e.target.value)}
               placeholder={
                 entMode === 'vpc'
-                  ? 'acme 或 https://acme.vpc.qoder.com.cn'
+                  ? t('compute.qoder.entVpcPlaceholder')
                   : 'your-corp.rdc.aliyuncs.com'
               }
               className="ca-wb-text-input"
@@ -953,7 +955,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
               disabled={startingEnt || !entHostInput.trim()}
               className="ca-btn ca-btn-primary ca-btn-sm"
             >
-              {startingEnt ? '探测连接中...' : '开始连接'}
+              {startingEnt ? t('compute.qoder.connectingEnt') : t('compute.qoder.startConnect')}
             </button>
           </div>
         </div>
@@ -972,13 +974,13 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
           <span className="ca-test-alert-text">
             {testResult.ok ? (
               <>
-                <strong>连通性测试通过：</strong>延迟{' '}
-                <strong>{testResult.latency_ms}ms</strong>，当前可用模型{' '}
-                <strong>{testResult.model_count || models.length}</strong> 款。
+                <strong>{t('compute.common.testPassedPrefix')}</strong>{t('compute.common.testLatencyPrefix')}{' '}
+                <strong>{testResult.latency_ms}ms</strong>{t('compute.common.testModelsAvailableMid')}{' '}
+                <strong>{testResult.model_count || models.length}</strong> {t('compute.common.testModelsShortSuffix')}
               </>
             ) : (
               <>
-                <strong>测速异常：</strong>
+                <strong>{t('compute.common.testErrorPrefix')}</strong>
                 {testResult.error}
               </>
             )}
@@ -997,7 +999,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
       {!accountsLoading && accounts.length > 0 && (
         <div className="ca-section-head">
           <span className="ca-section-head-title">
-            Qoder {siteMeta.label} 账号节点
+            Qoder {siteMeta.label} {t('compute.panel.accountNodes')}
             <span className="ca-section-head-count">{accounts.length}</span>
           </span>
         </div>
@@ -1007,7 +1009,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         {accountsLoading ? (
           <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-            <span>正在加载 Qoder {siteMeta.label} 算力池…</span>
+            <span>{t('compute.qoder.loadingPool', { label: siteMeta.label })}</span>
           </div>
         ) : accounts.length === 0 ? (
           <div className="ca-card-section ca-empty-account-card">
@@ -1016,9 +1018,9 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                 <QoderLogoIcon size={28} />
               </div>
               <div className="ca-empty-card-text">
-                <h3>尚未关联 Qoder {siteMeta.label} 账号</h3>
+                <h3>{t('compute.qoder.emptyTitle', { label: siteMeta.label })}</h3>
                 <p>
-                  点击「浏览器授权」完成 {siteMeta.domain} 设备授权，或粘贴 <code>pt-</code> 开头的 PAT 即可使用账号登录态调用 Qoder 套餐及 0x 免费基础模型（如 Qwen3.8、DeepSeek、Kimi、GLM、Ultimate 等）。
+                  {t('compute.qoder.emptyDesc1', { domain: siteMeta.domain })} <code>pt-</code> {t('compute.qoder.emptyDesc2')}
                 </p>
               </div>
               <button
@@ -1028,7 +1030,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                 className="ca-btn ca-btn-primary ca-btn-md"
               >
                 <UserPlus size={14} />
-                立即关联 Qoder {siteMeta.label}
+                {t('compute.qoder.emptyAction', { label: siteMeta.label })}
               </button>
             </div>
           </div>
@@ -1057,7 +1059,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                           isPrimary ? (
                             <span className="ca-role-badge primary">
                               <Star size={10} fill="currentColor" />
-                              主力节点
+                              {t('compute.common.primaryNode')}
                             </span>
                           ) : (
                             <button
@@ -1071,13 +1073,13 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                               ) : (
                                 <Star size={10} />
                               )}
-                              {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
+                              {settingPrimaryId === acc.id ? t('compute.common.setting') : t('compute.common.standbyNode')}
                             </button>
                           )
                         ) : (
-                          <span className="ca-role-badge paused">已暂停调度</span>
+                          <span className="ca-role-badge paused">{t('compute.common.paused')}</span>
                         )}
-                        {isCooling && <span className="ca-role-badge cooling">冷却避让中</span>}
+                        {isCooling && <span className="ca-role-badge cooling">{t('compute.common.cooling')}</span>}
                       </div>
                       <span className="ca-account-email-sub">
                         {acc.email}
@@ -1092,14 +1094,14 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                       onClick={() => void handleCheckin(acc.id)}
                       disabled={checkingInId === acc.id}
                       className="ca-btn ca-btn-secondary ca-btn-xs"
-                      title="领取 Qoder 每日签到积分（每日北京时间 10:00 刷新，国际版需本机已装 Qoder 桌面端或 CLI）"
+                      title={t('compute.qoder.checkinTip')}
                     >
                       {checkingInId === acc.id ? (
                         <Loader2 size={11} className="animate-spin" />
                       ) : (
                         <CalendarCheck size={11} />
                       )}
-                      {checkingInId === acc.id ? '签到中…' : '每日签到'}
+                      {checkingInId === acc.id ? t('compute.common.checkingIn') : t('compute.common.dailyCheckin')}
                     </button>
 
                     <button
@@ -1107,14 +1109,14 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                       onClick={() => void handleLoadQuota(acc.id, Boolean(q))}
                       disabled={!isInPool || quotaLoadingId === acc.id}
                       className="ca-btn ca-btn-secondary ca-btn-xs"
-                      title="从官网计费接口查询当前积分余量"
+                      title={t('compute.qoder.quotaBtnTip')}
                     >
                       {quotaLoadingId === acc.id ? (
                         <Loader2 size={11} className="animate-spin" />
                       ) : (
                         <RefreshCw size={11} />
                       )}
-                      {q ? '刷新积分' : '查积分'}
+                      {q ? t('compute.common.refreshCredits') : t('compute.common.checkCredits')}
                     </button>
 
                     <label className="ca-pool-switch-wrap">
@@ -1129,7 +1131,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                         <span className="ca-pool-switch-knob" />
                       </span>
                       <span className={`ca-pool-switch-label ${isInPool ? 'on' : 'off'}`}>
-                        {isInPool ? '启用' : '未启用'}
+                        {isInPool ? t('compute.common.enabled') : t('compute.common.disabled')}
                       </span>
                     </label>
 
@@ -1138,7 +1140,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                       onClick={() => void handleDelete(acc)}
                       disabled={deletingId === acc.id}
                       className="ca-icon-btn-danger"
-                      title="移除账号"
+                      title={t('compute.common.removeAccount')}
                     >
                       {deletingId === acc.id ? (
                         <Loader2 size={13} className="animate-spin" />
@@ -1219,16 +1221,16 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
         >
           <div className="ca-card-models-title">
             <Sparkles size={13} style={{ color: 'var(--ca-accent)' }} />
-            <span>Qoder {siteMeta.label} 模型目录配置</span>
+            <span>{t('compute.qoder.modelsTitle', { label: siteMeta.label })}</span>
             <span className="ca-card-models-count-tag">
-              已启用 {enabledKeys.size} / {models.length} 款
+              {t('compute.common.enabledModelsCount', { enabled: enabledKeys.size, total: models.length })}
             </span>
             {modelsLoading && (
               <Loader2 size={11} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
             )}
           </div>
           <div className="ca-card-models-toggle-btn">
-            <span>{modelsExpanded ? '收起' : '展开选择模型'}</span>
+            <span>{modelsExpanded ? t('compute.common.collapse') : t('compute.common.expandSelectModels')}</span>
             <ChevronDown
               size={14}
               className={`ca-chevron-icon ${modelsExpanded ? 'expanded' : ''}`}
@@ -1245,7 +1247,7 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="搜索模型（ultimate, qwen, deepseek, kimi, glm, minimax, fast...）"
+                  placeholder={t('compute.qoder.searchModelsPlaceholder')}
                   className="ca-model-search-field"
                 />
               </div>
@@ -1255,24 +1257,24 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                   onClick={() => void handleSyncModels()}
                   disabled={syncingModels || !isConfigured}
                   className="ca-btn ca-btn-primary ca-btn-xs"
-                  title={!isConfigured ? '请先关联账号后再同步可用模型' : '实时同步当前账号可用模型与倍率'}
+                  title={!isConfigured ? t('compute.common.syncModelsNeedAccountTip') : t('compute.qoder.syncModelsTip')}
                 >
                   <RefreshCw size={11} className={syncingModels ? 'animate-spin' : ''} />
-                  {syncingModels ? '同步中...' : '同步可用模型'}
+                  {syncingModels ? t('compute.common.syncingDots') : t('compute.common.syncAvailableModels')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set(models.map((m) => m.id)))}
                   className="ca-btn ca-btn-secondary ca-btn-xs"
                 >
-                  全选
+                  {t('compute.common.selectAll')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set())}
                   className="ca-btn ca-btn-secondary ca-btn-xs"
                 >
-                  清空
+                  {t('compute.common.clearAll')}
                 </button>
               </div>
             </div>
@@ -1315,11 +1317,11 @@ export function QoderSection({ onAccountsChanged }: QoderSectionProps) {
                     </div>
                     <div className="ca-model-row-right">
                       <span className="ca-spec-pill">
-                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : '默认'}
+                        {m.context_window ? `${Math.round(m.context_window / 1024)}k` : t('compute.common.default')}
                       </span>
-                      {m.vision && <span className="ca-spec-pill">多模态</span>}
-                      {m.reasoning && <span className="ca-spec-pill">推理</span>}
-                      {m.tools && <span className="ca-spec-pill">工具</span>}
+                      {m.vision && <span className="ca-spec-pill">{t('compute.common.multimodal')}</span>}
+                      {m.reasoning && <span className="ca-spec-pill">{t('compute.common.reasoning')}</span>}
+                      {m.tools && <span className="ca-spec-pill">{t('compute.common.tools')}</span>}
                     </div>
                   </div>
                 )

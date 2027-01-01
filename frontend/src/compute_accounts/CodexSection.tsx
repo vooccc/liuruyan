@@ -46,6 +46,7 @@ import type {
   ConnectionTestResult,
   ModelCatalogItem,
 } from './types'
+import { useI18n, t as tGlobal } from '../i18n'
 
 const PREFIX = `${API_BASE}/api/compute-accounts`
 
@@ -93,13 +94,13 @@ function getQuotaLevel(pct: number | null | undefined): 'ok' | 'warn' | 'danger'
 function authTypeBadgeText(authType?: string): string {
   switch (authType) {
     case 'browser_oauth':
-      return '浏览器授权'
+      return tGlobal('compute.common.browserAuth')
     case 'device_code':
-      return '设备码授权'
+      return tGlobal('compute.codex.authDeviceCode')
     case 'local_cli':
-      return '本机 CLI 导入'
+      return tGlobal('compute.codex.authLocalCli')
     case 'manual_token':
-      return 'Token 导入'
+      return tGlobal('compute.codex.authManualToken')
     default:
       return 'ChatGPT OAuth'
   }
@@ -119,6 +120,7 @@ async function parseApiError(res: Response, fallback: string): Promise<string> {
 }
 
 export function CodexSection({ onAccountsChanged }: Props) {
+  const { t } = useI18n()
   const [accounts, setAccounts] = useState<ComputeAccountItem[]>([])
   const [models, setModels] = useState<ModelCatalogItem[]>([])
   const [enabledKeys, setEnabledKeys] = useState<Set<string>>(new Set())
@@ -175,7 +177,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
       setCopiedKey(key)
       window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800)
     } catch {
-      setError('复制到剪贴板失败，请手动复制')
+      setError(t('compute.codex.errCopy'))
     }
   }, [])
 
@@ -227,7 +229,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
 
   const afterAccountBound = useCallback(
     async (baseMessage: string, syncedModels?: number) => {
-      const suffix = syncedModels ? `并已自动同步 ${syncedModels} 款模型` : '并已就绪'
+      const suffix = syncedModels ? t('compute.codex.syncedSuffix', { count: syncedModels }) : t('compute.codex.readySuffix')
       flashNotice(`${baseMessage}，${suffix}`)
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       await refresh(true)
@@ -253,7 +255,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
           setShowManualCallback(false)
           setCallbackInput('')
           await afterAccountBound(
-            isDevice ? 'Codex 设备码授权成功' : 'Codex 账号已绑定',
+            isDevice ? t('compute.codex.deviceSuccess') : t('compute.codex.accountBound'),
             result.synced_models
           )
         } else if (
@@ -261,7 +263,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
           result.status === 'timeout' ||
           result.status === 'cancelled'
         ) {
-          setError(result.error || 'Codex 授权超时或已取消，请重新发起')
+          setError(result.error || t('compute.codex.errAuthTimeout'))
           setLoginSession(null)
         }
       } catch (err) {
@@ -286,7 +288,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
     setCallbackInput('')
     try {
       const response = await fetch(`${PREFIX}/codex-plugin/login/start`, { method: 'POST' })
-      if (!response.ok) throw new Error(await parseApiError(response, '无法启动 Codex 浏览器授权'))
+      if (!response.ok) throw new Error(await parseApiError(response, t('compute.codex.errStartBrowser')))
       const result = await response.json()
       setLoginSession({
         kind: 'browser',
@@ -312,7 +314,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
     setShowManualCallback(false)
     try {
       const response = await fetch(`${PREFIX}/codex-plugin/device/start`, { method: 'POST' })
-      if (!response.ok) throw new Error(await parseApiError(response, '无法获取 OpenAI 设备码'))
+      if (!response.ok) throw new Error(await parseApiError(response, t('compute.codex.errStartDevice')))
       const result = await response.json()
       setLoginSession({
         kind: 'device',
@@ -344,7 +346,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
     if (!loginSession) return
     const trimmed = callbackInput.trim()
     if (!trimmed) {
-      setError('请粘贴浏览器最终跳转的地址（含 ?code=...）或授权码')
+      setError(t('compute.codex.errEmptyCallback'))
       return
     }
     setSubmittingCallback(true)
@@ -355,12 +357,12 @@ export function CodexSection({ onAccountsChanged }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ login_id: loginSession.loginId, callback_url: trimmed }),
       })
-      if (!res.ok) throw new Error(await parseApiError(res, '提交回调链接失败'))
+      if (!res.ok) throw new Error(await parseApiError(res, t('compute.codex.errSubmitCallback')))
       const data = await res.json()
       setLoginSession(null)
       setShowManualCallback(false)
       setCallbackInput('')
-      await afterAccountBound('Codex 账号已绑定', data.synced_models)
+      await afterAccountBound(t('compute.codex.accountBound'), data.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -373,9 +375,9 @@ export function CodexSection({ onAccountsChanged }: Props) {
     setError(null)
     try {
       const res = await fetch(`${PREFIX}/codex-plugin/import-local`, { method: 'POST' })
-      if (!res.ok) throw new Error(await parseApiError(res, '导入本机 ~/.codex/auth.json 失败'))
+      if (!res.ok) throw new Error(await parseApiError(res, t('compute.codex.errImportLocal')))
       const data = await res.json()
-      await afterAccountBound('已导入本机 Codex 登录态', data.synced_models)
+      await afterAccountBound(t('compute.codex.localImported'), data.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -386,7 +388,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
   const handleImportToken = async () => {
     const trimmed = credentialInput.trim()
     if (!trimmed) {
-      setError('请粘贴 auth.json 内容或 Refresh Token')
+      setError(t('compute.codex.errEmptyToken'))
       return
     }
     setImportingToken(true)
@@ -397,12 +399,12 @@ export function CodexSection({ onAccountsChanged }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ credential: trimmed, email: emailInput.trim() || undefined }),
       })
-      if (!res.ok) throw new Error(await parseApiError(res, '导入 Codex 凭据失败'))
+      if (!res.ok) throw new Error(await parseApiError(res, t('compute.codex.errImportToken')))
       const data = await res.json()
       setCredentialInput('')
       setEmailInput('')
       setShowAddBox(false)
-      await afterAccountBound('Codex 凭据导入成功', data.synced_models)
+      await afterAccountBound(t('compute.codex.tokenImported'), data.synced_models)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -418,7 +420,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
       setModels(result.models)
       const enabledList = await getEnabledModels('codex')
       setEnabledKeys(new Set(enabledList ?? result.models.map((m) => m.id)))
-      flashNotice(result.message || `已同步 ${result.count} 款 Codex 模型`)
+      flashNotice(result.message || t('compute.codex.syncedModels', { count: result.count }))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       onAccountsChanged()
     } catch (err) {
@@ -505,7 +507,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
     try {
       await setEnabledModels('codex', Array.from(next))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      flashNotice('模型配置已保存')
+      flashNotice(t('compute.common.modelsSaved'))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -531,7 +533,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
               <h1 className="ca-compact-title">OpenAI Codex</h1>
               <span className={`ca-status-pill ${isConfigured ? 'active' : 'unconfigured'}`}>
                 <span className="ca-pulse-dot" />
-                {isConfigured ? '已就绪 · 实验通道' : '未配置'}
+                {isConfigured ? t('compute.common.readyExperimental') : t('compute.common.unconfigured')}
               </span>
               {testResult?.ok && (
                 <span className="ca-latency-pill">
@@ -545,7 +547,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
               )}
             </div>
             <span className="ca-compact-subtitle">
-              ChatGPT 订阅 Responses 实验通道 · 无需本地 CLI · 支持多账号容灾、5h/周配额、图片与并发工具调用
+              {t('compute.codex.subtitle')}
             </span>
           </div>
         </div>
@@ -558,7 +560,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
             disabled={startingLogin || startingDevice || !!loginSession}
           >
             {startingLogin ? <Loader2 size={13} className="animate-spin" /> : <Globe size={13} />}
-            {loginSession ? '等待授权…' : '浏览器登录'}
+            {loginSession ? t('compute.common.waitingAuth') : t('compute.common.browserLogin')}
           </button>
           <button
             type="button"
@@ -567,18 +569,18 @@ export function CodexSection({ onAccountsChanged }: Props) {
             disabled={!!loginSession}
           >
             <KeyRound size={13} />
-            设备码 / Token
+            {t('compute.codex.deviceOrTokenBtn')}
           </button>
           {localStatus?.local_auth_exists && (
             <button
               type="button"
               className="ca-btn ca-btn-secondary ca-btn-sm"
-              title={`导入本机 Codex 凭据（注意：建议优先用「浏览器登录」获取独立会话，避免与本机 Codex CLI 同时刷新 Refresh Token 互踢）：${localStatus.local_auth_path || '~/.codex/auth.json'}`}
+              title={t('compute.codex.importLocalTip', { path: localStatus.local_auth_path || '~/.codex/auth.json' })}
               onClick={() => void handleImportLocal()}
               disabled={importingLocal}
             >
               {importingLocal ? <Loader2 size={13} className="animate-spin" /> : <FolderDown size={13} />}
-              {importingLocal ? '导入中…' : '本机导入'}
+              {importingLocal ? t('compute.common.importingEllipsis') : t('compute.common.importLocal')}
             </button>
           )}
           <button
@@ -588,7 +590,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
             disabled={syncing || !isConfigured}
           >
             <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
-            {syncing ? '同步中…' : '同步模型'}
+            {syncing ? t('compute.common.syncingEllipsis') : t('compute.common.syncModels')}
           </button>
           <button
             type="button"
@@ -597,7 +599,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
             disabled={testing || !isConfigured}
           >
             <Zap size={13} />
-            {testing ? '测速中…' : '测速'}
+            {testing ? t('compute.common.testingEllipsis') : t('compute.common.speedTest')}
           </button>
         </div>
       </header>
@@ -609,19 +611,19 @@ export function CodexSection({ onAccountsChanged }: Props) {
               <Loader2 size={14} className="animate-spin" style={{ color: 'var(--ca-accent)' }} />
               <span>
                 {loginSession.kind === 'device'
-                  ? '请在浏览器输入下方设备码完成 OpenAI 授权…'
-                  : '等待浏览器完成 ChatGPT 授权…'}
+                  ? t('compute.codex.waitingDeviceTitle')
+                  : t('compute.codex.waitingBrowserTitle')}
               </span>
             </div>
             <button type="button" className="ca-btn ca-btn-ghost ca-btn-xs" onClick={() => void cancelLogin()}>
-              取消
+              {t('compute.common.cancel')}
             </button>
           </div>
 
           {loginSession.kind === 'device' ? (
             <>
               <p className="ca-wb-inline-sub">
-                已打开 <code>auth.openai.com/codex/device</code>，输入一次性授权码并确认后将自动绑定账号并同步模型。
+                {t('compute.codex.waitingDeviceDesc1')} <code>auth.openai.com/codex/device</code>{t('compute.codex.waitingDeviceDesc2')}
               </p>
               <div className="ca-wb-inline-row" style={{ flexWrap: 'wrap' }}>
                 <code
@@ -643,7 +645,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   onClick={() => void copyText('device-code', loginSession.userCode || '')}
                 >
                   {copiedKey === 'device-code' ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedKey === 'device-code' ? '已复制设备码' : '复制设备码'}
+                  {copiedKey === 'device-code' ? t('compute.codex.copiedDeviceCode') : t('compute.codex.copyDeviceCode')}
                 </button>
                 <button
                   type="button"
@@ -651,7 +653,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   onClick={() => void openExternal(loginSession.authUrl)}
                 >
                   <ExternalLink size={12} />
-                  打开验证页
+                  {t('compute.codex.openVerifyPage')}
                 </button>
               </div>
             </>
@@ -659,8 +661,8 @@ export function CodexSection({ onAccountsChanged }: Props) {
             <>
               <p className="ca-wb-inline-sub">
                 {loginSession.callbackPortBusy
-                  ? '检测到本机 1455 回调端口正被占用（可能已有 Codex CLI 或其他工具在运行）。请在浏览器登录完成后，复制最终地址栏链接粘贴到下方完成绑定，或改用设备码登录。'
-                  : '已在系统默认浏览器打开 ChatGPT 授权页，授权完成后会自动回调换取 Token 并同步实时模型目录。'}
+                  ? t('compute.codex.portBusyDesc')
+                  : t('compute.codex.waitingBrowserDesc')}
               </p>
               <div className="ca-auth-step-actions" style={{ flexWrap: 'wrap' }}>
                 <button
@@ -669,7 +671,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   onClick={() => void openExternal(loginSession.authUrl)}
                 >
                   <ExternalLink size={12} />
-                  重新打开授权页
+                  {t('compute.common.reopenAuthPage')}
                 </button>
                 <button
                   type="button"
@@ -677,14 +679,14 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   onClick={() => void copyText('oauth-url', loginSession.authUrl)}
                 >
                   {copiedKey === 'oauth-url' ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedKey === 'oauth-url' ? '已复制' : '复制授权链接'}
+                  {copiedKey === 'oauth-url' ? t('compute.common.copied') : t('compute.common.copyAuthLink')}
                 </button>
                 <button
                   type="button"
                   className="ca-btn ca-btn-ghost ca-btn-xs"
                   onClick={() => setShowManualCallback((v) => !v)}
                 >
-                  {showManualCallback ? '收起手动回调' : '未自动跳转？手动粘贴回调'}
+                  {showManualCallback ? t('compute.common.collapseManualCallback') : t('compute.common.expandManualCallback')}
                 </button>
                 <button
                   type="button"
@@ -694,7 +696,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   }}
                 >
                   <MonitorSmartphone size={12} />
-                  改用设备码登录
+                  {t('compute.codex.switchToDevice')}
                 </button>
               </div>
 
@@ -705,7 +707,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                     className="ca-wb-text-input"
                     value={callbackInput}
                     onChange={(e) => setCallbackInput(e.target.value)}
-                    placeholder="粘贴浏览器地址栏的 http://localhost:1455/auth/callback?code=...&state=..."
+                    placeholder={t('compute.codex.callbackPlaceholder')}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') void submitManualCallback()
                     }}
@@ -717,7 +719,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                     disabled={submittingCallback || !callbackInput.trim()}
                   >
                     {submittingCallback ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                    {submittingCallback ? '交换中…' : '提交回调'}
+                    {submittingCallback ? t('compute.common.exchangingCallback') : t('compute.common.submitCallback')}
                   </button>
                 </div>
               )}
@@ -738,7 +740,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                 onClick={() => setAddTab('device')}
               >
                 <MonitorSmartphone size={12} />
-                设备码授权（无回调端口）
+                {t('compute.codex.tabDevice')}
               </button>
               <button
                 type="button"
@@ -746,18 +748,18 @@ export function CodexSection({ onAccountsChanged }: Props) {
                 onClick={() => setAddTab('token')}
               >
                 <KeyRound size={12} />
-                导入 auth.json / Refresh Token
+                {t('compute.codex.tabToken')}
               </button>
             </div>
             <button type="button" className="ca-btn ca-btn-ghost ca-btn-xs" onClick={() => setShowAddBox(false)}>
-              收起
+              {t('compute.common.collapse')}
             </button>
           </div>
 
           {addTab === 'device' ? (
             <>
               <p className="ca-wb-inline-sub">
-                适合 1455 端口被占用、远程桌面或 WSL 环境：生成 8 位设备码并在 <code>auth.openai.com/codex/device</code> 确认即可自动绑定。
+                {t('compute.codex.deviceTabDesc1')} <code>auth.openai.com/codex/device</code> {t('compute.codex.deviceTabDesc2')}
               </p>
               <div className="ca-auth-step-actions">
                 <button
@@ -767,7 +769,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   disabled={startingDevice}
                 >
                   {startingDevice ? <Loader2 size={13} className="animate-spin" /> : <MonitorSmartphone size={13} />}
-                  {startingDevice ? '请求设备码…' : '获取设备码并前往授权'}
+                  {startingDevice ? t('compute.codex.requestingDevice') : t('compute.codex.getDeviceCode')}
                 </button>
                 {!localStatus?.local_auth_exists && (
                   <button
@@ -777,7 +779,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                     disabled={importingLocal}
                   >
                     <FolderDown size={13} />
-                    尝试读取 ~/.codex/auth.json
+                    {t('compute.codex.tryReadLocal')}
                   </button>
                 )}
               </div>
@@ -785,7 +787,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
           ) : (
             <>
               <p className="ca-wb-inline-sub">
-                支持粘贴 <code>auth.json</code> 全文或 <code>refresh_token</code>，系统会自动换取可用 Token 并同步模型目录。提示：OpenAI Refresh Token 为一次性轮换，若从本机 CLI 导入，请避免两端同时在线刷新，建议优先用「浏览器登录」签发独立会话。
+                {t('compute.codex.tokenTabDesc1')} <code>auth.json</code> {t('compute.codex.tokenTabDesc2')} <code>refresh_token</code>{t('compute.codex.tokenTabDesc3')}
               </p>
               <div className="ca-wb-inline-row" style={{ flexWrap: 'wrap' }}>
                 <input
@@ -793,7 +795,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   className="ca-wb-text-input"
                   value={credentialInput}
                   onChange={(e) => setCredentialInput(e.target.value)}
-                  placeholder='粘贴 auth.json 内容或 rt_... Refresh Token'
+                  placeholder={t('compute.codex.tokenPlaceholder')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleImportToken()
                   }}
@@ -804,7 +806,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   style={{ maxWidth: '170px', fontFamily: 'inherit' }}
                   value={emailInput}
                   onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="账号备注/邮箱（可选）"
+                  placeholder={t('compute.codex.emailPlaceholder')}
                 />
                 <button
                   type="button"
@@ -813,7 +815,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   disabled={importingToken || !credentialInput.trim()}
                 >
                   {importingToken ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                  {importingToken ? '导入中…' : '导入并同步'}
+                  {importingToken ? t('compute.common.importingEllipsis') : t('compute.codex.importAndSync')}
                 </button>
               </div>
             </>
@@ -834,12 +836,12 @@ export function CodexSection({ onAccountsChanged }: Props) {
           <span className="ca-test-alert-text">
             {testResult.ok ? (
               <>
-                <strong>连通性测试通过：</strong>延迟 <strong>{testResult.latency_ms}ms</strong>，上游目录{' '}
-                <strong>{testResult.model_count ?? models.length}</strong> 款可用模型。
+                <strong>{t('compute.common.testPassedPrefix')}</strong>{t('compute.common.testLatencyPrefix')} <strong>{testResult.latency_ms}ms</strong>{t('compute.common.testModelsUpstreamMid')}{' '}
+                <strong>{testResult.model_count ?? models.length}</strong> {t('compute.common.testModelsSuffix')}
               </>
             ) : (
               <>
-                <strong>测速异常：</strong>
+                <strong>{t('compute.common.testErrorPrefix')}</strong>
                 {testResult.error}
               </>
             )}
@@ -850,7 +852,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
       {!loading && accounts.length > 0 && (
         <div className="ca-section-head">
           <span className="ca-section-head-title">
-            ChatGPT 账号节点
+            {t('compute.codex.nodesTitle')}
             <span className="ca-section-head-count">{accounts.length}</span>
           </span>
         </div>
@@ -860,7 +862,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
         {loading && accounts.length === 0 ? (
           <div className="ca-state-loading ca-card-section" style={{ padding: '28px' }}>
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-            <span>正在加载 Codex 算力池…</span>
+            <span>{t('compute.codex.loadingPool')}</span>
           </div>
         ) : accounts.length === 0 ? (
           <div className="ca-card-section ca-empty-account-card">
@@ -869,9 +871,9 @@ export function CodexSection({ onAccountsChanged }: Props) {
                 <CodexLogoIcon size={28} />
               </div>
               <div className="ca-empty-card-text">
-                <h3>尚未绑定 ChatGPT / Codex 账号</h3>
+                <h3>{t('compute.codex.emptyTitle')}</h3>
                 <p>
-                  点击「浏览器登录」完成 OpenAI 授权后，会自动绑定账号并同步实时可用模型、上下文窗口与 5h/周配额监控。
+                  {t('compute.codex.emptyDesc')}
                 </p>
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -882,7 +884,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   disabled={startingLogin || startingDevice || !!loginSession}
                 >
                   <Globe size={14} />
-                  立即浏览器登录
+                  {t('compute.codex.emptyAction')}
                 </button>
                 {localStatus?.local_auth_exists && (
                   <button
@@ -892,7 +894,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                     disabled={importingLocal}
                   >
                     <FolderDown size={14} />
-                    导入本机 ~/.codex/auth.json
+                    {t('compute.codex.importLocalBtn')}
                   </button>
                 )}
               </div>
@@ -923,13 +925,13 @@ export function CodexSection({ onAccountsChanged }: Props) {
                         {isInPool ? (
                           isPrimary ? (
                             <span className="ca-role-badge primary">
-                              <Star size={10} fill="currentColor" /> 主力节点
+                              <Star size={10} fill="currentColor" /> {t('compute.common.primaryNode')}
                             </span>
                           ) : (
                             <button
                               type="button"
                               className="ca-role-badge standby is-clickable"
-                              title="点击设为主力节点"
+                              title={t('compute.common.clickToSetPrimary')}
                               onClick={() => void handleSetPrimary(acc.id)}
                               disabled={settingPrimaryId === acc.id}
                             >
@@ -938,14 +940,14 @@ export function CodexSection({ onAccountsChanged }: Props) {
                               ) : (
                                 <Star size={10} />
                               )}
-                              {settingPrimaryId === acc.id ? '设置中' : '备用节点'}
+                              {settingPrimaryId === acc.id ? t('compute.common.setting') : t('compute.common.standbyNode')}
                             </button>
                           )
                         ) : (
-                          <span className="ca-role-badge paused">已暂停调度</span>
+                          <span className="ca-role-badge paused">{t('compute.common.paused')}</span>
                         )}
-                        {isCooling && <span className="ca-role-badge cooling">冷却避让中</span>}
-                        {isExpired && <span className="ca-role-badge cooling">需重新登录</span>}
+                        {isCooling && <span className="ca-role-badge cooling">{t('compute.common.cooling')}</span>}
+                        {isExpired && <span className="ca-role-badge cooling">{t('compute.codex.reloginRequired')}</span>}
                         <span className="ca-account-email-pill">{authTypeBadgeText(acc.auth_type)}</span>
                       </div>
                       <span className="ca-account-email-sub">{acc.email}</span>
@@ -960,11 +962,11 @@ export function CodexSection({ onAccountsChanged }: Props) {
                       disabled={quotaLoadingId === acc.id}
                     >
                       <RefreshCw size={11} className={quotaLoadingId === acc.id ? 'animate-spin' : ''} />
-                      刷新配额
+                      {t('compute.common.refreshQuota')}
                     </button>
                     <label
                       className="ca-pool-switch-wrap"
-                      title={isInPool ? '已启用：参与模型调度' : '未启用：暂停调度'}
+                      title={isInPool ? t('compute.common.poolSwitchOnTip') : t('compute.common.poolSwitchOffTip')}
                     >
                       <input
                         type="checkbox"
@@ -977,14 +979,14 @@ export function CodexSection({ onAccountsChanged }: Props) {
                         <span className="ca-pool-switch-knob" />
                       </span>
                       <span className={`ca-pool-switch-label ${isInPool ? 'on' : 'off'}`}>
-                        {isInPool ? '启用' : '停用'}
+                        {isInPool ? t('compute.common.enabled') : t('compute.common.stopped')}
                       </span>
                     </label>
                     <button
                       type="button"
                       className="ca-icon-btn-danger"
-                      aria-label="删除 Codex 账号"
-                      title="解除账号关联"
+                      aria-label={t('compute.codex.deleteAria')}
+                      title={t('compute.common.unlinkAccount')}
                       disabled={deletingId === acc.id}
                       onClick={() => void handleDelete(acc.id)}
                     >
@@ -1037,7 +1039,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                                       <span className="ca-cp-reset-text" title={b.description}>
                                         {b.description}
                                         {b.reset_in && (b.window === '5h' || b.window === 'weekly')
-                                          ? ` · 剩余 ${b.reset_in}`
+                                          ? t('compute.codex.quotaRemaining', { reset: b.reset_in })
                                           : ''}
                                       </span>
                                     </div>
@@ -1061,13 +1063,13 @@ export function CodexSection({ onAccountsChanged }: Props) {
         <div className="ca-card-models-header" onClick={() => setModelsExpanded((v) => !v)}>
           <div className="ca-card-models-title">
             <Sparkles size={13} style={{ color: 'var(--ca-accent)' }} />
-            <span>Codex 模型目录</span>
+            <span>{t('compute.codex.modelsTitle')}</span>
             <span className="ca-card-models-count-tag">
-              已启用 {enabledKeys.size} / {models.length} 款
+              {t('compute.common.enabledModelsCount', { enabled: enabledKeys.size, total: models.length })}
             </span>
           </div>
           <div className="ca-card-models-toggle-btn">
-            <span>{modelsExpanded ? '收起' : '展开选择模型'}</span>
+            <span>{modelsExpanded ? t('compute.common.collapse') : t('compute.common.expandSelectModels')}</span>
             <ChevronDown size={14} className={`ca-chevron-icon ${modelsExpanded ? 'expanded' : ''}`} />
           </div>
         </div>
@@ -1081,7 +1083,7 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="搜索 Codex 模型（如 gpt-6, astra, sol, luna...）"
+                  placeholder={t('compute.codex.searchModelsPlaceholder')}
                   className="ca-model-search-field"
                 />
               </div>
@@ -1091,14 +1093,14 @@ export function CodexSection({ onAccountsChanged }: Props) {
                   onClick={() => void saveModelSelection(new Set(models.map((m) => m.id)))}
                   className="ca-btn ca-btn-ghost ca-btn-xs"
                 >
-                  全选
+                  {t('compute.common.selectAll')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveModelSelection(new Set())}
                   className="ca-btn ca-btn-ghost ca-btn-xs"
                 >
-                  清空
+                  {t('compute.common.clearAll')}
                 </button>
               </div>
             </div>
@@ -1144,11 +1146,11 @@ export function CodexSection({ onAccountsChanged }: Props) {
                           ? m.context_windows.map((w) => formatContextWindowShort(w)).join(' / ')
                           : m.context_window
                             ? formatContextWindowShort(m.context_window)
-                            : '默认'}
+                            : t('compute.common.default')}
                       </span>
-                      {m.vision && <span className="ca-spec-pill">多模态</span>}
-                      {m.reasoning && <span className="ca-spec-pill">推理</span>}
-                      {m.tools && <span className="ca-spec-pill">工具</span>}
+                      {m.vision && <span className="ca-spec-pill">{t('compute.common.multimodal')}</span>}
+                      {m.reasoning && <span className="ca-spec-pill">{t('compute.common.reasoning')}</span>}
+                      {m.tools && <span className="ca-spec-pill">{t('compute.common.tools')}</span>}
                     </div>
                   </div>
                 )

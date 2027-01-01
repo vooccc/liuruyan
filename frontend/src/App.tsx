@@ -15,11 +15,14 @@ import { IdeStatusBar } from './components/IdeStatusBar'
 import { DailyTokenBadge } from './components/DailyTokenBadge'
 import {
   BookOpen, Clock, UsersRound,
-  Minus, Square, Copy, X as CloseIcon, PanelLeftClose, PanelLeftOpen,
+  Minus, Square, Copy, X as CloseIcon, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
 } from 'lucide-react'
+import CoCreationCanvas from './components/canvas/CoCreationCanvas'
+import { EMPTY_CANVAS_SCOPE, useCanvasStore } from './stores/canvasStore'
 import { getRuntime, type Runtime } from './runtime'
 import type { WorkshopMode } from './components/CharacterWorkshop'
 import { applyTheme, getCurrentTheme, isThemeApplied, subscribeTheme, toggleTheme, type Theme } from './theme'
+import { t as tGlobal, useI18n } from './i18n'
 import { AppLoading } from './components/AppLoading'
 import { UpdaterProvider, useUpdaterContext } from './context/UpdaterContext'
 import { TopBarUpdateBadge } from './components/TopBarUpdateBadge'
@@ -83,13 +86,15 @@ function isManagedChildWindowLabel(label: string): boolean {
 }
 
 // ====== 主 App ======
-function LazyFeatureFallback({ label = '界面载入中...' }: { label?: string }) {
-  return <AppLoading title="" subtitle={label} showProgress={false} logoSize={54} />
+function LazyFeatureFallback({ label }: { label?: string }) {
+  const { t } = useI18n()
+  return <AppLoading title="" subtitle={label ?? t('shell.loadingUi')} showProgress={false} logoSize={54} />
 }
 
 const EMPTY_RUNNING_SESSION_IDS = new Set<string>()
 
 function AppInner() {
+  const { t } = useI18n()
   const { addToast } = useToast()
   const [config, setConfig] = useState<Config | null>(null)
   const [loading, setLoading] = useState(true)
@@ -236,7 +241,7 @@ function AppInner() {
         if (tab) params.set('tab', tab)
         new WebviewWindow(label, {
           url: `/#memory-browser${params.toString() ? `?${params.toString()}` : ''}`,
-          title: '记忆浏览器',
+          title: tGlobal('shell.windowTitle.memory'),
           width: 900,
           height: 680,
           minWidth: 640,
@@ -301,7 +306,9 @@ function AppInner() {
         if (aid) params.set('agentId', aid)
         new WebviewWindow(label, {
           url: `/#character-workshop?${params.toString()}`,
-          title: mode === 'create' ? '创建新角色' : '人设工坊',
+          title: mode === 'create'
+            ? tGlobal('shell.windowTitle.createAgent')
+            : tGlobal('shell.windowTitle.workshop'),
           width: 760,
           height: 720,
           minWidth: 560,
@@ -535,8 +542,8 @@ function AppInner() {
     shownInvalidSessionWarningRef.current = warningKey
     addToast({
       type: 'info',
-      title: '发现归属异常会话',
-      desc: `发现 ${count} 个归属异常会话，已从侧栏隐藏，请删除或手动处理。`,
+      title: tGlobal('shell.orphanSessionsTitle'),
+      desc: tGlobal('shell.orphanSessionsDesc', { count }),
       icon: '⚠️',
       urgency: 'medium',
       color: '#f59e0b',
@@ -549,10 +556,10 @@ function AppInner() {
   useEffect(() => {
     async function loadConfig() {
       const splash = typeof window !== 'undefined' ? window.__LRY_SPLASH__ : undefined
-      splash?.setStage('连接本地协同引擎', 32)
+      splash?.setStage(tGlobal('shell.splashConnect'), 32)
       // 等 sidecar 起来再发第一批请求，避免头像 <img> 打到空端口被 404 负缓存
       await waitForBackend()
-      splash?.setStage('加载角色与会话脉络', 68)
+      splash?.setStage(tGlobal('shell.splashLoad'), 68)
       try {
         // 四路并发拉取 config / agents / sessions / 上次会话详情（+ 协作场景），
         // 彻底消除原先 listSessions → getSession(savedId) 的串行瀑布。
@@ -667,7 +674,7 @@ function AppInner() {
         console.error('Failed to fetch config:', err)
         setBackendOnline(false)
       } finally {
-        splash?.setStage('工作台已就绪', 100)
+        splash?.setStage(tGlobal('shell.splashReady'), 100)
         setLoading(false)
       }
     }
@@ -707,7 +714,7 @@ function AppInner() {
           setBackendOnline(false)
           const msg = typeof event.payload === 'string' && event.payload.trim()
             ? event.payload.trim()
-            : '本地后端进程意外退出，正在尝试自动重启恢复…'
+            : tGlobal('shell.backendExited')
           setBackendCrashNotice(msg)
         }),
       )
@@ -884,12 +891,39 @@ function AppInner() {
     if (!agentId) return '对方'
     return agents.find((agent) => agent.id === agentId)?.name || agentId
   }
-  const currentWorkspaceName = currentSession?.title || currentAgent?.name || '主聊天工作台'
+  const currentWorkspaceName = currentSession?.title || currentAgent?.name || t('header.defaultWorkspace')
   const isDeepCollabMode = showCollabChat && Boolean(activeScene || existingCollabSessionId)
   // 2026-09-29：主聊面板可见性。停在议事厅页签但没打开协作时，主区域显示议事厅
   // 空态，不再漏出主聊残留——之前是"左边议事厅列表、右边主聊消息"的错位画面。
   // Chat 始终挂载（always-mount 纪律不变），只是 display:none。
   const showChatPanel = primaryView === 'companions'
+
+  // 共创画布 V1：单聊与议事厅统一按 activeCanvasScopeKey 绑定，窄屏打开画布时自动收起侧栏让位
+  const activeCanvasScopeKey = useMemo(() => {
+    if (primaryView === 'companions') {
+      return currentSession?.id ?? null
+    }
+    if (primaryView === 'roundtable' && isDeepCollabMode) {
+      if (existingCollabSessionId) return existingCollabSessionId
+      if (activeScene?.id) return `scene::${activeScene.id}`
+    }
+    return null
+  }, [activeScene?.id, currentSession?.id, existingCollabSessionId, isDeepCollabMode, primaryView])
+
+  const activeCanvasSessionId = useMemo(() => {
+    if (primaryView === 'companions') return currentSession?.id ?? null
+    if (primaryView === 'roundtable' && isDeepCollabMode) return existingCollabSessionId ?? null
+    return null
+  }, [currentSession?.id, existingCollabSessionId, isDeepCollabMode, primaryView])
+
+  const activeCanvasScope = useCanvasStore((s) =>
+    activeCanvasScopeKey ? (s.scopes[activeCanvasScopeKey] ?? EMPTY_CANVAS_SCOPE) : EMPTY_CANVAS_SCOPE,
+  )
+
+  const handleToggleActiveCanvas = useCallback(() => {
+    if (!activeCanvasScopeKey) return
+    useCanvasStore.getState().toggleCanvas(activeCanvasScopeKey)
+  }, [activeCanvasScopeKey])
     || (primaryView !== 'roundtable' && !isDeepCollabMode)
 
   const cleanupCollabBucketKeys = (sessionId?: string, sceneId?: string) => {
@@ -1026,7 +1060,7 @@ function AppInner() {
     setPrimaryView('companions')
     addToast({
       type: 'info',
-      title: payload.autoSend ? '已派单并切回单聊开工' : '执行任务书已填入单聊草稿',
+      title: payload.autoSend ? tGlobal('shell.handoffSentTitle') : tGlobal('shell.handoffDraftTitle'),
       desc: `${resolveAgentName(effectiveAgentId)} · ${targetSession.title}`,
       icon: '✓',
       urgency: 'low',
@@ -1174,15 +1208,15 @@ function AppInner() {
             {/* VSCode runtime 下显示 IDE 桥接状态 chip（其他 runtime 自动隐身）。
                 inline 渲染（不用 portal），自然继承 .window-controls 的 flex 排版。 */}
             <IdeStatusBar />
-            <button className="window-ctrl-btn" onClick={handleMinimize} title="最小化">
+            <button className="window-ctrl-btn" onClick={handleMinimize} title={t('window.minimize')}>
               <Minus size={14} strokeWidth={2} />
             </button>
-            <button className="window-ctrl-btn" onClick={handleMaximize} title={isMaximized ? '还原' : '最大化'}>
+            <button className="window-ctrl-btn" onClick={handleMaximize} title={isMaximized ? t('window.restore') : t('window.maximize')}>
               {isMaximized ? (
                 <Copy size={13} strokeWidth={1.8} style={{ transform: 'scaleX(-1)' }} />
               ) : <Square size={13} strokeWidth={1.8} />}
             </button>
-            <button className="window-ctrl-btn window-close-btn" onClick={handleClose} title="关闭">
+            <button className="window-ctrl-btn window-close-btn" onClick={handleClose} title={t('window.close')}>
               <CloseIcon size={14} strokeWidth={2} />
             </button>
           </div>
@@ -1194,7 +1228,7 @@ function AppInner() {
         <div className="backend-recovery-banner" role="status" aria-live="polite">
           <span className="backend-recovery-dot" aria-hidden="true" />
           <span className="backend-recovery-text">
-            {backendCrashNotice || '本地后端暂时离线，正在等待自动重连…'}
+            {backendCrashNotice || t('shell.backendOffline')}
           </span>
           <button
             type="button"
@@ -1202,7 +1236,7 @@ function AppInner() {
             onClick={() => { void handleManualBackendRecheck() }}
             disabled={recheckingBackend}
           >
-            {recheckingBackend ? '检测中…' : '立即重试'}
+            {recheckingBackend ? t('shell.rechecking') : t('shell.retryNow')}
           </button>
         </div>
       )}
@@ -1259,7 +1293,7 @@ function AppInner() {
             data-view-active={primaryView === 'roundtable'}
             style={primaryView === 'roundtable' ? undefined : { display: 'none' }}
           >
-            <Suspense fallback={primaryView === 'roundtable' ? <LazyFeatureFallback label="议事厅列表载入中..." /> : null}>
+            <Suspense fallback={primaryView === 'roundtable' ? <LazyFeatureFallback label={t('shell.loadingRoundtable')} /> : null}>
               <RoundtableList
                 agents={agents}
                 activeCollabSessionId={isDeepCollabMode ? existingCollabSessionId : undefined}
@@ -1277,7 +1311,7 @@ function AppInner() {
 
         {/* settings 视图：首次进入才 lazy mount，之后保持挂载用 display 切换 */}
         {settingsEverMounted && (
-          <Suspense fallback={primaryView === 'settings' ? <LazyFeatureFallback label="设置页载入中..." /> : null}>
+          <Suspense fallback={primaryView === 'settings' ? <LazyFeatureFallback label={t('shell.loadingSettings')} /> : null}>
             <div
               style={{
                 display: primaryView === 'settings' ? 'contents' : 'none',
@@ -1315,8 +1349,8 @@ function AppInner() {
                 type="button"
                 className="sidebar-toggle-btn"
                 onClick={() => setSidebarOpen((v) => !v)}
-                aria-label={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
-                title={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
+                aria-label={sidebarOpen ? t('header.collapseSidebar') : t('header.expandSidebar')}
+                title={sidebarOpen ? t('header.collapseSidebar') : t('header.expandSidebar')}
               >
                 {sidebarOpen ? <PanelLeftClose size={17} strokeWidth={1.8} /> : <PanelLeftOpen size={17} strokeWidth={1.8} />}
               </button>
@@ -1331,8 +1365,8 @@ function AppInner() {
                   type="button"
                   className="icon-btn"
                   onClick={() => setChatToCouncilOpen(true)}
-                  title="带当前对话与工作区拉去议事厅评审"
-                  aria-label="拉上会评审"
+                  title={t('header.sendToCouncilTitle')}
+                  aria-label={t('header.sendToCouncilAria')}
                 >
                   <UsersRound size={16.5} strokeWidth={1.8} />
                 </button>
@@ -1341,8 +1375,8 @@ function AppInner() {
                 type="button"
                 className={`icon-btn ${showMemory ? 'active' : ''}`}
                 onClick={() => { void openMemoryBrowser(currentAgentId || undefined) }}
-                title="记忆浏览器"
-                aria-label="记忆浏览器"
+                title={t('header.memoryBrowser')}
+                aria-label={t('header.memoryBrowser')}
               >
                 <BookOpen size={17} />
               </button>
@@ -1350,11 +1384,34 @@ function AppInner() {
                 type="button"
                 className={`icon-btn ${showCron ? 'active' : ''}`}
                 onClick={() => { setShowCron(!showCron); setShowMemory(false) }}
-                title="定时任务"
-                aria-label="定时任务"
+                title={t('header.cronJobs')}
+                aria-label={t('header.cronJobs')}
               >
                 <Clock size={17} />
               </button>
+              {activeCanvasScopeKey && (
+                <>
+                  <span className="canvas-header-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={`icon-btn canvas-toggle-btn ${activeCanvasScope.open ? 'active' : ''}`}
+                    onClick={handleToggleActiveCanvas}
+                    title={activeCanvasScope.open ? t('canvas.header.collapse') : t('canvas.header.expand')}
+                    aria-label={activeCanvasScope.open ? t('canvas.header.collapse') : t('canvas.header.expand')}
+                  >
+                    {activeCanvasScope.open ? (
+                      <PanelRightClose size={17} strokeWidth={1.8} />
+                    ) : (
+                      <PanelRightOpen size={17} strokeWidth={1.8} />
+                    )}
+                    {!activeCanvasScope.open && activeCanvasScope.artifacts.length > 0 && (
+                      <span className="canvas-toggle-badge">
+                        {activeCanvasScope.artifacts.length > 99 ? '99+' : activeCanvasScope.artifacts.length}
+                      </span>
+                    )}
+                  </button>
+                </>
+              )}
             </div>
           </div>
           )}
@@ -1364,7 +1421,7 @@ function AppInner() {
            *  SSE 流、bubbles、思考链继续在后台运行；切回议事厅能看到实时进度。
            *  只用 CSS 隐藏（display:none），不 unmount；否则 fetch reader 会被 GC，流断。 */}
           {isDeepCollabMode && (
-            <Suspense fallback={<LazyFeatureFallback label="协作界面载入中..." />}>
+            <Suspense fallback={<LazyFeatureFallback label={t('shell.loadingCollab')} />}>
               <div
                 className="collab-main-shell"
                 style={primaryView === 'roundtable' ? undefined : { display: 'none' }}
@@ -1382,6 +1439,12 @@ function AppInner() {
                   embedded
                   sidebarOpen={sidebarOpen}
                   onToggleSidebar={() => setSidebarOpen((v) => !v)}
+                  onSessionResolved={(resolvedSid) => {
+                    setExistingCollabSessionId(resolvedSid)
+                    try {
+                      localStorage.setItem(LAST_COLLAB_KEY, resolvedSid)
+                    } catch { /* ignore */ }
+                  }}
                 />
               </div>
             </Suspense>
@@ -1426,21 +1489,33 @@ function AppInner() {
             <div className="roundtable-empty-main">
               <Suspense fallback={null}>
                 <CollabEmptyState
-                  title="议事厅"
-                  description="从左侧选择一个协作会话，或点击「发起协作」开一场新的"
-                  tip="协作由两名以上角色同台参与"
+                  title={t('shell.roundtableEmptyTitle')}
+                  description={t('shell.roundtableEmptyDesc')}
+                  tip={t('shell.roundtableEmptyTip')}
                 />
               </Suspense>
             </div>
           )}
         </div>
+
+        {/* 右侧共创画布：单聊与议事厅共享容器，平时关闭 0 占位，打开时不强制收起左侧边栏 */}
+        {primaryView !== 'settings' && activeCanvasScopeKey && (
+          <CoCreationCanvas
+            scopeKey={activeCanvasScopeKey}
+            sessionId={activeCanvasSessionId}
+            agents={agents}
+            isCouncil={primaryView === 'roundtable'}
+            sidebarOpen={sidebarOpen}
+            hasExternalToggle
+          />
+        )}
       </div>
         </div>{/* /app-right */}
       </div>{/* /app-shell */}
 
       {/* 记忆面板 */}
       {showMemory && (
-        <Suspense fallback={<LazyFeatureFallback label="记忆面板载入中..." />}>
+        <Suspense fallback={<LazyFeatureFallback label={t('shell.loadingMemory')} />}>
           <MemoryPanel
             onClose={() => setShowMemory(false)}
             agentId={currentAgentId || undefined}
@@ -1455,7 +1530,7 @@ function AppInner() {
       {/* 定时任务面板（cron）— 优先用 session.agent_id（chat 主路径走的就是它），
           否则 fallback 到 currentAgentId state（用户主动选 agent 时同步）*/}
       {showCron && (
-        <Suspense fallback={<LazyFeatureFallback label="定时任务面板载入中..." />}>
+        <Suspense fallback={<LazyFeatureFallback label={t('shell.loadingCron')} />}>
           <CronJobsPanel
             agentId={currentSession?.agent_id || currentAgentId || 'default'}
             onClose={() => setShowCron(false)}

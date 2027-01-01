@@ -38,11 +38,13 @@ import {
 } from '../../api/computerUse'
 import ComputerUseReplayPanel from './ComputerUseReplayPanel'
 import { startPolling } from '../../lib/pollingLoop'
+import { useI18n } from '../../i18n'
 
 // ============================================================================
 // 主组件
 // ============================================================================
 export default function ComputerUseSettings() {
+  const { t } = useI18n()
   const [policyResp, setPolicyResp] = useState<PolicyResponse | null>(null)
   const [status, setStatus] = useState<ComputerUseStatus | null>(null)
   const [audit, setAudit] = useState<AuditRecord[]>([])
@@ -115,7 +117,7 @@ export default function ComputerUseSettings() {
   if (loading) {
     return (
       <div style={LOADING_STYLE}>
-        <Loader2 size={16} className="spin" /> <span>加载 Computer Use 配置…</span>
+        <Loader2 size={16} className="spin" /> <span>{t('settingsCore.cu.loading')}</span>
       </div>
     )
   }
@@ -124,9 +126,9 @@ export default function ComputerUseSettings() {
     return (
       <div style={ERROR_STYLE}>
         <AlertCircle size={16} />
-        <span>加载失败：{loadErr ?? '未知错误'}</span>
+        <span>{t('settingsCore.cu.loadFailed', { error: loadErr ?? t('settingsCore.common.unknownError') })}</span>
         <button type="button" onClick={() => void refresh()} style={BTN_GHOST}>
-          重试
+          {t('settingsCore.common.retry')}
         </button>
       </div>
     )
@@ -145,37 +147,35 @@ export default function ComputerUseSettings() {
           <div style={HERO_TITLE_STYLE}>
             <Monitor size={18} />
             <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Computer Use</h2>
-            <span style={SUBTITLE_STYLE}>让 AI 看屏幕、点鼠标、敲键盘</span>
+            <span style={SUBTITLE_STYLE}>{t('settingsCore.cu.subtitle')}</span>
           </div>
           <ToggleSwitch
             checked={policy.enabled}
             onChange={(v) => void patchPolicy({ enabled: v })}
             disabled={!platformOk || saving}
-            label={policy.enabled ? '已启用' : '未启用'}
+            label={policy.enabled ? t('settingsCore.cu.enabled') : t('settingsCore.cu.disabled')}
           />
         </div>
 
         <p style={HERO_DESC_STYLE}>
-          一旦启用，模型可以截屏、点击、键入文字、操作剪贴板。每个动作都会被审计；锁住时同一时刻只允许一个会话控制。
-          <strong> 默认关闭，需要你显式打开</strong>。
+          {t('settingsCore.cu.heroDescPart1')}
+          <strong> {t('settingsCore.cu.heroDescStrong')}</strong>。
         </p>
 
         {/* 平台支持徽章 */}
         <div style={PILL_ROW_STYLE}>
           <Pill ok={platformOk} icon={<Monitor size={12} />}>
-            {meta.platform} {platformOk ? '已支持' : '暂不支持（M3 加 macOS/Linux）'}
+            {meta.platform} {platformOk ? t('settingsCore.cu.platformSupported') : t('settingsCore.cu.platformUnsupported')}
           </Pill>
           {policy.enabled && (
             <>
               <Pill ok={!lockHeld} icon={lockHeld ? <ShieldAlert size={12} /> : <ShieldCheck size={12} />}>
                 {lockHeld
-                  ? `控制中：${status?.lock_holder?.session_id ?? '—'} · ${
-                      status?.lock_holder?.held_seconds.toFixed(0) ?? 0
-                    }s`
-                  : '空闲'}
+                  ? t('settingsCore.cu.lockHeld', { session: status?.lock_holder?.session_id ?? '—', seconds: status?.lock_holder?.held_seconds.toFixed(0) ?? 0 })
+                  : t('settingsCore.cu.idle')}
               </Pill>
               <Pill ok icon={<Clock size={12} />}>
-                近 5s {recentActions} 次动作
+                {t('settingsCore.cu.recentActions', { count: recentActions })}
               </Pill>
             </>
           )}
@@ -191,7 +191,7 @@ export default function ComputerUseSettings() {
               style={BTN_DANGER}
             >
               <StopCircle size={14} />
-              {releasing ? '正在停止…' : '立即停止 / 强制释放锁'}
+              {releasing ? t('settingsCore.cu.releasing') : t('settingsCore.cu.forceRelease')}
             </button>
           </div>
         )}
@@ -199,11 +199,11 @@ export default function ComputerUseSettings() {
 
       {/* ====== 限流 ====== */}
       <section style={SECTION_STYLE}>
-        <h3 style={SECTION_TITLE_STYLE}>速率限制</h3>
+        <h3 style={SECTION_TITLE_STYLE}>{t('settingsCore.cu.rateLimitTitle')}</h3>
         <div style={ROW_2COL_STYLE}>
           <NumberField
-            label="每秒最多动作"
-            hint="同一会话每秒不能超过这么多 click/type 等动作（防止失控刷屏）"
+            label={t('settingsCore.cu.maxPerSecLabel')}
+            hint={t('settingsCore.cu.maxPerSecHint')}
             value={policy.max_per_second}
             min={1}
             max={100}
@@ -211,8 +211,8 @@ export default function ComputerUseSettings() {
             onCommit={(v) => void patchPolicy({ max_per_second: v })}
           />
           <NumberField
-            label="每分钟最多动作"
-            hint="60 秒滑动窗口；防止长时间持续点击"
+            label={t('settingsCore.cu.maxPerMinLabel')}
+            hint={t('settingsCore.cu.maxPerMinHint')}
             value={policy.max_per_minute}
             min={1}
             max={10000}
@@ -226,29 +226,28 @@ export default function ComputerUseSettings() {
       <section style={SECTION_STYLE}>
         <div style={SECTION_HEADER_ROW}>
           <h3 style={{ ...SECTION_TITLE_STYLE, margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Eye size={14} /> 视觉闭环
+            <Eye size={14} /> {t('settingsCore.cu.visualLoopTitle')}
           </h3>
           <ToggleSwitch
             checked={policy.auto_screenshot_after_mutate}
             onChange={(v) => void patchPolicy({ auto_screenshot_after_mutate: v })}
             disabled={saving}
-            label={policy.auto_screenshot_after_mutate ? '已开启' : '已关闭'}
+            label={policy.auto_screenshot_after_mutate ? t('settingsCore.cu.toggleOn') : t('settingsCore.cu.toggleOff')}
           />
         </div>
         <p style={HINT_STYLE}>
-          每次 click / type / key / scroll 后自动再截一张，与上一张算差异区域，
-          连同新图一起塞回 LLM 上下文 —— 让模型能"看到"自己的操作是否生效，自我校正失误。
-          <strong> 相对原生 Anthropic computer_use 工具的核心差异化能力。</strong>
-          关掉可省 token，但模型只能"瞎点"。
+          {t('settingsCore.cu.visualLoopDesc1')}
+          <strong> {t('settingsCore.cu.visualLoopDescStrong')}</strong>
+          {t('settingsCore.cu.visualLoopDesc2')}
         </p>
       </section>
 
       {/* ====== 黑名单 ====== */}
       <section style={SECTION_STYLE}>
-        <h3 style={SECTION_TITLE_STYLE}>禁用动作</h3>
+        <h3 style={SECTION_TITLE_STYLE}>{t('settingsCore.cu.blockedActionsTitle')}</h3>
         <p style={HINT_STYLE}>
-          勾上的动作将被永远拒绝（即使总开关开着）。比如担心 AI 乱敲键盘可禁
-          <code> type / key</code>，只让它截图和点鼠标。
+          {t('settingsCore.cu.blockedActionsHint1')}
+          <code> type / key</code>{t('settingsCore.cu.blockedActionsHint2')}
         </p>
         <div style={CHIPS_STYLE}>
           {meta.all_actions.map((act) => {
@@ -265,7 +264,7 @@ export default function ComputerUseSettings() {
                   void patchPolicy({ blocked_actions: next })
                 }}
                 style={blocked ? CHIP_BLOCKED : CHIP_ALLOWED}
-                title={blocked ? '点击移除黑名单' : '点击加入黑名单'}
+                title={blocked ? t('settingsCore.cu.unblockActionTitle') : t('settingsCore.cu.blockActionTitle')}
               >
                 {blocked ? <X size={11} /> : <CheckCircle2 size={11} />}
                 {act}
@@ -278,18 +277,18 @@ export default function ComputerUseSettings() {
       {/* ====== 审计 ====== */}
       <section style={SECTION_STYLE}>
         <div style={SECTION_HEADER_ROW}>
-          <h3 style={{ ...SECTION_TITLE_STYLE, margin: 0 }}>最近活动</h3>
+          <h3 style={{ ...SECTION_TITLE_STYLE, margin: 0 }}>{t('settingsCore.cu.recentActivityTitle')}</h3>
           <button
             type="button"
             onClick={() => void refresh()}
             style={BTN_GHOST}
           >
-            刷新
+            {t('settingsCore.common.refresh')}
           </button>
         </div>
         {audit.length === 0 ? (
           <div style={EMPTY_STYLE}>
-            <Terminal size={14} /> 还没有任何 Computer Use 活动。
+            <Terminal size={14} /> {t('settingsCore.cu.noActivity')}
           </div>
         ) : (
           <div style={AUDIT_LIST_STYLE}>
@@ -305,7 +304,7 @@ export default function ComputerUseSettings() {
 
       {saveErr && (
         <div style={ERROR_STYLE}>
-          <AlertCircle size={14} /> 保存失败：{saveErr}
+          <AlertCircle size={14} /> {t('settingsCore.cu.saveFailed', { error: saveErr })}
         </div>
       )}
     </div>

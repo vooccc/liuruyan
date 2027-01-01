@@ -1,4 +1,5 @@
 import { Bug, PenLine, Search, Target, type LucideIcon } from 'lucide-react'
+import { t as tGlobal, useI18n, type Locale, type TranslationKey } from '../i18n'
 
 export interface ChatEmptyStarterItem {
   id: string
@@ -7,41 +8,62 @@ export interface ChatEmptyStarterItem {
   icon: LucideIcon
 }
 
-export const CHAT_EMPTY_STARTERS: ChatEmptyStarterItem[] = [
+interface ChatEmptyStarterMeta {
+  id: string
+  labelKey: TranslationKey
+  promptKey?: TranslationKey
+  staticPrompt?: string
+  icon: LucideIcon
+}
+
+const CHAT_EMPTY_STARTER_META: readonly ChatEmptyStarterMeta[] = [
   {
     id: 'explore-repo',
-    label: '读懂当前仓库',
-    prompt: '帮我快速梳理当前工作区的核心目录结构和主流程：',
+    labelKey: 'chat.starters.exploreRepo.label',
+    promptKey: 'chat.starters.exploreRepo.prompt',
     icon: Search,
   },
   {
     id: 'fix-error',
-    label: '报错排查修复',
-    prompt: '帮我排查并修复下面这个报错：',
+    labelKey: 'chat.starters.fixError.label',
+    promptKey: 'chat.starters.fixError.prompt',
     icon: Bug,
   },
   {
     id: 'start-goal',
-    label: '启动 Goal 自驱',
-    prompt: '/goal ',
+    labelKey: 'chat.starters.startGoal.label',
+    staticPrompt: '/goal ',
     icon: Target,
   },
   {
     id: 'polish-doc',
-    label: '文档润色总结',
-    prompt: '请帮我润色并提炼以下内容的核心要点：',
+    labelKey: 'chat.starters.polishDoc.label',
+    promptKey: 'chat.starters.polishDoc.prompt',
     icon: PenLine,
   },
 ]
+
+export function getChatEmptyStarters(locale?: Locale): ChatEmptyStarterItem[] {
+  return CHAT_EMPTY_STARTER_META.map((item) => ({
+    id: item.id,
+    label: tGlobal(item.labelKey, undefined, locale),
+    prompt: item.promptKey ? tGlobal(item.promptKey, undefined, locale) : (item.staticPrompt ?? ''),
+    icon: item.icon,
+  }))
+}
+
+export const CHAT_EMPTY_STARTERS: ChatEmptyStarterItem[] = getChatEmptyStarters('zh-CN')
 
 interface ChatEmptyStartersProps {
   onSelect: (item: ChatEmptyStarterItem) => void
 }
 
 export default function ChatEmptyStarters({ onSelect }: ChatEmptyStartersProps) {
+  const { locale, t } = useI18n()
+  const items = getChatEmptyStarters(locale)
   return (
-    <div className="chat-empty-starters" role="group" aria-label="快捷任务入口">
-      {CHAT_EMPTY_STARTERS.map((item) => {
+    <div className="chat-empty-starters" role="group" aria-label={t('chat.starters.ariaLabel')}>
+      {items.map((item) => {
         const Icon = item.icon
         return (
           <button

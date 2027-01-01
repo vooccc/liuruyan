@@ -14,6 +14,7 @@ import {
   FileCheck2,
 } from 'lucide-react'
 import { GoalState, updateSessionGoal } from '../api/chat'
+import { useI18n } from '../i18n'
 
 interface GoalBarProps {
   sessionId: string | null
@@ -28,6 +29,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
   onRefreshGoal,
   onResumeGoal,
 }) => {
+  const { t } = useI18n()
   const [showDrawer, setShowDrawer] = useState(false)
   const [operating, setOperating] = useState(false)
 
@@ -81,7 +83,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
   const statusConfig = {
     active: {
       color: 'var(--accent-purple, #8b5cf6)',
-      badge: `推进中 · 第 ${activeRound}/${goalState.max_turns} 轮`,
+      badge: t('chatx.goal.badgeActive', { round: activeRound, max: goalState.max_turns }),
       icon: <Sparkles size={13} />,
       dotClass: 'pulse',
       fillClass: 'is-active',
@@ -89,7 +91,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
     },
     paused: {
       color: 'var(--text-secondary, #6b7280)',
-      badge: `已暂停 · 第 ${goalState.used_turns}/${goalState.max_turns} 轮`,
+      badge: t('chatx.goal.badgePaused', { used: goalState.used_turns, max: goalState.max_turns }),
       icon: <Pause size={13} />,
       dotClass: '',
       fillClass: 'is-paused',
@@ -97,7 +99,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
     },
     completed: {
       color: '#10b981',
-      badge: `已达成 · 共 ${goalState.used_turns} 轮`,
+      badge: t('chatx.goal.badgeCompleted', { used: goalState.used_turns }),
       icon: <CheckCircle2 size={13} />,
       dotClass: '',
       fillClass: 'is-completed',
@@ -105,7 +107,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
     },
     blocked: {
       color: '#ef4444',
-      badge: `受阻 · 第 ${goalState.used_turns}/${goalState.max_turns} 轮`,
+      badge: t('chatx.goal.badgeBlocked', { used: goalState.used_turns, max: goalState.max_turns }),
       icon: <AlertTriangle size={13} />,
       dotClass: '',
       fillClass: 'is-blocked',
@@ -113,7 +115,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
     },
   }[goalState.status] || {
     color: '#6b7280',
-    badge: '就绪',
+    badge: t('chatx.goal.badgeReady'),
     icon: <Target size={13} />,
     dotClass: '',
     fillClass: '',
@@ -135,7 +137,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
         <div
           className="goal-bar-main"
           onClick={() => setShowDrawer(true)}
-          title="点击查看目标履约全过程与审计实据"
+          title={t('chatx.goal.mainTitle')}
         >
           <span className="goal-bar-beacon" style={{ color: statusConfig.color }}>
             {statusConfig.icon}
@@ -153,7 +155,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
           </span>
 
           <div className="goal-bar-objective">
-            <span className="goal-bar-objective-label">目标:</span>
+            <span className="goal-bar-objective-label">{t('chatx.goal.objectivePrefix')}</span>
             <span className="goal-bar-objective-text">{goalState.objective}</span>
           </div>
         </div>
@@ -166,10 +168,10 @@ export const GoalBar: React.FC<GoalBarProps> = ({
               className="goal-bar-btn"
               onClick={() => handleAction('pause')}
               disabled={operating}
-              title="暂停目标自主推进"
+              title={t('chatx.goal.pauseTitle')}
             >
               <Pause size={12} />
-              <span>暂停</span>
+              <span>{t('chatx.goal.pause')}</span>
             </button>
           )}
 
@@ -179,10 +181,10 @@ export const GoalBar: React.FC<GoalBarProps> = ({
               className="goal-bar-btn goal-bar-btn-primary"
               onClick={() => handleAction('resume')}
               disabled={operating}
-              title="继续恢复推进目标"
+              title={t('chatx.goal.resumeTitle')}
             >
               <Play size={12} />
-              <span>继续</span>
+              <span>{t('chatx.goal.resume')}</span>
             </button>
           )}
 
@@ -191,20 +193,20 @@ export const GoalBar: React.FC<GoalBarProps> = ({
             className="goal-bar-btn goal-bar-btn-ghost"
             onClick={() => handleAction('clear')}
             disabled={operating}
-            title="结束并清除目标契约"
+            title={t('chatx.goal.clearTitle')}
           >
             <RotateCcw size={12} />
-            <span>清除</span>
+            <span>{t('chatx.goal.clear')}</span>
           </button>
 
           <button
             type="button"
             className="goal-bar-btn goal-bar-btn-trajectory"
             onClick={() => setShowDrawer(true)}
-            title="查看完整审计轨迹"
+            title={t('chatx.goal.trajectoryTitle')}
           >
             <Layers size={12} />
-            <span>履约轨迹{goalState.iterations.length > 0 ? ` (${goalState.iterations.length})` : ''}</span>
+            <span>{t('chatx.goal.trajectory')}{goalState.iterations.length > 0 ? ` (${goalState.iterations.length})` : ''}</span>
             <ChevronRight size={13} style={{ marginLeft: -2 }} />
           </button>
         </div>
@@ -219,11 +221,11 @@ export const GoalBar: React.FC<GoalBarProps> = ({
             aria-hidden="true"
           />
 
-          <aside className="goal-drawer-panel" aria-label="目标履约轨迹">
+          <aside className="goal-drawer-panel" aria-label={t('chatx.goal.drawerTitle')}>
             <div className="goal-drawer-header">
               <div className="goal-drawer-title-group">
                 <Layers size={17} style={{ color: statusConfig.color }} />
-                <span className="goal-drawer-title">目标履约轨迹</span>
+                <span className="goal-drawer-title">{t('chatx.goal.drawerTitle')}</span>
                 <span
                   className="goal-bar-badge"
                   style={{
@@ -240,7 +242,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
                 type="button"
                 className="goal-drawer-close-btn"
                 onClick={() => setShowDrawer(false)}
-                title="关闭抽屉 (Esc)"
+                title={t('chatx.goal.closeDrawerTitle')}
               >
                 <X size={16} />
               </button>
@@ -249,7 +251,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
             <div className="goal-drawer-body">
               {/* 目标契约 */}
               <div className="goal-drawer-section">
-                <div className="goal-drawer-label">目标契约</div>
+                <div className="goal-drawer-label">{t('chatx.goal.contractLabel')}</div>
                 <div className="goal-drawer-objective-card">
                   {goalState.objective}
                 </div>
@@ -258,7 +260,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
               {/* 阻碍警报 */}
               {goalState.blocked_reason && (
                 <div className="goal-drawer-blocked-alert">
-                  <strong>阻碍卡点：</strong>
+                  <strong>{t('chatx.goal.blockedLabel')}</strong>
                   {goalState.blocked_reason}
                 </div>
               )}
@@ -266,7 +268,11 @@ export const GoalBar: React.FC<GoalBarProps> = ({
               {/* 推演历程 */}
               <div className="goal-drawer-section">
                 <div className="goal-drawer-label">
-                  推演历程（{isActive ? `第 ${activeRound} 轮推进中` : `共 ${goalState.iterations.length} 轮`}）
+                  {t('chatx.goal.historyHeader', {
+                    progress: isActive
+                      ? t('chatx.goal.historyProgressActive', { round: activeRound })
+                      : t('chatx.goal.historyProgressCount', { count: goalState.iterations.length }),
+                  })}
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -276,7 +282,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
                       <div className="goal-active-iteration-header">
                         <div className="goal-active-iteration-title">
                           <span className="goal-bar-badge-dot pulse" style={{ backgroundColor: 'var(--accent-purple, #8b5cf6)' }} />
-                          <span>第 {activeRound} 轮 · 正在推演执行中</span>
+                          <span>{t('chatx.goal.activeRoundTitle', { round: activeRound })}</span>
                         </div>
                         <span
                           style={{
@@ -288,11 +294,11 @@ export const GoalBar: React.FC<GoalBarProps> = ({
                             fontWeight: 600,
                           }}
                         >
-                          实时执行中
+                          {t('chatx.goal.liveExecuting')}
                         </span>
                       </div>
                       <p className="goal-active-iteration-desc">
-                        模型正在自主执行工具、探测环境与编辑修改。本轮执行完毕后，验收判官将提取客观实据并在此生成本轮结论与审计快照。
+                        {t('chatx.goal.activeRoundDesc')}
                       </p>
                     </div>
                   )}
@@ -301,19 +307,19 @@ export const GoalBar: React.FC<GoalBarProps> = ({
                   {goalState.iterations.map((it) => (
                     <div key={it.iteration_index} className="goal-iteration-item">
                       <div className="goal-iteration-header">
-                        <span>第 {it.iteration_index} 轮</span>
+                        <span>{t('chatx.goal.roundIndex', { index: it.iteration_index })}</span>
                         <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: '11.5px' }}>
                           <Clock size={11} style={{ display: 'inline', marginRight: 3, verticalAlign: -1 }} />
                           {new Date(it.timestamp * 1000).toLocaleTimeString()}
                         </span>
                       </div>
                       <div className="goal-iteration-summary">
-                        <strong>结论：</strong>
-                        {it.summary || '已推进'}
+                        <strong>{t('chatx.goal.summaryLabel')}</strong>
+                        {it.summary || t('chatx.goal.summaryFallback')}
                       </div>
                       {it.next_action && (
                         <div className="goal-iteration-action">
-                          <strong>下一步动作：</strong>
+                          <strong>{t('chatx.goal.nextActionLabel')}</strong>
                           {it.next_action}
                         </div>
                       )}
@@ -321,7 +327,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
                         <div className="goal-iteration-evidence">
                           <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
                             <FileCheck2 size={12} />
-                            <span>客观验收证据：</span>
+                            <span>{t('chatx.goal.evidenceLabel')}</span>
                           </div>
                           {it.evidence.map((ev, ei) => (
                             <div key={ei} style={{ wordBreak: 'break-all', opacity: 0.9 }}>
@@ -336,7 +342,7 @@ export const GoalBar: React.FC<GoalBarProps> = ({
                   {/* 若非进行中且无历史记录 */}
                   {!isActive && goalState.iterations.length === 0 && (
                     <div style={{ fontSize: '12px', color: 'var(--text-muted)', fontStyle: 'italic', padding: '12px 0' }}>
-                      尚无已完成的推进记录
+                      {t('chatx.goal.noIterations')}
                     </div>
                   )}
                 </div>

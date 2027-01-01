@@ -6,7 +6,7 @@ import LryWorkspacePanel from './LryWorkspacePanel'
 
 const mockFixHealth = vi.fn().mockResolvedValue({ success: true, action: 'sync_index' })
 const mockGetCompiledPrompt = vi.fn().mockResolvedValue({
-  workspace_root: 'D:\workspace\柳如烟',
+  workspace_root: 'D:\\workspace\\柳如烟',
   static_text: '## 本项目特有约束\n规则一正文',
   dynamic_text: '## 本项目当前进度\n当前进展',
   static_chars: 1800,
@@ -28,8 +28,8 @@ vi.mock('../../api/lry', async (importOriginal) => {
     ...actual,
     getLryStatus: vi.fn().mockResolvedValue({
       exists: true,
-      workspace_root: 'D:\workspace\柳如烟',
-      default_workspace_root: 'D:\workspace\柳如烟',
+      workspace_root: 'D:\\workspace\\柳如烟',
+      default_workspace_root: 'D:\\workspace\\柳如烟',
       counts: { rules: 2, workflows: 1, memory: 0, private_memory: 0, archived: 1 },
       has_notes: true,
       has_codemap: false,

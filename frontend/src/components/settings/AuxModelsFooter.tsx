@@ -24,8 +24,10 @@ import {
   type ProviderView,
 } from '../../api/providers'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../../api/chat'
+import { useI18n } from '../../i18n'
 
 export default function AuxModelsFooter() {
+  const { t } = useI18n()
   const [providers, setProviders] = useState<ProviderView[]>([])
   const [translateMv, setTranslateMv] = useState<ActiveModelView>({ provider_id: '', model: '' })
   const [saving, setSaving] = useState(false)
@@ -92,20 +94,20 @@ export default function AuxModelsFooter() {
   }, [])
 
   return (
-    <section className="settings-models-aux" aria-label="辅助模型">
+    <section className="settings-models-aux" aria-label={t('settingsOps.auxModel.title')}>
       <div className="settings-models-aux__head">
         <Languages size={14} />
-        <span>辅助模型</span>
+        <span>{t('settingsOps.auxModel.title')}</span>
       </div>
       <div className="settings-models-aux__row">
-        <label htmlFor="lr-aux-translate">翻译模型</label>
+        <label htmlFor="lr-aux-translate">{t('settingsOps.auxModel.translateLabel')}</label>
         <select
           id="lr-aux-translate"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           disabled={saving}
         >
-          <option value="">— 跟随当前会话 model（默认）—</option>
+          <option value="">{t('settingsOps.auxModel.followSession')}</option>
           {enabledProviders.map((p) => (
             <optgroup key={p.id} label={p.name || p.id}>
               {p.models.map((m) => (
@@ -119,10 +121,8 @@ export default function AuxModelsFooter() {
         {saving && <Loader2 size={14} className="spin" />}
       </div>
       <div className="settings-models-aux__hint">
-        思考块「翻译」按钮使用此模型。<strong>建议挑一个非 reasoning 的 fast model</strong>
-        （如 <code>gpt-4o-mini</code> / <code>qwen-turbo</code> / <code>deepseek-chat</code>）——
-        主对话是 reasoning model（Claude 4 / o-series / DeepSeek-R1）时翻译用同一 model 容易跑题。
-        留空则跟随当前会话 model，后端会自动关 reasoning 兜底。
+        {t('settingsOps.auxModel.hintLead')}<strong>{t('settingsOps.auxModel.hintStrong')}</strong>
+        {t('settingsOps.auxModel.hintMid')} <code>gpt-4o-mini</code> / <code>qwen-turbo</code> / <code>deepseek-chat</code>{t('settingsOps.auxModel.hintTail')}
       </div>
       {err && <div className="settings-models-aux__hint" style={{ color: 'var(--color-danger, #d33)' }}>{err}</div>}
     </section>

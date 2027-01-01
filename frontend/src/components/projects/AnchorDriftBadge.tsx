@@ -1,16 +1,11 @@
 import { useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-react'
 import type { AnchorDriftReport } from '../../api/chat'
+import { useI18n } from '../../i18n'
 
 interface AnchorDriftBadgeProps {
   drift?: AnchorDriftReport | null
   compact?: boolean
-}
-
-const REASON_LABELS: Record<string, string> = {
-  file_missing: '文件已移动或删除',
-  symbol_missing: '引用符号已改名或移除',
-  modified_after_memory: '文件在记忆写入后有更新',
 }
 
 /**
@@ -20,17 +15,25 @@ const REASON_LABELS: Record<string, string> = {
  */
 export default function AnchorDriftBadge({ drift, compact = false }: AnchorDriftBadgeProps) {
   const [expanded, setExpanded] = useState(false)
+  const { t } = useI18n()
 
   if (!drift || drift.status === 'none' || drift.total === 0) return null
+
+  const getReasonLabel = (reason?: string) => {
+    if (reason === 'file_missing') return t('memory.drift.reason.fileMissing')
+    if (reason === 'symbol_missing') return t('memory.drift.reason.symbolMissing')
+    if (reason === 'modified_after_memory') return t('memory.drift.reason.modifiedAfterMemory')
+    return t('memory.drift.reason.default')
+  }
 
   if (drift.status === 'clean') {
     return (
       <span
         className={`drift-guard-pill is-clean ${compact ? 'is-compact' : ''}`}
-        title="Active Drift Guard 已在 <2ms 内核验本文引用的代码路径与符号，均与本地工作区一致"
+        title={t('memory.drift.cleanTitle')}
       >
         <ShieldCheck size={12} />
-        <span>{drift.total} 处代码锚点一致</span>
+        <span>{t('memory.drift.cleanLabel', { count: drift.total })}</span>
       </span>
     )
   }
@@ -42,8 +45,8 @@ export default function AnchorDriftBadge({ drift, compact = false }: AnchorDrift
   ]
 
   const parts: string[] = []
-  if (drift.missing.length > 0) parts.push(`${drift.missing.length} 处缺失`)
-  if (drift.drifted.length > 0) parts.push(`${drift.drifted.length} 处已改`)
+  if (drift.missing.length > 0) parts.push(t('memory.drift.missingPart', { count: drift.missing.length }))
+  if (drift.drifted.length > 0) parts.push(t('memory.drift.driftedPart', { count: drift.drifted.length }))
 
   return (
     <div className={`drift-guard-wrap ${compact ? 'is-compact' : ''}`}>
@@ -51,10 +54,10 @@ export default function AnchorDriftBadge({ drift, compact = false }: AnchorDrift
         type="button"
         className={`drift-guard-pill ${isMissing ? 'is-missing' : 'is-drifted'} is-clickable ${compact ? 'is-compact' : ''}`}
         onClick={() => setExpanded(v => !v)}
-        title="点击查看与本地工作区发生漂移的文件路径"
+        title={t('memory.drift.driftTitle')}
       >
         {isMissing ? <ShieldAlert size={12} /> : <AlertTriangle size={12} />}
-        <span>锚点漂移：{parts.join(' · ')}</span>
+        <span>{t('memory.drift.driftLabel', { parts: parts.join(' · ') })}</span>
         {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
       </button>
 
@@ -67,7 +70,7 @@ export default function AnchorDriftBadge({ drift, compact = false }: AnchorDrift
                 {item.symbol ? `::${item.symbol}` : ''}
               </code>
               <span className="drift-guard-reason">
-                {REASON_LABELS[item.reason || ''] || '已漂移'}
+                {getReasonLabel(item.reason)}
               </span>
             </div>
           ))}

@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom'
 import { AlertCircle, Check, Loader2, X } from 'lucide-react'
 
 import { createProvider } from '../../api/providers'
+import { useI18n } from '../../i18n'
 
 interface AddProviderDialogProps {
   onClose: () => void
@@ -28,6 +29,7 @@ function makeProviderId(): string {
 export default function AddProviderDialog({
   onClose, onCreated,
 }: AddProviderDialogProps) {
+  const { t } = useI18n()
   const [name, setName] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -61,14 +63,13 @@ export default function AddProviderDialog({
       onCreated(newId)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '创建失败')
+      setError(e instanceof Error ? e.message : t('addProvider.createFailed'))
     } finally {
       setSaving(false)
     }
   }
 
   // 防"input 内 selection 拖到 overlay 释放误关闭"：用 mousedown 起点判断真外部点击。
-  // 起点必须就在 overlay 自身（不是从 panel 内开始的拖选），mouseup 也在 overlay，才算真点外面。
   const downOnOverlay = useRef(false)
   const onOverlayMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     downOnOverlay.current = e.target === e.currentTarget
@@ -83,45 +84,45 @@ export default function AddProviderDialog({
       <div className="lr-mm-panel" style={{ width: 'min(560px, 94vw)' }}>
         <header className="lr-mm-header">
           <div className="lr-mm-header__text">
-            <div className="lr-mm-header__title">添加服务商</div>
-            <div className="lr-mm-header__sub">接入内置之外服务商</div>
+            <div className="lr-mm-header__title">{t('addProvider.title')}</div>
+            <div className="lr-mm-header__sub">{t('addProvider.subtitle')}</div>
           </div>
-          <button type="button" className="lr-mm-close" onClick={onClose} title="关闭 (Esc)">
+          <button type="button" className="lr-mm-close" onClick={onClose} title={t('addProvider.closeTitle')}>
             <X size={16} />
           </button>
         </header>
 
         <div className="lr-addform">
-          <Field label="名称" required hint="仅用于列表显示，可与内置服务商同名">
+          <Field label={t('addProvider.nameLabel')} required hint={t('addProvider.nameHint')}>
             <input
               type="text"
               value={name}
-              placeholder="如OpenAI"
+              placeholder={t('addProvider.namePlaceholder')}
               onChange={(e) => setName(e.target.value)}
               autoFocus
             />
           </Field>
 
-          <Field label="协议" required hint="选择服务商 API 协议">
+          <Field label={t('addProvider.protocolLabel')} required hint={t('addProvider.protocolHint')}>
             <select
               value={transport}
               onChange={(e) => setTransport(e.target.value as 'openai_chat' | 'openai_responses' | 'anthropic_messages')}
               className="lr-addform__select"
             >
-              <option value="openai_chat">OpenAI 兼容（大多数 /v1/chat/completions）</option>
-              <option value="openai_responses">OpenAI Responses（/v1/responses，支持 GPT-6.3 原生视频/音频）</option>
-              <option value="anthropic_messages">Anthropic Messages（Claude /v1/messages）</option>
+              <option value="openai_chat">{t('addProvider.optOpenaiChat')}</option>
+              <option value="openai_responses">{t('addProvider.optOpenaiResponses')}</option>
+              <option value="anthropic_messages">{t('addProvider.optAnthropic')}</option>
             </select>
           </Field>
 
           <Field
-            label="接口地址"
+            label={t('providers.field.baseUrl')}
             required
             hint={transport === 'anthropic_messages'
-              ? 'Anthropic 兼容端点，如 https://xxx.com/anthropic'
+              ? t('addProvider.urlHintAnthropic')
               : transport === 'openai_responses'
-                ? 'OpenAI Responses /v1 端点（如 https://api.openai.com/v1）'
-                : 'OpenAI 兼容 /v1 端点'}
+                ? t('addProvider.urlHintResponses')
+                : t('addProvider.urlHintChat')}
           >
             <input
               type="text"
@@ -133,7 +134,7 @@ export default function AddProviderDialog({
             />
           </Field>
 
-          <Field label="API Key" hint="留空则稍后在详情页填">
+          <Field label="API Key" hint={t('addProvider.keyHint')}>
             <input
               type="password"
               value={apiKey}
@@ -142,11 +143,11 @@ export default function AddProviderDialog({
             />
           </Field>
 
-          <Field label="描述" hint="可选，会在左栏 provider 卡片显示">
+          <Field label={t('addProvider.descLabel')} hint={t('addProvider.descHint')}>
             <input
               type="text"
               value={description}
-              placeholder="如 中转代理 / 国内镜像"
+              placeholder={t('addProvider.descPlaceholder')}
               onChange={(e) => setDescription(e.target.value)}
             />
           </Field>
@@ -160,7 +161,9 @@ export default function AddProviderDialog({
 
         <footer className="lr-mm-footer">
           <div className="lr-mm-footer__actions">
-            <button type="button" className="lr-mm-btn ghost" onClick={onClose} disabled={saving}>取消</button>
+            <button type="button" className="lr-mm-btn ghost" onClick={onClose} disabled={saving}>
+              {t('common.cancel')}
+            </button>
             <button
               type="button"
               className="lr-mm-btn primary"
@@ -168,7 +171,7 @@ export default function AddProviderDialog({
               disabled={!canSubmit}
             >
               {saving ? <Loader2 size={13} className="spin" /> : <Check size={13} />}
-              创建
+              {t('addProvider.create')}
             </button>
           </div>
         </footer>

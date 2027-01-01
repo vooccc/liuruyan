@@ -13,6 +13,7 @@ import {
   type NamespaceTopic, type AnchorDriftReport, type TopicLinkGraph,
 } from '../api/chat'
 import { useAlertDialog, useConfirmDialog } from './ConfirmDialog'
+import { useI18n } from '../i18n'
 import NamespaceMetaBar from './projects/NamespaceMetaBar'
 import NamespaceSessionLinker from './projects/NamespaceSessionLinker'
 import NamespaceTopicsPanel from './projects/NamespaceTopicsPanel'
@@ -80,6 +81,7 @@ export default function NamespaceProjectsView({
 
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
+  const { t } = useI18n()
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -224,7 +226,7 @@ export default function NamespaceProjectsView({
       setDetailCard(editContent)
       setEditing(false)
     } catch {
-      await alertAction('保存失败')
+      await alertAction(t('memory.projects.error.save'))
     }
     setSaving(false)
   }
@@ -232,8 +234,8 @@ export default function NamespaceProjectsView({
   async function handleRebuildCard() {
     if (!selectedProject) return
     const ok = await confirm(
-      `从时间线重算「${selectedProject.name}」状态卡？`,
-      '将依据 timeline.jsonl 中的全部历史事实重新整理当前状态卡，并保留现有「红线与禁忌」章节。',
+      t('memory.projects.confirm.rebuildTitle', { name: selectedProject.name || '' }),
+      t('memory.projects.confirm.rebuildMessage'),
     )
     if (!ok) return
     setRebuilding(true)
@@ -246,7 +248,7 @@ export default function NamespaceProjectsView({
         setNamespaces(prev => prev.map(n => (n.id === res.namespace!.id ? res.namespace! : n)))
       }
     } catch (e) {
-      await alertAction(`重算失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.projects.error.rebuild', { error: (e as Error)?.message || String(e || '') }))
     }
     setRebuilding(false)
   }
@@ -276,15 +278,15 @@ export default function NamespaceProjectsView({
         setSelection({ kind: 'project', nsId: res.namespace.id })
       }
     } catch (e) {
-      await alertAction(`创建失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.projects.error.create', { error: (e as Error)?.message || String(e || '') }))
     }
     setSaving(false)
   }
 
   async function handleDelete(ns: ProjectNamespace) {
     const confirmed = await confirm(
-      `注销项目「${ns.name}」？`,
-      '状态卡与 timeline 会移入 _archived/ 目录留底（可在左下角恢复）；如果只是暂时不用，建议点右上角「归档」。',
+      t('memory.projects.confirm.deleteTitle', { name: ns.name || '' }),
+      t('memory.projects.confirm.deleteMessage'),
     )
     if (!confirmed) return
     try {
@@ -292,7 +294,7 @@ export default function NamespaceProjectsView({
       if (selection?.kind === 'project' && selection.nsId === ns.id) setSelection(null)
       await refresh()
     } catch (e) {
-      await alertAction(`注销失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.projects.error.delete', { error: (e as Error)?.message || String(e || '') }))
     }
   }
 
@@ -306,7 +308,7 @@ export default function NamespaceProjectsView({
         setSelection({ kind: 'project', nsId: res.namespace.id })
       }
     } catch (e) {
-      await alertAction(`恢复失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.projects.error.restore', { error: (e as Error)?.message || String(e || '') }))
     }
     setRestoringFolder(null)
   }
@@ -318,7 +320,7 @@ export default function NamespaceProjectsView({
       await setSessionProject(currentSession.id, targetNs, agentId)
       await notifySessionsChanged()
     } catch (e) {
-      await alertAction(`切换当前会话项目失败: ${(e as Error).message || e}`)
+      await alertAction(t('memory.projects.error.bindCurrent', { error: (e as Error)?.message || String(e || '') }))
     }
     setBannerBusy(false)
   }
@@ -337,15 +339,15 @@ export default function NamespaceProjectsView({
       {/* 左列：项目列表 */}
       <div className="diary-list">
         <div className="section-toolbar" style={{ padding: 0, marginBottom: 6 }}>
-          <h4 style={{ margin: 0 }}>项目档案</h4>
+          <h4 style={{ margin: 0 }}>{t('memory.projects.listTitle')}</h4>
           <div style={{ display: 'flex', gap: 4 }}>
-            <button className="text-btn" onClick={() => void refresh()} title="刷新" disabled={loading}>
+            <button className="text-btn" onClick={() => void refresh()} title={t('memory.projects.refreshTitle')} disabled={loading}>
               <RefreshCw size={12} style={{ display: 'inline', marginRight: 3 }} />
             </button>
             <button
               className="text-btn"
               onClick={() => { setCreating(v => !v); setNewName(''); setNewAliases(''); setNewWorkspace('') }}
-              title="新建项目"
+              title={t('memory.projects.createTitle')}
             >
               <Plus size={12} style={{ display: 'inline', marginRight: 3 }} />
             </button>
@@ -359,22 +361,22 @@ export default function NamespaceProjectsView({
               className={`ns-filter-tab ${statusFilter === 'active' ? 'active' : ''}`}
               onClick={() => setStatusFilter('active')}
             >
-              活跃 ({activeProjects.length})
+              {t('memory.projects.filterActive', { count: activeProjects.length })}
             </button>
             <button
               className={`ns-filter-tab ${statusFilter === 'archived' ? 'active' : ''}`}
               onClick={() => setStatusFilter('archived')}
             >
-              已归档 ({archivedProjects.length})
+              {t('memory.projects.filterArchived', { count: archivedProjects.length })}
             </button>
           </div>
         )}
 
         {!modeActive && namespaces.length === 0 && (
           <p className="hint" style={{ padding: '0 6px' }}>
-            尚未启用项目记忆。创建首个项目，或运行
+            {t('memory.projects.notEnabledPrefix')}
             <code> scripts/migrate_memory_namespaces.py </code>
-            迁移存量 MEMORY.md。
+            {t('memory.projects.notEnabledSuffix')}
           </p>
         )}
 
@@ -383,7 +385,7 @@ export default function NamespaceProjectsView({
             <input
               className="namespace-new-input"
               value={newName}
-              placeholder="项目名，如：中微智码维权"
+              placeholder={t('memory.projects.create.namePlaceholder')}
               onChange={e => setNewName(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') void handleCreate() }}
               autoFocus
@@ -391,23 +393,23 @@ export default function NamespaceProjectsView({
             <input
               className="namespace-new-input"
               value={newAliases}
-              placeholder="口语别名（逗号分隔，如：中微, 回购案）"
+              placeholder={t('memory.projects.create.aliasesPlaceholder')}
               onChange={e => setNewAliases(e.target.value)}
             />
             <input
               className="namespace-new-input"
               value={newWorkspace}
-              placeholder="关联工作区目录（可选，如 ."
+              placeholder={t('memory.projects.create.workspacePlaceholder')}
               onChange={e => setNewWorkspace(e.target.value)}
             />
             <div className="ns-create-actions">
-              <button className="icon-btn-sm" onClick={() => setCreating(false)}>取消</button>
+              <button className="icon-btn-sm" onClick={() => setCreating(false)}>{t('memory.projects.create.cancel')}</button>
               <button
                 className="icon-btn-sm success"
                 onClick={() => void handleCreate()}
                 disabled={saving || !newName.trim()}
               >
-                创建
+                {t('memory.projects.create.submit')}
               </button>
             </div>
           </div>
@@ -417,10 +419,10 @@ export default function NamespaceProjectsView({
         <button
           className={`diary-item ${selection?.kind === 'global' ? 'active' : ''}`}
           onClick={() => setSelection({ kind: 'global' })}
-          title="关系记忆、跨项目习惯（常驻注入）"
+          title={t('memory.projects.globalTitle')}
         >
           <Globe size={14} className="chevron" />
-          <span>全局记忆（关系层）</span>
+          <span>{t('memory.projects.globalLabel')}</span>
         </button>
 
         {/* 项目条目 */}
@@ -442,7 +444,7 @@ export default function NamespaceProjectsView({
             <button
               className="diary-delete-btn"
               onClick={() => void handleDelete(ns)}
-              title={`注销项目「${ns.name}」`}
+              title={t('memory.projects.deleteItemTitle', { name: ns.name || '' })}
             >
               <Trash2 size={12} />
             </button>
@@ -451,7 +453,7 @@ export default function NamespaceProjectsView({
 
         {visibleProjects.length === 0 && modeActive && (
           <p className="empty-hint">
-            {statusFilter === 'active' ? '暂无活跃项目' : '暂无已归档项目'}
+            {statusFilter === 'active' ? t('memory.projects.emptyActive') : t('memory.projects.emptyArchived')}
           </p>
         )}
 
@@ -464,7 +466,7 @@ export default function NamespaceProjectsView({
             >
               {showBackups ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               <Archive size={12} />
-              <span>已注销留底 ({archivedBackups.length})</span>
+              <span>{t('memory.projects.backupsToggle', { count: archivedBackups.length })}</span>
             </button>
             {showBackups && (
               <div className="ns-archived-list">
@@ -473,16 +475,16 @@ export default function NamespaceProjectsView({
                     <div className="ns-archived-info">
                       <span className="ns-archived-name" title={b.name}>{b.name}</span>
                       <span className="ns-archived-sub">
-                        {b.timeline_count} 条时间线{b.archived_at ? ` · ${b.archived_at}` : ''}
+                        {t('memory.projects.backupTimelineCount', { count: b.timeline_count ?? 0 })}{b.archived_at ? ` · ${b.archived_at}` : ''}
                       </span>
                     </div>
                     <button
                       className="icon-btn-sm"
                       disabled={restoringFolder === b.folder_name}
                       onClick={() => void handleRestoreBackup(b.folder_name)}
-                      title="恢复此项目"
+                      title={t('memory.projects.restoreTitle')}
                     >
-                      <RotateCcw size={11} /> 恢复
+                      <RotateCcw size={11} /> {t('memory.projects.restoreBtn')}
                     </button>
                   </div>
                 ))}
@@ -498,9 +500,9 @@ export default function NamespaceProjectsView({
           <div className="ns-current-banner">
             <div className="ns-current-banner-left">
               <Sparkles size={13} className="ns-current-icon" />
-              <span className="ns-current-badge">当前会话</span>
+              <span className="ns-current-badge">{t('memory.projects.currentSessionBadge')}</span>
               <span className="ns-current-title" title={currentSession.title || currentSession.id}>
-                {currentSession.title || '无标题会话'}
+                {currentSession.title || t('memory.projects.untitledSession')}
               </span>
             </div>
             <select
@@ -508,9 +510,9 @@ export default function NamespaceProjectsView({
               value={currentSession.project_namespace || ''}
               disabled={bannerBusy}
               onChange={e => void handleCurrentBannerBind(e.target.value || null)}
-              title="切换当前对话会话的项目归属"
+              title={t('memory.projects.currentSessionSelectTitle')}
             >
-              <option value="">未绑定（自动识别中）</option>
+              <option value="">{t('memory.projects.unboundAutoDetect')}</option>
               {activeProjects.map(p => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
@@ -548,8 +550,8 @@ export default function NamespaceProjectsView({
               <div className="ns-card-title-row">
                 <h3>
                   {selection.kind === 'global'
-                    ? '全局记忆（关系与跨项目习惯）'
-                    : '当前状态卡（FACTS.md）'}
+                    ? t('memory.projects.globalCardHeading')
+                    : t('memory.projects.projectCardHeading')}
                 </h3>
                 {selection.kind === 'project' && cardDrift && cardDrift.status === 'clean' && (
                   <AnchorDriftBadge drift={cardDrift} compact />
@@ -561,10 +563,10 @@ export default function NamespaceProjectsView({
                     className="text-btn"
                     onClick={() => void handleRebuildCard()}
                     disabled={rebuilding}
-                    title="从 timeline.jsonl 全量事实重新整理状态卡"
+                    title={t('memory.projects.rebuildTitle')}
                   >
                     <RotateCcw size={12} style={{ display: 'inline', marginRight: 3 }} />
-                    {rebuilding ? '重算中...' : '从时间线重算'}
+                    {rebuilding ? t('memory.projects.rebuilding') : t('memory.projects.rebuildBtn')}
                   </button>
                 )}
                 {selection.kind === 'project' && cardDrift && cardDrift.status !== 'clean' && cardDrift.status !== 'none' && (
@@ -574,14 +576,14 @@ export default function NamespaceProjectsView({
             )}
 
             {!editing ? (
-                  <button className="text-btn" onClick={() => setEditing(true)}>编辑</button>
+                  <button className="text-btn" onClick={() => setEditing(true)}>{t('memory.projects.editBtn')}</button>
                 ) : (
                   <>
                     <button className="icon-btn-sm success" onClick={() => void saveCard()} disabled={saving}>
-                      <Save size={14} /> {saving ? '...' : '保存'}
+                      <Save size={14} /> {saving ? '...' : t('memory.projects.saveBtn')}
                     </button>
                     <button className="icon-btn-sm" onClick={() => { setEditing(false); setEditContent(detailCard) }}>
-                      取消
+                      {t('memory.projects.cancelBtn')}
                     </button>
                   </>
                 )}
@@ -600,8 +602,8 @@ export default function NamespaceProjectsView({
               ) : (
                 <div className="empty-state">
                   <FolderKanban size={32} />
-                  <p>{selection.kind === 'global' ? '全局记忆为空' : '状态卡尚未沉淀内容'}</p>
-                  <p className="hint">随着对话推进，提炼器会自动合并最新状态；也可以点击右上角手动编辑</p>
+                  <p>{selection.kind === 'global' ? t('memory.projects.emptyGlobalCard') : t('memory.projects.emptyProjectCard')}</p>
+                  <p className="hint">{t('memory.projects.emptyCardHint')}</p>
                 </div>
               )
             ) : (
@@ -645,8 +647,8 @@ export default function NamespaceProjectsView({
         ) : (
           <div className="empty-state">
             <FolderKanban size={32} />
-            <p>选择一个项目查看或编辑状态卡</p>
-            <p className="hint">对话输入框保持无感自动识别；可在此查看、纠偏或管理项目档案</p>
+            <p>{t('memory.projects.selectPrompt')}</p>
+            <p className="hint">{t('memory.projects.selectHint')}</p>
           </div>
         )}
       </div>

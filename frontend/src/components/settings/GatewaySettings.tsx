@@ -32,6 +32,7 @@ import GatewayInstallerPanel from './GatewayInstallerPanel'
 import GatewayTokensPanel from './GatewayTokensPanel'
 import GatewayUsagePanel from './GatewayUsagePanel'
 import './GatewaySettings.css'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 type TabId = 'tokens' | 'aliases' | 'installers' | 'usage'
 
@@ -41,13 +42,14 @@ interface TabDef {
 }
 
 const TABS: readonly TabDef[] = [
-  { id: 'tokens', label: '令牌管理' },
-  { id: 'aliases', label: '模型映射' },
-  { id: 'installers', label: '客户端接入' },
-  { id: 'usage', label: '用量统计' },
+  { id: 'tokens', get label() { return tGlobal('settingsConnect.gateway.tab.tokens') } },
+  { id: 'aliases', get label() { return tGlobal('settingsConnect.gateway.tab.aliases') } },
+  { id: 'installers', get label() { return tGlobal('settingsConnect.gateway.tab.installers') } },
+  { id: 'usage', get label() { return tGlobal('settingsConnect.gateway.tab.usage') } },
 ] as const
 
 export default function GatewaySettings() {
+  const { t: tr } = useI18n()
   const [config, setConfig] = useState<GatewayConfig | null>(null)
   const [launchers, setLaunchers] = useState<GatewayLauncherSnippet[]>([])
   const [aliases, setAliases] = useState<GatewayAliasMap>({})
@@ -134,7 +136,7 @@ export default function GatewaySettings() {
         <div className="gw-page">
           <div className="gw-loading">
             <Loader2 size={16} className="spin" />
-            <span>正在加载模型共享配置…</span>
+            <span>{tr('settingsConnect.gateway.loading')}</span>
           </div>
         </div>
       </div>
@@ -149,7 +151,7 @@ export default function GatewaySettings() {
             <AlertCircle size={15} />
             <span className="gw-alert-text">{error}</span>
             <button type="button" className="gw-btn-ghost is-sm" onClick={() => void refresh()}>
-              重试
+              {tr('settingsConnect.gateway.retry')}
             </button>
           </div>
         </div>
@@ -166,30 +168,30 @@ export default function GatewaySettings() {
         <header className="gw-header">
           <div className="gw-header-left">
             <div className="gw-title-row">
-              <h1 className="gw-title">模型共享</h1>
+              <h1 className="gw-title">{tr('settingsConnect.gateway.title')}</h1>
               <span
                 className={`gw-status-pill ${enabled ? 'is-on' : 'is-off'}`}
-                title={enabled ? `仅本机环回监听 ${listenAddr}` : '本地网关服务已停用'}
+                title={enabled ? tr('settingsConnect.gateway.statusTitleOn', { addr: listenAddr }) : tr('settingsConnect.gateway.statusTitleOff')}
               >
                 <span className="gw-status-dot" />
-                <span>{enabled ? '运行中' : '已停用'}</span>
+                <span>{enabled ? tr('settingsConnect.gateway.statusOn') : tr('settingsConnect.gateway.statusOff')}</span>
                 <span className="gw-status-sep">·</span>
                 <span className="gw-status-addr">{listenAddr}</span>
               </span>
             </div>
             <p className="gw-subtitle">
-              将本地模型服务以标准 OpenAI / Anthropic 接口共享给外部客户端，仅限本机访问
+              {tr('settingsConnect.gateway.subtitle')}
             </p>
           </div>
 
           <div className="gw-header-right">
-            <span className="gw-switch-label">{enabled ? '服务已开启' : '服务已停用'}</span>
+            <span className="gw-switch-label">{enabled ? tr('settingsConnect.gateway.switchOn') : tr('settingsConnect.gateway.switchOff')}</span>
             <button
               type="button"
               role="switch"
               aria-checked={enabled}
-              aria-label="启用或停用模型共享"
-              title={enabled ? '点击停用模型共享' : '点击启用模型共享'}
+              aria-label={tr('settingsConnect.gateway.switchAria')}
+              title={enabled ? tr('settingsConnect.gateway.switchDisableTitle') : tr('settingsConnect.gateway.switchEnableTitle')}
               className="gw-switch"
               onClick={() => void handleToggleEnabled()}
               disabled={busy}
@@ -205,7 +207,7 @@ export default function GatewaySettings() {
           <div className="gw-alert is-error">
             <AlertCircle size={14} />
             <span className="gw-alert-text">{error}</span>
-            <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label="关闭错误">
+            <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label={tr('settingsConnect.gateway.closeErrorAria')}>
               ×
             </button>
           </div>
@@ -216,10 +218,10 @@ export default function GatewaySettings() {
             <div className="gw-empty-icon">
               <Power size={18} />
             </div>
-            <div className="gw-empty-title">本地模型网关当前未开启</div>
+            <div className="gw-empty-title">{tr('settingsConnect.gateway.disabledTitle')}</div>
             <p className="gw-empty-desc">
-              开启后，外部客户端（如 Claude Code、Codex、Cursor 等）即可通过{' '}
-              <code className="gw-inline-code">{listenAddr}</code> 安全调用你已配置的全部模型服务。
+              {tr('settingsConnect.gateway.disabledDescPre')}{' '}
+              <code className="gw-inline-code">{listenAddr}</code> {tr('settingsConnect.gateway.disabledDescPost')}
             </p>
             <button
               type="button"
@@ -229,14 +231,14 @@ export default function GatewaySettings() {
               style={{ marginTop: 4 }}
             >
               {busy ? <Loader2 size={13} className="spin" /> : <Power size={13} />}
-              <span>开启模型共享</span>
+              <span>{tr('settingsConnect.gateway.enableBtn')}</span>
             </button>
           </section>
         ) : (
           <>
             {/* 分段胶囊子导航 */}
             <div className="gw-nav-row">
-              <nav className="gw-seg-track" role="tablist" aria-label="模型共享子页面">
+              <nav className="gw-seg-track" role="tablist" aria-label={tr('settingsConnect.gateway.tablistAria')}>
                 {TABS.map((t) => {
                   const active = t.id === activeTab
                   return (

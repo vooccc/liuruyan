@@ -38,33 +38,35 @@ import {
   subscribeSynthCount,
 } from '../ttsStreamingSpeaker'
 import { ttsAutoPlayer } from '../ttsAutoPlayer'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 const DEFAULT_TRY_TEXT = '你好，老板。这里是语音输出测试，听到了吗？'
 
 const MODE_META: Record<TTSConfigView['mode'], { label: string; desc: string }> = {
   off: {
-    label: '关闭朗读',
-    desc: '聊天回复不自动朗读，仅保留手动试听功能。',
+    get label() { return tGlobal('settingsOps.tts.mode.offLabel') },
+    get desc() { return tGlobal('settingsOps.tts.mode.offDesc') },
   },
   key: {
-    label: '关键句 · 推荐',
-    desc: '只念 <say> 标记句，以及 ≤80 字的自然短回复；代码、表格与长文不念。',
+    get label() { return tGlobal('settingsOps.tts.mode.keyLabel') },
+    get desc() { return tGlobal('settingsOps.tts.mode.keyDesc') },
   },
   all: {
-    label: '全文朗读',
-    desc: '朗读整段回复内容，适合挂机或陪伴听书场景。',
+    get label() { return tGlobal('settingsOps.tts.mode.allLabel') },
+    get desc() { return tGlobal('settingsOps.tts.mode.allDesc') },
   },
 }
 
 const PROVIDER_TABS: Array<{ id: TTSProviderType; label: string }> = [
-  { id: 'openai_compat', label: 'OpenAI 兼容' },
+  { id: 'openai_compat', get label() { return tGlobal('settingsOps.tts.provider.openai') } },
   { id: 'gptsovits_compat', label: 'GPT-SoVITS' },
-  { id: 'baidu_compat', label: '百度云' },
-  { id: 'aliyun_compat', label: '阿里云' },
-  { id: 'tencent_compat', label: '腾讯云' },
+  { id: 'baidu_compat', get label() { return tGlobal('settingsOps.tts.provider.baidu') } },
+  { id: 'aliyun_compat', get label() { return tGlobal('settingsOps.tts.provider.aliyun') } },
+  { id: 'tencent_compat', get label() { return tGlobal('settingsOps.tts.provider.tencent') } },
 ]
 
 export default function TTSPane() {
+  const { t } = useI18n()
   const [data, setData] = useState<TTSConfigResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadErr, setLoadErr] = useState<string | null>(null)
@@ -196,7 +198,7 @@ export default function TTSPane() {
     return (
       <div className="tts-v2-state">
         <Loader2 size={15} className="spin" />
-        <span>加载语音输出配置…</span>
+        <span>{t('settingsOps.tts.loading')}</span>
       </div>
     )
   }
@@ -205,9 +207,9 @@ export default function TTSPane() {
     return (
       <div className="tts-v2-state is-err">
         <AlertCircle size={15} />
-        <span>加载失败：{loadErr ?? '未知错误'}</span>
+        <span>{t('settingsOps.common.loadFailedDetail', { err: loadErr ?? t('settingsOps.common.unknownError') })}</span>
         <button type="button" className="tts-v2-btn" onClick={refresh}>
-          重试
+          {t('settingsOps.common.retry')}
         </button>
       </div>
     )
@@ -224,37 +226,37 @@ export default function TTSPane() {
             <Volume2 size={17} />
           </span>
           <div>
-            <h2>语音输出（TTS）</h2>
-            <p>配置全局合成引擎与默认音色；单个角色的专属声线可在人设工坊独立覆盖。</p>
+            <h2>{t('settingsOps.tts.title')}</h2>
+            <p>{t('settingsOps.tts.desc')}</p>
           </div>
         </div>
         <div className="tts-v2-head-right">
-          <span className={`tts-v2-sync-pill${saveErr ? ' is-err' : ''}`} title={saveErr || '修改即时自动保存'}>
+          <span className={`tts-v2-sync-pill${saveErr ? ' is-err' : ''}`} title={saveErr || t('settingsOps.tts.autoSaveTitle')}>
             {saving ? (
               <>
                 <Loader2 size={11} className="spin" />
-                <span>保存中</span>
+                <span>{t('settingsOps.common.saving')}</span>
               </>
             ) : saveErr ? (
               <>
                 <AlertCircle size={11} />
-                <span>保存失败</span>
+                <span>{t('settingsOps.common.saveFailed')}</span>
               </>
             ) : (
               <>
                 <CheckCircle2 size={11} />
-                <span>已同步</span>
+                <span>{t('settingsOps.common.synced')}</span>
               </>
             )}
           </span>
-          <label className="tts-v2-switch" title={config.enabled ? '关闭全局 TTS 朗读' : '启用全局 TTS 朗读'}>
+          <label className="tts-v2-switch" title={config.enabled ? t('settingsOps.tts.switchOffTitle') : t('settingsOps.tts.switchOnTitle')}>
             <input
               type="checkbox"
               checked={config.enabled}
               onChange={(e) => void updateConfig({ enabled: e.target.checked })}
             />
             <span className="tts-v2-switch-track" />
-            <span className="tts-v2-switch-text">{config.enabled ? '已启用' : '已停用'}</span>
+            <span className="tts-v2-switch-text">{config.enabled ? t('settingsOps.common.enabled') : t('settingsOps.common.disabled')}</span>
           </label>
         </div>
       </header>
@@ -262,8 +264,8 @@ export default function TTSPane() {
       {/* ── 2. 主卡 1：朗读策略（分段切换 + 流式开关） ── */}
       <section className="tts-v2-card">
         <div className="tts-v2-row-between">
-          <span className="tts-v2-card-title">朗读策略</span>
-          <div className="tts-v2-seg" role="radiogroup" aria-label="朗读策略">
+          <span className="tts-v2-card-title">{t('settingsOps.tts.strategyTitle')}</span>
+          <div className="tts-v2-seg" role="radiogroup" aria-label={t('settingsOps.tts.strategyTitle')}>
             {(['off', 'key', 'all'] as const).map((m) => (
               <button
                 key={m}
@@ -284,8 +286,8 @@ export default function TTSPane() {
 
         <div className="tts-v2-row-between">
           <div>
-            <div className="tts-v2-sub-title">边生成边朗读（流式合成）</div>
-            <div className="tts-v2-sub-desc">按句切片提前合成以降低首字延迟；关闭时等回复生成完再整段朗读。</div>
+            <div className="tts-v2-sub-title">{t('settingsOps.tts.streamingTitle')}</div>
+            <div className="tts-v2-sub-desc">{t('settingsOps.tts.streamingDesc')}</div>
           </div>
           <label className="tts-v2-switch">
             <input
@@ -301,8 +303,8 @@ export default function TTSPane() {
       {/* ── 3. 主卡 2：合成引擎 + 默认音色 + 内联试听 ── */}
       <section className="tts-v2-card">
         <div className="tts-v2-engine-bar">
-          <span className="tts-v2-card-title">合成引擎</span>
-          <div className="tts-v2-provider-tabs" role="tablist" aria-label="TTS 引擎">
+          <span className="tts-v2-card-title">{t('settingsOps.tts.engineTitle')}</span>
+          <div className="tts-v2-provider-tabs" role="tablist" aria-label={t('settingsOps.tts.engineAria')}>
             {PROVIDER_TABS.map((tab) => (
               <button
                 key={tab.id}
@@ -357,7 +359,7 @@ export default function TTSPane() {
                 void handleTest()
               }
             }}
-            placeholder="输入一句台词直接试听当前全局音色…"
+            placeholder={t('settingsOps.tts.tryPlaceholder')}
           />
           <button
             type="button"
@@ -368,17 +370,17 @@ export default function TTSPane() {
             {testing ? (
               <>
                 <Loader2 size={13} className="spin" />
-                <span>合成中</span>
+                <span>{t('settingsOps.tts.synthesizing')}</span>
               </>
             ) : isBusyPlaying ? (
               <>
                 <Square size={11} fill="currentColor" />
-                <span>停止</span>
+                <span>{t('settingsOps.tts.stop')}</span>
               </>
             ) : (
               <>
                 <Play size={12} />
-                <span>试听</span>
+                <span>{t('settingsOps.tts.preview')}</span>
               </>
             )}
           </button>
@@ -401,7 +403,7 @@ export default function TTSPane() {
         >
           <span className="tts-v2-acc-title">
             <SlidersHorizontal size={13} />
-            <span>流式切片与 &lt;say&gt; 提示词（进阶）</span>
+            <span>{t('settingsOps.tts.advancedTitle')}</span>
           </span>
           {advancedOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
@@ -409,7 +411,7 @@ export default function TTSPane() {
         {advancedOpen && (
           <div className="tts-v2-acc-body">
             <div className="tts-v2-grid-2">
-              <Field label="最小切片字数（防碎句卡顿）">
+              <Field label={t('settingsOps.tts.minChunkLabel')}>
                 <input
                   type="number"
                   className="tts-v2-input"
@@ -421,7 +423,7 @@ export default function TTSPane() {
                   }
                 />
               </Field>
-              <Field label="切句标点符号">
+              <Field label={t('settingsOps.tts.endersLabel')}>
                 <input
                   type="text"
                   className="tts-v2-input"
@@ -439,7 +441,7 @@ export default function TTSPane() {
                   checked={config.streaming_protect_say_tags}
                   onChange={(e) => void updateConfig({ streaming_protect_say_tags: e.target.checked })}
                 />
-                <span>保护 &lt;say&gt; 标签完整不截断</span>
+                <span>{t('settingsOps.tts.protectSayTags')}</span>
               </label>
               <label className="tts-v2-check">
                 <input
@@ -447,18 +449,18 @@ export default function TTSPane() {
                   checked={config.streaming_flush_tail_on_complete}
                   onChange={(e) => void updateConfig({ streaming_flush_tail_on_complete: e.target.checked })}
                 />
-                <span>流结束时合成末尾残余文本</span>
+                <span>{t('settingsOps.tts.flushTail')}</span>
               </label>
             </div>
 
             <div className="tts-v2-snippet-box">
               <div className="tts-v2-row-between">
                 <span className="tts-v2-field-label">
-                  &lt;say&gt; 引导片段（可选粘贴到角色人设；不贴也能靠短句兜底朗读）
+                  {t('settingsOps.tts.snippetLabel')}
                 </span>
                 <button type="button" className="tts-v2-btn" onClick={() => void handleCopySnippet()}>
                   {copyOk ? <CheckCircle2 size={12} /> : <Copy size={12} />}
-                  <span>{copyOk ? '已复制' : '复制'}</span>
+                  <span>{copyOk ? t('settingsOps.common.copied') : t('settingsOps.common.copy')}</span>
                 </button>
               </div>
               <pre className="tts-v2-snippet-pre">{system_prompt_snippet}</pre>
@@ -501,15 +503,17 @@ function Field({
 function MoreParamsToggle({
   open,
   onToggle,
-  label = '更多参数',
+  label,
 }: {
   open: boolean
   onToggle: () => void
   label?: string
 }) {
+  const { t } = useI18n()
+  const resolvedLabel = label ?? t('settingsOps.tts.moreParams')
   return (
     <button type="button" className="tts-v2-more-toggle" onClick={onToggle}>
-      <span>{label}</span>
+      <span>{resolvedLabel}</span>
       {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
     </button>
   )
@@ -530,6 +534,7 @@ function OpenAIPanel({
   recommendedVoices: Record<string, string[]>
   onUpdate: (patch: TTSConfigUpdate) => void
 }) {
+  const { t } = useI18n()
   const [moreOpen, setMoreOpen] = useState(false)
   const selectedProvider = eligibleProviders.find((p) => p.id === config.provider_id)
 
@@ -556,59 +561,59 @@ function OpenAIPanel({
       {eligibleProviders.length === 0 && (
         <div className="tts-v2-err-pill">
           <AlertCircle size={13} />
-          <span>尚无可用 OpenAI 兼容服务商，请先到「设置 → 模型服务」启用或添加自定义端点。</span>
+          <span>{t('settingsOps.tts.openai.noProvider')}</span>
         </div>
       )}
 
       <div className="tts-v2-grid-2">
         <Field
-          label="服务商（复用模型服务凭证）"
-          statusOk={selectedProvider?.has_api_key ? '凭证就绪' : undefined}
-          statusWarn={selectedProvider && !selectedProvider.has_api_key ? '未配 Key' : undefined}
+          label={t('settingsOps.tts.openai.providerLabel')}
+          statusOk={selectedProvider?.has_api_key ? t('settingsOps.tts.openai.keyReady') : undefined}
+          statusWarn={selectedProvider && !selectedProvider.has_api_key ? t('settingsOps.common.noKey') : undefined}
         >
           <select
             className="tts-v2-select"
             value={config.provider_id}
             onChange={(e) => handleProviderChange(e.target.value)}
           >
-            <option value="">请选择 Provider…</option>
+            <option value="">{t('settingsOps.tts.openai.selectProvider')}</option>
             {eligibleProviders.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
-                {p.is_aggregator ? ' · 聚合站' : ''}
-                {p.has_api_key ? '' : ' · 未配 Key'}
+                {p.is_aggregator ? t('settingsOps.tts.openai.aggregatorSuffix') : ''}
+                {p.has_api_key ? '' : t('settingsOps.tts.openai.noKeySuffix')}
               </option>
             ))}
           </select>
         </Field>
 
-        <Field label="模型 Model">
+        <Field label={t('settingsOps.tts.openai.modelLabel')}>
           <Combobox
             value={config.model}
             options={modelOptions}
             placeholder={
               selectedProvider
-                ? `推荐：${recommendedModels[selectedProvider.id] || 'tts-1'}`
+                ? t('settingsOps.tts.openai.recPlaceholder', { val: recommendedModels[selectedProvider.id] || 'tts-1' })
                 : 'tts-1 / CosyVoice2'
             }
             onChange={(v) => onUpdate({ model: v })}
-            ariaLabel="TTS 模型 ID"
+            ariaLabel={t('settingsOps.tts.openai.modelAria')}
           />
         </Field>
       </div>
 
       <div className="tts-v2-grid-2">
-        <Field label="默认音色 Voice">
+        <Field label={t('settingsOps.tts.openai.voiceLabel')}>
           <Combobox
             value={config.voice}
             options={voiceSuggestions.map((v) => ({ value: v, label: v }))}
-            placeholder={voiceSuggestions[0] ? `推荐：${voiceSuggestions[0]}` : 'alloy / nova'}
+            placeholder={voiceSuggestions[0] ? t('settingsOps.tts.openai.recPlaceholder', { val: voiceSuggestions[0] }) : 'alloy / nova'}
             onChange={(v) => onUpdate({ voice: v })}
-            ariaLabel="音色 ID"
+            ariaLabel={t('settingsOps.tts.openai.voiceAria')}
           />
         </Field>
 
-        <Field label={`语速（${config.speed.toFixed(2)}×）`}>
+        <Field label={t('settingsOps.tts.openai.speedLabel', { speed: config.speed.toFixed(2) })}>
           <div className="tts-v2-slider-wrap">
             <input
               type="range"
@@ -622,12 +627,12 @@ function OpenAIPanel({
         </Field>
       </div>
 
-      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label="音频格式与端点信息" />
+      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label={t('settingsOps.tts.openai.moreToggle')} />
 
       {moreOpen && (
         <div className="tts-v2-more-box">
           <div className="tts-v2-grid-2">
-            <Field label="音频格式">
+            <Field label={t('settingsOps.tts.formatLabel')}>
               <select
                 className="tts-v2-select"
                 value={config.response_format}
@@ -635,14 +640,14 @@ function OpenAIPanel({
                   onUpdate({ response_format: e.target.value as TTSConfigView['response_format'] })
                 }
               >
-                <option value="mp3">mp3（推荐，兼容性最好）</option>
-                <option value="wav">wav（无损）</option>
-                <option value="opus">opus（轻量）</option>
-                <option value="pcm">pcm（原始）</option>
+                <option value="mp3">{t('settingsOps.tts.formatMp3Best')}</option>
+                <option value="wav">{t('settingsOps.tts.formatWavLossless')}</option>
+                <option value="opus">{t('settingsOps.tts.formatOpusLite')}</option>
+                <option value="pcm">{t('settingsOps.tts.formatPcmRaw')}</option>
               </select>
             </Field>
             {selectedProvider?.base_url && (
-              <Field label="当前 Base URL">
+              <Field label={t('settingsOps.tts.openai.currentBaseUrl')}>
                 <input
                   type="text"
                   className="tts-v2-input"
@@ -665,12 +670,13 @@ function GPTSoVITSPanel({
   config: TTSConfigView
   onUpdate: (patch: TTSConfigUpdate) => void
 }) {
+  const { t } = useI18n()
   const [moreOpen, setMoreOpen] = useState(false)
 
   return (
     <div className="tts-v2-form">
       <div className="tts-v2-grid-2">
-        <Field label="本地服务地址">
+        <Field label={t('settingsOps.tts.gptsovits.baseUrlLabel')}>
           <input
             className="tts-v2-input"
             type="text"
@@ -679,24 +685,24 @@ function GPTSoVITSPanel({
             onChange={(e) => onUpdate({ gptsovits_base_url: e.target.value })}
           />
         </Field>
-        <Field label="合成文本语言">
+        <Field label={t('settingsOps.tts.gptsovits.langLabel')}>
           <Combobox
             value={config.gptsovits_text_lang}
             options={[
-              { value: 'zh', label: 'zh · 中文' },
-              { value: 'ja', label: 'ja · 日文' },
-              { value: 'en', label: 'en · 英文' },
+              { value: 'zh', label: t('settingsOps.tts.gptsovits.langZh') },
+              { value: 'ja', label: t('settingsOps.tts.gptsovits.langJa') },
+              { value: 'en', label: t('settingsOps.tts.gptsovits.langEn') },
             ]}
             placeholder="zh / ja / en"
             onChange={(v) => onUpdate({ gptsovits_text_lang: v })}
-            ariaLabel="合成文本语言"
+            ariaLabel={t('settingsOps.tts.gptsovits.langLabel')}
           />
         </Field>
       </div>
 
       <Field
-        label="默认参考音频路径（绝对路径，5~10 秒清晰人声）"
-        hint="各角色的专属参考音频可直接到人设工坊上传绑定。"
+        label={t('settingsOps.tts.gptsovits.referLabel')}
+        hint={t('settingsOps.tts.gptsovits.referHint')}
       >
         <input
           className="tts-v2-input"
@@ -707,19 +713,19 @@ function GPTSoVITSPanel({
         />
       </Field>
 
-      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label="参考音频文字稿" />
+      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label={t('settingsOps.tts.gptsovits.moreToggle')} />
 
       {moreOpen && (
         <div className="tts-v2-more-box">
           <Field
-            label="参考音频文字稿（可选）"
-            hint="中文通常可留空；日文 / 英文参考音频建议填写对应文字稿以提升相似度。"
+            label={t('settingsOps.tts.gptsovits.promptLabel')}
+            hint={t('settingsOps.tts.gptsovits.promptHint')}
           >
             <input
               className="tts-v2-input"
               type="text"
               value={config.gptsovits_prompt_text}
-              placeholder="参考音频里说的话…"
+              placeholder={t('settingsOps.tts.gptsovits.promptPlaceholder')}
               onChange={(e) => onUpdate({ gptsovits_prompt_text: e.target.value })}
             />
           </Field>
@@ -738,6 +744,7 @@ function BaiduPanel({
   voices?: { per: number; name: string; style: string; tags: string[] }[]
   onUpdate: (patch: TTSConfigUpdate) => void
 }) {
+  const { t } = useI18n()
   const [skDirty, setSkDirty] = useState<string | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
 
@@ -749,14 +756,14 @@ function BaiduPanel({
             className="tts-v2-input"
             type="text"
             value={config.baidu_api_key}
-            placeholder="百度云应用 API Key"
+            placeholder={t('settingsOps.tts.baidu.apiKeyPlaceholder')}
             onChange={(e) => onUpdate({ baidu_api_key: e.target.value })}
           />
         </Field>
         <Field
           label="Secret Key"
-          statusOk={config.has_baidu_secret_key ? '已配置' : undefined}
-          statusWarn={!config.has_baidu_secret_key ? '未配置' : undefined}
+          statusOk={config.has_baidu_secret_key ? t('settingsOps.common.configured') : undefined}
+          statusWarn={!config.has_baidu_secret_key ? t('settingsOps.common.notConfigured') : undefined}
         >
           <input
             className="tts-v2-input"
@@ -765,10 +772,10 @@ function BaiduPanel({
               skDirty !== null
                 ? skDirty
                 : config.has_baidu_secret_key
-                  ? '••••••已配置'
+                  ? t('settingsOps.common.maskedConfigured')
                   : ''
             }
-            placeholder="点击填写 Secret Key"
+            placeholder={t('settingsOps.tts.baidu.secretPlaceholder')}
             onFocus={() => {
               if (config.has_baidu_secret_key && skDirty === null) setSkDirty('')
             }}
@@ -783,24 +790,24 @@ function BaiduPanel({
         </Field>
       </div>
 
-      <Field label="默认发音人（可搜索或直接填 per 编号）">
+      <Field label={t('settingsOps.tts.baidu.voiceLabel')}>
         <Combobox
           value={String(config.baidu_voice)}
           options={(voices || []).map((voice) => ({
             value: String(voice.per),
             label: `${voice.name} · ${voice.style} · per=${voice.per}`,
           }))}
-          placeholder="搜索音色名或输入 per 编号"
+          placeholder={t('settingsOps.tts.baidu.voicePlaceholder')}
           onChange={(v) => {
             const n = Number(v.trim())
             if (Number.isFinite(n)) onUpdate({ baidu_voice: n })
           }}
-          ariaLabel="百度云发音人"
+          ariaLabel={t('settingsOps.tts.baidu.voiceAria')}
         />
       </Field>
 
       <div className="tts-v2-grid-3">
-        <Field label={`语速 · ${config.baidu_speed}`}>
+        <Field label={t('settingsOps.tts.baidu.speedLabel', { val: config.baidu_speed })}>
           <div className="tts-v2-slider-wrap">
             <input
               type="range"
@@ -812,7 +819,7 @@ function BaiduPanel({
             />
           </div>
         </Field>
-        <Field label={`音调 · ${config.baidu_pitch}`}>
+        <Field label={t('settingsOps.tts.baidu.pitchLabel', { val: config.baidu_pitch })}>
           <div className="tts-v2-slider-wrap">
             <input
               type="range"
@@ -824,7 +831,7 @@ function BaiduPanel({
             />
           </div>
         </Field>
-        <Field label={`音量 · ${config.baidu_volume}`}>
+        <Field label={t('settingsOps.tts.baidu.volumeLabel', { val: config.baidu_volume })}>
           <div className="tts-v2-slider-wrap">
             <input
               type="range"
@@ -838,12 +845,12 @@ function BaiduPanel({
         </Field>
       </div>
 
-      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label="音频格式与客户端标识" />
+      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label={t('settingsOps.tts.baidu.moreToggle')} />
 
       {moreOpen && (
         <div className="tts-v2-more-box">
           <div className="tts-v2-grid-2">
-            <Field label="音频格式">
+            <Field label={t('settingsOps.tts.formatLabel')}>
               <select
                 className="tts-v2-select"
                 value={config.response_format}
@@ -851,12 +858,12 @@ function BaiduPanel({
                   onUpdate({ response_format: e.target.value as TTSConfigView['response_format'] })
                 }
               >
-                <option value="mp3">mp3（推荐）</option>
-                <option value="wav">wav（无损）</option>
-                <option value="pcm">pcm（原始）</option>
+                <option value="mp3">{t('settingsOps.tts.formatMp3Rec')}</option>
+                <option value="wav">{t('settingsOps.tts.formatWavLossless')}</option>
+                <option value="pcm">{t('settingsOps.tts.formatPcmRaw')}</option>
               </select>
             </Field>
-            <Field label="客户端标识 CUID">
+            <Field label={t('settingsOps.tts.baidu.cuidLabel')}>
               <input
                 className="tts-v2-input"
                 type="text"
@@ -883,6 +890,7 @@ function AliyunPanel({
   emotions?: { value: string; label: string }[]
   onUpdate: (patch: TTSConfigUpdate) => void
 }) {
+  const { t } = useI18n()
   const [secretDirty, setSecretDirty] = useState<string | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
 
@@ -900,8 +908,8 @@ function AliyunPanel({
         </Field>
         <Field
           label="AccessKey Secret"
-          statusOk={config.has_aliyun_access_key_secret ? '已配置' : undefined}
-          statusWarn={!config.has_aliyun_access_key_secret ? '未配置' : undefined}
+          statusOk={config.has_aliyun_access_key_secret ? t('settingsOps.common.configured') : undefined}
+          statusWarn={!config.has_aliyun_access_key_secret ? t('settingsOps.common.notConfigured') : undefined}
         >
           <input
             className="tts-v2-input"
@@ -910,10 +918,10 @@ function AliyunPanel({
               secretDirty !== null
                 ? secretDirty
                 : config.has_aliyun_access_key_secret
-                  ? '••••••已配置'
+                  ? t('settingsOps.common.maskedConfigured')
                   : ''
             }
-            placeholder="点击填写 AccessKey Secret"
+            placeholder={t('settingsOps.tts.aliyun.secretPlaceholder')}
             onFocus={() => {
               if (config.has_aliyun_access_key_secret && secretDirty === null) setSecretDirty('')
             }}
@@ -929,53 +937,53 @@ function AliyunPanel({
       </div>
 
       <div className="tts-v2-grid-2">
-        <Field label="项目 AppKey">
+        <Field label={t('settingsOps.tts.aliyun.appKeyLabel')}>
           <input
             className="tts-v2-input"
             type="text"
             value={config.aliyun_appkey}
-            placeholder="智能语音交互项目 AppKey"
+            placeholder={t('settingsOps.tts.aliyun.appKeyPlaceholder')}
             onChange={(e) => onUpdate({ aliyun_appkey: e.target.value })}
           />
         </Field>
-        <Field label="地域">
+        <Field label={t('settingsOps.tts.regionLabel')}>
           <select
             className="tts-v2-select"
             value={config.aliyun_region}
             onChange={(e) => onUpdate({ aliyun_region: e.target.value })}
           >
-            <option value="cn-shanghai">cn-shanghai（上海）</option>
-            <option value="cn-beijing">cn-beijing（北京）</option>
+            <option value="cn-shanghai">{t('settingsOps.tts.aliyun.regionShanghai')}</option>
+            <option value="cn-beijing">{t('settingsOps.tts.aliyun.regionBeijing')}</option>
           </select>
         </Field>
       </div>
 
       <div className="tts-v2-grid-2">
-        <Field label="默认音色 voice">
+        <Field label={t('settingsOps.tts.aliyun.voiceLabel')}>
           <Combobox
             value={config.aliyun_voice}
             options={(voices || []).map((voice) => ({
               value: voice.voice,
               label: `${voice.name} · ${voice.style} · ${voice.voice}`,
             }))}
-            placeholder="搜索或手填控制台音色"
+            placeholder={t('settingsOps.tts.aliyun.voicePlaceholder')}
             onChange={(v) => onUpdate({ aliyun_voice: v })}
-            ariaLabel="阿里云音色"
+            ariaLabel={t('settingsOps.tts.aliyun.voiceAria')}
           />
         </Field>
-        <Field label="情感 emotion（多情感音色生效）">
+        <Field label={t('settingsOps.tts.aliyun.emotionLabel')}>
           <Combobox
             value={config.aliyun_emotion}
             options={emotions || []}
-            placeholder="默认不指定"
+            placeholder={t('settingsOps.tts.aliyun.emotionPlaceholder')}
             onChange={(v) => onUpdate({ aliyun_emotion: v })}
-            ariaLabel="阿里云情感"
+            ariaLabel={t('settingsOps.tts.aliyun.emotionAria')}
           />
         </Field>
       </div>
 
       <div className="tts-v2-grid-3">
-        <Field label={`音量 · ${config.aliyun_volume}`}>
+        <Field label={t('settingsOps.tts.baidu.volumeLabel', { val: config.aliyun_volume })}>
           <div className="tts-v2-slider-wrap">
             <input
               type="range"
@@ -987,7 +995,7 @@ function AliyunPanel({
             />
           </div>
         </Field>
-        <Field label={`语速 · ${config.aliyun_speech_rate}`}>
+        <Field label={t('settingsOps.tts.baidu.speedLabel', { val: config.aliyun_speech_rate })}>
           <div className="tts-v2-slider-wrap">
             <input
               type="range"
@@ -999,7 +1007,7 @@ function AliyunPanel({
             />
           </div>
         </Field>
-        <Field label={`语调 · ${config.aliyun_pitch_rate}`}>
+        <Field label={t('settingsOps.tts.aliyun.pitchLabel', { val: config.aliyun_pitch_rate })}>
           <div className="tts-v2-slider-wrap">
             <input
               type="range"
@@ -1013,23 +1021,23 @@ function AliyunPanel({
         </Field>
       </div>
 
-      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label="采样率与音频格式" />
+      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label={t('settingsOps.tts.aliyun.moreToggle')} />
 
       {moreOpen && (
         <div className="tts-v2-more-box">
           <div className="tts-v2-grid-2">
-            <Field label="采样率">
+            <Field label={t('settingsOps.tts.aliyun.sampleRateLabel')}>
               <select
                 className="tts-v2-select"
                 value={config.aliyun_sample_rate}
                 onChange={(e) => onUpdate({ aliyun_sample_rate: Number(e.target.value) })}
               >
-                <option value={16000}>16000（推荐）</option>
-                <option value={24000}>24000（高音质）</option>
-                <option value={8000}>8000（电话质量）</option>
+                <option value={16000}>{t('settingsOps.tts.aliyun.sr16k')}</option>
+                <option value={24000}>{t('settingsOps.tts.aliyun.sr24k')}</option>
+                <option value={8000}>{t('settingsOps.tts.aliyun.sr8k')}</option>
               </select>
             </Field>
-            <Field label="音频格式">
+            <Field label={t('settingsOps.tts.formatLabel')}>
               <select
                 className="tts-v2-select"
                 value={config.response_format}
@@ -1037,7 +1045,7 @@ function AliyunPanel({
                   onUpdate({ response_format: e.target.value as TTSConfigView['response_format'] })
                 }
               >
-                <option value="mp3">mp3（推荐）</option>
+                <option value="mp3">{t('settingsOps.tts.formatMp3Rec')}</option>
                 <option value="wav">wav</option>
                 <option value="pcm">pcm</option>
                 <option value="opus">opus</option>
@@ -1057,6 +1065,7 @@ function TencentPanel({
   config: TTSConfigView
   onUpdate: (patch: TTSConfigUpdate) => void
 }) {
+  const { t } = useI18n()
   const [skDirty, setSkDirty] = useState<string | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
 
@@ -1068,14 +1077,14 @@ function TencentPanel({
             className="tts-v2-input"
             type="text"
             value={config.tencent_secret_id}
-            placeholder="腾讯云 SecretId"
+            placeholder={t('settingsOps.tts.tencent.secretIdPlaceholder')}
             onChange={(e) => onUpdate({ tencent_secret_id: e.target.value })}
           />
         </Field>
         <Field
           label="SecretKey"
-          statusOk={config.has_tencent_secret_key ? '已配置' : undefined}
-          statusWarn={!config.has_tencent_secret_key ? '未配置' : undefined}
+          statusOk={config.has_tencent_secret_key ? t('settingsOps.common.configured') : undefined}
+          statusWarn={!config.has_tencent_secret_key ? t('settingsOps.common.notConfigured') : undefined}
         >
           <input
             className="tts-v2-input"
@@ -1084,10 +1093,10 @@ function TencentPanel({
               skDirty !== null
                 ? skDirty
                 : config.has_tencent_secret_key
-                  ? '••••••已配置'
+                  ? t('settingsOps.common.maskedConfigured')
                   : ''
             }
-            placeholder="点击填写 SecretKey"
+            placeholder={t('settingsOps.tts.tencent.secretKeyPlaceholder')}
             onFocus={() => {
               if (config.has_tencent_secret_key && skDirty === null) setSkDirty('')
             }}
@@ -1103,40 +1112,40 @@ function TencentPanel({
       </div>
 
       <div className="tts-v2-grid-2">
-        <Field label="默认音色">
+        <Field label={t('settingsOps.tts.tencent.voiceLabel')}>
           <select
             className="tts-v2-select"
             value={config.tencent_voice_type}
             onChange={(e) => onUpdate({ tencent_voice_type: Number(e.target.value) })}
           >
-            <option value={101001}>101001 · 情感女声（温柔）</option>
-            <option value={101002}>101002 · 情感女声（知性）</option>
-            <option value={101003}>101003 · 情感女声（甜美）</option>
-            <option value={101008}>101008 · 情感女声（怀念）</option>
-            <option value={101009}>101009 · 情感女声（青涩）</option>
-            <option value={101050}>101050 · 通用女声</option>
-            <option value={101051}>101051 · 通用男声</option>
+            <option value={101001}>{t('settingsOps.tts.tencent.v101001')}</option>
+            <option value={101002}>{t('settingsOps.tts.tencent.v101002')}</option>
+            <option value={101003}>{t('settingsOps.tts.tencent.v101003')}</option>
+            <option value={101008}>{t('settingsOps.tts.tencent.v101008')}</option>
+            <option value={101009}>{t('settingsOps.tts.tencent.v101009')}</option>
+            <option value={101050}>{t('settingsOps.tts.tencent.v101050')}</option>
+            <option value={101051}>{t('settingsOps.tts.tencent.v101051')}</option>
           </select>
         </Field>
-        <Field label="地域">
+        <Field label={t('settingsOps.tts.regionLabel')}>
           <select
             className="tts-v2-select"
             value={config.tencent_region}
             onChange={(e) => onUpdate({ tencent_region: e.target.value })}
           >
-            <option value="ap-guangzhou">ap-guangzhou（广州）</option>
-            <option value="ap-beijing">ap-beijing（北京）</option>
-            <option value="ap-shanghai">ap-shanghai（上海）</option>
-            <option value="ap-singapore">ap-singapore（新加坡）</option>
+            <option value="ap-guangzhou">{t('settingsOps.tts.tencent.regionGz')}</option>
+            <option value="ap-beijing">{t('settingsOps.tts.tencent.regionBj')}</option>
+            <option value="ap-shanghai">{t('settingsOps.tts.tencent.regionSh')}</option>
+            <option value="ap-singapore">{t('settingsOps.tts.tencent.regionSg')}</option>
           </select>
         </Field>
       </div>
 
-      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label="音频格式" />
+      <MoreParamsToggle open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} label={t('settingsOps.tts.formatLabel')} />
 
       {moreOpen && (
         <div className="tts-v2-more-box">
-          <Field label="音频格式" hint="腾讯云不支持 opus，会自动回退 mp3。">
+          <Field label={t('settingsOps.tts.formatLabel')} hint={t('settingsOps.tts.tencent.formatHint')}>
             <select
               className="tts-v2-select"
               value={config.response_format}
@@ -1144,9 +1153,9 @@ function TencentPanel({
                 onUpdate({ response_format: e.target.value as TTSConfigView['response_format'] })
               }
             >
-              <option value="mp3">mp3（推荐）</option>
-              <option value="wav">wav（无损）</option>
-              <option value="pcm">pcm（原始）</option>
+              <option value="mp3">{t('settingsOps.tts.formatMp3Rec')}</option>
+              <option value="wav">{t('settingsOps.tts.formatWavLossless')}</option>
+              <option value="pcm">{t('settingsOps.tts.formatPcmRaw')}</option>
             </select>
           </Field>
         </div>
@@ -1175,6 +1184,7 @@ function Combobox({
   onChange: (v: string) => void
   ariaLabel?: string
 }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -1236,7 +1246,7 @@ function Combobox({
             inputRef.current?.focus()
           }}
           tabIndex={-1}
-          aria-label="展开建议列表"
+          aria-label={t('settingsOps.tts.comboboxAria')}
         >
           <ChevronDown size={14} />
         </button>

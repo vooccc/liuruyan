@@ -14,14 +14,15 @@ import {
   type SceneInfo,
   type Session,
 } from '../api/chat'
+import { useI18n } from '../i18n'
 import { useCollabStreamStore } from '../stores/collabStreamStore'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 import { buildChatToCouncilBrief, type CouncilBriefScope } from './collabHandoff'
 import {
   buildDefaultRoleAssignments,
-  COLLAB_PLAYBOOKS,
   getCollabPlaybook,
+  getCollabPlaybooks,
   type CollabPlaybookId,
 } from './collabPlaybooks'
 
@@ -51,6 +52,8 @@ export default function ChatToCouncilModal({
   messages,
   onLaunched,
 }: ChatToCouncilModalProps) {
+  const { locale, t } = useI18n()
+  const playbooks = useMemo(() => getCollabPlaybooks(locale), [locale])
   const currentAgent = useMemo(
     () => agents.find((a) => a.id === (currentSession?.agent_id || currentAgentId || '')) || agents[0] || null,
     [agents, currentAgentId, currentSession?.agent_id],
@@ -77,14 +80,18 @@ export default function ChatToCouncilModal({
   useEffect(() => {
     if (!open) return
     const baseTitle = currentSession?.title?.trim()
-    setTitle(baseTitle ? `${baseTitle} · 评审` : '多视角方案评审')
+    setTitle(
+      baseTitle
+        ? t('collab.chatToCouncil.defaultTitleWithSession', { title: baseTitle })
+        : t('collab.chatToCouncil.defaultTitle'),
+    )
 
     // 预选当前单聊角色；若不足 2 人，帮用户保持当前角色选中以便快速再勾 1~N 位伙伴
     const initialIds: string[] = []
     if (currentAgent?.id) initialIds.push(currentAgent.id)
     setPlaybookId('arch_review')
     setSelectedAgents(initialIds)
-    setRoleAssignments(buildDefaultRoleAssignments('arch_review', initialIds))
+    setRoleAssignments(buildDefaultRoleAssignments('arch_review', initialIds, locale))
 
     setBriefScope('recent3')
     setAiBriefCache(null)
@@ -95,6 +102,7 @@ export default function ChatToCouncilModal({
       sessionTitle: currentSession?.title,
       currentAgentName: currentAgent?.name,
       scope: 'recent3',
+      locale,
     }))
     setParallelMode(true)
     setCleanBlind(true)
@@ -139,7 +147,7 @@ export default function ChatToCouncilModal({
     return () => {
       cancelled = true
     }
-  }, [open, currentSession?.id, currentSession?.title, currentAgent?.id, currentAgent?.name, messages])
+  }, [open, currentSession?.id, currentSession?.title, currentAgent?.id, currentAgent?.name, messages, locale, t])
 
   // 按「当前主聊角色 → 熟悉度高/共事次数多 → 其余角色」自然排序，让磨合好的默契搭档触手可及
   const sortedAgents = useMemo(() => {
@@ -179,27 +187,29 @@ export default function ChatToCouncilModal({
         sessionTitle: currentSession?.title,
         currentAgentName: currentAgent?.name,
         scope: nextScope,
+        locale,
       }))
       return
     }
+    const agentFallback = currentAgent?.name || t('collab.chatToCouncil.currentAgentFallback')
     if (aiBriefCache) {
       setBrief(aiBriefCache.brief)
       setAiBriefHint(
         aiBriefCache.usedLlm
-          ? `已由 ${currentAgent?.name || '当前角色'} 提炼整场 ${aiBriefCache.turnsCovered} 条对话`
-          : `已按整场 ${aiBriefCache.turnsCovered} 条对话生成要点`,
+          ? t('collab.chatToCouncil.aiBriefDoneLlm', { name: agentFallback, count: aiBriefCache.turnsCovered })
+          : t('collab.chatToCouncil.aiBriefDoneFallback', { count: aiBriefCache.turnsCovered }),
       )
       return
     }
     if (!currentSession?.id) {
-      setAiBriefHint('当前尚无持久化会话，已回退至最近 3 轮')
+      setAiBriefHint(t('collab.chatToCouncil.aiBriefNoSession'))
       setBriefScope('recent3')
       return
     }
     setAiBriefLoading(true)
     setAiBriefHint('')
     try {
-      const pb = getCollabPlaybook(playbookId)
+      const pb = getCollabPlaybook(playbookId, locale)
       const res = await generateSessionCouncilBrief(currentSession.id, pb.label)
       setAiBriefCache({
         brief: res.brief,
@@ -209,11 +219,11 @@ export default function ChatToCouncilModal({
       setBrief(res.brief)
       setAiBriefHint(
         res.used_llm
-          ? `已由 ${currentAgent?.name || '当前角色'} 提炼整场 ${res.turns_covered} 条对话`
-          : `已按整场 ${res.turns_covered} 条对话生成要点（模型回退）`,
+          ? t('collab.chatToCouncil.aiBriefDoneLlm', { name: agentFallback, count: res.turns_covered })
+          : t('collab.chatToCouncil.aiBriefDoneModelFallback', { count: res.turns_covered }),
       )
     } catch (err: any) {
-      setError(err?.message || 'AI 提炼整场会话失败，请重试或切换本地截取')
+      setError(err?.message || t('collab.chatToCouncil.aiBriefFailed'))
     } finally {
       setAiBriefLoading(false)
     }
@@ -231,17 +241,17 @@ export default function ChatToCouncilModal({
   if (!open) return null
 
   const handleSelectPlaybook = (nextId: CollabPlaybookId) => {
-    const def = getCollabPlaybook(nextId)
+    const def = getCollabPlaybook(nextId, locale)
     setPlaybookId(nextId)
     setParallelMode(def.defaultMode === 'parallel')
     setCleanBlind(def.defaultCleanBlind)
-    setRoleAssignments(buildDefaultRoleAssignments(nextId, selectedAgents))
+    setRoleAssignments(buildDefaultRoleAssignments(nextId, selectedAgents, locale))
   }
 
   const toggleAgent = (agentId: string) => {
     setSelectedAgents((prev) => {
       const next = prev.includes(agentId) ? prev.filter((id) => id !== agentId) : [...prev, agentId]
-      setRoleAssignments(buildDefaultRoleAssignments(playbookId, next))
+      setRoleAssignments(buildDefaultRoleAssignments(playbookId, next, locale))
       return next
     })
     setError('')
@@ -249,19 +259,19 @@ export default function ChatToCouncilModal({
 
   const handleLaunch = async () => {
     if (selectedAgents.length < 2) {
-      setError('请至少选择 2 位参与评审的角色')
+      setError(t('collab.chatToCouncil.errMinAgents'))
       return
     }
     const cleanPrompt = brief.trim()
     if (autoSend && !cleanPrompt) {
-      setError('请填写要带入议事厅评审的议题内容')
+      setError(t('collab.chatToCouncil.errEmptyPrompt'))
       return
     }
     setSubmitting(true)
     setError('')
     try {
       const cleanTitle = title.trim() || undefined
-      const playbookDef = getCollabPlaybook(playbookId)
+      const playbookDef = getCollabPlaybook(playbookId, locale)
       const result = await createScene({
         scene_type: 'free',
         participants: selectedAgents,
@@ -303,18 +313,21 @@ export default function ChatToCouncilModal({
       onClose()
       onLaunched(result.scene, result.session_id, cleanTitle || result.scene.title)
     } catch (err: any) {
-      setError(err?.message || '发起议事厅评审失败')
+      setError(err?.message || t('collab.chatToCouncil.errLaunch'))
     } finally {
       setSubmitting(false)
     }
   }
+
+  const listSep = t('collab.ui.listSep')
+  const currentAgentLabel = currentAgent?.name || t('collab.chatToCouncil.currentAgentFallback')
 
   return createPortal(
     <div
       className="council-modal-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="拉上会评审"
+      aria-label={t('collab.chatToCouncil.dialogAria')}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose()
       }}
@@ -326,9 +339,9 @@ export default function ChatToCouncilModal({
               <UsersRound size={15} strokeWidth={1.7} />
             </span>
             <div>
-              <h3 className="council-modal-title">把当前议题拉去议事厅评审</h3>
+              <h3 className="council-modal-title">{t('collab.chatToCouncil.title')}</h3>
               <p className="council-modal-subtitle">
-                自动携带对话摘要与工作区目录，默认开启并行盲答与只读调研护栏
+                {t('collab.chatToCouncil.subtitle')}
               </p>
             </div>
           </div>
@@ -337,7 +350,7 @@ export default function ChatToCouncilModal({
             className="council-modal-close"
             onClick={onClose}
             disabled={submitting}
-            aria-label="关闭"
+            aria-label={t('collab.ui.closeLabel')}
           >
             <X size={15} />
           </button>
@@ -347,14 +360,14 @@ export default function ChatToCouncilModal({
           {workspacePath && (
             <div className="council-modal-workspace-pill" title={workspacePath}>
               <FolderGit2 size={13} />
-              <span>将继承工作区：</span>
+              <span>{t('collab.chatToCouncil.workspaceLabel')}</span>
               <code>{workspacePath}</code>
             </div>
           )}
 
           <div className="council-modal-field">
             <label className="council-modal-label" htmlFor="chat-to-council-title">
-              议题名称
+              {t('collab.chatToCouncil.topicLabel')}
             </label>
             <input
               id="chat-to-council-title"
@@ -362,14 +375,14 @@ export default function ChatToCouncilModal({
               className="council-modal-input"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：架构方案盲审 / 性能瓶颈排查"
+              placeholder={t('collab.chatToCouncil.topicPlaceholder')}
             />
           </div>
 
           <div className="council-modal-field">
-            <span className="council-modal-label">议事剧本（自动分配差异化审查视角）</span>
+            <span className="council-modal-label">{t('collab.chatToCouncil.playbookLabel')}</span>
             <div className="council-playbook-pill-row">
-              {COLLAB_PLAYBOOKS.map((pb) => (
+              {playbooks.map((pb) => (
                 <button
                   key={pb.id}
                   type="button"
@@ -385,10 +398,12 @@ export default function ChatToCouncilModal({
 
           <div className="council-modal-field">
             <div className="council-modal-label-row">
-              <span className="council-modal-label">评审成员（已选 {selectedAgents.length} 位，至少 2 位）</span>
+              <span className="council-modal-label">
+                {t('collab.chatToCouncil.membersLabel', { count: selectedAgents.length })}
+              </span>
               {Object.keys(peerMap).length > 0 && currentAgent?.name && (
                 <span className="council-peer-sort-hint">
-                  已按 {currentAgent.name} 的合作熟悉度排序
+                  {t('collab.chatToCouncil.peerSortHint', { name: currentAgent.name })}
                 </span>
               )}
             </div>
@@ -400,13 +415,22 @@ export default function ChatToCouncilModal({
                 const peerInfo = !isCurrent ? peerMap[agent.id] : undefined
                 const peerMetaLabel = peerInfo
                   ? (peerInfo.co_sessions > 0
-                    ? `${peerInfo.stage_label}·${peerInfo.co_sessions}次`
+                    ? t('collab.launcher.peerSessionsTag', { stage: peerInfo.stage_label, count: peerInfo.co_sessions })
                     : peerInfo.stage_label)
                   : ''
                 const peerTooltip = peerInfo
                   ? [
-                      `${currentAgent?.name || '当前角色'}眼中的${agent.name}：${peerInfo.stage_label}${peerInfo.co_sessions > 0 ? `（共事 ${peerInfo.co_sessions} 次）` : ''}`,
-                      peerInfo.strengths?.length ? `擅长：${peerInfo.strengths.join('、')}` : '',
+                      t('collab.chatToCouncil.peerTooltipHead', {
+                        current: currentAgentLabel,
+                        peer: agent.name,
+                        stage: peerInfo.stage_label,
+                        sessions: peerInfo.co_sessions > 0
+                          ? t('collab.launcher.peerTooltipSessions', { count: peerInfo.co_sessions })
+                          : '',
+                      }),
+                      peerInfo.strengths?.length
+                        ? t('collab.launcher.peerTooltipStrengths', { strengths: peerInfo.strengths.join(listSep) })
+                        : '',
                       peerInfo.impression || peerInfo.initial_note || '',
                     ].filter(Boolean).join('\n')
                   : undefined
@@ -434,7 +458,7 @@ export default function ChatToCouncilModal({
                     {assignedRole ? (
                       <span className="council-agent-chip-tag">{assignedRole}</span>
                     ) : isCurrent ? (
-                      <span className="council-agent-chip-tag">当前</span>
+                      <span className="council-agent-chip-tag">{t('collab.chatToCouncil.currentTag')}</span>
                     ) : peerMetaLabel ? (
                       <span className="council-agent-chip-peer-badge">{peerMetaLabel}</span>
                     ) : null}
@@ -445,15 +469,22 @@ export default function ChatToCouncilModal({
             {activePeerPreview && (
               <div className="council-peer-hint-bar">
                 <span className="council-peer-hint-name">
-                  {currentAgent?.name || '当前角色'}对 {activePeerPreview.peer_name} 的印象
+                  {t('collab.chatToCouncil.peerHintTitle', {
+                    current: currentAgentLabel,
+                    peer: activePeerPreview.peer_name,
+                  })}
                 </span>
                 <span className="council-peer-hint-stage">
                   {activePeerPreview.stage_label}
-                  {activePeerPreview.co_sessions > 0 ? ` · 共事 ${activePeerPreview.co_sessions} 次` : ''}
+                  {activePeerPreview.co_sessions > 0
+                    ? t('collab.chatToCouncil.peerHintSessions', { count: activePeerPreview.co_sessions })
+                    : ''}
                 </span>
                 {activePeerPreview.strengths?.length > 0 && (
                   <span className="council-peer-hint-strengths">
-                    擅长：{activePeerPreview.strengths.slice(0, 3).join(' / ')}
+                    {t('collab.chatToCouncil.peerHintStrengths', {
+                      strengths: activePeerPreview.strengths.slice(0, 3).join(' / '),
+                    })}
                   </span>
                 )}
                 {(activePeerPreview.impression || activePeerPreview.initial_note) && (
@@ -468,36 +499,36 @@ export default function ChatToCouncilModal({
           <div className="council-modal-field">
             <div className="council-modal-label-row council-brief-head-row">
               <label className="council-modal-label" htmlFor="chat-to-council-brief">
-                带入议事厅的评审背景与问题（可编辑）
+                {t('collab.chatToCouncil.briefLabel')}
               </label>
-              <div className="council-brief-mode-bar" role="group" aria-label="背景提炼范围">
+              <div className="council-brief-mode-bar" role="group" aria-label={t('collab.chatToCouncil.scopeGroupAria')}>
                 <button
                   type="button"
                   className={`council-brief-mode-btn${briefScope === 'recent3' ? ' is-active' : ''}`}
                   onClick={() => { void handleSwitchBriefScope('recent3') }}
                   disabled={aiBriefLoading}
-                  title="零 Token 快速截取最近 3 轮对话"
+                  title={t('collab.chatToCouncil.scopeRecent3Title')}
                 >
-                  最近 3 轮
+                  {t('collab.chatToCouncil.scopeRecent3')}
                 </button>
                 <button
                   type="button"
                   className={`council-brief-mode-btn${briefScope === 'latest1' ? ' is-active' : ''}`}
                   onClick={() => { void handleSwitchBriefScope('latest1') }}
                   disabled={aiBriefLoading}
-                  title="零 Token 保留最新一轮完整方案（放宽至 2400 字）"
+                  title={t('collab.chatToCouncil.scopeLatest1Title')}
                 >
-                  仅最新一轮
+                  {t('collab.chatToCouncil.scopeLatest1')}
                 </button>
                 <button
                   type="button"
                   className={`council-brief-mode-btn is-ai${briefScope === 'ai_full' ? ' is-active' : ''}`}
                   onClick={() => { void handleSwitchBriefScope('ai_full') }}
                   disabled={aiBriefLoading || !currentSession?.id}
-                  title="按需调用当前角色模型，提纯整场单聊为结构化评审题纲"
+                  title={t('collab.chatToCouncil.scopeAiFullTitle')}
                 >
                   {aiBriefLoading ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
-                  <span>{aiBriefLoading ? '提炼中…' : 'AI 提炼整场'}</span>
+                  <span>{aiBriefLoading ? t('collab.chatToCouncil.scopeAiFullLoading') : t('collab.chatToCouncil.scopeAiFull')}</span>
                 </button>
               </div>
             </div>
@@ -511,7 +542,7 @@ export default function ChatToCouncilModal({
               value={brief}
               onChange={(e) => setBrief(e.target.value)}
               disabled={aiBriefLoading}
-              placeholder="输入希望各位角色独立评审的背景与具体问题…"
+              placeholder={t('collab.chatToCouncil.briefPlaceholder')}
             />
           </div>
 
@@ -523,7 +554,7 @@ export default function ChatToCouncilModal({
                 onChange={(e) => setParallelMode(e.target.checked)}
               />
               <Columns size={12.5} />
-              <span>并行盲答多视角</span>
+              <span>{t('collab.chatToCouncil.toggleParallel')}</span>
             </label>
             <label className="council-toggle-pill">
               <input
@@ -532,7 +563,7 @@ export default function ChatToCouncilModal({
                 onChange={(e) => setCleanBlind(e.target.checked)}
               />
               <EyeOff size={12.5} />
-              <span>纯净盲审（跳过旧记忆）</span>
+              <span>{t('collab.chatToCouncil.toggleCleanBlind')}</span>
             </label>
             <label className="council-toggle-pill">
               <input
@@ -541,7 +572,7 @@ export default function ChatToCouncilModal({
                 onChange={(e) => setAutoSend(e.target.checked)}
               />
               <Sparkles size={12.5} />
-              <span>进厅后立即发起首轮评审</span>
+              <span>{t('collab.chatToCouncil.toggleAutoSend')}</span>
             </label>
           </div>
 
@@ -555,7 +586,7 @@ export default function ChatToCouncilModal({
             onClick={onClose}
             disabled={submitting}
           >
-            取消
+            {t('collab.launcher.cancel')}
           </button>
           <button
             type="button"
@@ -563,7 +594,9 @@ export default function ChatToCouncilModal({
             onClick={() => { void handleLaunch() }}
             disabled={submitting || selectedAgents.length < 2}
           >
-            {submitting ? '正在开启议事厅…' : (autoSend ? '进入议事厅并开审' : '进入议事厅（填入草稿）')}
+            {submitting
+              ? t('collab.chatToCouncil.launching')
+              : (autoSend ? t('collab.chatToCouncil.launchAndStart') : t('collab.chatToCouncil.launchDraft'))}
           </button>
         </div>
       </div>

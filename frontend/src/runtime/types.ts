@@ -67,6 +67,10 @@ export interface RuntimeFs {
 export interface RuntimeShell {
   /** 用系统默认应用打开 URL（http/https/mailto/tel）。失败仅 console.warn，不抛。 */
   openExternal(url: string): Promise<void>
+  /** 安全打开本机文件（Tauri 走安全后缀白名单打开/定位；VSCode 走编辑器打开；Web 返回 false）。 */
+  openLocalFile(path: string, opts?: { line?: number }): Promise<boolean>
+  /** 在系统文件管理器中定位并选中指定本机文件（Tauri 支持；其他环境返回 false）。 */
+  revealLocalFile?(path: string): Promise<boolean>
 }
 
 /** 诊断项（跟插件端 normalizeDiagnostic 输出保持一致） */

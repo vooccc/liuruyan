@@ -103,3 +103,34 @@ describe('patchViteClientForSleepSafeHmr', () => {
     expect(patched).toContain('__lryVitePingTimer')
   })
 })
+
+describe('installApiFetchInterceptor Accept-Language propagation', () => {
+  const originalFetch = window.fetch
+
+  afterEach(async () => {
+    window.fetch = originalFetch
+    const i18n = await import('../i18n')
+    i18n._resetI18nForTest('zh-CN')
+  })
+
+  it('injects active locale into Accept-Language for API_BASE requests without overriding explicit headers', async () => {
+    vi.resetModules()
+    const capturedHeaders: Headers[] = []
+    window.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedHeaders.push(new Headers(init?.headers))
+      return new Response('{}', { status: 200 })
+    }) as typeof window.fetch
+
+    const { API_BASE, installApiFetchInterceptor } = await import('./base')
+    const { setLocalePreference } = await import('../i18n')
+
+    installApiFetchInterceptor()
+    setLocalePreference('en-US')
+
+    await window.fetch(`${API_BASE}/health`)
+    await window.fetch(`${API_BASE}/health`, { headers: { 'Accept-Language': 'fr-FR' } })
+
+    expect(capturedHeaders[0].get('Accept-Language')).toBe('en-US')
+    expect(capturedHeaders[1].get('Accept-Language')).toBe('fr-FR')
+  })
+})

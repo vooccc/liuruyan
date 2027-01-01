@@ -16,6 +16,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import type { ContentSegment } from '../api/chat'
+import { t, useI18n } from '../i18n'
 import { subagentLiveBus } from '../api/subagentLiveBus'
 import { AgentTaskRow } from './agentTask/AgentTaskRow'
 import { appendActivity } from './agentTask/activityHelpers'
@@ -26,10 +27,11 @@ interface SubAgentCardProps {
 }
 
 export default function SubAgentCard({ segment }: SubAgentCardProps) {
+  const { t: translate } = useI18n()
   const payload = (segment.payload || {}) as Record<string, any>
   const subagentId: string | undefined = payload.subagent_id
   const initialIcon: string = payload.icon || ''
-  const initialName: string = payload.name || '专家代理'
+  const initialName: string = payload.name || translate('chatx.subagent.defaultName')
 
   const startedAt = useMemo(() => new Date().toISOString(), [])
 
@@ -134,7 +136,7 @@ export default function SubAgentCard({ segment }: SubAgentCardProps) {
           return {
             ...prev,
             status: 'failed',
-            errorMessage: data.error || '未拿到错误详情。去后端控制台查 [SUBAGENT-] 日志。',
+            errorMessage: data.error || t('chatx.subagent.missingErrorDetail'),
             resultText,
             completedAt: nowIso,
             updatedAt: nowIso,
@@ -145,7 +147,10 @@ export default function SubAgentCard({ segment }: SubAgentCardProps) {
           return {
             ...prev,
             status: 'failed',
-            errorMessage: data.error || `执行超时（已调用 ${prev.toolsCalled} 个工具，${prev.toolsCompleted} 个完成）`,
+            errorMessage: data.error || t('chatx.subagent.timeoutError', {
+              called: prev.toolsCalled,
+              completed: prev.toolsCompleted,
+            }),
             resultText,
             completedAt: nowIso,
             updatedAt: nowIso,
@@ -163,7 +168,7 @@ export default function SubAgentCard({ segment }: SubAgentCardProps) {
   return (
     <div className="dispatch-card-stack dispatch-card-stack-inline">
       <AgentTaskRow
-        task={task}
+        task={payload.name ? task : { ...task, title: translate('chatx.subagent.defaultName') }}
         kind="subagent"
         expanded={expanded}
         onToggle={() => setExpanded((v) => !v)}

@@ -1,3 +1,5 @@
+import { getCurrentLocale } from '../i18n'
+
 /**
  * 后端 API base URL 单点入口。
  *
@@ -234,8 +236,8 @@ function isTargetApiUrl(rawUrl: string): boolean {
 }
 
 /**
- * 一次性包裹 window.fetch：仅当请求发往 API_BASE 且本地持有会话令牌时，
- * 自动注入 `X-Lry-Token` 请求头，零入侵覆盖全部 API 调用点。
+ * 一次性包裹 window.fetch：仅当请求发往 API_BASE 时，
+ * 自动注入 `X-Lry-Token`（持有会话令牌时）与 `Accept-Language` 请求头，零入侵覆盖全部 API 调用点。
  */
 export function installApiFetchInterceptor(): void {
   if (_fetchInterceptorInstalled || typeof window === 'undefined' || typeof window.fetch !== 'function') {
@@ -258,15 +260,15 @@ export function installApiFetchInterceptor(): void {
 
     const rewrittenUrl = resolveApiUrl(rawUrl)
     const needsRewrite = rewrittenUrl !== rawUrl
-    if (!tok && !needsRewrite) {
-      return nativeFetch(input, init)
-    }
 
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     )
     if (tok && !headers.has('X-Lry-Token') && !headers.has('Authorization')) {
       headers.set('X-Lry-Token', tok)
+    }
+    if (!headers.has('Accept-Language')) {
+      headers.set('Accept-Language', getCurrentLocale())
     }
     if (input instanceof Request) {
       return nativeFetch(new Request(needsRewrite ? rewrittenUrl : input, { ...init, headers }))

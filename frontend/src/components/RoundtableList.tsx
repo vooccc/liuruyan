@@ -1,6 +1,6 @@
 import '../styles/roundtableList.css'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Edit3, Search, Trash2, UsersRound } from 'lucide-react'
+import { Check, Copy, Edit3, FolderOpen, Search, Trash2, UsersRound } from 'lucide-react'
 import {
   listSessions,
   deleteSession,
@@ -9,8 +9,10 @@ import {
   type Agent,
   type SceneInfo,
 } from '../api/chat'
-import { COLLAB_SCENE_CONFIGS } from './collabUiText'
+import { getCollabSceneConfig } from './collabUiText'
 import { getCollabPlaybook } from './collabPlaybooks'
+import { useI18n, type TranslationKey, type TranslationParams } from '../i18n'
+import { copySessionPath, openSessionPathInExplorer, type SessionPathCopyMode } from '../lib/sessionPathActions'
 
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
@@ -73,6 +75,7 @@ export default function RoundtableList({
   onCollabRenamed,
   refreshIntervalMs = 10000,
 }: RoundtableListProps) {
+  const { t } = useI18n()
   const [sessions, setSessions] = useState<Session[]>([])
   const [search, setSearch] = useState('')
   const panelRef = useRef<HTMLDivElement>(null)
@@ -135,8 +138,8 @@ export default function RoundtableList({
       .filter((x): x is CollabItem => !!x)
       .filter((x) => {
         if (!q) return true
-        const t = x.session.title.toLowerCase()
-        if (t.includes(q)) return true
+        const titleLower = x.session.title.toLowerCase()
+        if (titleLower.includes(q)) return true
         for (const pid of x.participants) {
           const agent = agents.find((a) => a.id === pid)
           if ((agent?.name || pid).toLowerCase().includes(q)) return true
@@ -154,7 +157,12 @@ export default function RoundtableList({
 
   async function handleDelete(sessionId: string, e: React.MouseEvent) {
     e.stopPropagation()
-    const ok = await confirmAction('删除协作', '确定删除此次协作记录？此操作不可恢复。', 'danger', '删除')
+    const ok = await confirmAction(
+      t('collab.list.deleteConfirmTitle'),
+      t('collab.list.deleteConfirmMessage'),
+      'danger',
+      t('collab.list.deleteConfirmBtn'),
+    )
     if (!ok) return
     const target = sessions.find((s) => s.id === sessionId)
     const sceneId = typeof target?.metadata?.scene_id === 'string'
@@ -173,9 +181,74 @@ export default function RoundtableList({
   // 重命名状态与 Sidebar 同样的两变量双锅：id + draft
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
+  const [copyToast, setCopyToast] = useState<string | null>(null)
+  const [contextMenu, setContextMenu] = useState<{
+    session: Session
+    left: number
+    top: number
+  } | null>(null)
+  const contextMenuRef = useRef<HTMLDivElement>(null)
+  const toastTimerRef = useRef<number | null>(null)
 
-  function startRename(session: Session, e: React.MouseEvent) {
+  useEffect(() => {
+    if (!contextMenu) return undefined
+    const onDown = (e: MouseEvent) => {
+      if (!contextMenuRef.current?.contains(e.target as Node)) setContextMenu(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [contextMenu])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    }
+  }, [])
+
+  async function handleCopyPath(
+    sessionId: string,
+    mode: SessionPathCopyMode = 'primary',
+    e?: React.MouseEvent,
+  ) {
+    e?.stopPropagation()
+    const res = await copySessionPath(sessionId, mode)
+    if (!res.ok || !res.path) return
+    setCopyToast(t('sidebar.pathCopiedToast', { path: res.path }))
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null
+      setCopyToast(null)
+    }, 2200)
+  }
+
+  async function handleOpenFolder(sessionId: string, e?: React.MouseEvent) {
+    e?.stopPropagation()
+    await openSessionPathInExplorer(sessionId)
+  }
+
+  function handleCardContextMenu(session: Session, e: React.MouseEvent) {
+    e.preventDefault()
     e.stopPropagation()
+    const menuW = 196
+    const menuH = 196
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+    setContextMenu({
+      session,
+      left: Math.max(8, Math.min(e.clientX, vw - menuW - 8)),
+      top: Math.max(8, Math.min(e.clientY, vh - menuH - 8)),
+    })
+  }
+
+  function startRename(session: Session, e?: React.MouseEvent) {
+    e?.stopPropagation()
     setEditingId(session.id)
     setEditingTitle(session.title)
   }
@@ -195,14 +268,14 @@ export default function RoundtableList({
     <div
       ref={panelRef}
       className="roundtable-panel"
-      aria-label="议事厅会话列表"
+      aria-label={t('collab.list.ariaLabel')}
       style={{ ['--roundtable-panel-width' as string]: `${panelWidth}px` } as React.CSSProperties}
     >
       {/* ===== 顶部头：标题 + 搜索 ===== */}
       <div className="roundtable-header">
         <div className="roundtable-title">
           <UsersRound size={15} className="roundtable-title-icon" />
-          <span>议事厅</span>
+          <span>{t('collab.list.title')}</span>
           {items.length > 0 && (
             <span className="roundtable-title-count">{items.length}</span>
           )}
@@ -213,7 +286,7 @@ export default function RoundtableList({
             agents={agents}
             onCreated={(scene, sid) => { refreshSessions(); onCollabCreated?.(scene, sid) }}
             triggerVariant="primary"
-            triggerLabel="发起协作"
+            triggerLabel={t('collab.list.launch')}
           />
         </div>
       </div>
@@ -224,7 +297,7 @@ export default function RoundtableList({
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索协作 / 参与者"
+          placeholder={t('collab.list.searchPlaceholder')}
           className="roundtable-search-input"
         />
       </div>
@@ -235,7 +308,7 @@ export default function RoundtableList({
           <div className="roundtable-group">
             <div className="roundtable-group-label">
               <span className="roundtable-group-dot roundtable-group-dot-live" />
-              进行中
+              {t('collab.list.running')}
             </div>
             {runningItems.map((item) => (
               <CollabCard
@@ -247,6 +320,7 @@ export default function RoundtableList({
                 editing={editingId === item.session.id}
                 editingTitle={editingTitle}
                 onEditingTitleChange={setEditingTitle}
+                onContextMenu={(e) => handleCardContextMenu(item.session, e)}
                 onStartRename={(e) => startRename(item.session, e)}
                 onCommitRename={() => commitRename(item.session.id)}
                 onCancelRename={() => setEditingId(null)}
@@ -262,7 +336,7 @@ export default function RoundtableList({
             {runningItems.length > 0 && (
               <div className="roundtable-group-label">
                 <span className="roundtable-group-dot" />
-                最近
+                {t('collab.list.recent')}
               </div>
             )}
             {archivedItems.map((item) => (
@@ -275,6 +349,7 @@ export default function RoundtableList({
                 editing={editingId === item.session.id}
                 editingTitle={editingTitle}
                 onEditingTitleChange={setEditingTitle}
+                onContextMenu={(e) => handleCardContextMenu(item.session, e)}
                 onStartRename={(e) => startRename(item.session, e)}
                 onCommitRename={() => commitRename(item.session.id)}
                 onCancelRename={() => setEditingId(null)}
@@ -295,11 +370,11 @@ export default function RoundtableList({
                 </g>
               </svg>
             </div>
-            <div className="roundtable-empty-title">尚无协作</div>
+            <div className="roundtable-empty-title">{t('collab.list.emptyTitle')}</div>
             <div className="roundtable-empty-desc">
               {search.trim()
-                ? '没有匹配的协作记录'
-                : '选择参与者，开启一场多人协作'}
+                ? t('collab.list.emptySearchDesc')
+                : t('collab.list.emptyDesc')}
             </div>
             {!search.trim() && (
               <div className="roundtable-empty-cta">
@@ -307,13 +382,99 @@ export default function RoundtableList({
                   agents={agents}
                   onCreated={(scene, sid) => { refreshSessions(); onCollabCreated?.(scene, sid) }}
                   triggerVariant="primary"
-                  triggerLabel="发起第一场协作"
+                  triggerLabel={t('collab.list.emptyCta')}
                 />
               </div>
             )}
           </div>
         )}
       </div>
+
+      {contextMenu && (
+        <div className="agent-menu-overlay" onClick={() => setContextMenu(null)}>
+          <div
+            className="agent-dropdown-fixed session-context-menu"
+            ref={contextMenuRef}
+            role="menu"
+            style={{ position: 'fixed', top: contextMenu.top, left: contextMenu.left }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const sid = contextMenu.session.id
+                setContextMenu(null)
+                void handleCopyPath(sid, 'transcript')
+              }}
+            >
+              <Copy size={13.5} />
+              <span>{t('sidebar.copyTranscriptPath')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const sid = contextMenu.session.id
+                setContextMenu(null)
+                void handleCopyPath(sid, 'dir')
+              }}
+            >
+              <Copy size={13.5} />
+              <span>{t('sidebar.copyFolderPath')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const sid = contextMenu.session.id
+                setContextMenu(null)
+                void handleOpenFolder(sid)
+              }}
+            >
+              <FolderOpen size={13.5} />
+              <span>{t('sidebar.openSessionFolder')}</span>
+            </button>
+            <div className="dropdown-divider" />
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item"
+              onClick={() => {
+                const target = contextMenu.session
+                setContextMenu(null)
+                startRename(target)
+              }}
+            >
+              <Edit3 size={13.5} />
+              <span>{t('collab.list.renameTitle')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-item danger"
+              onClick={(e) => {
+                const sid = contextMenu.session.id
+                setContextMenu(null)
+                void handleDelete(sid, e)
+              }}
+            >
+              <Trash2 size={13.5} />
+              <span>{t('collab.list.deleteTitle')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {copyToast && (
+        <div className="sidebar-copy-toast" role="status" aria-live="polite" title={copyToast}>
+          <Check size={12.5} className="sidebar-copy-toast-ic" />
+          <span className="sidebar-copy-toast-text">{copyToast}</span>
+        </div>
+      )}
 
       {confirmDialog}
 
@@ -335,6 +496,7 @@ interface CollabCardProps {
   editing: boolean
   editingTitle: string
   onEditingTitleChange: (next: string) => void
+  onContextMenu: (e: React.MouseEvent) => void
   onStartRename: (e: React.MouseEvent) => void
   onCommitRename: () => void
   onCancelRename: () => void
@@ -380,19 +542,32 @@ function CollabCard({
   editing,
   editingTitle,
   onEditingTitleChange,
+  onContextMenu,
   onStartRename,
   onCommitRename,
   onCancelRename,
   onOpen,
   onDelete,
 }: CollabCardProps) {
+  const { locale, t } = useI18n()
   const { session, sceneType, gameType, playbookId, playbookLabel, participants, isRunning } = item
-  const sceneCfg = sceneType ? COLLAB_SCENE_CONFIGS[sceneType] : null
-  const playbookDef = playbookId ? getCollabPlaybook(playbookId) : null
+  const sceneCfg = sceneType ? getCollabSceneConfig(sceneType, locale) : null
+  const playbookDef = playbookId ? getCollabPlaybook(playbookId, locale) : null
+  const zhPlaybookLabel = playbookId ? getCollabPlaybook(playbookId, 'zh-CN').label : ''
+  const enPlaybookLabel = playbookId ? getCollabPlaybook(playbookId, 'en-US').label : ''
+  const resolvedPlaybookLabel = playbookDef
+    ? (!playbookLabel || playbookLabel === zhPlaybookLabel || playbookLabel === enPlaybookLabel
+      ? (locale === 'zh-CN' ? (playbookLabel || playbookDef.shortLabel) : playbookDef.shortLabel)
+      : playbookLabel)
+    : playbookLabel
   const gameLabel = sceneType === 'game'
-    ? (gameType === 'werewolf' ? '狼人杀' : gameType === 'undercover' ? '谁是卧底' : '游戏局')
+    ? (gameType === 'werewolf'
+      ? t('collab.list.gameWerewolf')
+      : gameType === 'undercover'
+      ? t('collab.list.gameUndercover')
+      : t('collab.list.gameFallback'))
     : null
-  const typeLabel = gameLabel || playbookLabel || playbookDef?.shortLabel || sceneCfg?.label || '协作'
+  const typeLabel = gameLabel || resolvedPlaybookLabel || sceneCfg?.label || t('collab.list.typeFallback')
   const typeColor = playbookDef?.accent || sceneCfg?.color || 'var(--scene-free)'
   const cleanTitle = stripLegacySceneTitle(session.title)
   const maxAvatars = calcMaxAvatars(panelWidth, participants.length)
@@ -409,6 +584,7 @@ function CollabCard({
       role="button"
       tabIndex={0}
       onClick={onOpen}
+      onContextMenu={onContextMenu}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen() } }}
       style={{ ['--card-accent' as string]: typeColor }}
     >
@@ -433,7 +609,7 @@ function CollabCard({
             {cleanTitle}
           </span>
         )}
-        {isRunning && <span className="roundtable-card-live-dot" aria-label="进行中" />}
+        {isRunning && <span className="roundtable-card-live-dot" aria-label={t('collab.list.running')} />}
       </div>
 
       <div className="roundtable-card-row2">
@@ -465,24 +641,26 @@ function CollabCard({
             </span>
           )}
         </div>
-        <span className="roundtable-card-time">{formatRelative(item.updatedAtMs)}</span>
+        <span className="roundtable-card-time">{formatRelative(item.updatedAtMs, t)}</span>
       </div>
 
       {/* hover 显示的右上角操作组：编辑名称 + 删除 */}
       <div className="roundtable-card-actions" onClick={(e) => e.stopPropagation()}>
         <button
+          type="button"
           className="roundtable-card-action"
           onClick={onStartRename}
-          title="重命名"
-          aria-label="重命名协作"
+          title={t('collab.list.renameTitle')}
+          aria-label={t('collab.list.renameAria')}
         >
           <Edit3 size={12} />
         </button>
         <button
+          type="button"
           className="roundtable-card-action roundtable-card-action-danger"
           onClick={onDelete}
-          title="删除"
-          aria-label="删除协作"
+          title={t('collab.list.deleteTitle')}
+          aria-label={t('collab.list.deleteAria')}
         >
           <Trash2 size={12} />
         </button>
@@ -491,13 +669,16 @@ function CollabCard({
   )
 }
 
-function formatRelative(ms: number): string {
+function formatRelative(
+  ms: number,
+  t: (key: TranslationKey, params?: TranslationParams) => string,
+): string {
   if (!ms) return ''
   const diff = Date.now() - ms
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`
+  if (diff < 60_000) return t('collab.list.justNow')
+  if (diff < 3_600_000) return t('collab.list.minutesAgo', { count: Math.floor(diff / 60_000) })
+  if (diff < 86_400_000) return t('collab.list.hoursAgo', { count: Math.floor(diff / 3_600_000) })
+  if (diff < 7 * 86_400_000) return t('collab.list.daysAgo', { count: Math.floor(diff / 86_400_000) })
   const d = new Date(ms)
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`
 }

@@ -64,6 +64,42 @@ _STATUS_ALIASES: Dict[str, str] = {
 }
 
 
+def _snapshot_session_tasks_for_event(session_id: str) -> Optional[List[Dict[str, Any]]]:
+    """构建随 `tasks_changed` 推送的会话任务快照（只读浅拷贝，避免并发写竞争）。
+
+    仅在 `session_id` 非空且全局 `TaskManager` 已初始化时返回快照；
+    不主动触发磁盘懒加载，保持纯事件单测零副作用。
+    """
+    if not session_id or _task_manager is None:
+        return None
+    try:
+        tasks = _task_manager.list_tasks(session_id=session_id, limit=50)
+    except Exception:
+        return None
+    snapshot: List[Dict[str, Any]] = []
+    for idx, t in enumerate(tasks):
+        item: Dict[str, Any] = {
+            "id": t["id"],
+            "title": t["title"],
+            "description": t.get("description") or "",
+            "status": t["status"],
+            "position": t.get("position", idx),
+            "created_at": t.get("created_at"),
+            "started_at": t.get("started_at"),
+            "updated_at": t.get("updated_at"),
+            "session_id": t.get("session_id"),
+            "agent_id": t.get("agent_id"),
+        }
+        if t.get("step_key"):
+            item["step_key"] = t["step_key"]
+        if t.get("priority"):
+            item["priority"] = t["priority"]
+        if t.get("owner") is not None:
+            item["owner"] = t["owner"]
+        snapshot.append(item)
+    return snapshot
+
+
 def _emit_tasks_changed(
     action: str,
     *,
@@ -77,6 +113,10 @@ def _emit_tasks_changed(
     bus 没装配（test/CI）或不在 event loop 中（sync 单测）静默跳过；
     publish 异常 swallow 不影响主路径。
 
+    2027-01-01：当 `session_id` 非空且 `TaskManager` 已就绪时，在 payload 中附带
+    当前会话的权威任务快照 `tasks`，前端拿到事件即可直接更新 `tasksStore`，
+    不再强依赖额外一次 `GET /tasks?session_id=` 短连接往返。
+
     范式参考：cron_scheduler._emit_changed (backend/cron_scheduler.py:128)
     """
     try:
@@ -87,18 +127,22 @@ def _emit_tasks_changed(
         sid = (task and task.get("session_id")) or session_id or ""
         aid = (task and task.get("agent_id")) or agent_id or ""
         tid = (task and task.get("id")) or task_id
+        payload: Dict[str, Any] = {
+            "action": action,
+            "task_id": tid,
+            "session_id": sid,
+            "agent_id": aid,
+        }
+        tasks_snapshot = _snapshot_session_tasks_for_event(sid)
+        if tasks_snapshot is not None:
+            payload["tasks"] = tasks_snapshot
         event = AgentEvent(
             type="tasks_changed",
             trace_id=f"task-{action}-{uuid.uuid4().hex[:6]}",
             session_id=sid,
             agent_id=aid,
             user_id="local",
-            payload={
-                "action": action,
-                "task_id": tid,
-                "session_id": sid,
-                "agent_id": aid,
-            },
+            payload=payload,
         )
         try:
             loop = asyncio.get_running_loop()

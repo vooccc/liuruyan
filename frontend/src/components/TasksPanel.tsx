@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { CheckSquare, RefreshCw, Trash2, X } from 'lucide-react'
 import './TasksPanel.css'
 import { API_BASE } from '../api/base'
+import { t as translate, useI18n, type Locale } from '../i18n'
 import { startPolling } from '../lib/pollingLoop'
 import { useConfirmDialog, useAlertDialog } from './ConfirmDialog'
 
@@ -24,6 +25,7 @@ interface TasksPanelProps {
 }
 
 export default function TasksPanel({ sessionId, onClose }: TasksPanelProps) {
+  const { t, locale } = useI18n()
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<string>('all');
@@ -67,14 +69,14 @@ export default function TasksPanel({ sessionId, onClose }: TasksPanelProps) {
 
   const clearAll = async () => {
     if (!sessionId) {
-      await showAlert('当前会话信息缺失，无法清空');
+      await showAlert(t('chatx.tasks.missingSessionAlert'));
       return;
     }
     const ok = await askConfirm(
-      '清空会话任务',
-      '确认清空本会话的所有任务？此操作不可撤销。',
+      t('chatx.tasks.clearConfirmTitle'),
+      t('chatx.tasks.clearConfirmBody'),
       'danger',
-      '清空',
+      t('chatx.tasks.clearAction'),
     );
     if (!ok) return;
     try {
@@ -109,18 +111,18 @@ export default function TasksPanel({ sessionId, onClose }: TasksPanelProps) {
       <div className="stats-header">
         <h2>
           <CheckSquare size={18} strokeWidth={1.5} />
-          <span style={{ fontWeight: 400, letterSpacing: '0.3px' }}>任务</span>
+          <span style={{ fontWeight: 400, letterSpacing: '0.3px' }}>{t('chatx.tasks.panelTitle')}</span>
         </h2>
         <div className="stats-actions">
-          <button onClick={() => fetchTasks()} disabled={loading} title="刷新">
+          <button onClick={() => fetchTasks()} disabled={loading} title={t('chatx.tasks.refreshTitle')}>
             <RefreshCw size={15} strokeWidth={1.5} className={loading ? 'spinning' : ''} />
           </button>
           {tasks.length > 0 && (
-            <button onClick={clearAll} title="全部清空">
+            <button onClick={clearAll} title={t('chatx.tasks.clearAllTitle')}>
               <Trash2 size={15} strokeWidth={1.5} />
             </button>
           )}
-          <button onClick={onClose} className="close-btn" title="关闭">
+          <button onClick={onClose} className="close-btn" title={t('chatx.tasks.closeTitle')}>
             <X size={15} strokeWidth={1.5} />
           </button>
         </div>
@@ -140,28 +142,28 @@ export default function TasksPanel({ sessionId, onClose }: TasksPanelProps) {
           marginBottom: '20px'
         }}>
           <StatCard
-            label="待处理"
+            label={t('chatx.tasks.statusPending')}
             count={pendingTasks.length}
             color="var(--text-muted)"
             active={filter === 'pending'}
             onClick={() => setFilter(filter === 'pending' ? 'all' : 'pending')}
           />
           <StatCard
-            label="进行中"
+            label={t('chatx.tasks.statusInProgress')}
             count={inProgressTasks.length}
             color="#3b82f6"
             active={filter === 'in_progress'}
             onClick={() => setFilter(filter === 'in_progress' ? 'all' : 'in_progress')}
           />
           <StatCard
-            label="已完成"
+            label={t('chatx.tasks.statusCompleted')}
             count={completedTasks.length}
             color="#10b981"
             active={filter === 'completed'}
             onClick={() => setFilter(filter === 'completed' ? 'all' : 'completed')}
           />
           <StatCard
-            label="失败/归档"
+            label={t('chatx.tasks.statusFailed')}
             count={failedTasks.length}
             color="#ef4444"
             active={filter === 'failed'}
@@ -179,7 +181,9 @@ export default function TasksPanel({ sessionId, onClose }: TasksPanelProps) {
             fontWeight: 300,
             letterSpacing: '0.3px'
           }}>
-            {filter === 'all' ? '暂无任务' : `暂无${getFilterLabel(filter)}任务`}
+            {filter === 'all'
+              ? t('chatx.tasks.emptyAll')
+              : t('chatx.tasks.emptyFiltered', { filter: getFilterLabel(filter, locale) })}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -250,12 +254,18 @@ function StatCard({ label, count, color, active, onClick }: {
 }
 
 function TaskItem({ task, onDelete }: { task: Task; onDelete: (id: string) => void }) {
+  const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
   // Tauri webview 不支持 window.confirm
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
   const handleDelete = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    const ok = await askConfirm('删除任务', `删除任务「${task.title}」？`, 'danger', '删除');
+    const ok = await askConfirm(
+      t('chatx.tasks.deleteConfirmTitle'),
+      t('chatx.tasks.deleteConfirmBody', { title: task.title }),
+      'danger',
+      t('chatx.tasks.deleteAction'),
+    );
     if (ok) {
       onDelete(task.id);
     }
@@ -353,7 +363,7 @@ function TaskItem({ task, onDelete }: { task: Task; onDelete: (id: string) => vo
       </div>
       <button
         onClick={handleDelete}
-        title="删除此任务"
+        title={t('chatx.tasks.deleteTaskTitle')}
         style={{
           position: 'absolute',
           top: '8px',
@@ -390,13 +400,13 @@ function TaskItem({ task, onDelete }: { task: Task; onDelete: (id: string) => vo
   );
 }
 
-function getFilterLabel(filter: string): string {
+function getFilterLabel(filter: string, locale?: Locale): string {
   const labels: Record<string, string> = {
-    pending: '待处理',
-    in_progress: '进行中',
-    completed: '已完成',
-    failed: '失败/归档',
-    stale: '归档'
+    pending: translate('chatx.tasks.statusPending', undefined, locale),
+    in_progress: translate('chatx.tasks.statusInProgress', undefined, locale),
+    completed: translate('chatx.tasks.statusCompleted', undefined, locale),
+    failed: translate('chatx.tasks.statusFailed', undefined, locale),
+    stale: translate('chatx.tasks.statusStale', undefined, locale),
   };
   return labels[filter] || '';
 }

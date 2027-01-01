@@ -20,6 +20,7 @@ import {
   postComputerUseReplay,
 } from '../../api/computerUse'
 import { useConfirmDialog } from '../ConfirmDialog'
+import { useI18n } from '../../i18n'
 
 interface Props {
   /** 可选：默认按这个 session_id 过滤（来自 audit 列表 selection） */
@@ -27,6 +28,7 @@ interface Props {
 }
 
 export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
+  const { t } = useI18n()
   const [sessionFilter, setSessionFilter] = useState(defaultSessionId ?? '')
   const [lastN, setLastN] = useState(20)
   const [speed, setSpeed] = useState(1.0)
@@ -57,10 +59,14 @@ export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
   const handleRealRun = useCallback(async () => {
     if (!resp || resp.plan.step_count === 0) return
     const ok = await askConfirm(
-      '真实执行回放',
-      `即将真实执行 ${resp.plan.step_count} 步操作（${speed}x 速度，${abortOnError ? '失败即停' : '失败继续'}）。\n这会真的移动鼠标、敲键盘。确定吗？`,
+      t('settingsCore.replay.confirmTitle'),
+      t('settingsCore.replay.confirmMessage', {
+        steps: resp.plan.step_count,
+        speed: speed,
+        policy: abortOnError ? t('settingsCore.replay.policyAbort') : t('settingsCore.replay.policyContinue'),
+      }),
       'danger',
-      '真实执行',
+      t('settingsCore.replay.runRealBtn'),
     )
     if (!ok) return
 
@@ -88,29 +94,28 @@ export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
     <section style={SECTION_STYLE}>
       <div style={HEADER_ROW}>
         <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <History size={14} /> 回放（Replay）
+          <History size={14} /> {t('settingsCore.replay.title')}
         </h3>
       </div>
       <p style={HINT_STYLE}>
-        从审计日志重新执行最近的操作序列。先 <strong>预览（dry-run）</strong>看计划，再决定是否真执行。
-        每步仍走完整安全栏（速率/黑名单/视觉闭环全生效）。
+        {t('settingsCore.replay.hintPart1')} <strong>{t('settingsCore.replay.hintStrong')}</strong>{t('settingsCore.replay.hintPart2')}
       </p>
 
       {/* 控件 */}
       <div style={CONTROLS_ROW}>
         <label style={LBL_STYLE}>
-          按 session 过滤
+          {t('settingsCore.replay.sessionFilterLabel')}
           <input
             type="text"
             value={sessionFilter}
             onChange={(e) => setSessionFilter(e.target.value)}
-            placeholder="留空 = 全局"
+            placeholder={t('settingsCore.replay.sessionFilterPlaceholder')}
             style={INPUT_STYLE}
             disabled={busy}
           />
         </label>
         <label style={LBL_STYLE}>
-          扫多少条
+          {t('settingsCore.replay.scanLimitLabel')}
           <input
             type="number"
             min={1}
@@ -128,11 +133,11 @@ export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
           style={BTN_PRIMARY}
         >
           {busy ? <Loader2 size={12} className="spin" /> : <History size={12} />}
-          预览计划
+          {t('settingsCore.replay.previewBtn')}
         </button>
       </div>
 
-      {err && <div style={ERR_STYLE}>错误：{err}</div>}
+      {err && <div style={ERR_STYLE}>{t('settingsCore.replay.errorPrefix', { error: err })}</div>}
 
       {resp && <PlanView resp={resp} />}
 
@@ -140,18 +145,18 @@ export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
       {resp && resp.plan.step_count > 0 && (
         <div style={{ ...CONTROLS_ROW, marginTop: 12, paddingTop: 12, borderTop: '1px dashed var(--border-color)' }}>
           <label style={LBL_STYLE}>
-            速度
+            {t('settingsCore.replay.speedLabel')}
             <select
               value={speed}
               onChange={(e) => setSpeed(Number(e.target.value))}
               style={{ ...INPUT_STYLE, width: 90 }}
               disabled={busy}
             >
-              <option value={0.5}>0.5x（慢放）</option>
-              <option value={1}>1x（原速）</option>
+              <option value={0.5}>{t('settingsCore.replay.speedSlow')}</option>
+              <option value={1}>{t('settingsCore.replay.speedNormal')}</option>
               <option value={2}>2x</option>
               <option value={5}>5x</option>
-              <option value={10}>10x（最快）</option>
+              <option value={10}>{t('settingsCore.replay.speedFastest')}</option>
             </select>
           </label>
           <label style={{ ...LBL_STYLE, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -161,7 +166,7 @@ export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
               onChange={(e) => setAbortOnError(e.target.checked)}
               disabled={busy}
             />
-            失败即停
+            {t('settingsCore.replay.abortOnError')}
           </label>
           <button
             type="button"
@@ -170,7 +175,7 @@ export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
             style={BTN_DANGER}
           >
             {busy ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
-            真实执行
+            {t('settingsCore.replay.runRealBtn')}
           </button>
         </div>
       )}
@@ -183,6 +188,7 @@ export default function ComputerUseReplayPanel({ defaultSessionId }: Props) {
 // Plan 渲染
 // ===========================================================================
 function PlanView({ resp }: { resp: ReplayResponse }) {
+  const { t } = useI18n()
   const { plan, execution, dry_run } = resp
   const resultByIndex = new Map<number, ReplayStepResult>()
   if (execution) {
@@ -192,24 +198,24 @@ function PlanView({ resp }: { resp: ReplayResponse }) {
   return (
     <div style={{ marginTop: 8 }}>
       <div style={SUMMARY_STYLE}>
-        <span><strong>{plan.step_count}</strong> 步</span>
+        <span><strong>{plan.step_count}</strong> {t('settingsCore.replay.stepsUnit')}</span>
         <span style={DOT_STYLE}>•</span>
-        <span>跳过 {plan.skipped_count} 个只读 action</span>
+        <span>{t('settingsCore.replay.skippedReadonly', { count: plan.skipped_count })}</span>
         {plan.duration_estimate_sec > 0 && (
           <>
             <span style={DOT_STYLE}>•</span>
-            <span>原录制耗时 {plan.duration_estimate_sec.toFixed(1)}s</span>
+            <span>{t('settingsCore.replay.originalDuration', { sec: plan.duration_estimate_sec.toFixed(1) })}</span>
           </>
         )}
         <span style={DOT_STYLE}>•</span>
         <span style={{ color: dry_run ? 'var(--text-muted)' : 'var(--accent-blue)' }}>
-          {dry_run ? '预览模式' : execution?.completed ? '已完成' : `中断于第 ${execution?.aborted_at} 步`}
+          {dry_run ? t('settingsCore.replay.statusPreview') : execution?.completed ? t('settingsCore.replay.statusCompleted') : t('settingsCore.replay.statusAborted', { step: execution?.aborted_at })}
         </span>
       </div>
 
       {plan.step_count === 0 ? (
         <div style={EMPTY_STYLE}>
-          没有可回放的步骤。审计里都是只读 action（screenshot/list_*）或没匹配到 session。
+          {t('settingsCore.replay.emptyPlan')}
         </div>
       ) : (
         <div style={STEPS_LIST}>

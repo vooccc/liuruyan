@@ -39,12 +39,21 @@ import ProviderLogoEditor from './ProviderLogoEditor'
 import TransportDropdown from './TransportDropdown'
 import { useResizableWidth, ResizeHandle } from '../useResizableWidth'
 import { useCopyFeedback } from '../useCopyFeedback'
+import { t as tGlobal, useI18n, type Locale, type TranslationKey } from '../../i18n'
+
+const BACKEND_TAG_KEY_MAP: Partial<Record<string, TranslationKey>> = {
+  free: 'modelTag.free',
+  reasoning: 'modelTag.reasoning',
+  vision: 'modelTag.vision',
+  websearch: 'modelTag.websearch',
+}
 
 /* ============================================================================
    主组件
    ============================================================================ */
 
 export default function ProviderSettings() {
+  const { t } = useI18n()
   const [providers, setProviders] = useState<ProviderView[]>([])
   const [current, setCurrent] = useState<{ provider: string; model: string }>({ provider: '', model: '' })
   const [loading, setLoading] = useState(true)
@@ -99,7 +108,7 @@ export default function ProviderSettings() {
         window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
       } catch { /* SSR / 测试环境 window 不存在时静默 */ }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载 providers 失败')
+      setError(e instanceof Error ? e.message : tGlobal('providers.loadFailed'))
     } finally {
       setLoading(false)
     }
@@ -127,7 +136,7 @@ export default function ProviderSettings() {
     return (
       <div className="settings-models settings-loading">
         <Loader2 size={20} className="spin" />
-        <span>正在加载 providers…</span>
+        <span>{t('providers.loading')}</span>
       </div>
     )
   }
@@ -137,7 +146,7 @@ export default function ProviderSettings() {
       <div className="settings-models settings-loading">
         <AlertCircle size={20} />
         <span>{error}</span>
-        <button type="button" onClick={() => { setLoading(true); void refresh() }}>重试</button>
+        <button type="button" onClick={() => { setLoading(true); void refresh() }}>{t('common.retry')}</button>
       </div>
     )
   }
@@ -164,7 +173,7 @@ export default function ProviderSettings() {
             onChanged={refresh}
           />
         ) : (
-          <div className="settings-empty-detail">选一个 provider 开始配置</div>
+          <div className="settings-empty-detail">{t('providers.emptyDetail')}</div>
         )}
       </main>
       {showAddProvider && (
@@ -198,6 +207,7 @@ function ProviderSidebar({
   onSelect: (id: string) => void
   onAddProvider: () => void
 }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   // 拖拽视觉状态。搜索时禁拖（过滤后顺序跟后端全量不一致）。
   const [draggingId, setDraggingId] = useState<string | null>(null)
@@ -222,7 +232,7 @@ function ProviderSidebar({
       .catch((err) => {
         console.error('[ProviderSettings] reorder 失败', err)
         setProviders(prev)
-        setReorderErr(err instanceof Error ? err.message : '排序保存失败，已回滚')
+        setReorderErr(err instanceof Error ? err.message : tGlobal('providers.reorderFailed'))
         window.setTimeout(() => setReorderErr(null), 4000)
       })
   }, [setProviders])
@@ -398,12 +408,12 @@ function ProviderSidebar({
           <input
             type="text"
             value={query}
-            placeholder="搜索服务商"
+            placeholder={t('providers.searchPlaceholder')}
             onChange={(e) => setQuery(e.target.value)}
           />
           {query && (
             <button type="button" className="settings-providers-search-clear"
-              onClick={() => setQuery('')} title="清空">
+              onClick={() => setQuery('')} title={t('providers.clearSearch')}>
               <X size={11} />
             </button>
           )}
@@ -414,15 +424,15 @@ function ProviderSidebar({
           type="button"
           className="settings-providers-add-btn"
           onClick={onAddProvider}
-          title="添加服务商（内置之外的 OpenAI / Anthropic 兼容服务）"
-          aria-label="添加服务商"
+          title={t('providers.addProviderTitle')}
+          aria-label={t('providers.addProviderAria')}
         >
           <Plus size={15} />
         </button>
       </div>
       {!dragEnabled && (
         <div className="settings-providers-hint" aria-live="polite">
-          搜索中，清空后可拖动排序
+          {t('providers.searchDragHint')}
         </div>
       )}
       {reorderErr && (
@@ -437,7 +447,7 @@ function ProviderSidebar({
         onDragLeave={onListDragLeave}
       >
         {filtered.length === 0 && (
-          <div className="settings-providers-empty">无匹配项</div>
+          <div className="settings-providers-empty">{t('providers.noMatch')}</div>
         )}
         {filtered.map((p) => {
           const isCurrent = p.id === currentProvider
@@ -498,7 +508,7 @@ function ProviderSidebar({
                 <span
                   className="settings-provider-grip"
                   style={{ visibility: dragEnabled ? 'visible' : 'hidden' }}
-                  title="拖动调整顺序"
+                  title={t('providers.dragToReorder')}
                   aria-hidden={!dragEnabled}
                 >
                   <GripVertical size={11} />
@@ -509,7 +519,9 @@ function ProviderSidebar({
                 <span className="settings-provider-name-wrap">
                   <span className="settings-provider-name" title={p.name}>{p.name}</span>
                   {!p.is_builtin && (
-                    <span className="settings-provider-custom-tag" title="用户自定义服务商">自定义</span>
+                    <span className="settings-provider-custom-tag" title={t('providers.customTagTitle')}>
+                      {t('providers.customTag')}
+                    </span>
                   )}
                 </span>
                 <span className={`settings-provider-count${p.models.length === 0 ? ' is-zero' : ''}`}>
@@ -522,16 +534,16 @@ function ProviderSidebar({
                     <span
                       className={`settings-provider-dot ${dotKind}`}
                       title={
-                        dotKind === 'ok' ? '检测通过'
-                          : dotKind === 'failed' ? '检测失败，请检查 Key/地址'
-                            : '已配置 API Key，未检测过连通性（点开详情可检测）'
+                        dotKind === 'ok' ? t('providers.dotOk')
+                          : dotKind === 'failed' ? t('providers.dotFailed')
+                            : t('providers.dotConfigured')
                       }
                     />
                   ) : (
                     <span className="lr-ps__status-spacer lr-ps__status-spacer--dot" aria-hidden="true" />
                   )}
                   {isCurrent ? (
-                    <span className="lr-ps__current-badge" title="全局默认">
+                    <span className="lr-ps__current-badge" title={t('providers.globalDefault')}>
                       <Check size={9} strokeWidth={3.2} />
                     </span>
                   ) : (
@@ -567,6 +579,7 @@ function ModelListGrouped({
   onDelete: (id: string) => void
   onSetDefault: (id: string) => void
 }) {
+  const { t } = useI18n()
   // 分组结果稳定：依赖 provider.id + models 引用即可
   const groups = useMemo(
     () => groupModelsByDefault(provider.models || [], provider.id),
@@ -600,17 +613,27 @@ function ModelListGrouped({
           {/* 能力 chip 用后端权威 tags + 共用色板（与 ChatModelPicker / ManageModelsPopup 视觉对齐）。
               free 走专用 .lr-chip--free 样式（带 Sparkles 风格），其他走 .lr-chip--cap + 色 class。
               新 tag 类目只要后端 capabilities.py 加一条 + utils BACKEND_TAG_* 加一行即可。 */}
-          {(m.tags || []).slice(0, 4).map((t) => (
-            t === 'free' ? (
-              <span key={t} className="lr-chip lr-chip--free" title="免费模型">免费</span>
-            ) : (
-              <span key={t} className={`lr-chip lr-chip--cap ${BACKEND_TAG_COLORS[t] ?? 'cap-gray'}`}>
-                {BACKEND_TAG_LABELS[t] ?? t}
+          {(m.tags || []).slice(0, 4).map((tag) => {
+            if (tag === 'free') {
+              return (
+                <span key={tag} className="lr-chip lr-chip--free" title={t('providers.model.freeTitle')}>
+                  {t('modelTag.free')}
+                </span>
+              )
+            }
+            const labelKey = BACKEND_TAG_KEY_MAP[tag]
+            return (
+              <span key={tag} className={`lr-chip lr-chip--cap ${BACKEND_TAG_COLORS[tag] ?? 'cap-gray'}`}>
+                {labelKey ? t(labelKey) : (BACKEND_TAG_LABELS[tag] ?? tag)}
               </span>
             )
-          ))}
+          })}
         </span>
-        {isCurrent && <span className="lr-ps__modelrow-current" title="全局默认模型">默认</span>}
+        {isCurrent && (
+          <span className="lr-ps__modelrow-current" title={t('providers.model.defaultTitle')}>
+            {t('providers.model.defaultBadge')}
+          </span>
+        )}
         {/* 方案 B：非默认行 hover 浮出"设为全局默认"按钮（默认那行不需要，已有徽章）。
             CSS .lr-ps__modelrow-setdefault 默认 opacity:0，.lr-ps__modelrow:hover 时浮出。 */}
         {!isCurrent && (
@@ -618,15 +641,15 @@ function ModelListGrouped({
             type="button"
             className="lr-ps__modelrow-setdefault"
             onClick={() => onSetDefault(m.id)}
-            title="设为全局默认（角色未配置模型时默认使用）"
+            title={t('providers.model.setDefaultTitle')}
           >
             <Star size={12} />
           </button>
         )}
-        <button type="button" className="lr-ps__modelrow-edit" onClick={() => onEdit(m.id)} title="编辑">
+        <button type="button" className="lr-ps__modelrow-edit" onClick={() => onEdit(m.id)} title={t('providers.model.edit')}>
           <Pencil size={12} />
         </button>
-        <button type="button" className="lr-ps__modelrow-del" onClick={() => onDelete(m.id)} title="移除">
+        <button type="button" className="lr-ps__modelrow-del" onClick={() => onDelete(m.id)} title={t('common.remove')}>
           <Minus size={12} />
         </button>
       </div>
@@ -674,16 +697,16 @@ type ConnStatus =
   | { kind: 'success' }
   | { kind: 'failed'; message: string }
 
-function getConnectionFailureMessage(message: string): string {
+function getConnectionFailureMessage(message: string, locale?: Locale): string {
   const detail = message.replace(/^连接失败[:：]\s*/u, '').trim()
   if (!detail || /^(检测失败|检测异常)$/u.test(detail)) {
-    return '请检查接口地址、API Key 与网络设置后重试。'
+    return tGlobal('providers.conn.errGeneric', undefined, locale)
   }
   if (/^connection error\.?$/iu.test(detail)) {
-    return '无法访问服务，请检查接口地址、网络或代理设置后重试。'
+    return tGlobal('providers.conn.errNetwork', undefined, locale)
   }
   if (/(api\s*key|unauthori[sz]ed|\b401\b|\b403\b)/iu.test(detail)) {
-    return 'API Key 无效、已过期，或没有访问该模型的权限。'
+    return tGlobal('providers.conn.errAuth', undefined, locale)
   }
   return detail
 }
@@ -700,6 +723,7 @@ function ProviderDetail({
   onConnInvalidate: (id: string) => void
   onChanged: () => Promise<void>
 }) {
+  const { locale, t } = useI18n()
   // GET /providers 返回脱敏掩码；仅在用户显式点击查看/复制时按需拉取明文。
   const [localKey, setLocalKey] = useState(provider.api_key)
   const [keyVisible, setKeyVisible] = useState(false)  // 眼睛按钮：按需明文切换
@@ -750,15 +774,15 @@ function ProviderDetail({
     if (next === provider.transport) return
     const nextLabel =
       next === 'anthropic_messages'
-        ? 'Anthropic Messages'
+        ? t('providers.transport.anthropicMessages')
         : next === 'openai_responses'
-          ? 'OpenAI Responses'
-          : 'OpenAI 兼容'
+          ? t('providers.transport.openaiResponses')
+          : t('providers.transport.openaiCompat')
     const ok = await showConfirm(
-      '切换协议',
-      `切换协议到「${nextLabel}」？\n切换后请确认 base_url 与 API Key 仍匹配新协议。`,
+      t('providers.transport.switchTitle'),
+      t('providers.transport.switchConfirm', { label: nextLabel }),
       'warning',
-      '切换',
+      t('providers.transport.switchBtn'),
     )
     if (!ok) return
     setTransportSwitching(true)
@@ -779,7 +803,7 @@ function ProviderDetail({
       })
       await onChanged()
     } catch (e) {
-      await showAlert(e instanceof Error ? e.message : '切换协议失败')
+      await showAlert(e instanceof Error ? e.message : t('providers.transport.switchFailed'))
     } finally {
       setTransportSwitching(false)
     }
@@ -878,13 +902,13 @@ function ProviderDetail({
         onConnResult(provider.id, 'ok')
         // 不再 3 秒后自动 reset：用户需要时间看 diagnostics 警告
       } else {
-        setConn({ kind: 'failed', message: r.message || '检测失败' })
+        setConn({ kind: 'failed', message: r.message || t('providers.conn.failedFallback') })
         setDetectedModel(null)
         setDiagnostics(null)
         onConnResult(provider.id, 'failed')
       }
     } catch (e) {
-      setConn({ kind: 'failed', message: e instanceof Error ? e.message : '检测异常' })
+      setConn({ kind: 'failed', message: e instanceof Error ? e.message : t('providers.conn.errorFallback') })
       setDetectedModel(null)
       setDiagnostics(null)
       onConnResult(provider.id, 'failed')
@@ -920,10 +944,10 @@ function ProviderDetail({
           signals: r.signals || [],
         })
       } else {
-        setDeepProbe({ kind: 'error', message: r.message || '深度检测失败' })
+        setDeepProbe({ kind: 'error', message: r.message || t('providers.relay.deepFailed') })
       }
     } catch (e) {
-      setDeepProbe({ kind: 'error', message: e instanceof Error ? e.message : '深度检测异常' })
+      setDeepProbe({ kind: 'error', message: e instanceof Error ? e.message : t('providers.relay.deepError') })
     }
   }
 
@@ -941,7 +965,7 @@ function ProviderDetail({
       await onChanged()
     } catch (e) {
       console.error('[ProviderSettings] 改名失败', e)
-      await showAlert(e instanceof Error ? e.message : '改名失败')
+      await showAlert(e instanceof Error ? e.message : t('providers.detail.renameFailed'))
       setNameDraft(provider.name)
     } finally {
       setEditingName(false)
@@ -963,7 +987,7 @@ function ProviderDetail({
       await onChanged()
     } catch (e) {
       console.error('[ProviderSettings] 改描述失败', e)
-      await showAlert(e instanceof Error ? e.message : '改描述失败')
+      await showAlert(e instanceof Error ? e.message : t('providers.detail.descFailed'))
       setDescDraft(provider.description || '')
     } finally {
       setEditingDesc(false)
@@ -972,10 +996,10 @@ function ProviderDetail({
 
   const onDeleteModel = async (id: string) => {
     const ok = await showConfirm(
-      '移除模型',
-      `从 ${provider.name} 中移除模型「${id}」？`,
+      t('providers.detail.removeModelTitle'),
+      t('providers.detail.removeModelMsg', { provider: provider.name, model: id }),
       'danger',
-      '移除',
+      t('common.remove'),
     )
     if (!ok) return
     try {
@@ -983,23 +1007,23 @@ function ProviderDetail({
       await updateProvider(provider.id, { models: nextModels })
       await onChanged()
     } catch (e) {
-      await showAlert(e instanceof Error ? e.message : '删除失败')
+      await showAlert(e instanceof Error ? e.message : t('providers.detail.deleteFailed'))
     }
   }
 
   const onDeleteProvider = async () => {
     const ok = await showConfirm(
-      `删除 provider「${provider.name}」`,
-      `该 provider 下的所有模型都会一并移除，此操作不可撤销。确定删除吗？`,
+      t('providers.detail.deleteProviderTitle', { provider: provider.name }),
+      t('providers.detail.deleteProviderMsg'),
       'danger',
-      '删除',
+      t('common.delete'),
     )
     if (!ok) return
     try {
       await deleteProvider(provider.id)
       await onChanged()
     } catch (e) {
-      await showAlert(e instanceof Error ? e.message : '删除失败')
+      await showAlert(e instanceof Error ? e.message : t('providers.detail.deleteFailed'))
     }
   }
 
@@ -1023,7 +1047,7 @@ function ProviderDetail({
               type="button"
               className="settings-detail-logo settings-detail-logo--btn"
               onClick={() => setShowLogoEditor(true)}
-              title="点击设置头像"
+              title={t('providers.detail.clickAvatar')}
             >
               <ProviderAvatar provider={provider} size={28} />
             </button>
@@ -1055,7 +1079,7 @@ function ProviderDetail({
           ) : (
             <h2
               className="lr-ps__name lr-ps__name--editable"
-              title="点击重命名（Enter 保存 / Esc 取消）"
+              title={t('providers.detail.clickRename')}
               onClick={() => { setNameDraft(provider.name); setEditingName(true) }}
             >
               {provider.name}
@@ -1066,15 +1090,15 @@ function ProviderDetail({
           {provider.is_builtin ? (
             <span className="settings-detail-kind">
               {provider.transport === 'anthropic_messages'
-                ? 'Anthropic 协议'
+                ? t('providers.transport.anthropic')
                 : provider.transport === 'openai_responses'
-                  ? 'OpenAI Responses'
-                  : 'OpenAI 兼容'}
+                  ? t('providers.transport.openaiResponses')
+                  : t('providers.transport.openaiCompat')}
             </span>
           ) : (
             <TransportDropdown
-              ariaLabel="API 协议"
-              title="切换 API 协议"
+              ariaLabel={t('providers.transport.ariaLabel')}
+              title={t('providers.transport.switchTooltip')}
               value={
                 provider.transport === 'anthropic_messages'
                   ? 'anthropic_messages'
@@ -1084,15 +1108,15 @@ function ProviderDetail({
               }
               busy={transportSwitching}
               options={[
-                { value: 'openai_chat',        label: 'OpenAI 兼容',      hint: '/v1/chat/completions' },
-                { value: 'openai_responses',   label: 'OpenAI Responses', hint: '/v1/responses（原生视频/音频）' },
-                { value: 'anthropic_messages', label: 'Anthropic 协议',    hint: '/v1/messages' },
+                { value: 'openai_chat',        label: t('providers.transport.openaiCompat'),    hint: '/v1/chat/completions' },
+                { value: 'openai_responses',   label: t('providers.transport.openaiResponses'), hint: t('providers.transport.responsesHint') },
+                { value: 'anthropic_messages', label: t('providers.transport.anthropic'),       hint: '/v1/messages' },
               ]}
               onChange={(v) => onChangeTransport(v)}
             />
           )}
           {provider.is_aggregator && (
-            <span className="lr-ps__aggregator-badge">聚合平台</span>
+            <span className="lr-ps__aggregator-badge">{t('providers.detail.aggregator')}</span>
           )}
           {/* 右上角删除按钮：仅自定义 provider；onClick 内部有 confirm() 二次确认 */}
           {!provider.is_builtin && (
@@ -1100,8 +1124,8 @@ function ProviderDetail({
               type="button"
               className="lr-ps__delete-btn"
               onClick={onDeleteProvider}
-              title={`删除这个自定义 provider（该 provider 下所有模型会一并移除）`}
-              aria-label="删除这个 provider"
+              title={t('providers.detail.deleteTitle')}
+              aria-label={t('providers.detail.deleteAria')}
             >
               <Trash2 size={14} />
             </button>
@@ -1135,17 +1159,17 @@ function ProviderDetail({
               }}
               maxLength={120}
               spellCheck={false}
-              placeholder="一句话备注，如 中转代理 / 国内镜像"
-              aria-label="服务商描述"
+              placeholder={t('providers.detail.descPlaceholder')}
+              aria-label={t('providers.detail.descAria')}
             />
           ) : (
             <p
               className={`settings-detail-sub lr-ps__desc lr-ps__desc--editable${provider.description ? '' : ' lr-ps__desc--empty'}`}
-              title="点击编辑描述（Enter 保存 / Esc 取消）"
+              title={t('providers.detail.clickEditDesc')}
               onClick={() => { setDescDraft(provider.description || ''); setEditingDesc(true) }}
             >
               <span className="lr-ps__desc-text">
-                {provider.description || '添加描述…'}
+                {provider.description || t('providers.detail.addDesc')}
               </span>
               <Pencil size={11} className="lr-ps__desc-pen" />
             </p>
@@ -1154,12 +1178,12 @@ function ProviderDetail({
             <span className="lr-ps__desc-links">
               {provider.homepage && (
                 <a href={provider.homepage} target="_blank" rel="noreferrer" className="lr-ps__link">
-                  官网 <ExternalLink size={11} />
+                  {t('providers.detail.homepage')} <ExternalLink size={11} />
                 </a>
               )}
               {provider.api_key_url && (
                 <a href={provider.api_key_url} target="_blank" rel="noreferrer" className="lr-ps__link">
-                  获取 Key <ExternalLink size={11} />
+                  {t('providers.detail.getKey')} <ExternalLink size={11} />
                 </a>
               )}
             </span>
@@ -1170,11 +1194,10 @@ function ProviderDetail({
       {/* 连接配置 */}
       <section className="settings-detail-conn">
         <div className="settings-conn-row lr-ps__conn-row">
-          <label className="settings-conn-label" htmlFor={`provider-${provider.id}-base-url`}>接口地址</label>
-          {/* 接口地址输入框跨到 row 最后一列：与下方 API Key 行的检测按钮右边缘对齐。
-              API Key 行 input 只占列 2，检测按钮占列 3——接口地址行没检测按钮，
-              input 默认只到列 2 右端，视觉上比 API Key 行的 input 短。
-              加 .lr-ps__host-input-wrap 让它 grid-column: 2 / -1 填满剩余列。 */}
+          <label className="settings-conn-label" htmlFor={`provider-${provider.id}-base-url`}>
+            {t('providers.field.baseUrl')}
+          </label>
+          {/* 接口地址输入框跨到 row 最后一列：与下方 API Key 行的检测按钮右边缘对齐。 */}
           <div className={`settings-conn-input lr-ps__host-input-wrap ${baseUrlLocked ? 'locked' : ''}`}>
             <input
               id={`provider-${provider.id}-base-url`}
@@ -1192,8 +1215,8 @@ function ProviderDetail({
               className={`settings-conn-copy${copiedId === 'baseUrl' ? ' is-copied' : ''}`}
               onClick={() => { void copyContent('baseUrl', hostDraft) }}
               disabled={!hostDraft.trim()}
-              title={copiedId === 'baseUrl' ? '接口地址已复制' : '复制接口地址'}
-              aria-label={copiedId === 'baseUrl' ? '接口地址已复制' : '复制接口地址'}
+              title={copiedId === 'baseUrl' ? t('providers.field.baseUrlCopied') : t('providers.field.copyBaseUrl')}
+              aria-label={copiedId === 'baseUrl' ? t('providers.field.baseUrlCopied') : t('providers.field.copyBaseUrl')}
             >
               {copiedId === 'baseUrl' ? <Check size={14} /> : <Copy size={14} />}
             </button>
@@ -1202,14 +1225,11 @@ function ProviderDetail({
                 type="button"
                 className="settings-conn-lock"
                 onClick={() => setHostUnlocked((v) => !v)}
-                title={hostUnlocked ? '恢复默认锁定' : '解锁后可改为代理地址'}
+                title={hostUnlocked ? t('providers.field.relockUrl') : t('providers.field.unlockUrl')}
               >
                 {hostUnlocked ? <Unlock size={14} /> : <Lock size={14} />}
               </button>
             )}
-            {/* 自定义请求头入口：嵌入 input 右内侧，跟 lock/eye 同样不显眼。
-                项目默认已注入 Lry/Liuruyan 品牌头，只有极少数用户需要 override——
-                不该占独立一行制造负担。已配置时右上角加微小色点提示。 */}
             {(() => {
               const n = provider.extra_headers ? Object.keys(provider.extra_headers).length : 0
               return (
@@ -1217,8 +1237,12 @@ function ProviderDetail({
                   type="button"
                   className={`settings-conn-lock lr-ps__headers-btn${n > 0 ? ' has-config' : ''}`}
                   onClick={() => setShowHeadersEditor(true)}
-                  title={n > 0 ? `自定义请求头（已配置 ${n} 项）` : '自定义请求头（高级：默认值被拒时才需要）'}
-                  aria-label="编辑自定义请求头"
+                  title={
+                    n > 0
+                      ? t('providers.field.headersConfigured', { count: n })
+                      : t('providers.field.headersDefault')
+                  }
+                  aria-label={t('providers.field.headersAria')}
                 >
                   <Settings2 size={14} />
                 </button>
@@ -1242,8 +1266,8 @@ function ProviderDetail({
                   aria-describedby={conn.kind === 'failed' ? `provider-${provider.id}-connection-error` : undefined}
                   placeholder={
                     provider.api_key_prefix
-                      ? `以 ${provider.api_key_prefix} 开头…`
-                      : '输入或粘贴 API Key…'
+                      ? t('providers.field.keyPrefixPlaceholder', { prefix: provider.api_key_prefix })
+                      : t('providers.field.keyPlaceholder')
                   }
                   onFocus={() => {
                     if (!isDirtyRef.current && localKey.includes('••••')) {
@@ -1272,8 +1296,8 @@ function ProviderDetail({
                       setKeyVisible(false)
                     }
                   }}
-                  title={keyVisible ? '隐藏' : '显示'}
-                  aria-label={keyVisible ? '隐藏 API Key' : '显示 API Key'}
+                  title={keyVisible ? t('providers.field.hide') : t('providers.field.show')}
+                  aria-label={keyVisible ? t('providers.field.hideKeyAria') : t('providers.field.showKeyAria')}
                 >
                   {keyVisible ? <Eye size={14} /> : <EyeOff size={14} />}
                 </button>
@@ -1286,8 +1310,8 @@ function ProviderDetail({
                     })
                   }}
                   disabled={!localKey.trim() && !provider.has_api_key}
-                  title={copiedId === 'apiKey' ? 'API Key 已复制' : '复制 API Key'}
-                  aria-label={copiedId === 'apiKey' ? 'API Key 已复制' : '复制 API Key'}
+                  title={copiedId === 'apiKey' ? t('providers.field.keyCopied') : t('providers.field.copyKey')}
+                  aria-label={copiedId === 'apiKey' ? t('providers.field.keyCopied') : t('providers.field.copyKey')}
                 >
                   {copiedId === 'apiKey' ? <Check size={14} /> : <Copy size={14} />}
                 </button>
@@ -1300,16 +1324,16 @@ function ProviderDetail({
                 aria-describedby={conn.kind === 'failed' ? `provider-${provider.id}-connection-error` : undefined}
                 title={
                   provider.models.length === 0
-                    ? '请先点「获取模型」或「+ 添加」加一个模型后再检测'
+                    ? t('providers.field.checkNoModels')
                     : conn.kind === 'failed'
-                      ? '重新检测连接'
-                      : '检测连通性（无需 Key 的服务也能直接点）'
+                      ? t('providers.field.checkRetryTitle')
+                      : t('providers.field.checkTitle')
                 }
               >
-                {conn.kind === 'checking' && <><Loader2 size={13} className="spin" aria-hidden="true" /> 检测…</>}
-                {conn.kind === 'success' && <><Check size={13} aria-hidden="true" /> 通过</>}
-                {conn.kind === 'failed' && <><RefreshCw size={13} aria-hidden="true" /> 重试</>}
-                {conn.kind === 'idle' && '检测'}
+                {conn.kind === 'checking' && <><Loader2 size={13} className="spin" aria-hidden="true" /> {t('providers.field.checking')}</>}
+                {conn.kind === 'success' && <><Check size={13} aria-hidden="true" /> {t('providers.field.passed')}</>}
+                {conn.kind === 'failed' && <><RefreshCw size={13} aria-hidden="true" /> {t('common.retry')}</>}
+                {conn.kind === 'idle' && t('providers.field.check')}
               </button>
             </div>
             {conn.kind === 'failed' && (
@@ -1320,8 +1344,10 @@ function ProviderDetail({
                 aria-live="polite"
               >
                 <AlertCircle size={14} aria-hidden="true" />
-                <span className="lr-ps__conn-feedback-title">连接失败</span>
-                <span className="lr-ps__conn-feedback-message">{getConnectionFailureMessage(conn.message)}</span>
+                <span className="lr-ps__conn-feedback-title">{t('providers.conn.failedTitle')}</span>
+                <span className="lr-ps__conn-feedback-message">
+                  {getConnectionFailureMessage(conn.message, locale)}
+                </span>
               </div>
             )}
           </div>
@@ -1329,20 +1355,21 @@ function ProviderDetail({
 
         {detectedModel && (
           <div className="lr-ps__detected-model">
-            实际模型: {detectedModel}
+            {t('providers.field.detectedModel', { model: detectedModel })}
           </div>
         )}
-        {/* ── 中继转接探测结果（A+B 轻检测警告框） ──
-            仅 verdict≠native 时浮框列出 signals，避免给原生 provider 加视觉噪音。 */}
+        {/* ── 中继转接探测结果（A+B 轻检测警告框） ── */}
         {diagnostics && diagnostics.verdict !== 'native' && diagnostics.signals.length > 0 && (
           <div className={`lr-ps__relay-warn lr-ps__relay-warn--${diagnostics.verdict}`}>
             <div className="lr-ps__relay-warn-head">
               <AlertTriangle size={13} />
               <span>
                 {diagnostics.verdict === 'likely_relay'
-                  ? '疑似中继/反代'
-                  : '请求路径存在异常'}
-                <span className="lr-ps__relay-conf">（置信度: {diagnostics.confidence}）</span>
+                  ? t('providers.relay.likelyRelay')
+                  : t('providers.relay.abnormalPath')}
+                <span className="lr-ps__relay-conf">
+                  {t('providers.relay.confidence', { confidence: diagnostics.confidence })}
+                </span>
               </span>
             </div>
             <ul className="lr-ps__relay-signals">
@@ -1356,11 +1383,7 @@ function ProviderDetail({
           </div>
         )}
 
-        {/* ── 深度检测入口 ──
-            只要 transport=anthropic_messages 且检测通过，**始终**显示。
-            原因：A+B 轻探测在 max_tokens=1 小请求下灵敏度有限——反代可能"诚实翻译"
-            导致 verdict=native 漏报。深度检测（prompt cache 探针）才是决定性证据，
-            必须独立暴露入口让用户能主动触发，不依赖 A+B 是否提示可疑。 */}
+        {/* ── 深度检测入口 ── */}
         {diagnostics && provider.transport === 'anthropic_messages' && (
           <div className="lr-ps__relay-deep-section">
             {deepProbe.kind === 'idle' && (
@@ -1368,17 +1391,17 @@ function ProviderDetail({
                 type="button"
                 className="lr-ps__relay-deep-btn"
                 onClick={onDeepCheck}
-                title="发两次相同长 prompt + cache_control 测 prompt cache 命中，决定性识别 Anthropic 反代（~5 秒，消耗少量 token）"
+                title={t('providers.relay.deepBtnTitle')}
               >
-                深度检测（prompt cache 探针）
+                {t('providers.relay.deepBtn')}
                 {diagnostics.verdict === 'native' && (
-                  <span className="lr-ps__relay-deep-hint">— 轻检测未发现可疑，可深度验证</span>
+                  <span className="lr-ps__relay-deep-hint">{t('providers.relay.deepHint')}</span>
                 )}
               </button>
             )}
             {deepProbe.kind === 'running' && (
               <div className="lr-ps__relay-deep-status">
-                <Loader2 size={12} className="spin" /> 正在发两次探针请求...
+                <Loader2 size={12} className="spin" /> {t('providers.relay.deepRunning')}
               </div>
             )}
             {deepProbe.kind === 'error' && (
@@ -1390,18 +1413,16 @@ function ProviderDetail({
               <div className={`lr-ps__relay-deep-result lr-ps__relay-deep-result--${deepProbe.verdict}`}>
                 <div className="lr-ps__relay-deep-head">
                   {deepProbe.verdict === 'native' ? (
-                    <><Check size={12} /> 深度检测：原生 Anthropic（置信度 {deepProbe.confidence}）</>
+                    <><Check size={12} /> {t('providers.relay.deepNative', { confidence: deepProbe.confidence })}</>
                   ) : deepProbe.verdict === 'likely_relay' ? (
-                    <><AlertTriangle size={12} /> 深度检测：确认中继/反代（置信度 {deepProbe.confidence}）</>
+                    <><AlertTriangle size={12} /> {t('providers.relay.deepRelay', { confidence: deepProbe.confidence })}</>
                   ) : (
-                    <><AlertCircle size={12} /> 深度检测：结果不确定</>
+                    <><AlertCircle size={12} /> {t('providers.relay.deepUnknown')}</>
                   )}
                 </div>
                 <div className="lr-ps__relay-deep-cache">
                   cache_creation: {deepProbe.cacheCreate ?? '—'} / cache_read: {deepProbe.cacheRead ?? '—'}
                 </div>
-                {/* signals 列表：把后端的判定依据展开给用户看，
-                    比 message 那句"详见 signals"实用得多。 */}
                 {deepProbe.signals.length > 0 && (
                   <ul className="lr-ps__relay-signals">
                     {deepProbe.signals.map((s, i) => (
@@ -1421,7 +1442,7 @@ function ProviderDetail({
         )}
         {!provider.has_api_key && provider.id !== 'ollama' && provider.id !== 'lmstudio' && (
           <div className="settings-conn-warn">
-            <AlertCircle size={13} /> 未配置 API Key
+            <AlertCircle size={13} /> {t('providers.field.noApiKeyWarn')}
           </div>
         )}
       </section>
@@ -1429,15 +1450,17 @@ function ProviderDetail({
       {/* 模型列表 + 一键发现 */}
       <section className="settings-models-table">
         <div className="settings-table-header">
-          <span className="settings-table-title">已启用模型 ({(provider.models || []).length})</span>
+          <span className="settings-table-title">
+            {t('providers.models.enabledCount', { count: (provider.models || []).length })}
+          </span>
           {/* "+" 和 "获取模型" 用 compact 分组，视觉上贴在一起（中间无间距，中间边界共享）。 */}
           <div className="settings-table-actions lr-ps__actions-group">
             <button
               type="button"
               className="settings-table-action lr-ps__add-model-icon"
               onClick={() => { setEditingModelId(null); setShowAddModel(true) }}
-              title="手动添加单个模型（/v1/models 不返回的小众模型、ollama 本地型号等）"
-              aria-label="手动添加模型"
+              title={t('providers.models.manualAddTitle')}
+              aria-label={t('providers.models.manualAddAria')}
             >
               <Plus size={13} />
             </button>
@@ -1445,9 +1468,9 @@ function ProviderDetail({
               type="button"
               className="settings-table-action lr-ps__discover"
               onClick={() => setShowManage(true)}
-              title="从 API 拉取远端模型列表，按免费/推理/视觉等标签筛选后批量导入"
+              title={t('providers.models.discoverTitle')}
             >
-              <RefreshCw size={13} /> 获取模型
+              <RefreshCw size={13} /> {t('providers.models.discoverBtn')}
             </button>
           </div>
         </div>
@@ -1455,7 +1478,7 @@ function ProviderDetail({
         {(provider.models || []).length === 0 ? (
           <div className="lr-ps__empty">
             <Plus size={14} />
-            <span>尚未启用任何模型，点右上「发现模型」一键拉取，或点「手动添加」自己填</span>
+            <span>{t('providers.models.empty')}</span>
           </div>
         ) : (
           <ModelListGrouped

@@ -1,0 +1,55 @@
+export const shellZhCN = {
+  'app.name': '柳如烟',
+  'window.minimize': '最小化',
+  'window.maximize': '最大化',
+  'window.restore': '还原',
+  'window.close': '关闭',
+
+  'rail.ariaLabel': '主视图切换',
+  'rail.navAriaLabel': '视图导航',
+  'rail.companions': '伙伴',
+  'rail.roundtable': '议事厅',
+  'rail.switchToLight': '切换亮色模式',
+  'rail.switchToDark': '切换暗色模式',
+  'rail.feedback': '交流与反馈',
+  'rail.settings': '设置',
+  'rail.closeSettings': '关闭设置',
+  'rail.runningBadge': '{count} 项进行中',
+
+  'header.collapseSidebar': '收起侧边栏',
+  'header.expandSidebar': '展开侧边栏',
+  'header.defaultWorkspace': '主聊天工作台',
+  'header.sendToCouncilTitle': '带当前对话与工作区拉去议事厅评审',
+  'header.sendToCouncilAria': '拉上会评审',
+  'header.memoryBrowser': '记忆浏览器',
+  'header.cronJobs': '定时任务',
+
+  'shell.backendOffline': '本地后端暂时离线，正在等待自动重连…',
+  'shell.backendExited': '本地后端进程意外退出，正在尝试自动重启恢复…',
+  'shell.rechecking': '检测中…',
+  'shell.retryNow': '立即重试',
+  'shell.loadingUi': '界面载入中...',
+  'shell.loadingRoundtable': '议事厅列表载入中...',
+  'shell.loadingSettings': '设置页载入中...',
+  'shell.loadingCollab': '协作界面载入中...',
+  'shell.loadingMemory': '记忆面板载入中...',
+  'shell.loadingCron': '定时任务面板载入中...',
+
+  'shell.roundtableEmptyTitle': '议事厅',
+  'shell.roundtableEmptyDesc': '从左侧选择一个协作会话，或点击「发起协作」开一场新的',
+  'shell.roundtableEmptyTip': '协作由两名以上角色同台参与',
+
+  'shell.splashConnect': '连接本地协同引擎',
+  'shell.splashLoad': '加载角色与会话脉络',
+  'shell.splashReady': '工作台已就绪',
+
+  'shell.orphanSessionsTitle': '发现归属异常会话',
+  'shell.orphanSessionsDesc': '发现 {count} 个归属异常会话，已从侧栏隐藏，请删除或手动处理。',
+
+  'shell.windowTitle.memory': '记忆浏览器',
+  'shell.windowTitle.createAgent': '创建新角色',
+  'shell.windowTitle.workshop': '人设工坊',
+
+  'shell.handoffSentTitle': '已派单并切回单聊开工',
+  'shell.handoffDraftTitle': '执行任务书已填入单聊草稿',
+} as const

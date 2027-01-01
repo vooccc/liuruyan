@@ -22,6 +22,7 @@ import AccountQuotaCard from './AccountQuotaCard'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../api/chat'
 import type { ComputeAccountItem, ModelCatalogItem } from './types'
 import './compute-accounts.css'
+import { useI18n } from '../i18n'
 
 interface Props {
   providerId: string
@@ -51,6 +52,7 @@ export default function AccountManageModal({
   onClose,
   onAccountsChanged,
 }: Props) {
+  const { t } = useI18n()
   const [accounts, setAccounts] = useState<ComputeAccountItem[]>([])
   const [models, setModels] = useState<ModelCatalogItem[]>([])
   const [enabledModelKeys, setEnabledModelKeys] = useState<Set<string>>(new Set())
@@ -91,14 +93,14 @@ export default function AccountManageModal({
   }, [providerId])
 
   const handleDelete = async (id: string, email: string) => {
-    if (!window.confirm(`确定要移除账号 ${email} 吗？`)) return
+    if (!window.confirm(t('compute.modal.confirmDelete', { email: email }))) return
     setDeletingId(id)
     try {
       await deleteAccount(providerId, id)
       await loadData()
       onAccountsChanged()
     } catch (e: any) {
-      alert(`删除账号失败: ${e.message}`)
+      alert(t('compute.modal.errDelete', { msg: e.message }))
     } finally {
       setDeletingId(null)
     }
@@ -112,14 +114,14 @@ export default function AccountManageModal({
       if (res.ok) {
         setTestResult({
           ok: true,
-          msg: `连接通畅！已连接账号: ${res.email || '正常'}，生效模型: ${res.model_count || models.length} 款`,
+          msg: t('compute.modal.testOkMsg', { email: res.email || t('compute.modal.testOkNormal'), count: res.model_count || models.length }),
           latency_ms: res.latency_ms,
         })
       } else {
-        setTestResult({ ok: false, msg: res.error || '测试连接失败' })
+        setTestResult({ ok: false, msg: res.error || t('compute.modal.errTestFailed') })
       }
     } catch (e: any) {
-      setTestResult({ ok: false, msg: e.message || '测试连接异常' })
+      setTestResult({ ok: false, msg: e.message || t('compute.modal.errTestException') })
     } finally {
       setTesting(false)
     }
@@ -130,11 +132,11 @@ export default function AccountManageModal({
     try {
       await setEnabledModels(providerId, Array.from(nextSet))
       window.dispatchEvent(new CustomEvent(MODELS_CATALOG_CHANGED_EVENT))
-      setSaveStatus('已自动同步生效')
+      setSaveStatus(t('compute.common.autoSaved'))
       setTimeout(() => setSaveStatus(null), 2500)
     } catch (err: any) {
       console.error('保存模型配置失败', err)
-      setSaveStatus('保存失败')
+      setSaveStatus(t('compute.common.saveFailed'))
     }
   }
 
@@ -176,9 +178,9 @@ export default function AccountManageModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={{ fontSize: '18px' }}>⚡</span>
             <div>
-              <h2 className="ca-modal-title">{providerName} 插件管理</h2>
+              <h2 className="ca-modal-title">{t('compute.modal.title', { providerName: providerName })}</h2>
               <p className="ca-modal-subtitle">
-                OAuth2 账号连接池、测速诊断与模型展示配置（Cursor-byok 风格）
+                {t('compute.modal.subtitle')}
               </p>
             </div>
           </div>
@@ -194,14 +196,14 @@ export default function AccountManageModal({
             onClick={() => setActiveTab('accounts')}
             className={`ca-modal-tab-btn ${activeTab === 'accounts' ? 'active' : ''}`}
           >
-            <Clock size={14} /> 已配置账号 ({accounts.length})
+            <Clock size={14} /> {t('compute.modal.tabAccounts', { count: accounts.length })}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('models')}
             className={`ca-modal-tab-btn ${activeTab === 'models' ? 'active' : ''}`}
           >
-            <Sparkles size={14} /> 模型展示配置 ({enabledModelKeys.size}/{models.length})
+            <Sparkles size={14} /> {t('compute.modal.tabModels', { enabled: enabledModelKeys.size, total: models.length })}
           </button>
         </div>
 
@@ -210,7 +212,7 @@ export default function AccountManageModal({
           {loading ? (
             <div className="ca-empty-box">
               <Loader2 size={24} className="animate-spin" style={{ color: 'var(--primary-color)' }} />
-              <span style={{ fontSize: '13px' }}>正在加载账号与模型配置...</span>
+              <span style={{ fontSize: '13px' }}>{t('compute.modal.loading')}</span>
             </div>
           ) : activeTab === 'accounts' ? (
             <>
@@ -218,10 +220,10 @@ export default function AccountManageModal({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', background: 'var(--bg-secondary)', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
                 <div>
                   <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-color)' }}>
-                    网关连通性测试
+                    {t('compute.modal.gatewayTestTitle')}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                    向 Google Antigravity 服务端发起轻量探测，检测 Token 与网络延迟
+                    {t('compute.modal.gatewayTestDesc')}
                   </div>
                 </div>
 
@@ -232,7 +234,7 @@ export default function AccountManageModal({
                   className="ca-btn ca-btn-secondary ca-btn-sm"
                 >
                   <Zap size={13} style={{ color: 'var(--primary-color)' }} />
-                  {testing ? '正在测试...' : '开始测速'}
+                  {testing ? t('compute.modal.testing') : t('compute.modal.startTest')}
                 </button>
               </div>
 
@@ -262,9 +264,9 @@ export default function AccountManageModal({
               <div className="ca-accounts-list">
                 {accounts.length === 0 ? (
                   <div className="ca-empty-box">
-                    <p className="ca-empty-title">暂无已登录账号</p>
+                    <p className="ca-empty-title">{t('compute.modal.emptyTitle')}</p>
                     <p className="ca-empty-desc">
-                      请点击外层的「+ 添加账号」按钮，在 Google 页面完成授权登录后即可自动接入。
+                      {t('compute.modal.emptyDesc')}
                     </p>
                   </div>
                 ) : (
@@ -290,7 +292,7 @@ export default function AccountManageModal({
 
                           <div className="ca-account-details">
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              <span className="ca-account-name">{acc.name || 'Google 账号'}</span>
+                              <span className="ca-account-name">{acc.name || t('compute.modal.googleAccountFallback')}</span>
                               <span
                                 className={`ca-status-badge ${
                                   isCooling
@@ -301,7 +303,7 @@ export default function AccountManageModal({
                                 }`}
                                 style={{ fontSize: '10px', padding: '1px 6px' }}
                               >
-                                {isCooling ? '冷却降温中' : isExpired ? '凭据过期' : '健康活跃'}
+                                {isCooling ? t('compute.modal.statusCooling') : isExpired ? t('compute.modal.statusExpired') : t('compute.modal.statusHealthy')}
                               </span>
                             </div>
                             <span className="ca-account-email">{acc.email}</span>
@@ -313,10 +315,10 @@ export default function AccountManageModal({
                               onClick={() => handleDelete(acc.id, acc.email)}
                               disabled={deletingId === acc.id}
                               className="ca-btn ca-btn-danger ca-btn-sm"
-                              title="移除此账号"
+                              title={t('compute.modal.removeAccountTip')}
                             >
                               <Trash2 size={13} />
-                              {deletingId === acc.id ? '正在移除...' : '移除'}
+                              {deletingId === acc.id ? t('compute.modal.removing') : t('compute.modal.remove')}
                             </button>
                           </div>
                         </div>
@@ -350,7 +352,7 @@ export default function AccountManageModal({
                 type="text"
                 value={searchModel}
                 onChange={(e) => setSearchModel(e.target.value)}
-                placeholder="搜索模型（如 claude, gemini-2.5-pro, flash, imagen...）"
+                placeholder={t('compute.modal.searchModelsPlaceholder')}
                 className="ca-model-search"
                 style={{ marginBottom: '10px' }}
               />
@@ -370,8 +372,8 @@ export default function AccountManageModal({
                 gap: '8px',
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)' }}>
-                  <span>已启用展示：<strong style={{ color: 'var(--primary-color)' }}>{enabledModelKeys.size}</strong> / {models.length} 款模型</span>
-                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>(仅勾选的本渠道模型会出现在聊天选择器中，置顶优先展示)</span>
+                  <span>{t('compute.modal.enabledDisplayPrefix')}<strong style={{ color: 'var(--primary-color)' }}>{enabledModelKeys.size}</strong> {t('compute.modal.enabledDisplaySuffix', { total: models.length })}</span>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{t('compute.modal.enabledDisplayHint')}</span>
                   {saveStatus && (
                     <span style={{
                       fontSize: '11px',
@@ -395,27 +397,27 @@ export default function AccountManageModal({
                     onClick={handleSelectRecommendedOnly}
                     className="ca-btn ca-btn-secondary ca-btn-sm"
                     style={{ fontSize: '11px', padding: '4px 10px' }}
-                    title="仅勾选推荐的核心模型（Gemini 3.8/3.7/3.6、Gemini 3.1 Pro、Claude 4.6、GPT-OSS 等）"
+                    title={t('compute.modal.selectRecTip')}
                   >
-                    ⭐ 仅选推荐 ({RECOMMENDED_PRO_MODELS.length}款)
+                    {t('compute.modal.selectRecBtn', { count: RECOMMENDED_PRO_MODELS.length })}
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectAll}
                     className="ca-btn ca-btn-secondary ca-btn-sm"
                     style={{ fontSize: '11px', padding: '4px 10px' }}
-                    title="勾选展示全部模型"
+                    title={t('compute.modal.selectAllTip')}
                   >
-                    全选
+                    {t('compute.common.selectAll')}
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectNone}
                     className="ca-btn ca-btn-secondary ca-btn-sm"
                     style={{ fontSize: '11px', padding: '4px 10px' }}
-                    title="取消勾选所有模型"
+                    title={t('compute.modal.selectNoneTip')}
                   >
-                    全不选
+                    {t('compute.common.selectNone')}
                   </button>
                 </div>
               </div>
@@ -468,18 +470,18 @@ export default function AccountManageModal({
                             onChange={() => {}} // 由卡片 onClick 处理
                             style={{ cursor: 'pointer', accentColor: 'var(--primary-color)' }}
                           />
-                          <span>{isEnabled ? '显示' : '隐藏'}</span>
+                          <span>{isEnabled ? t('compute.modal.modelVisible') : t('compute.modal.modelHidden')}</span>
                         </div>
                       </div>
 
                       <div className="ca-model-tags">
                         {m.context_window && (
                           <span className="ca-tag-pill highlight">
-                            {Math.round(m.context_window / 1024)}k 上下文
+                            {t('compute.modal.contextK', { size: Math.round(m.context_window / 1024) })}
                           </span>
                         )}
-                        {m.vision && <span className="ca-tag-pill">视觉/多模态</span>}
-                        {m.tools && <span className="ca-tag-pill">工具调用</span>}
+                        {m.vision && <span className="ca-tag-pill">{t('compute.modal.visionTag')}</span>}
+                        {m.tools && <span className="ca-tag-pill">{t('compute.modal.toolsTag')}</span>}
                       </div>
                     </div>
                   )
@@ -491,13 +493,13 @@ export default function AccountManageModal({
 
         {/* Modal Footer */}
         <div className="ca-modal-footer">
-          <span>支持多账号并发轮询与 429 故障转移 · 模型配置即刻生效</span>
+          <span>{t('compute.modal.footerNote')}</span>
           <button
             type="button"
             onClick={onClose}
             className="ca-btn ca-btn-secondary ca-btn-sm"
           >
-            完成
+            {t('compute.common.done')}
           </button>
         </div>
       </div>

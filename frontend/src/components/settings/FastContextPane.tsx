@@ -23,8 +23,10 @@ import {
 } from '../../api/fast_context'
 import { listProviders, type ProviderView } from '../../api/providers'
 import { MODELS_CATALOG_CHANGED_EVENT } from '../../api/chat'
+import { useI18n } from '../../i18n'
 
 export default function FastContextPane() {
+  const { t } = useI18n()
   const [data, setData] = useState<FastContextSettingsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadErr, setLoadErr] = useState<string | null>(null)
@@ -136,12 +138,12 @@ export default function FastContextPane() {
         setDevinLocalAccount(acc)
         setSyncMsg({
           type: 'ok',
-          text: acc ? `已读取账号 ${acc}，点击保存生效` : `已读取 (${res.masked})，点击保存生效`,
+          text: acc ? t('settingsOps.fc.syncOkAccount', { acc: acc }) : t('settingsOps.fc.syncOkMasked', { masked: res.masked }),
         })
       } else {
         setSyncMsg({
           type: 'err',
-          text: res.error || '未在本地检测到有效 Token',
+          text: res.error || t('settingsOps.fc.syncNoToken'),
         })
       }
     } catch (e) {
@@ -180,16 +182,16 @@ export default function FastContextPane() {
 
   const poolAccountOptions = useMemo<TransportOption<string>[]>(() => {
     const primaryName =
-      data?.compute_pool_devin?.primary_label || data?.compute_pool_devin?.primary_email || '主力账号'
+      data?.compute_pool_devin?.primary_label || data?.compute_pool_devin?.primary_email || t('settingsOps.fc.primaryFallback')
     const opts: TransportOption<string>[] = [
       {
         value: '',
-        label: `自动跟随主力（${primaryName}）`,
-        hint: poolAccounts.length > 1 ? `池中 ${poolAccounts.length} 个账号，异常自动轮换` : '自动同步算力账号池主力节点',
+        label: t('settingsOps.fc.poolAutoLabel', { name: primaryName }),
+        hint: poolAccounts.length > 1 ? t('settingsOps.fc.poolAutoHintMulti', { count: poolAccounts.length }) : t('settingsOps.fc.poolAutoHintSingle'),
       },
     ]
     for (const acc of poolAccounts) {
-      const roleTag = acc.is_primary ? '主力' : '备用'
+      const roleTag = acc.is_primary ? t('settingsOps.fc.rolePrimary') : t('settingsOps.fc.roleBackup')
       opts.push({
         value: acc.id,
         label: `${acc.name} · ${roleTag}`,
@@ -243,7 +245,7 @@ export default function FastContextPane() {
     return (
       <div className="voice-settings-loading">
         <Loader2 className="spinning" size={24} />
-        <span>正在加载 Fast Context 配置…</span>
+        <span>{t('settingsOps.fc.loading')}</span>
       </div>
     )
   }
@@ -253,11 +255,11 @@ export default function FastContextPane() {
       <div className="voice-settings-error">
         <AlertCircle size={20} />
         <div className="voice-settings-error-text">
-          <strong>加载配置失败</strong>
+          <strong>{t('settingsOps.fc.loadFailed')}</strong>
           <p>{loadErr}</p>
         </div>
         <button type="button" className="btn-secondary btn-sm" onClick={refreshConfig}>
-          重试
+          {t('settingsOps.common.retry')}
         </button>
       </div>
     )
@@ -280,13 +282,13 @@ export default function FastContextPane() {
         </div>
         <div className="voice-settings-hero-text">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h2 style={{ fontSize: 17, fontWeight: 600 }}>Fast Context 代码探索</h2>
+            <h2 style={{ fontSize: 17, fontWeight: 600 }}>{t('settingsOps.fc.title')}</h2>
             <span className="fc-badge-recommended" style={{ fontSize: 11 }}>
-              子代理
+              {t('settingsOps.fc.subagentBadge')}
             </span>
           </div>
           <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-            多轮语义代码探索引擎，可在对话中自动检索代码库并精准定位实现与定义。
+            {t('settingsOps.fc.desc')}
           </p>
         </div>
       </header>
@@ -295,7 +297,7 @@ export default function FastContextPane() {
       <section className="voice-settings-section">
         <div className="voice-settings-section-title">
           <Layers size={16} />
-          <h3>检索推演引擎</h3>
+          <h3>{t('settingsOps.fc.engineSection')}</h3>
         </div>
 
         <div className="fc-modes-stack">
@@ -310,11 +312,11 @@ export default function FastContextPane() {
               </span>
               <div className="fc-mode-info">
                 <div className="fc-mode-title-row">
-                  <span className="fc-mode-title">跟随当前会话模型</span>
-                  <span className="fc-badge-recommended">推荐 · 默认</span>
+                  <span className="fc-mode-title">{t('settingsOps.fc.modeSessionTitle')}</span>
+                  <span className="fc-badge-recommended">{t('settingsOps.fc.modeSessionBadge')}</span>
                 </div>
                 <p className="fc-mode-desc">
-                  直接继承主聊天窗口正在使用的模型（如 Claude Fable 5.1、GPT‑6 Astra、GLM 5.3 等），随对话切换无缝生效，开箱即用。
+                  {t('settingsOps.fc.modeSessionDesc')}
                 </p>
               </div>
             </div>
@@ -331,11 +333,11 @@ export default function FastContextPane() {
               </span>
               <div className="fc-mode-info">
                 <div className="fc-mode-title-row">
-                  <span className="fc-mode-title">指定独立模型服务商</span>
-                  <span className="fc-badge-custom">自选模型</span>
+                  <span className="fc-mode-title">{t('settingsOps.fc.modeCustomTitle')}</span>
+                  <span className="fc-badge-custom">{t('settingsOps.fc.modeCustomBadge')}</span>
                 </div>
                 <p className="fc-mode-desc">
-                  为代码探索挑选专精代码推演的模型（如 DeepSeek-V4.1-Flash、GLM 5.3 Flash 等），独立于聊天会话。
+                  {t('settingsOps.fc.modeCustomDesc')}
                 </p>
               </div>
             </div>
@@ -361,7 +363,7 @@ export default function FastContextPane() {
                         color: 'var(--text-color)',
                       }}
                     >
-                      模型服务商 (Provider)
+                      {t('settingsOps.fc.providerLabel')}
                     </label>
                     <select
                       value={customProvider}
@@ -377,10 +379,10 @@ export default function FastContextPane() {
                       className="voice-input"
                       style={{ width: '100%', height: 36 }}
                     >
-                      <option value="">请选择模型服务商…</option>
+                      <option value="">{t('settingsOps.fc.selectProvider')}</option>
                       {enabledProviders.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name || p.id} ({p.models.length} 个模型)
+                          {t('settingsOps.fc.providerModelCount', { name: p.name || p.id, count: p.models.length })}
                         </option>
                       ))}
                     </select>
@@ -397,7 +399,7 @@ export default function FastContextPane() {
                       }}
                     >
                       <label style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-color)' }}>
-                        模型名称 (Model)
+                        {t('settingsOps.fc.modelLabel')}
                       </label>
                       <button
                         type="button"
@@ -411,7 +413,7 @@ export default function FastContextPane() {
                           padding: 0,
                         }}
                       >
-                        {customModelManual ? '选择列表模型' : '手动输入模型 ID'}
+                        {customModelManual ? t('settingsOps.fc.pickFromList') : t('settingsOps.fc.manualModelInput')}
                       </button>
                     </div>
 
@@ -420,7 +422,7 @@ export default function FastContextPane() {
                         type="text"
                         value={customModel}
                         onChange={(e) => setCustomModel(e.target.value)}
-                        placeholder="例如 deepseek-chat, qwen2.5-coder-32b-instruct"
+                        placeholder={t('settingsOps.fc.modelPlaceholder')}
                         className="voice-input"
                         style={{ width: '100%', height: 36 }}
                       />
@@ -431,7 +433,7 @@ export default function FastContextPane() {
                         className="voice-input"
                         style={{ width: '100%', height: 36 }}
                       >
-                        <option value="">请选择具体模型…</option>
+                        <option value="">{t('settingsOps.fc.selectModel')}</option>
                         {currentProviderModels.map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.name || m.id}
@@ -453,7 +455,7 @@ export default function FastContextPane() {
                   }}
                 >
                   <Cpu size={13} color="#818cf8" />
-                  <span>当前生效：</span>
+                  <span>{t('settingsOps.fc.activeLabel')}</span>
                   <code
                     style={{
                       background: 'var(--bg-card, rgba(255,255,255,0.06))',
@@ -464,7 +466,7 @@ export default function FastContextPane() {
                     }}
                   >
                     {customProvider ? `[${customProvider}] ` : ''}
-                    {customModel || '未选择具体模型'}
+                    {customModel || t('settingsOps.fc.noModelSelected')}
                   </code>
                 </div>
               </div>
@@ -484,16 +486,16 @@ export default function FastContextPane() {
                 <div className="fc-mode-title-row">
                   <span className="fc-mode-title">
                     <DevinLogoIcon size={16} />
-                    <span>Devin 官方子代理 (Devstral)</span>
+                    <span>{t('settingsOps.fc.modeDevinTitle')}</span>
                   </span>
                   {data?.compute_pool_devin?.available ? (
-                    <span className="fc-badge-recommended">已连通算力池</span>
+                    <span className="fc-badge-recommended">{t('settingsOps.fc.modeDevinPoolBadge')}</span>
                   ) : (
-                    <span className="fc-badge-backup">实验 · 外部备选</span>
+                    <span className="fc-badge-backup">{t('settingsOps.fc.modeDevinExpBadge')}</span>
                   )}
                 </div>
                 <p className="fc-mode-desc">
-                  使用 Devin 官方云端 SWE-grep 深度代码检索子代理
+                  {t('settingsOps.fc.modeDevinDesc')}
                 </p>
               </div>
             </div>
@@ -503,7 +505,7 @@ export default function FastContextPane() {
               <div className="fc-mode-subpanel" onClick={(e) => e.stopPropagation()}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-color)' }}>
-                    凭据来源：
+                    {t('settingsOps.fc.authSourceLabel')}
                   </span>
                   <div className="fc-segmented-control">
                     <button
@@ -511,7 +513,7 @@ export default function FastContextPane() {
                       className={`fc-segment-item ${devinAuthSource === 'compute_pool' ? 'active' : ''}`}
                       onClick={() => setDevinAuthSource('compute_pool')}
                     >
-                      <span>算力账号池</span>
+                      <span>{t('settingsOps.fc.authPool')}</span>
                       {data?.compute_pool_devin?.available && (
                         <span className="fc-segment-badge">
                           {data.compute_pool_devin.account_count}
@@ -523,7 +525,7 @@ export default function FastContextPane() {
                       className={`fc-segment-item ${devinAuthSource === 'manual' ? 'active' : ''}`}
                       onClick={() => setDevinAuthSource('manual')}
                     >
-                      <span>本机登录态</span>
+                      <span>{t('settingsOps.fc.authManual')}</span>
                     </button>
                   </div>
                 </div>
@@ -540,19 +542,19 @@ export default function FastContextPane() {
                           color: 'var(--text-color)',
                         }}
                       >
-                        使用账号
+                        {t('settingsOps.fc.poolAccountLabel')}
                       </label>
                       <TransportDropdown
                         value={devinAccountId}
                         options={poolAccountOptions}
                         onChange={setDevinAccountId}
-                        ariaLabel="选择 Devin 算力账号"
+                        ariaLabel={t('settingsOps.fc.poolAccountAria')}
                         fullWidth
                       />
                     </div>
                   ) : (
                     <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      算力账号池暂无 Devin 账号，请先前往「算力账号 → Devin」登录
+                      {t('settingsOps.fc.poolEmptyHint')}
                     </span>
                   )
                 ) : (
@@ -570,7 +572,7 @@ export default function FastContextPane() {
                         {data?.detected_devin?.installed ? (
                           <span className="search-card-detected-pill" title={data.detected_devin.path}>
                             <ShieldCheck size={13} />
-                            本机 Devin{localDevinVersion ? ` v${localDevinVersion}` : ''}
+                            {t('settingsOps.fc.localDevinLabel')}{localDevinVersion ? ` v${localDevinVersion}` : ''}
                             {devinLocalAccount ? ` · ${devinLocalAccount}` : ''}
                           </span>
                         ) : devinLocalAccount ? (
@@ -580,7 +582,7 @@ export default function FastContextPane() {
                           </span>
                         ) : (
                           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                            未检测到本机 Devin 客户端
+                            {t('settingsOps.fc.localDevinMissing')}
                           </span>
                         )}
                       </div>
@@ -592,7 +594,7 @@ export default function FastContextPane() {
                         disabled={syncingToken}
                       >
                         <RefreshCw size={12} className={syncingToken ? 'spin' : ''} />
-                        <span>{syncingToken ? '读取中…' : '获取本机登录态'}</span>
+                        <span>{syncingToken ? t('settingsOps.search.syncing') : t('settingsOps.search.syncBtn')}</span>
                       </button>
                     </div>
 
@@ -621,7 +623,7 @@ export default function FastContextPane() {
                         type="button"
                         className="toolbar-action-btn"
                         onClick={() => setShowToken((prev) => !prev)}
-                        title={showToken ? '隐藏' : '显示'}
+                        title={showToken ? t('settingsOps.common.hide') : t('settingsOps.common.show')}
                         style={{ flexShrink: 0, height: 36, width: 36 }}
                       >
                         {showToken ? <Eye size={14} /> : <EyeOff size={14} />}
@@ -639,12 +641,12 @@ export default function FastContextPane() {
       <section className="voice-settings-section" style={{ marginTop: 22 }}>
         <div className="voice-settings-section-title">
           <Sliders size={16} />
-          <h3>多轮推演上限 (Max Turns)</h3>
+          <h3>{t('settingsOps.fc.turnsSection')}</h3>
         </div>
 
         <div className="fc-card" style={{ padding: '14px 18px' }}>
           <div className="fc-turns-row">
-            <span className="fc-turns-label">单次探索最大轮数：</span>
+            <span className="fc-turns-label">{t('settingsOps.fc.turnsLabel')}</span>
             <div className="fc-segmented-control">
               {[1, 2, 3, 4, 5].map((turns) => (
                 <button
@@ -653,14 +655,14 @@ export default function FastContextPane() {
                   className={`fc-segment-item ${maxTurns === turns ? 'active' : ''}`}
                   onClick={() => setMaxTurns(turns)}
                 >
-                  <span>{turns} 轮</span>
-                  {turns === 3 && <span className="fc-segment-badge">推荐</span>}
+                  <span>{t('settingsOps.fc.turnSingle', { turns: turns })}</span>
+                  {turns === 3 && <span className="fc-segment-badge">{t('settingsOps.fc.recBadge')}</span>}
                 </button>
               ))}
             </div>
           </div>
           <p className="fc-turns-hint" style={{ marginTop: 2 }}>
-            设定 Fast Context 智能体的多轮推演循环上限。通常 2~3 轮已能精准定位全部关键符号与代码区间；若项目规模庞大或代码层级较深，可适度调高至 4~5 轮。
+            {t('settingsOps.fc.turnsHint')}
           </p>
         </div>
       </section>
@@ -676,10 +678,10 @@ export default function FastContextPane() {
           {saving ? (
             <>
               <Loader2 size={14} className="spinning" />
-              <span>保存中…</span>
+              <span>{t('settingsOps.common.savingEllipsis')}</span>
             </>
           ) : (
-            <span>保存配置</span>
+            <span>{t('settingsOps.common.saveConfig')}</span>
           )}
         </button>
 
@@ -688,19 +690,19 @@ export default function FastContextPane() {
           {isDirty && !saving && !saveSuccess && (
             <span className="fc-save-dirty-hint">
               <span className="fc-dirty-dot" />
-              <span>有未保存的配置更改</span>
+              <span>{t('settingsOps.fc.dirtyHint')}</span>
             </span>
           )}
           {saveSuccess && (
             <span className="fc-save-success-hint">
               <CheckCircle2 size={14} />
-              <span>配置已保存并即时生效</span>
+              <span>{t('settingsOps.fc.saveSuccess')}</span>
             </span>
           )}
           {saveErr && (
             <span className="fc-save-error-hint">
               <AlertCircle size={14} />
-              <span>保存失败：{saveErr}</span>
+              <span>{t('settingsOps.common.saveFailedDetail', { err: saveErr })}</span>
             </span>
           )}
         </div>

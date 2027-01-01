@@ -37,6 +37,7 @@ const ComputerUseSettings = lazy(() => import('./ComputerUseSettings'))
 const AppearanceSettings = lazy(() => import('./AppearanceSettings'))
 const UpdateSettings = lazy(() => import('./UpdateSettings'))
 import { useResizableWidth, ResizeHandle } from '../useResizableWidth'
+import { useI18n, type TranslationKey } from '../../i18n'
 
 const SkillPanel = lazy(() => import('../SkillPanel'))
 // 算力账号面板（动态懒加载；模块缺失时降级为空面板，不阻塞设置页）
@@ -67,141 +68,141 @@ export type SettingsTab =
 
 interface TabDef {
   id: SettingsTab
-  label: string
+  labelKey: TranslationKey
   icon: React.ReactNode
-  description?: string
+  descriptionKey: TranslationKey
 }
 
 interface TabGroupDef {
   id: string
-  label: string
+  labelKey: TranslationKey
   items: TabDef[]
 }
 
 const TAB_GROUPS: TabGroupDef[] = [
   {
     id: 'models',
-    label: '模型与算力',
+    labelKey: 'settings.group.models',
     items: [
       {
         id: 'providers',
-        label: '模型服务',
+        labelKey: 'settings.tab.providers.label',
         icon: <Hexagon size={16} />,
-        description: '按 provider 分组管理，支持一键发现免费模型',
+        descriptionKey: 'settings.tab.providers.desc',
       },
       {
         id: 'compute_accounts',
-        label: '算力账号',
+        labelKey: 'settings.tab.compute_accounts.label',
         icon: <Server size={16} />,
-        description: '直接关联登录 Google / Codex / Grok 等官方账号，免 API Key 享受高额免费/订阅算力',
+        descriptionKey: 'settings.tab.compute_accounts.desc',
       },
       {
         id: 'gateway',
-        label: '模型共享',
+        labelKey: 'settings.tab.gateway.label',
         icon: <CloudKey size={16} />,
-        description: '把柳如烟变成本地 LLM 网关，让外部客户端（Cursor / 终端工具等）共用柳如烟 provider 池',
+        descriptionKey: 'settings.tab.gateway.desc',
       },
     ],
   },
   {
     id: 'capabilities',
-    label: '能力与安全',
+    labelKey: 'settings.group.capabilities',
     items: [
       {
         id: 'tools',
-        label: '工具',
+        labelKey: 'settings.tab.tools.label',
         icon: <ToolInspectIcon size={16} />,
-        description: '查看内置/MCP/IDE 工具的 description 与 schema，按角色配工具白名单',
+        descriptionKey: 'settings.tab.tools.desc',
       },
       {
         id: 'skills',
-        label: '技能',
+        labelKey: 'settings.tab.skills.label',
         icon: <Wrench size={16} />,
-        description: '全局技能池 / 角色装备 / 技能市场',
+        descriptionKey: 'settings.tab.skills.desc',
       },
       {
         id: 'mcp',
-        label: 'MCP',
+        labelKey: 'settings.tab.mcp.label',
         icon: <McpIcon size={15} />,
-        description: '通过 Model Context Protocol 接入第三方工具',
+        descriptionKey: 'settings.tab.mcp.desc',
       },
       {
         id: 'permissions',
-        label: '权限',
+        labelKey: 'settings.tab.permissions.label',
         icon: <ShieldCheck size={16} />,
-        description: '按角色配置文件 / 命令 / 后端代码权限',
+        descriptionKey: 'settings.tab.permissions.desc',
       },
       {
         id: 'computer_use',
-        label: '电脑控制',
+        labelKey: 'settings.tab.computer_use.label',
         icon: <Monitor size={16} />,
-        description: '让 AI 截屏 / 点击 / 键入 — 总开关、动作黑名单、限流、立即停止',
+        descriptionKey: 'settings.tab.computer_use.desc',
       },
     ],
   },
   {
     id: 'connect',
-    label: '连接与协作',
+    labelKey: 'settings.group.connect',
     items: [
       {
         id: 'acp',
-        label: '外部智能体',
+        labelKey: 'settings.tab.acp.label',
         icon: <Terminal size={16} />,
-        description: '通过官方 ACP / 原生 CLI 接入 Antigravity / Codex / Claude Code / Gemini CLI 为工作角色',
+        descriptionKey: 'settings.tab.acp.desc',
       },
       {
         id: 'channels',
-        label: '频道',
+        labelKey: 'settings.tab.channels.label',
         icon: <Radio size={16} />,
-        description: 'IM 接入与对外通道',
+        descriptionKey: 'settings.tab.channels.desc',
       },
       {
         id: 'remote',
-        label: '远程访问',
+        labelKey: 'settings.tab.remote.label',
         icon: <Smartphone size={16} />,
-        description: '让外部设备（手机 / 出差笔记本）通过 Tailscale 等私网访问完整柳如烟 UI + PWA 添加到主屏',
+        descriptionKey: 'settings.tab.remote.desc',
       },
     ],
   },
   {
     id: 'system',
-    label: '记忆与系统',
+    labelKey: 'settings.group.system',
     items: [
       {
         id: 'appearance',
-        label: '外观与显示',
+        labelKey: 'settings.tab.appearance.label',
         icon: <Palette size={16} />,
-        description: '配色主题、聊天正文字号与字体风格、界面整体缩放',
+        descriptionKey: 'settings.tab.appearance.desc',
       },
       {
         id: 'embedding',
-        label: '长期记忆',
+        labelKey: 'settings.tab.embedding.label',
         icon: <Brain size={16} />,
-        description: '给 recall_memory 升级向量语义检索（embedding，可选）',
+        descriptionKey: 'settings.tab.embedding.desc',
       },
       {
         id: 'lry',
-        label: '工作区',
+        labelKey: 'settings.tab.lry.label',
         icon: <FolderOpen size={16} />,
-        description: '查看柳如烟在本项目积累的规则、工作流、记忆与笔记（.lry/）',
+        descriptionKey: 'settings.tab.lry.desc',
       },
       {
         id: 'aux',
-        label: '辅助功能',
+        labelKey: 'settings.tab.aux.label',
         icon: <Wand2 size={16} />,
-        description: '翻译 / 流式语音 / 语音转写 / 语音输出（TTS）/ 搜索引擎 / 代码探索',
+        descriptionKey: 'settings.tab.aux.desc',
       },
       {
         id: 'observability',
-        label: '运行观测',
+        labelKey: 'settings.tab.observability.label',
         icon: <Activity size={16} />,
-        description: '每日 Token 用量趋势、工具调用数据、健康洞察与 Prompt Cache 命中率',
+        descriptionKey: 'settings.tab.observability.desc',
       },
       {
         id: 'updates',
-        label: '版本更新',
+        labelKey: 'settings.tab.updates.label',
         icon: <RefreshCw size={16} />,
-        description: '检测新版本、在线更新与历史发布日志',
+        descriptionKey: 'settings.tab.updates.desc',
       },
     ],
   },
@@ -236,6 +237,7 @@ export default function SettingsView({
   focusAgentId,
   activeSessionId,
 }: SettingsViewProps) {
+  const { t } = useI18n()
   const [tab, setTab] = useState<SettingsTab>(() => {
     const raw = initialTab ?? 'providers'
     return raw
@@ -261,27 +263,30 @@ export default function SettingsView({
       {/* ======= 左侧：设置分类 tab ======= */}
       <aside
         className="settings-tabs"
-        aria-label="设置分类"
+        aria-label={t('settings.tabsAria')}
         style={{ ['--settings-tabs-width' as string]: `${tabsWidth}px` } as React.CSSProperties}
       >
         <nav className="settings-tabs-list">
-          {TAB_GROUPS.map((group) => (
-            <div key={group.id} className="settings-tab-group" role="group" aria-label={group.label}>
-              <div className="settings-tab-group-label">{group.label}</div>
-              {group.items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`settings-tab-item ${tab === item.id ? 'active' : ''}`}
-                  onClick={() => setTab(item.id)}
-                  title={item.description}
-                >
-                  <span className="settings-tab-icon">{item.icon}</span>
-                  <span className="settings-tab-label">{item.label}</span>
-                </button>
-              ))}
-            </div>
-          ))}
+          {TAB_GROUPS.map((group) => {
+            const groupLabel = t(group.labelKey)
+            return (
+              <div key={group.id} className="settings-tab-group" role="group" aria-label={groupLabel}>
+                <div className="settings-tab-group-label">{groupLabel}</div>
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`settings-tab-item ${tab === item.id ? 'active' : ''}`}
+                    onClick={() => setTab(item.id)}
+                    title={t(item.descriptionKey)}
+                  >
+                    <span className="settings-tab-icon">{item.icon}</span>
+                    <span className="settings-tab-label">{t(item.labelKey)}</span>
+                  </button>
+                ))}
+              </div>
+            )
+          })}
         </nav>
         <ResizeHandle {...tabsResizeProps} />
       </aside>
@@ -297,9 +302,9 @@ export default function SettingsView({
                 ? 'tab-lry-workspace'
                 : ''
         }`}
-        aria-label="设置内容"
+        aria-label={t('settings.contentAria')}
       >
-        <Suspense fallback={<div className="empty-state">面板载入中…</div>}>
+        <Suspense fallback={<div className="empty-state">{t('settings.loadingPanel')}</div>}>
           {tab === 'providers' && <ProviderSettings />}
           {tab === 'compute_accounts' && <ComputeAccountsPanel />}
           {tab === 'channels' && <ChannelsSettings />}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ContentSegment, Message as MessageType } from '../api/chat'
 import { tryParseAskPayload, type AskStatesByAskId } from './runtimeBlocks'
 import type { AskUserQuestionPayload } from './AskUserQuestionCard'
+import { t, type Locale } from '../i18n'
 
 export interface ActivePendingAsk {
   askId: string
@@ -123,11 +124,13 @@ export function deriveStreamWaitingStatus({
   segments,
   content,
   askStatesByAskId,
+  locale,
 }: {
   isStreaming: boolean
   segments?: ContentSegment[]
   content?: string
   askStatesByAskId?: AskStatesByAskId
+  locale?: Locale
 }): StreamWaitingStatus | null {
   if (!isStreaming) return null
 
@@ -138,7 +141,7 @@ export function deriveStreamWaitingStatus({
   if (pendingAsk) {
     return {
       phase: 'waiting_choice',
-      label: '等待你的选择…',
+      label: t('chat.stream.waitingChoice', undefined, locale),
       showElapsed: false,
       resetKey: `waiting_choice:${pendingAsk.askId}`,
     }
@@ -149,7 +152,7 @@ export function deriveStreamWaitingStatus({
   if (!hasAnyMeaningful && !(content || '').trim()) {
     return {
       phase: 'waiting_first',
-      label: '思考中…',
+      label: t('chat.stream.thinking', undefined, locale),
       showElapsed: true,
       resetKey: 'waiting_first',
     }
@@ -179,14 +182,14 @@ export function deriveStreamWaitingStatus({
         }
         return {
           phase: 'continuing_stream',
-          label: '继续处理中…',
+          label: t('chat.stream.continuing', undefined, locale),
           showElapsed: true,
           resetKey: `continuing_stream:ask:${askPayload.ask_id}:${i}`,
         }
       }
       return {
         phase: 'synthesizing_tools',
-        label: '整理结果中…',
+        label: t('chat.stream.synthesizing', undefined, locale),
         showElapsed: true,
         resetKey: `synthesizing_tools:${i}`,
       }
@@ -195,7 +198,7 @@ export function deriveStreamWaitingStatus({
     if (seg.type === 'system_notice' && seg.kind === 'context_compaction_completed') {
       return {
         phase: 'continuing_stream',
-        label: '继续处理中…',
+        label: t('chat.stream.continuing', undefined, locale),
         showElapsed: true,
         resetKey: `continuing_stream:compact:${i}`,
       }
@@ -204,7 +207,7 @@ export function deriveStreamWaitingStatus({
     if (seg.type === 'thinking' && typeof seg.completedAt === 'number') {
       return {
         phase: 'continuing_stream',
-        label: '继续处理中…',
+        label: t('chat.stream.continuing', undefined, locale),
         showElapsed: true,
         resetKey: `continuing_stream:thought:${i}`,
       }

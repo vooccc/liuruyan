@@ -49,14 +49,15 @@ import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
 import {
   buildDefaultRoleAssignments,
-  COLLAB_PLAYBOOKS,
   deleteCollabSquadPreset,
   getCollabPlaybook,
+  getCollabPlaybooks,
   loadCollabSquadPresets,
   saveCollabSquadPreset,
   type CollabPlaybookId,
   type CollabSquadPreset,
 } from './collabPlaybooks'
+import { useI18n, type TranslationKey } from '../i18n'
 
 /**
  * CollabLauncher —— 协作与趣味游戏局发起器
@@ -86,32 +87,36 @@ const PLAYBOOK_ICONS: Record<CollabPlaybookId, LucideIcon> = {
   free: MessageCircle,
 }
 
-const WORDBANK_CATEGORIES = [
-  { id: 'random', label: '全题库随机（70 组）' },
-  { id: '美食饮品', label: '美食饮品' },
-  { id: '生活日常', label: '生活日常' },
-  { id: '职场科技', label: '职场科技' },
-  { id: '文娱角色', label: '文娱角色' },
-  { id: '自然动物', label: '自然动物' },
-  { id: 'custom', label: '自定义出题...' },
-] as const
+const WORDBANK_CATEGORIES: ReadonlyArray<{ id: string; labelKey: TranslationKey }> = [
+  { id: 'random', labelKey: 'collab.launcher.wordbank.random' },
+  { id: '美食饮品', labelKey: 'collab.launcher.wordbank.food' },
+  { id: '生活日常', labelKey: 'collab.launcher.wordbank.daily' },
+  { id: '职场科技', labelKey: 'collab.launcher.wordbank.tech' },
+  { id: '文娱角色', labelKey: 'collab.launcher.wordbank.ent' },
+  { id: '自然动物', labelKey: 'collab.launcher.wordbank.nature' },
+  { id: 'custom', labelKey: 'collab.launcher.wordbank.custom' },
+]
 
-const WEREWOLF_BOARD_PREVIEW: Record<number, string> = {
-  6: '6人经典预女：2 狼 · 2 民 · 预言家 · 女巫（屠边）',
-  7: '7人预女猎：2 狼 · 2 民 · 预言家 · 女巫 · 猎人（屠边）',
-  8: '8人预女猎：3 狼 · 2 民 · 预言家 · 女巫 · 猎人（屠边）',
-  9: '9人标准预女猎：3 狼 · 3 民 · 预言家 · 女巫 · 猎人（屠边）',
-  10: '10人预女猎守：3 狼 · 3 民 · 预言家 · 女巫 · 猎人 · 守卫（屠边）',
-  11: '11人预女猎守：3 狼 · 4 民 · 预言家 · 女巫 · 猎人 · 守卫（屠边）',
-  12: '12人标准预女猎守：4 狼 · 4 民 · 预言家 · 女巫 · 猎人 · 守卫（屠边）',
+const WEREWOLF_BOARD_PREVIEW_KEYS: Record<number, TranslationKey> = {
+  6: 'collab.launcher.wwBoard.6',
+  7: 'collab.launcher.wwBoard.7',
+  8: 'collab.launcher.wwBoard.8',
+  9: 'collab.launcher.wwBoard.9',
+  10: 'collab.launcher.wwBoard.10',
+  11: 'collab.launcher.wwBoard.11',
+  12: 'collab.launcher.wwBoard.12',
 }
 
 export function CollabLauncher({
   agents,
   triggerVariant = 'icon',
-  triggerLabel = '发起协作',
+  triggerLabel,
   onCreated,
 }: CollabLauncherProps) {
+  const { locale, t } = useI18n()
+  const resolvedTriggerLabel = triggerLabel ?? t('collab.launcher.trigger')
+  const playbooks = getCollabPlaybooks(locale)
+  const listSep = t('collab.ui.listSep')
   const [showPanel, setShowPanel] = useState(false)
   const [launcherTab, setLauncherTab] = useState<'playbook' | 'game'>('playbook')
   const [selectedPlaybook, setSelectedPlaybook] = useState<CollabPlaybookId>('arch_review')
@@ -207,7 +212,7 @@ export function CollabLauncher({
         presets: overview.instruction_presets || [],
       })
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : '加载外部智能体引擎失败')
+      setError(exc instanceof Error ? exc.message : t('collab.launcher.errLoadAcp'))
     } finally {
       setAcpAddLoading(false)
     }
@@ -244,7 +249,7 @@ export function CollabLauncher({
     setShowPanel(true)
   }
 
-  const activePlaybookDef = getCollabPlaybook(selectedPlaybook)
+  const activePlaybookDef = getCollabPlaybook(selectedPlaybook, locale)
   const isGameTab = launcherTab === 'game'
   const isWerewolf = isGameTab && selectedGame === 'werewolf'
   const totalGamePlayers = selectedAgents.length + (humanMode === 'player' ? 1 : 0)
@@ -254,7 +259,7 @@ export function CollabLauncher({
   const maxAiForGame = humanMode === 'player' ? maxTotalForGame - 1 : maxTotalForGame
 
   const syncDefaultRolesFor = (playbookId: CollabPlaybookId, nextAgentIds: string[]) => {
-    const defaults = buildDefaultRoleAssignments(playbookId, nextAgentIds)
+    const defaults = buildDefaultRoleAssignments(playbookId, nextAgentIds, locale)
     setRoleAssignments(defaults)
   }
 
@@ -271,7 +276,7 @@ export function CollabLauncher({
       if (launcherTab === 'playbook') {
         setRoleAssignments((prevRoles) => {
           const updated: Record<string, CollabRoleAssignment> = {}
-          const defaults = buildDefaultRoleAssignments(selectedPlaybook, next)
+          const defaults = buildDefaultRoleAssignments(selectedPlaybook, next, locale)
           for (const aid of next) {
             if (prevRoles[aid]) updated[aid] = prevRoles[aid]
             else if (defaults[aid]) updated[aid] = defaults[aid]
@@ -297,14 +302,14 @@ export function CollabLauncher({
   const handleApplySquad = (preset: CollabSquadPreset) => {
     const validIds = preset.participants.filter((pid) => agents.some((a) => a.id === pid))
     if (validIds.length < 2) {
-      setError('该班组中有角色已被移除，可用成员不足 2 人')
+      setError(t('collab.launcher.errSquadInsufficient'))
       return
     }
     setLauncherTab('playbook')
     setSelectedPlaybook(preset.playbookId)
     setSelectedAgents(validIds)
     const nextRoles: Record<string, CollabRoleAssignment> = {}
-    const fallbackDefaults = buildDefaultRoleAssignments(preset.playbookId, validIds)
+    const fallbackDefaults = buildDefaultRoleAssignments(preset.playbookId, validIds, locale)
     for (const pid of validIds) {
       if (preset.roleAssignments?.[pid]) nextRoles[pid] = preset.roleAssignments[pid]
       else if (fallbackDefaults[pid]) nextRoles[pid] = fallbackDefaults[pid]
@@ -315,10 +320,11 @@ export function CollabLauncher({
 
   const handleSaveSquad = () => {
     if (selectedAgents.length < 2) {
-      setError('请先至少选 2 位参与者再保存为常用班组')
+      setError(t('collab.launcher.errSaveSquadMin'))
       return
     }
-    const cleanName = squadNameDraft.trim() || `${activePlaybookDef.shortLabel}班组`
+    const cleanName = squadNameDraft.trim()
+      || t('collab.launcher.defaultSquadName', { playbook: activePlaybookDef.shortLabel })
     const nextList = saveCollabSquadPreset({
       name: cleanName,
       playbookId: selectedPlaybook,
@@ -326,7 +332,7 @@ export function CollabLauncher({
       roleAssignments,
       defaultMode: activePlaybookDef.defaultMode,
       cleanBlind: activePlaybookDef.defaultCleanBlind,
-    })
+    }, locale)
     setSquadPresets(nextList)
     setSavingSquad(false)
     setSquadNameDraft('')
@@ -342,19 +348,19 @@ export function CollabLauncher({
         setError(
           isWerewolf
             ? (humanMode === 'player'
-                ? '「狼人杀」亲自下场模式至少需要再选 5 位 AI 玩家（共 6 人成局）'
-                : '「狼人杀」上帝观战模式至少需要选 6 位 AI 玩家')
+                ? t('collab.launcher.errWwMinPlayer')
+                : t('collab.launcher.errWwMinSpectator'))
             : (humanMode === 'player'
-                ? '亲自下场模式至少需要再选 2 位 AI 玩家（共 3 人成局）'
-                : '上帝观战模式至少需要选 3 位 AI 玩家'),
+                ? t('collab.launcher.errUcMinPlayer')
+                : t('collab.launcher.errUcMinSpectator')),
         )
         return
       }
       if (totalGamePlayers > maxTotalForGame) {
         setError(
           isWerewolf
-            ? '「狼人杀」最多支持 12 位玩家（含亲自下场时的你自己）'
-            : '「谁是卧底」最多支持 8 位玩家（含亲自下场时的你自己）',
+            ? t('collab.launcher.errWwMax')
+            : t('collab.launcher.errUcMax'),
         )
         return
       }
@@ -362,16 +368,16 @@ export function CollabLauncher({
         const c = customCivWord.trim()
         const u = customUcWord.trim()
         if (!c || !u) {
-          setError('自定义出题请同时填写平民词和卧底词')
+          setError(t('collab.launcher.errCustomWordsEmpty'))
           return
         }
         if (c === u) {
-          setError('平民词与卧底词不能相同')
+          setError(t('collab.launcher.errCustomWordsSame'))
           return
         }
       }
     } else if (selectedAgents.length < 2) {
-      setError('至少选 2 个参与者')
+      setError(t('collab.launcher.errMinParticipants'))
       return
     }
 
@@ -387,7 +393,8 @@ export function CollabLauncher({
             wolf_discussion: wolfDiscussion,
             allow_witch_self_save: allowWitchSelfSave,
           }
-          const roomTitle = cleanTitle || (humanMode === 'player' ? '狼人杀 · 亲自参战' : '狼人杀 · AI 观战局')
+          const roomTitle = cleanTitle
+            || (humanMode === 'player' ? t('collab.launcher.wwRoomPlayer') : t('collab.launcher.wwRoomSpectator'))
           const result = await createScene({
             scene_type: 'game',
             participants: selectedAgents,
@@ -420,7 +427,8 @@ export function CollabLauncher({
           include_blank: effectiveBlank,
           category: resolvedCat,
         }
-        const roomTitle = cleanTitle || (humanMode === 'player' ? '谁是卧底 · 亲自参战' : '谁是卧底 · AI 观战局')
+        const roomTitle = cleanTitle
+          || (humanMode === 'player' ? t('collab.launcher.ucRoomPlayer') : t('collab.launcher.ucRoomSpectator'))
 
         const result = await createScene({
           scene_type: 'game',
@@ -482,7 +490,7 @@ export function CollabLauncher({
       closeModal()
       onCreated?.(result.scene, result.session_id, cleanTitle || result.scene.title)
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : '创建失败')
+      setError(e instanceof Error ? e.message : t('collab.launcher.errCreateFailed'))
     } finally {
       setCreating(false)
     }
@@ -496,7 +504,7 @@ export function CollabLauncher({
       onMouseDown={(e) => { if (e.target === e.currentTarget && !creating) closeModal() }}
       role="dialog"
       aria-modal="true"
-      aria-label={isGameTab ? '发起游戏局' : '发起协作'}
+      aria-label={isGameTab ? t('collab.launcher.dialogAriaGame') : t('collab.launcher.dialogAriaCollab')}
     >
       <div className="cl-panel">
         {/* 头部 */}
@@ -521,12 +529,12 @@ export function CollabLauncher({
               </div>
               <div>
                 <h3 style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-color)', lineHeight: 1.2, margin: 0 }}>
-                  {isGameTab ? '发起一场游戏局' : '发起一场议事'}
+                  {isGameTab ? t('collab.launcher.titleGame') : t('collab.launcher.titleCollab')}
                 </h3>
                 <p style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2, marginBottom: 0 }}>
                   {isGameTab
-                    ? '裁判自动发词计票，AI 角色按性格同台飙戏'
-                    : '选剧本与班底，角色自动按分工视角独立查证'}
+                    ? t('collab.launcher.subtitleGame')
+                    : t('collab.launcher.subtitleCollab')}
                 </p>
               </div>
             </div>
@@ -540,7 +548,7 @@ export function CollabLauncher({
                   className={`cl-tab${launcherTab === 'playbook' ? ' is-active' : ''}`}
                   onClick={() => { setLauncherTab('playbook'); setError('') }}
                 >
-                  生产力剧本
+                  {t('collab.launcher.tabPlaybook')}
                 </button>
                 <button
                   type="button"
@@ -549,10 +557,10 @@ export function CollabLauncher({
                   className={`cl-tab${launcherTab === 'game' ? ' is-active' : ''}`}
                   onClick={() => { setLauncherTab('game'); setError('') }}
                 >
-                  趣味游戏局
+                  {t('collab.launcher.tabGame')}
                 </button>
               </div>
-              <button onClick={closeModal} className="cl-close-btn" aria-label="关闭">
+              <button onClick={closeModal} className="cl-close-btn" aria-label={t('collab.ui.closeLabel')}>
                 <X size={15} />
               </button>
             </div>
@@ -562,18 +570,22 @@ export function CollabLauncher({
         {/* 创建表单 */}
         <div style={{ padding: 16, overflowY: 'auto' }}>
           {!isGameTab && squadPresets.length > 0 && (
-            <div className="cl-squads-bar" aria-label="常用班组预设">
-              <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontWeight: 600 }}>常用班组：</span>
+            <div className="cl-squads-bar" aria-label={t('collab.launcher.squadsAria')}>
+              <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontWeight: 600 }}>
+                {t('collab.launcher.squadsLabel')}
+              </span>
               {squadPresets.map((preset) => (
                 <span key={preset.id} className="cl-squad-chip" onClick={() => handleApplySquad(preset)}>
                   <BookmarkCheck size={11.5} style={{ color: 'var(--primary-color)' }} />
                   <span>{preset.name}</span>
-                  <span className="cl-squad-meta">{preset.participants.length}人</span>
+                  <span className="cl-squad-meta">
+                    {t('collab.launcher.squadCount', { count: preset.participants.length })}
+                  </span>
                   <button
                     type="button"
                     className="cl-squad-del"
-                    aria-label={`删除班组 ${preset.name}`}
-                    title="删除该班组预设"
+                    aria-label={t('collab.launcher.deleteSquadAria', { name: preset.name })}
+                    title={t('collab.launcher.deleteSquadTitle')}
                     onClick={(e) => {
                       e.stopPropagation()
                       handleDeleteSquad(preset.id)
@@ -589,7 +601,7 @@ export function CollabLauncher({
           {!isGameTab ? (
             <>
               <div className="cl-type-grid">
-                {COLLAB_PLAYBOOKS.map((pb) => {
+                {playbooks.map((pb) => {
                   const active = selectedPlaybook === pb.id
                   const Icon = PLAYBOOK_ICONS[pb.id]
                   return (
@@ -636,12 +648,12 @@ export function CollabLauncher({
                   <div className="cl-game-card-head">
                     <span className="cl-game-card-title">
                       <Sparkles size={13.5} style={{ color: selectedGame === 'undercover' ? 'var(--scene-encounter)' : 'var(--text-muted)' }} />
-                      谁是卧底
+                      {t('collab.list.gameUndercover')}
                     </span>
-                    <span className="cl-game-badge">3–8 人</span>
+                    <span className="cl-game-badge">{t('collab.launcher.ucRange')}</span>
                   </div>
                   <span className="cl-game-card-desc">
-                    藏词描述 · 互相拆台 · 平票 PK · 轻快欢乐
+                    {t('collab.launcher.ucDesc')}
                   </span>
                 </button>
                 <button
@@ -652,26 +664,26 @@ export function CollabLauncher({
                   <div className="cl-game-card-head">
                     <span className="cl-game-card-title">
                       <Moon size={13.5} style={{ color: selectedGame === 'werewolf' ? 'var(--scene-encounter)' : 'var(--text-muted)' }} />
-                      狼人杀
+                      {t('collab.list.gameWerewolf')}
                     </span>
-                    <span className="cl-game-badge">6–12 人</span>
+                    <span className="cl-game-badge">{t('collab.launcher.wwRange')}</span>
                   </div>
                   <span className="cl-game-card-desc">
-                    预女猎守 · 狼队密谋 · 同守同救 · 深度推理
+                    {t('collab.launcher.wwDesc')}
                   </span>
                 </button>
               </div>
 
               <div className="cl-game-cfg">
                 <div className="cl-game-cfg-row">
-                  <div className="cl-seg" role="group" aria-label="参与方式">
+                  <div className="cl-seg" role="group" aria-label={t('collab.launcher.modeGroupAria')}>
                     <button
                       type="button"
                       className={`cl-seg-btn${humanMode === 'spectator' ? ' is-active' : ''}`}
                       onClick={() => { setHumanMode('spectator'); setError('') }}
                     >
                       <Eye size={12} />
-                      <span>上帝观战</span>
+                      <span>{t('collab.launcher.spectator')}</span>
                     </button>
                     <button
                       type="button"
@@ -679,57 +691,57 @@ export function CollabLauncher({
                       onClick={() => { setHumanMode('player'); setError('') }}
                     >
                       <UserCheck size={12} />
-                      <span>亲自下场</span>
+                      <span>{t('collab.launcher.player')}</span>
                     </button>
                   </div>
 
                   {!isWerewolf ? (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <div className="cl-seg" role="group" aria-label="卧底人数">
+                      <div className="cl-seg" role="group" aria-label={t('collab.launcher.ucCountAria')}>
                         <button
                           type="button"
                           className={`cl-seg-btn${undercoverCount === 1 ? ' is-active' : ''}`}
                           onClick={() => setUndercoverCount(1)}
                         >
-                          1 卧底
+                          {t('collab.launcher.ucCount1')}
                         </button>
                         <button
                           type="button"
                           className={`cl-seg-btn${undercoverCount === 2 ? ' is-active' : ''}`}
                           disabled={totalGamePlayers > 0 && totalGamePlayers < 5}
-                          title="至少 5 位玩家才可启用双卧底"
+                          title={t('collab.launcher.ucCount2Title')}
                           onClick={() => setUndercoverCount(2)}
                         >
-                          2 卧底
+                          {t('collab.launcher.ucCount2')}
                         </button>
                       </div>
-                      <label className="cl-game-check" title="至少 4 位玩家时可加入 1 名无词白板">
+                      <label className="cl-game-check" title={t('collab.launcher.includeBlankTitle')}>
                         <input
                           type="checkbox"
                           checked={includeBlank}
                           disabled={totalGamePlayers > 0 && totalGamePlayers < 4}
                           onChange={(e) => setIncludeBlank(e.target.checked)}
                         />
-                        <span>含白板</span>
+                        <span>{t('collab.launcher.includeBlank')}</span>
                       </label>
                     </div>
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <label className="cl-game-check" title="夜间狼人先在私密频道简短商量刀口与分工">
+                      <label className="cl-game-check" title={t('collab.launcher.wolfDiscussionTitle')}>
                         <input
                           type="checkbox"
                           checked={wolfDiscussion}
                           onChange={(e) => setWolfDiscussion(e.target.checked)}
                         />
-                        <span>狼队密谋</span>
+                        <span>{t('collab.launcher.wolfDiscussion')}</span>
                       </label>
-                      <label className="cl-game-check" title="默认遵循标准规则女巫全程不可自救">
+                      <label className="cl-game-check" title={t('collab.launcher.witchSelfSaveTitle')}>
                         <input
                           type="checkbox"
                           checked={allowWitchSelfSave}
                           onChange={(e) => setAllowWitchSelfSave(e.target.checked)}
                         />
-                        <span>女巫可自救</span>
+                        <span>{t('collab.launcher.witchSelfSave')}</span>
                       </label>
                     </div>
                   )}
@@ -738,15 +750,15 @@ export function CollabLauncher({
                 {!isWerewolf ? (
                   <>
                     <div className="cl-game-cfg-row">
-                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>词库主题</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{t('collab.launcher.wordCategory')}</span>
                       <select
                         className="cl-game-select"
                         value={wordCategory}
                         onChange={(e) => { setWordCategory(e.target.value); setError('') }}
-                        aria-label="词库主题"
+                        aria-label={t('collab.launcher.wordCategory')}
                       >
                         {WORDBANK_CATEGORIES.map((c) => (
-                          <option key={c.id} value={c.id}>{c.label}</option>
+                          <option key={c.id} value={c.id}>{t(c.labelKey)}</option>
                         ))}
                       </select>
                     </div>
@@ -759,7 +771,7 @@ export function CollabLauncher({
                           style={{ marginBottom: 0 }}
                           value={customCivWord}
                           onChange={(e) => setCustomCivWord(e.target.value)}
-                          placeholder="平民词（多数人，如：奶茶）"
+                          placeholder={t('collab.launcher.customCivPlaceholder')}
                         />
                         <input
                           type="text"
@@ -767,16 +779,16 @@ export function CollabLauncher({
                           style={{ marginBottom: 0 }}
                           value={customUcWord}
                           onChange={(e) => setCustomUcWord(e.target.value)}
-                          placeholder="卧底词（少数人，如：咖啡）"
+                          placeholder={t('collab.launcher.customUcPlaceholder')}
                         />
                       </div>
                     )}
                   </>
                 ) : (
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                    {WEREWOLF_BOARD_PREVIEW[totalGamePlayers]
-                      ? <>当前板子：<strong style={{ color: 'var(--text-color)' }}>{WEREWOLF_BOARD_PREVIEW[totalGamePlayers]}</strong></>
-                      : <>请凑齐 <strong style={{ color: 'var(--text-color)' }}>6–12 位</strong>玩家，自动匹配经典预女 / 预女猎 / 预女猎守板子。</>}
+                    {WEREWOLF_BOARD_PREVIEW_KEYS[totalGamePlayers]
+                      ? <>{t('collab.launcher.wwCurrentBoard')}<strong style={{ color: 'var(--text-color)' }}>{t(WEREWOLF_BOARD_PREVIEW_KEYS[totalGamePlayers])}</strong></>
+                      : <>{t('collab.launcher.wwNeedPlayersPrefix')}<strong style={{ color: 'var(--text-color)' }}>{t('collab.launcher.wwNeedPlayersCount')}</strong>{t('collab.launcher.wwNeedPlayersSuffix')}</>}
                   </div>
                 )}
               </div>
@@ -790,8 +802,8 @@ export function CollabLauncher({
             onChange={(e) => setCustomTitle(e.target.value)}
             placeholder={
               isGameTab
-                ? (isWerewolf ? '房间名称（可选，如：午夜狼人杀局）' : '房间名称（可选，如：周五卧底欢乐局）')
-                : '议题标题（可选，如：缓存层重构盲审 / 新版本交互评审）'
+                ? (isWerewolf ? t('collab.launcher.titlePlaceholderWw') : t('collab.launcher.titlePlaceholderUc'))
+                : t('collab.launcher.titlePlaceholderCollab')
             }
           />
 
@@ -802,9 +814,18 @@ export function CollabLauncher({
             }}>
               {isGameTab
                 ? (humanMode === 'player'
-                    ? `选择 AI 对手（已选 ${selectedAgents.length} 位 + 你 = ${totalGamePlayers} 人，需 ${minTotalForGame}–${maxTotalForGame} 人）`
-                    : `选择参赛 AI 玩家（已选 ${selectedAgents.length} 位，需 ${minAiForGame}–${maxAiForGame} 位）`)
-                : `参与者与视角分工（已选 ${selectedAgents.length} 位，至少 2 位）`}
+                    ? t('collab.launcher.selectOpponents', {
+                        selected: selectedAgents.length,
+                        total: totalGamePlayers,
+                        min: minTotalForGame,
+                        max: maxTotalForGame,
+                      })
+                    : t('collab.launcher.selectAiPlayers', {
+                        selected: selectedAgents.length,
+                        min: minAiForGame,
+                        max: maxAiForGame,
+                      }))
+                : t('collab.launcher.selectParticipants', { selected: selectedAgents.length })}
             </h4>
             {!isGameTab && selectedAgents.length >= 2 && (
               <div style={{ display: 'flex', gap: 5 }}>
@@ -813,10 +834,10 @@ export function CollabLauncher({
                     type="button"
                     className="cl-mini-btn"
                     onClick={() => syncDefaultRolesFor(selectedPlaybook, selectedAgents)}
-                    title="按当前剧本重新分配各席位视角"
+                    title={t('collab.launcher.resetAnglesTitle')}
                   >
                     <RotateCcw size={10.5} />
-                    <span>重配视角</span>
+                    <span>{t('collab.launcher.resetAngles')}</span>
                   </button>
                 )}
                 <button
@@ -824,12 +845,12 @@ export function CollabLauncher({
                   className="cl-mini-btn"
                   onClick={() => {
                     setSavingSquad((prev) => !prev)
-                    setSquadNameDraft(`${activePlaybookDef.shortLabel}班组`)
+                    setSquadNameDraft(t('collab.launcher.defaultSquadName', { playbook: activePlaybookDef.shortLabel }))
                   }}
-                  title="把当前班底与视角保存为常用班组，下次一键开局"
+                  title={t('collab.launcher.saveSquadTitle')}
                 >
                   <Bookmark size={10.5} />
-                  <span>存为班组</span>
+                  <span>{t('collab.launcher.saveSquad')}</span>
                 </button>
               </div>
             )}
@@ -844,15 +865,15 @@ export function CollabLauncher({
                 value={squadNameDraft}
                 onChange={(e) => setSquadNameDraft(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') handleSaveSquad() }}
-                placeholder="输入班组名称，如：核心架构三人组"
+                placeholder={t('collab.launcher.squadNamePlaceholder')}
                 autoFocus
               />
               <button type="button" className="cl-mini-btn" onClick={handleSaveSquad}
                 style={{ padding: '0 10px', color: 'var(--primary-color)', fontWeight: 600 }}>
-                保存
+                {t('collab.launcher.save')}
               </button>
               <button type="button" className="cl-mini-btn" onClick={() => setSavingSquad(false)}>
-                取消
+                {t('collab.launcher.cancel')}
               </button>
             </div>
           )}
@@ -862,7 +883,7 @@ export function CollabLauncher({
               <div style={{
                 fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 6, paddingLeft: 2,
               }}>
-                已按「{anchorAgentName}」的合作记忆标注伙伴熟悉度与擅长领域
+                {t('collab.launcher.peerHintBanner', { name: anchorAgentName })}
               </div>
             )}
             {(() => {
@@ -872,14 +893,23 @@ export function CollabLauncher({
                 const peerInfo = !isGameTab && agent.id !== anchorAgentId ? anchorPeers[agent.id] : undefined
                 const peerLabel = peerInfo
                   ? (peerInfo.co_sessions > 0
-                    ? `${peerInfo.stage_label}·${peerInfo.co_sessions}次`
+                    ? t('collab.launcher.peerSessionsTag', { stage: peerInfo.stage_label, count: peerInfo.co_sessions })
                     : peerInfo.stage_label)
                   : ''
                 const peerStrength = peerInfo?.strengths?.[0] || ''
                 const peerTooltip = peerInfo
                   ? [
-                      `${anchorAgentName}对${agent.name}的印象：${peerInfo.stage_label}${peerInfo.co_sessions > 0 ? `（共事 ${peerInfo.co_sessions} 次）` : ''}`,
-                      peerInfo.strengths?.length ? `擅长：${peerInfo.strengths.join('、')}` : '',
+                      t('collab.launcher.peerTooltipHeader', {
+                        anchor: anchorAgentName,
+                        peer: agent.name,
+                        stage: peerInfo.stage_label,
+                        sessions: peerInfo.co_sessions > 0
+                          ? t('collab.launcher.peerTooltipSessions', { count: peerInfo.co_sessions })
+                          : '',
+                      }),
+                      peerInfo.strengths?.length
+                        ? t('collab.launcher.peerTooltipStrengths', { strengths: peerInfo.strengths.join(listSep) })
+                        : '',
                       peerInfo.impression || peerInfo.initial_note || '',
                     ].filter(Boolean).join('\n')
                   : undefined
@@ -907,7 +937,7 @@ export function CollabLauncher({
                       <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{agent.name}</span>
                         {acpBadge && (
-                          <span className="acp-inline-tag" title={`外部智能体 · ${acpBadge.name}`}>
+                          <span className="acp-inline-tag" title={t('collab.launcher.acpTagTitle', { name: acpBadge.name })}>
                             {acpBadge.short}
                           </span>
                         )}
@@ -925,8 +955,8 @@ export function CollabLauncher({
                         className="cl-role-input"
                         value={assigned?.role || ''}
                         onChange={(e) => handleRoleLabelChange(agent.id, e.target.value)}
-                        placeholder="视角分工（可选）"
-                        title={assigned?.instruction || '可自定义该角色在本场议事中的审查视角'}
+                        placeholder={t('collab.launcher.rolePlaceholder')}
+                        title={assigned?.instruction || t('collab.launcher.roleDefaultTitle')}
                       />
                     )}
                   </div>
@@ -947,7 +977,7 @@ export function CollabLauncher({
                       <div className="cl-agent-group-head">
                         <span className="cl-agent-group-head-left">
                           <Sparkles size={11} />
-                          <span>自有伙伴 ({personaAgents.length})</span>
+                          <span>{t('collab.launcher.groupOwnAgents', { count: personaAgents.length })}</span>
                         </span>
                       </div>
                       {personaAgents.map(renderAgentRow)}
@@ -957,17 +987,17 @@ export function CollabLauncher({
                   <div className="cl-agent-group-head" style={{ marginTop: personaAgents.length > 0 ? 4 : 0 }}>
                     <span className="cl-agent-group-head-left">
                       <Terminal size={11} />
-                      <span>外部智能体 ({externalAgents.length})</span>
+                      <span>{t('collab.launcher.groupExternalAgents', { count: externalAgents.length })}</span>
                     </span>
                     <button
                       type="button"
                       className="cl-agent-group-add-btn"
                       disabled={acpAddLoading}
                       onClick={() => { void handleOpenQuickAddExternal() }}
-                      title="原地接入 Antigravity / Codex / Claude Code 等外部智能体并自动勾选"
+                      title={t('collab.launcher.addExternalTitle')}
                     >
                       {acpAddLoading ? <Loader2 size={10.5} className="spin" /> : <Plus size={10.5} />}
-                      <span>接入外部智能体</span>
+                      <span>{t('collab.launcher.addExternalBtn')}</span>
                     </button>
                   </div>
 
@@ -981,7 +1011,7 @@ export function CollabLauncher({
                       onClick={() => { void handleOpenQuickAddExternal() }}
                     >
                       {acpAddLoading ? <Loader2 size={12} className="spin" /> : <Plus size={12} />}
-                      <span>接入本机 Antigravity / Codex 等外部智能体参与议事</span>
+                      <span>{t('collab.launcher.addExternalEmpty')}</span>
                     </button>
                   )}
                 </>
@@ -1005,11 +1035,13 @@ export function CollabLauncher({
               fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)',
               background: 'var(--bg-tertiary)', border: '1px solid var(--border-light)',
               cursor: 'pointer', fontFamily: 'inherit',
-            }}>取消</button>
+            }}>{t('collab.launcher.cancel')}</button>
             <button onClick={() => { void handleCreate() }} disabled={creating} className="cl-submit-btn">
               {creating
-                ? (isGameTab ? '发牌开局中...' : '创建中...')
-                : (isGameTab ? (isWerewolf ? '开始「狼人杀」' : '开始「谁是卧底」') : `以「${activePlaybookDef.shortLabel}」开厅`)}
+                ? (isGameTab ? t('collab.launcher.creatingGame') : t('collab.launcher.creatingCollab'))
+                : (isGameTab
+                    ? (isWerewolf ? t('collab.launcher.startWerewolf') : t('collab.launcher.startUndercover'))
+                    : t('collab.launcher.startPlaybook', { playbook: activePlaybookDef.shortLabel }))}
             </button>
           </div>
         </div>
@@ -1022,15 +1054,15 @@ export function CollabLauncher({
     if (triggerVariant === 'primary') {
       return (
         <button ref={btnRef} onClick={openModal}
-          className="cl-trigger-primary" title={triggerLabel}>
+          className="cl-trigger-primary" title={resolvedTriggerLabel}>
           <Plus size={14} strokeWidth={2} />
-          <span>{triggerLabel}</span>
+          <span>{resolvedTriggerLabel}</span>
         </button>
       )
     }
     return (
       <button ref={btnRef} onClick={openModal}
-        className="icon-btn" title={triggerLabel}>
+        className="icon-btn" title={resolvedTriggerLabel}>
         <Plus size={15} strokeWidth={1.9} />
       </button>
     )
@@ -1052,7 +1084,7 @@ export function CollabLauncher({
               setSelectedAgents((prev) => {
                 if (prev.includes(createdRole.id)) return prev
                 const next = [...prev, createdRole.id]
-                const defaults = buildDefaultRoleAssignments(selectedPlaybook, next)
+                const defaults = buildDefaultRoleAssignments(selectedPlaybook, next, locale)
                 setRoleAssignments((prevRoles) => {
                   const updated = { ...prevRoles }
                   if (!updated[createdRole.id] && defaults[createdRole.id]) {

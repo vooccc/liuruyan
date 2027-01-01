@@ -10,6 +10,7 @@ import {
 import AgentAvatar from './AgentAvatar'
 import { getAvatarSrc } from './avatarUtils'
 import { useAlertDialog, useConfirmDialog } from './ConfirmDialog'
+import { useI18n } from '../i18n'
 
 interface PeerImpressionsViewProps {
   agentId: string
@@ -48,6 +49,7 @@ export default function PeerImpressionsView({
   const [saving, setSaving] = useState(false)
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
+  const { t } = useI18n()
 
   async function loadPeers() {
     setLoading(true)
@@ -71,7 +73,7 @@ export default function PeerImpressionsView({
     setEditingPeerId(item.peer_id)
     setDraftInitialNote(item.initial_note || '')
     setDraftImpression(item.impression || '')
-    setDraftStrengths((item.strengths || []).join('、'))
+    setDraftStrengths((item.strengths || []).join(t('memory.peers.strengthSep')))
   }
 
   function cancelEdit() {
@@ -99,7 +101,7 @@ export default function PeerImpressionsView({
       setEditingPeerId(null)
       await loadPeers()
     } catch (e) {
-      await alertAction(`保存失败：${(e as Error).message || e}`)
+      await alertAction(t('memory.peers.error.save', { error: (e as Error)?.message || String(e || '') }))
     } finally {
       setSaving(false)
     }
@@ -107,10 +109,10 @@ export default function PeerImpressionsView({
 
   async function handleReset(item: PeerImpressionItem) {
     const ok = await confirm(
-      `重置对「${item.peer_name}」的印象？`,
-      `将清空 ${agentName} 对 ${item.peer_name} 的共事计数、第一人称印象与初始设定，恢复为「陌生」。`,
+      t('memory.peers.confirm.resetTitle', { peerName: item.peer_name || '' }),
+      t('memory.peers.confirm.resetMessage', { agentName: agentName || '', peerName: item.peer_name || '' }),
       'danger',
-      '确认重置',
+      t('memory.peers.confirm.resetBtn'),
     )
     if (!ok) return
     try {
@@ -118,7 +120,7 @@ export default function PeerImpressionsView({
       if (editingPeerId === item.peer_id) setEditingPeerId(null)
       await loadPeers()
     } catch (e) {
-      await alertAction(`重置失败：${(e as Error).message || e}`)
+      await alertAction(t('memory.peers.error.reset', { error: (e as Error)?.message || String(e || '') }))
     }
   }
 
@@ -129,6 +131,16 @@ export default function PeerImpressionsView({
     const targetAgent = agents?.find((a) => a.id === item.peer_id)
     const isEditing = editingPeerId === item.peer_id
     const isStranger = item.stage === 'stranger'
+    const stageLabel =
+      item.stage === 'stranger'
+        ? t('memory.peers.stage.stranger')
+        : item.stage === 'acquaintance'
+          ? t('memory.peers.stage.acquaintance')
+          : item.stage === 'familiar'
+            ? t('memory.peers.stage.familiar')
+            : item.stage === 'close'
+              ? t('memory.peers.stage.close')
+              : item.stage_label
 
     return (
       <div
@@ -150,21 +162,21 @@ export default function PeerImpressionsView({
               <div className="peer-imp-name-row">
                 <span className="peer-imp-name">{item.peer_name}</span>
                 <span className={`peer-stage-pill ${STAGE_CLASS[item.stage] || 'is-stranger'}`}>
-                  {item.stage_label}
+                  {stageLabel}
                 </span>
                 {item.co_sessions > 0 && (
-                  <span className="peer-imp-count">共事 {item.co_sessions} 次</span>
+                  <span className="peer-imp-count">{t('memory.peers.coSessions', { count: item.co_sessions })}</span>
                 )}
               </div>
               <div className="peer-imp-sub">
                 {item.last_collab_at
-                  ? `最近共事 ${formatShortDate(item.last_collab_at)}`
+                  ? t('memory.peers.lastCollab', { date: formatShortDate(item.last_collab_at) })
                   : isStranger
-                    ? '尚未一起合作过'
+                    ? t('memory.peers.neverCollab')
                     : item.updated_by === 'user'
-                      ? '已设置初始关系'
-                      : '已有初步交集'}
-                {item.observed_roles.length > 0 && ` · 曾任：${item.observed_roles.slice(-2).join(' / ')}`}
+                      ? t('memory.peers.userSetRelation')
+                      : t('memory.peers.earlyContact')}
+                {item.observed_roles.length > 0 && t('memory.peers.observedRoles', { roles: item.observed_roles.slice(-2).join(' / ') })}
               </div>
             </div>
           </div>
@@ -174,7 +186,7 @@ export default function PeerImpressionsView({
               <button
                 type="button"
                 className="icon-btn-sm"
-                title={isStranger ? '设置初始关系或印象' : '编辑印象'}
+                title={isStranger ? t('memory.peers.editInitialTitle') : t('memory.peers.editTitle')}
                 onClick={() => startEdit(item)}
               >
                 <Edit3 size={13} />
@@ -183,7 +195,7 @@ export default function PeerImpressionsView({
                 <button
                   type="button"
                   className="icon-btn-sm"
-                  title="重置为陌生"
+                  title={t('memory.peers.resetTitle')}
                   onClick={() => { void handleReset(item) }}
                 >
                   <RotateCcw size={13} />
@@ -196,40 +208,40 @@ export default function PeerImpressionsView({
         {isEditing ? (
           <div className="peer-imp-editor">
             <label className="peer-imp-field">
-              <span>初始渊源（可选，最多 120 字）</span>
+              <span>{t('memory.peers.field.initialNote')}</span>
               <input
                 type="text"
                 maxLength={120}
                 value={draftInitialNote}
                 onChange={(e) => setDraftInitialNote(e.target.value)}
-                placeholder="例如：师出同门的师姐妹 / 老搭档（留空则纯靠共事演化）"
+                placeholder={t('memory.peers.field.initialNotePlaceholder')}
               />
             </label>
             <label className="peer-imp-field">
-              <span>{agentName}的第一人称印象（覆写卡片，最多 160 字）</span>
+              <span>{t('memory.peers.field.impression', { agentName: agentName || '' })}</span>
               <textarea
                 rows={3}
                 maxLength={160}
                 value={draftImpression}
                 onChange={(e) => setDraftImpression(e.target.value)}
-                placeholder="例如：盯并发边界极毒，嘴上嫌我步子太大，但核心重构前拉她过一眼最稳。"
+                placeholder={t('memory.peers.field.impressionPlaceholder')}
               />
             </label>
             <label className="peer-imp-field">
-              <span>特点 / 擅长标签（顿号或逗号分隔，最多 4 个）</span>
+              <span>{t('memory.peers.field.strengths')}</span>
               <input
                 type="text"
                 value={draftStrengths}
                 onChange={(e) => setDraftStrengths(e.target.value)}
-                placeholder="边界条件、并发竞态、挑刺兜底"
+                placeholder={t('memory.peers.field.strengthsPlaceholder')}
               />
             </label>
             <div className="peer-imp-editor-actions">
               <button type="button" className="btn-secondary-sm" onClick={cancelEdit} disabled={saving}>
-                <X size={13} /> 取消
+                <X size={13} /> {t('memory.peers.cancel')}
               </button>
               <button type="button" className="btn-primary-sm" onClick={() => { void handleSave(item) }} disabled={saving}>
-                <Save size={13} /> {saving ? '保存中…' : '保存'}
+                <Save size={13} /> {saving ? t('memory.peers.saving') : t('memory.peers.save')}
               </button>
             </div>
           </div>
@@ -237,18 +249,18 @@ export default function PeerImpressionsView({
           <>
             {item.initial_note && (
               <div className="peer-imp-initial">
-                <span className="peer-imp-initial-label">初始渊源</span>
+                <span className="peer-imp-initial-label">{t('memory.peers.initialLabel')}</span>
                 <span>{item.initial_note}</span>
               </div>
             )}
 
             {item.impression ? (
               <blockquote className="peer-imp-quote">
-                “{item.impression}”
+                {t('memory.peers.quote', { text: item.impression })}
               </blockquote>
             ) : !isStranger ? (
               <p className="peer-imp-empty-note">
-                已一起共事，{agentName}暂未主动记下主观评价（当对方表现真正刷新认知时，她会在协作中自行记录）。
+                {t('memory.peers.emptyNote', { agentName: agentName || '' })}
               </p>
             ) : null}
 
@@ -282,16 +294,16 @@ export default function PeerImpressionsView({
       <div className="peer-imp-toolbar">
         <div className="peer-imp-intro">
           <div className="peer-imp-intro-title">
-            {agentName}眼中的伙伴（第一人称印象本）
+            {t('memory.peers.introTitle', { agentName: agentName || '' })}
           </div>
           <div className="peer-imp-intro-desc">
-            默认全员陌生；在非盲审的多角色协作中，共事次数自动沉淀，角色自己决定是否记下真实印象（纯净盲审不写入）。
+            {t('memory.peers.introDesc')}
           </div>
         </div>
         <button
           type="button"
           className="icon-btn-sm"
-          title="刷新伙伴印象"
+          title={t('memory.peers.refreshTitle')}
           onClick={() => { void loadPeers() }}
           disabled={loading}
         >
@@ -301,20 +313,20 @@ export default function PeerImpressionsView({
 
       {loading ? (
         <div className="empty-state">
-          <p className="hint">加载伙伴印象中…</p>
+          <p className="hint">{t('memory.peers.loading')}</p>
         </div>
       ) : peers.length === 0 ? (
         <div className="empty-state">
           <Users size={28} style={{ opacity: 0.35, marginBottom: 8 }} />
-          <p>暂无其他角色伙伴</p>
-          <p className="hint">在侧边栏创建更多角色并一起进议事厅协作，她们会逐渐长出对彼此的真实印象</p>
+          <p>{t('memory.peers.emptyTitle')}</p>
+          <p className="hint">{t('memory.peers.emptyHint')}</p>
         </div>
       ) : (
         <div className="peer-imp-sections">
           {knownPeers.length > 0 && (
             <section className="peer-imp-section">
               <div className="peer-imp-section-label">
-                已结识伙伴 ({knownPeers.length})
+                {t('memory.peers.knownSection', { count: knownPeers.length })}
               </div>
               <div className="peer-imp-grid">
                 {knownPeers.map(renderCard)}
@@ -325,7 +337,7 @@ export default function PeerImpressionsView({
           {strangerPeers.length > 0 && (
             <section className="peer-imp-section">
               <div className="peer-imp-section-label">
-                尚未共事 · 陌生 ({strangerPeers.length})
+                {t('memory.peers.strangerSection', { count: strangerPeers.length })}
               </div>
               <div className="peer-imp-grid">
                 {strangerPeers.map(renderCard)}

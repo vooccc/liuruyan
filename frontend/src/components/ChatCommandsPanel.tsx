@@ -1,4 +1,5 @@
 import { ChevronDown, Sparkles, Workflow } from 'lucide-react'
+import { useI18n } from '../i18n'
 
 interface SlashCommandItem {
   command: string
@@ -35,6 +36,7 @@ export default function ChatCommandsPanel({
   onSelectLryWorkflow,
   filter,
 }: ChatCommandsPanelProps) {
+  const { t } = useI18n()
   const filterKey = (filter?.startsWith('/') ? filter.slice(1) : filter ?? '').trim().toLowerCase()
   const filteredCommands = filterKey
     ? commands.filter(
@@ -59,7 +61,7 @@ export default function ChatCommandsPanel({
     <div className="commands-panel">
       <div className="commands-header">
         <Sparkles size={14} />
-        <span>快捷指令</span>
+        <span>{t('chatx.commands.header')}</span>
         <button className="icon-btn-sm" onClick={onClose}>
           <ChevronDown size={14} />
         </button>
@@ -67,7 +69,7 @@ export default function ChatCommandsPanel({
       <div className="commands-list">
         {!hasMatches && (
           <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--text-tertiary, #999)' }}>
-            未找到匹配的快捷指令
+            {t('chatx.commands.empty')}
           </div>
         )}
         {filteredCommands.map((command) => (
@@ -89,7 +91,7 @@ export default function ChatCommandsPanel({
             style={{ marginTop: 2, borderTop: '1px solid var(--border-color, #e5e5e5)' }}
           >
             <Workflow size={13} />
-            <span style={{ fontSize: 12 }}>项目工作流 · .lry/workflows</span>
+            <span style={{ fontSize: 12 }}>{t('chatx.commands.workflowsHeader')}</span>
           </div>
           <div className="commands-list">
             {filteredWorkflows.map((wf) => (
@@ -97,11 +99,11 @@ export default function ChatCommandsPanel({
                 key={wf.name}
                 className="command-item"
                 onClick={() => onSelectLryWorkflow?.(wf.name)}
-                title={wf.description ?? `加载 .lry/workflows/${wf.name}.md`}
+                title={wf.description ?? t('chatx.commands.loadWorkflowFallback', { name: wf.name })}
               >
                 <span className="command-name">/{wf.name}</span>
                 <span className="command-desc">
-                  {wf.description ?? `加载 .lry/workflows/${wf.name}.md`}
+                  {wf.description ?? t('chatx.commands.loadWorkflowFallback', { name: wf.name })}
                 </span>
               </button>
             ))}

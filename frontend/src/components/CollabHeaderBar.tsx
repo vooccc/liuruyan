@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { BookmarkPlus, Columns, PanelLeftClose, PanelLeftOpen, SlidersHorizontal, Trash2, UserPlus, X } from 'lucide-react'
+import { BookmarkPlus, Columns, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, SlidersHorizontal, Trash2, UserPlus, X } from 'lucide-react'
 import type { Agent } from '../api/chat'
+import { useI18n } from '../i18n'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
 
@@ -39,6 +40,10 @@ interface CollabHeaderBarProps {
    */
   sidebarOpen?: boolean
   onToggleSidebar?: () => void
+  /** 右侧共创画布开关状态与产出数量角标 */
+  canvasOpen?: boolean
+  canvasArtifactCount?: number
+  onToggleCanvas?: () => void
 }
 
 export default function CollabHeaderBar({
@@ -65,7 +70,11 @@ export default function CollabHeaderBar({
   onClose,
   sidebarOpen,
   onToggleSidebar,
+  canvasOpen = false,
+  canvasArtifactCount = 0,
+  onToggleCanvas,
 }: CollabHeaderBarProps) {
+  const { t } = useI18n()
   const showSidebarToggle = embedded && typeof onToggleSidebar === 'function'
   // embedded 议事厅主视图里，左侧 RoundtableList 卡片已自带「重命名 + 删除（带二次确认）」，
   // 右上角头像旁不再重复放无遮挡的删除垃圾桶，避免冗余与误点；仅独立弹窗模式保留。
@@ -106,8 +115,8 @@ export default function CollabHeaderBar({
             type="button"
             className="sidebar-toggle-btn collab-sidebar-toggle"
             onClick={onToggleSidebar}
-            aria-label={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
-            title={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
+            aria-label={sidebarOpen ? t('collab.header.collapseSidebar') : t('collab.header.expandSidebar')}
+            title={sidebarOpen ? t('collab.header.collapseSidebar') : t('collab.header.expandSidebar')}
           >
             {sidebarOpen ? <PanelLeftClose size={17} strokeWidth={1.8} /> : <PanelLeftOpen size={17} strokeWidth={1.8} />}
           </button>
@@ -149,18 +158,20 @@ export default function CollabHeaderBar({
                 className={`collab-participant-add-btn${summonOpen ? ' is-open' : ''}`}
                 disabled={Boolean(summoningAgentId)}
                 onClick={() => setSummonOpen((prev) => !prev)}
-                title="会中拉专家进场（支持为新角色补跑当前并行盲答泳道）"
-                aria-label="拉人进场"
+                title={t('collab.header.summonTitle')}
+                aria-label={t('collab.header.summonAria')}
                 aria-expanded={summonOpen}
               >
                 <UserPlus size={12.5} strokeWidth={1.9} />
               </button>
 
               {summonOpen && (
-                <div className="collab-header-summon-popover" role="menu" aria-label="邀请角色加入当前议事厅">
+                <div className="collab-header-summon-popover" role="menu" aria-label={t('collab.header.summonMenuAria')}>
                   <div className="collab-header-summon-head">
-                    <span>邀请专家入席</span>
-                    <span className="collab-header-summon-count">{summonCandidates.length} 位可选</span>
+                    <span>{t('collab.header.summonHeading')}</span>
+                    <span className="collab-header-summon-count">
+                      {t('collab.header.summonAvailableCount', { count: summonCandidates.length })}
+                    </span>
                   </div>
                   <div className="collab-header-summon-list">
                     {summonCandidates.map((cand) => (
@@ -187,7 +198,9 @@ export default function CollabHeaderBar({
                         </span>
                         <span className="collab-header-summon-name">{cand.name}</span>
                         <span className="collab-header-summon-action">
-                          {hasActiveParallelWave && backfillWave ? '入席并补泳道' : '邀请入席'}
+                          {hasActiveParallelWave && backfillWave
+                            ? t('collab.header.summonJoinAndBackfill')
+                            : t('collab.header.summonJoin')}
                         </span>
                       </button>
                     ))}
@@ -200,7 +213,7 @@ export default function CollabHeaderBar({
                         onChange={(e) => setBackfillWave(e.target.checked)}
                       />
                       <Columns size={11.5} />
-                      <span>入席后立即为 TA 补跑当前盲答泳道</span>
+                      <span>{t('collab.header.summonBackfillCheck')}</span>
                     </label>
                   )}
                 </div>
@@ -215,8 +228,8 @@ export default function CollabHeaderBar({
             className={`collab-header-tool-btn${hasRoleAssignments ? ' is-active' : ''}`}
             disabled={!canEditRoles}
             onClick={onOpenRoles}
-            title={hasRoleAssignments ? '已配置角色差异化视角分工（点击查看或调整）' : '为本场角色分配差异化审查视角'}
-            aria-label="调整角色分工"
+            title={hasRoleAssignments ? t('collab.header.rolesTitleActive') : t('collab.header.rolesTitleEmpty')}
+            aria-label={t('collab.header.rolesAria')}
           >
             <SlidersHorizontal size={13.5} strokeWidth={1.85} />
           </button>
@@ -228,11 +241,33 @@ export default function CollabHeaderBar({
             className="collab-header-tool-btn"
             disabled={!canArchiveDecision}
             onClick={onOpenArchive}
-            title={canArchiveDecision ? '沉淀决议纪要到项目 .lry/' : '开始讨论后可将决议沉淀到 .lry/'}
-            aria-label="沉淀决议纪要"
+            title={canArchiveDecision ? t('collab.header.archiveTitleActive') : t('collab.header.archiveTitleEmpty')}
+            aria-label={t('collab.header.archiveAria')}
           >
             <BookmarkPlus size={14} strokeWidth={1.85} />
           </button>
+        )}
+
+        {onToggleCanvas && (
+          <>
+            <span className="canvas-header-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className={`collab-header-tool-btn canvas-toggle-btn${canvasOpen ? ' is-active' : ''}`}
+              onClick={onToggleCanvas}
+              title={canvasOpen ? t('canvas.header.collapse') : t('canvas.header.expand')}
+              aria-label={canvasOpen ? t('canvas.header.collapse') : t('canvas.header.expand')}
+            >
+              {canvasOpen ? (
+                <PanelRightClose size={14.5} strokeWidth={1.85} />
+              ) : (
+                <PanelRightOpen size={14.5} strokeWidth={1.85} />
+              )}
+              {!canvasOpen && canvasArtifactCount > 0 && (
+                <span className="canvas-toggle-badge">{canvasArtifactCount > 99 ? '99+' : canvasArtifactCount}</span>
+              )}
+            </button>
+          </>
         )}
 
         {showHeaderActions && (

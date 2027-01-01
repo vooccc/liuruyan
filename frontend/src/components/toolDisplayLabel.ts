@@ -11,6 +11,8 @@
  * path/query/command/url/title 任一字段）。
  */
 
+import { t, type Locale } from '../i18n'
+
 const MAX_SUMMARY_LEN = 80
 
 function trim(s: string, max = MAX_SUMMARY_LEN): string {
@@ -79,6 +81,7 @@ function formatDeferredToolName(rawName: string): string {
 export function getToolDisplaySummary(
   toolName: string | undefined,
   args: Record<string, any> | undefined | null,
+  locale?: Locale,
 ): string | undefined {
   if (!toolName || !args || typeof args !== 'object') return undefined
 
@@ -116,7 +119,9 @@ export function getToolDisplaySummary(
         return fallback ? trim(shortPath(fallback)) : undefined
       }
       const first = shortPath(paths[0])
-      return paths.length > 1 ? trim(`${first} 等 ${paths.length} 个`) : trim(first)
+      return paths.length > 1
+        ? trim(t('chatx.tool.summaryEtcCount', { first, count: paths.length }, locale))
+        : trim(first)
     }
     case 'fast_context_search': {
       const q = asString(args.query || args.pattern)
@@ -132,8 +137,12 @@ export function getToolDisplaySummary(
           .map((item) => formatDeferredToolName(item))
           .filter(Boolean)
         if (names.length === 0) return undefined
-        if (names.length <= 2) return trim(`加载 ${names.join(', ')}`)
-        return trim(`加载 ${names.slice(0, 2).join(', ')} 等 ${names.length} 个`)
+        if (names.length <= 2) {
+          return trim(t('chatx.tool.summaryLoad', { names: names.join(', ') }, locale))
+        }
+        return trim(
+          t('chatx.tool.summaryLoadMore', { names: names.slice(0, 2).join(', '), count: names.length }, locale),
+        )
       }
       return trim(`"${q}"`)
     }
@@ -163,7 +172,9 @@ export function getToolDisplaySummary(
     }
     case 'web_extract': {
       const urls = asArray<string>(args.urls)
-      if (urls.length > 1) return trim(`${urls[0]} 等 ${urls.length} 个`)
+      if (urls.length > 1) {
+        return trim(t('chatx.tool.summaryEtcCount', { first: urls[0], count: urls.length }, locale))
+      }
       return trim(asString(args.url || urls[0]))
     }
     case 'ask_user_question': {
@@ -174,6 +185,19 @@ export function getToolDisplaySummary(
     }
     case 'browser_preview': {
       return trim(asString(args.url || args.Url))
+    }
+    case 'canvas_present': {
+      const kind = asString(args.kind)
+      const title = asString(args.title)
+      const url = asString(args.url)
+      const filePath = shortPath(asString(args.file_path))
+      const imgs = asArray(args.images)
+      if (title && kind === 'gallery' && imgs.length > 0) return trim(`${title} (${imgs.length})`)
+      if (title) return trim(title)
+      if (url) return trim(url)
+      if (filePath) return trim(filePath)
+      if (kind) return trim(kind)
+      return undefined
     }
     case 'spawn_subagent': {
       const task = asString(args.task || args.prompt || args.description || args.Prompt)
@@ -205,7 +229,7 @@ export function getToolDisplaySummary(
       const items = asArray<Record<string, unknown>>(
         args.todos || args.tasks || args.steps || args.plan,
       )
-      if (items.length === 0) return '清空计划'
+      if (items.length === 0) return t('chatx.tool.summaryClearPlan', undefined, locale)
       const total = items.length
       let completed = 0
       const activeTitles: string[] = []
@@ -223,18 +247,25 @@ export function getToolDisplaySummary(
         }
       }
       if (activeTitles.length > 1) {
-        return trim(`${activeTitles[0]} 等 ${activeTitles.length} 项进行中 (${completed}/${total})`)
+        return trim(
+          t('chatx.tool.summaryInProgressMore', {
+            first: activeTitles[0],
+            count: activeTitles.length,
+            completed,
+            total,
+          }, locale),
+        )
       }
       if (activeTitles.length === 1) {
         return trim(`${activeTitles[0]} (${completed}/${total})`)
       }
       if (completed === total) {
-        return trim(`全部完成 (${completed}/${total})`)
+        return trim(t('chatx.tool.summaryAllDone', { completed, total }, locale))
       }
       if (firstTitle) {
         return trim(`${firstTitle} (${completed}/${total})`)
       }
-      return trim(`${total} 项计划 (${completed}/${total})`)
+      return trim(t('chatx.tool.summaryPlanCount', { total, completed }, locale))
     }
     case 'task_create':
     case 'task_update':
@@ -266,7 +297,9 @@ export function getToolDisplaySummary(
     }
     case 'note_peer_impression': {
       const target = asString(args.peer_id || '')
-      return target ? trim(`记录对 ${target} 的印象`) : '更新伙伴印象'
+      return target
+        ? trim(t('chatx.tool.summaryPeerImpressionTarget', { target }, locale))
+        : t('chatx.tool.summaryPeerImpression', undefined, locale)
     }
     case 'read_logs':
     case 'read_frontend_events':

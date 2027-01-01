@@ -58,6 +58,7 @@ _LOCAL_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _OAUTH_CALLBACK_RE = re.compile(r"^/api/(?:pro/)?compute-accounts/[^/]+/callback$")
 _COLLAB_BRIDGE_RE = re.compile(r"^/social/collab-runs/[^/]+/bridge/(?:status|send|board)$")
+_CANVAS_PREVIEW_RE = re.compile(r"^/canvas/(?:ephemeral|files)/[a-f0-9]{64}(?:/.*)?$")
 _AGENT_OPEN_FOLDER_RE = re.compile(r"^/agents/[^/]+/open-folder$")
 _PROVIDER_SECRET_RE = re.compile(r"^/providers/[^/]+/secret$")
 
@@ -342,6 +343,12 @@ class SecurityAuthMiddleware(BaseHTTPMiddleware):
 
         # Gateway OpenAI/Anthropic 协议面自带独立 Bearer Token 体系，允许外部 CLI / SDK 接入
         if path.startswith("/gateway/v1/"):
+            return await call_next(request)
+
+        # 共创画布沙盒预览端点（GET/HEAD 携带 256-bit 只读能力令牌）：
+        # iframe 运行在 opaque origin（无 allow-same-origin），子资源请求会带 Origin: null
+        # 与 Sec-Fetch-Site: cross-site 且无法附带全局 API Token，由路由内校验 64 位随机能力令牌放行。
+        if method in ("GET", "HEAD") and _CANVAS_PREVIEW_RE.match(path):
             return await call_next(request)
 
         # 1) 浏览器 Origin 严格校验（拦截恶意网页跨站探测/劫持 127.0.0.1）

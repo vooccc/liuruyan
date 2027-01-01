@@ -32,8 +32,10 @@ import {
   type RemoteStatus,
 } from '../../api/remote'
 import { useConfirmDialog } from '../ConfirmDialog'
+import { useI18n } from '../../i18n'
 
 export default function RemoteAccessPanel() {
+  const { t } = useI18n()
   const [status, setStatus] = useState<RemoteStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -80,12 +82,12 @@ export default function RemoteAccessPanel() {
     if (!status || busy) return
     const nextEnabled = !status.enabled
     const ok = await confirm(
-      nextEnabled ? '启用远程访问？' : '关闭远程访问？',
+      nextEnabled ? t('settingsConnect.remote.confirmEnableTitle') : t('settingsConnect.remote.confirmDisableTitle'),
       nextEnabled
-        ? '启用后柳如烟将监听 0.0.0.0:8001，同一局域网或 Tailscale 私网内的设备均可访问。\n\n建议配合 Tailscale 私网使用，并在「模型共享」里为外部令牌配置 100.0.0.0/8 IP 白名单。保存后需重启柳如烟主进程生效。'
-        : '关闭后柳如烟将恢复仅监听 127.0.0.1，外部设备将无法访问。保存后需重启柳如烟主进程生效。',
+        ? t('settingsConnect.remote.confirmEnableBody')
+        : t('settingsConnect.remote.confirmDisableBody'),
       nextEnabled ? 'warning' : 'danger',
-      nextEnabled ? '确认启用' : '确认关闭',
+      nextEnabled ? t('settingsConnect.remote.confirmEnableBtn') : t('settingsConnect.remote.confirmDisableBtn'),
     )
     if (!ok) return
 
@@ -112,16 +114,16 @@ export default function RemoteAccessPanel() {
       setTokenCopied(true)
       window.setTimeout(() => setTokenCopied(false), 1800)
     } catch {
-      setError('复制失败，请点击眼睛图标显示后手动复制')
+      setError(t('settingsConnect.remote.copyFailed'))
     }
   }, [remoteToken])
 
   const handleRotateToken = useCallback(async () => {
     const ok = await confirm(
-      '重置远程访问令牌？',
-      '生成新令牌后，所有已登录的手机或远端浏览器会话会立即失效，需要使用新令牌重新认证。',
+      t('settingsConnect.remote.confirmRotateTitle'),
+      t('settingsConnect.remote.confirmRotateBody'),
       'danger',
-      '重置令牌',
+      t('settingsConnect.remote.confirmRotateBtn'),
     )
     if (!ok) return
     setRotatingToken(true)
@@ -141,7 +143,7 @@ export default function RemoteAccessPanel() {
     return (
       <div className="tts-v2-state">
         <Loader2 size={16} className="spin" />
-        <span>加载远程访问状态…</span>
+        <span>{t('settingsConnect.remote.loading')}</span>
       </div>
     )
   }
@@ -158,16 +160,16 @@ export default function RemoteAccessPanel() {
             <Smartphone size={17} />
           </span>
           <div>
-            <h2>远程访问</h2>
-            <p>通过 Tailscale 等私网从手机或外部设备访问完整柳如烟工作台（支持 PWA 添加到主屏）。</p>
+            <h2>{t('settingsConnect.remote.title')}</h2>
+            <p>{t('settingsConnect.remote.subtitle')}</p>
           </div>
         </div>
         <div className="tts-v2-head-right">
           <span className={`remote-v2-host-pill ${enabled ? 'is-on' : ''}`}>
             <span className="remote-v2-dot" />
-            {enabled ? `监听 ${host}` : `仅本机 ${host}`}
+            {enabled ? t('settingsConnect.remote.hostListening', { host: host }) : t('settingsConnect.remote.hostLocalOnly', { host: host })}
           </span>
-          <label className="tts-v2-switch" title={enabled ? '点击关闭远程访问' : '点击启用远程访问'}>
+          <label className="tts-v2-switch" title={enabled ? t('settingsConnect.remote.switchDisableTitle') : t('settingsConnect.remote.switchEnableTitle')}>
             <input
               type="checkbox"
               checked={enabled}
@@ -175,13 +177,13 @@ export default function RemoteAccessPanel() {
               onChange={() => void handleToggleEnabled()}
             />
             <span className="tts-v2-switch-track" />
-            <span className="tts-v2-switch-text">{enabled ? '已启用' : '未启用'}</span>
+            <span className="tts-v2-switch-text">{enabled ? t('settingsConnect.remote.enabled') : t('settingsConnect.remote.disabled')}</span>
           </label>
         </div>
       </header>
 
       {error && (
-        <div className="tts-v2-err-pill" onClick={() => setError(null)} title="点击关闭">
+        <div className="tts-v2-err-pill" onClick={() => setError(null)} title={t('settingsConnect.remote.dismissTitle')}>
           <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
           <span>{error}</span>
         </div>
@@ -191,7 +193,7 @@ export default function RemoteAccessPanel() {
         <div className="tts-v2-warn-pill">
           <RotateCcw size={14} style={{ flexShrink: 0, marginTop: 1 }} />
           <span>
-            <strong>配置已保存，需重启生效：</strong>请关闭柳如烟主进程后重新启动，新的监听地址才会生效。
+            <strong>{t('settingsConnect.remote.restartStrong')}</strong>{t('settingsConnect.remote.restartBody')}
           </span>
         </div>
       )}
@@ -199,44 +201,44 @@ export default function RemoteAccessPanel() {
       {/* ── 卡片 1：运行状态与远程访问令牌 ── */}
       <section className="tts-v2-card">
         <div className="tts-v2-row-between">
-          <span className="tts-v2-card-title">服务状态</span>
+          <span className="tts-v2-card-title">{t('settingsConnect.remote.statusCardTitle')}</span>
           <button
             type="button"
             className="tts-v2-btn"
             style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
             onClick={() => void load()}
             disabled={loading || busy}
-            title="刷新状态"
+            title={t('settingsConnect.remote.refreshTitle')}
           >
             <RefreshCw size={12} />
-            刷新
+            {t('settingsConnect.remote.refresh')}
           </button>
         </div>
 
         <div className="remote-v2-meta-grid">
           <div className="remote-v2-meta-tile">
-            <span className="remote-v2-meta-label">监听地址</span>
+            <span className="remote-v2-meta-label">{t('settingsConnect.remote.listenAddrLabel')}</span>
             <div className="remote-v2-meta-value">
               <code>{host}:8001</code>
               <span className={enabled ? 'tts-v2-badge-ok' : 'tts-v2-badge-warn'}>
-                {enabled ? '局域网 / 私网可达' : '仅本机回环'}
+                {enabled ? t('settingsConnect.remote.listenReachable') : t('settingsConnect.remote.listenLoopback')}
               </span>
             </div>
             <span className="remote-v2-meta-sub">
-              {enabled ? '外部设备可通过私网地址访问工作台' : '开启上方开关并重启后对外开放'}
+              {enabled ? t('settingsConnect.remote.listenSubOn') : t('settingsConnect.remote.listenSubOff')}
             </span>
           </div>
 
           <div className="remote-v2-meta-tile">
-            <span className="remote-v2-meta-label">前端界面挂载（frontend/dist）</span>
+            <span className="remote-v2-meta-label">{t('settingsConnect.remote.distLabel')}</span>
             <div className="remote-v2-meta-value">
               {status?.dist_mounted ? (
                 <span className="tts-v2-status-ok">
-                  <CheckCircle2 size={14} /> 已挂载就绪
+                  <CheckCircle2 size={14} /> {t('settingsConnect.remote.distMounted')}
                 </span>
               ) : (
                 <span className="tts-v2-sync-pill is-err">
-                  <AlertCircle size={14} /> 未挂载
+                  <AlertCircle size={14} /> {t('settingsConnect.remote.distNotMounted')}
                 </span>
               )}
             </div>
@@ -245,10 +247,10 @@ export default function RemoteAccessPanel() {
               title={status?.dist_path || status?.mount_skip_reason || undefined}
             >
               {status?.dist_mounted
-                ? status.dist_path || '已提供静态界面服务'
+                ? status.dist_path || t('settingsConnect.remote.distServingFallback')
                 : status?.mount_skip_reason === 'dist_not_found'
-                ? '未找到 frontend/dist，请先执行 npm run build'
-                : status?.mount_skip_reason || '请检查前端构建产物'}
+                ? t('settingsConnect.remote.distNotFound')
+                : status?.mount_skip_reason || t('settingsConnect.remote.distCheckBuild')}
             </span>
           </div>
         </div>
@@ -260,8 +262,8 @@ export default function RemoteAccessPanel() {
               <div className="tts-v2-row-between">
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <KeyRound size={14} style={{ color: 'var(--primary-color)' }} />
-                  <span className="tts-v2-sub-title">远程访问令牌</span>
-                  <span className="tts-v2-badge-ok">仅本机可见</span>
+                  <span className="tts-v2-sub-title">{t('settingsConnect.remote.tokenTitle')}</span>
+                  <span className="tts-v2-badge-ok">{t('settingsConnect.remote.tokenLocalOnly')}</span>
                 </div>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <button
@@ -271,7 +273,7 @@ export default function RemoteAccessPanel() {
                     onClick={() => void handleCopyToken()}
                   >
                     {tokenCopied ? <Check size={13} /> : <Copy size={13} />}
-                    {tokenCopied ? '已复制' : '复制令牌'}
+                    {tokenCopied ? t('settingsConnect.remote.tokenCopied') : t('settingsConnect.remote.tokenCopy')}
                   </button>
                   <button
                     type="button"
@@ -281,7 +283,7 @@ export default function RemoteAccessPanel() {
                     disabled={rotatingToken}
                   >
                     <RefreshCw size={12} className={rotatingToken ? 'spin' : undefined} />
-                    {rotatingToken ? '重置中' : '重置'}
+                    {rotatingToken ? t('settingsConnect.remote.tokenRotating') : t('settingsConnect.remote.tokenRotate')}
                   </button>
                 </div>
               </div>
@@ -293,20 +295,20 @@ export default function RemoteAccessPanel() {
                   value={remoteToken}
                   readOnly
                   onFocus={(e) => e.currentTarget.select()}
-                  aria-label="远程访问令牌"
+                  aria-label={t('settingsConnect.remote.tokenTitle')}
                 />
                 <button
                   type="button"
                   className="tts-v2-icon-btn"
                   onClick={() => setShowToken((v) => !v)}
-                  title={showToken ? '隐藏令牌' : '显示令牌'}
+                  title={showToken ? t('settingsConnect.remote.tokenHideTitle') : t('settingsConnect.remote.tokenShowTitle')}
                 >
                   {showToken ? <Eye size={14} /> : <EyeOff size={14} />}
                 </button>
               </div>
 
               <span className="tts-v2-field-hint">
-                手机或外部浏览器首次打开页面时需输入此令牌；重置后所有旧远程会话立即失效。
+                {t('settingsConnect.remote.tokenHint')}
               </span>
             </div>
           </>
@@ -315,12 +317,12 @@ export default function RemoteAccessPanel() {
 
       {/* ── 卡片 2：快速接入步骤 ── */}
       <section className="tts-v2-card">
-        <span className="tts-v2-card-title">快速接入</span>
+        <span className="tts-v2-card-title">{t('settingsConnect.remote.quickTitle')}</span>
         <ol className="remote-v2-steps">
           <li className="remote-v2-step">
             <span className="remote-v2-step-num">1</span>
             <span>
-              <strong>组建私网：</strong>在电脑与手机上安装{' '}
+              <strong>{t('settingsConnect.remote.step1Strong')}</strong>{t('settingsConnect.remote.step1Pre')}{' '}
               <a
                 href="https://tailscale.com/download"
                 target="_blank"
@@ -329,27 +331,27 @@ export default function RemoteAccessPanel() {
               >
                 Tailscale <ExternalLink size={11} />
               </a>{' '}
-              并登录同一账号。
+              {t('settingsConnect.remote.step1Post')}
             </span>
           </li>
           <li className="remote-v2-step">
             <span className="remote-v2-step-num">2</span>
             <span>
-              <strong>开启并重启：</strong>打开右上角「远程访问」开关并重启柳如烟主进程；建议在「模型共享 → 令牌管理」限制{' '}
+              <strong>{t('settingsConnect.remote.step2Strong')}</strong>{t('settingsConnect.remote.step2Pre')}{' '}
               <code className="remote-v2-code">allow_ips: ["100.0.0.0/8"]</code>。
             </span>
           </li>
           <li className="remote-v2-step">
             <span className="remote-v2-step-num">3</span>
             <span>
-              <strong>打开工作台：</strong>手机浏览器访问{' '}
-              <code className="remote-v2-code">http://&lt;电脑名&gt;.&lt;tailnet&gt;.ts.net:8001</code>，输入上方访问令牌完成登录。
+              <strong>{t('settingsConnect.remote.step3Strong')}</strong>{t('settingsConnect.remote.step3Pre')}{' '}
+              <code className="remote-v2-code">{t('settingsConnect.remote.step3Code')}</code>{t('settingsConnect.remote.step3Post')}
             </span>
           </li>
           <li className="remote-v2-step">
             <span className="remote-v2-step-num">4</span>
             <span>
-              <strong>添加到主屏：</strong>在 Safari / Chrome 菜单点击「添加到主屏幕」，即可作为独立 PWA 应用使用。
+              <strong>{t('settingsConnect.remote.step4Strong')}</strong>{t('settingsConnect.remote.step4Body')}
             </span>
           </li>
         </ol>
@@ -365,7 +367,7 @@ export default function RemoteAccessPanel() {
         >
           <span className="tts-v2-acc-title">
             <Shield size={14} />
-            <span>安全机制说明（三道防护）</span>
+            <span>{t('settingsConnect.remote.securityTitle')}</span>
           </span>
           {securityOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
         </button>
@@ -374,21 +376,21 @@ export default function RemoteAccessPanel() {
           <div className="tts-v2-acc-body">
             <div className="remote-v2-security-list">
               <div className="remote-v2-security-item">
-                <span className="remote-v2-security-title">1. Tailscale 网络层加密</span>
+                <span className="remote-v2-security-title">{t('settingsConnect.remote.sec1Title')}</span>
                 <span className="remote-v2-security-desc">
-                  基于 WireGuard 端到端加密与账号认证，非同网设备无法触达你的私网端口。
+                  {t('settingsConnect.remote.sec1Desc')}
                 </span>
               </div>
               <div className="remote-v2-security-item">
-                <span className="remote-v2-security-title">2. 访问令牌 + IP 白名单</span>
+                <span className="remote-v2-security-title">{t('settingsConnect.remote.sec2Title')}</span>
                 <span className="remote-v2-security-desc">
-                  远端设备需凭令牌认证；配合 Gateway IP 白名单限定调用来源，即使泄露到公网也无法滥用。
+                  {t('settingsConnect.remote.sec2Desc')}
                 </span>
               </div>
               <div className="remote-v2-security-item">
-                <span className="remote-v2-security-title">3. 管理接口仅限本机回环</span>
+                <span className="remote-v2-security-title">{t('settingsConnect.remote.sec3Title')}</span>
                 <span className="remote-v2-security-desc">
-                  远程开关与令牌重置接口（<code className="remote-v2-code">/remote/admin/*</code>）强制仅允许本机回环调用，远端请求一律 403 拦截。
+                  {t('settingsConnect.remote.sec3Pre')}<code className="remote-v2-code">/remote/admin/*</code>{t('settingsConnect.remote.sec3Post')}
                 </span>
               </div>
             </div>

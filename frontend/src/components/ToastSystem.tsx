@@ -1,11 +1,19 @@
 import { useState, useEffect, useCallback, useRef, createContext, useContext, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import './ToastSystem.css'
+import { useI18n } from '../i18n'
+import { openLocalFile, revealLocalFile } from '../lib/externalLinks'
 import BackendModifiedToastContainer from './BackendModifiedToastContainer'
 
 // ========================================================================
 // Toast 通知系统 — 全局弹幕式提示
 // ========================================================================
+
+export interface ToastAction {
+  label: string
+  onClick: () => void
+  primary?: boolean
+}
 
 interface ToastItem {
   id: string
@@ -16,6 +24,7 @@ interface ToastItem {
   urgency: 'low' | 'medium' | 'high'
   color: string
   duration?: number  // ms，默认由 urgency 决定
+  actions?: ToastAction[]
   // type='cron' 专属：结构化展示角色名 / cron 表达式 / 状态
   cronDetails?: {
     agent_name: string
@@ -64,36 +73,44 @@ const URGENCY_DURATION: Record<string, number> = {
 
 // ---- 单条 Toast ----
 function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: string) => void }) {
+  const { t } = useI18n()
   const [exiting, setExiting] = useState(false)
+  const [paused, setPaused] = useState(false)
   const [progress, setProgress] = useState(100)
-  const timerRef = useRef<number>(0)
-  const startRef = useRef<number>(0)
+  const remainingRef = useRef<number>(0)
+  const lastTickRef = useRef<number>(0)
 
   const duration = toast.duration || URGENCY_DURATION[toast.urgency] || 4000
 
   useEffect(() => {
-    startRef.current = Date.now()
-    timerRef.current = window.setTimeout(() => {
-      setExiting(true)
-      setTimeout(() => onDismiss(toast.id), 300)
-    }, duration)
+    remainingRef.current = duration
+    setProgress(100)
+  }, [duration, toast.id])
 
-    // 进度条动画
+  useEffect(() => {
+    if (paused || exiting) return undefined
+    lastTickRef.current = Date.now()
     const interval = window.setInterval(() => {
-      const elapsed = Date.now() - startRef.current
-      setProgress(Math.max(0, 100 - (elapsed / duration) * 100))
+      const now = Date.now()
+      const delta = now - lastTickRef.current
+      lastTickRef.current = now
+      remainingRef.current = Math.max(0, remainingRef.current - delta)
+      setProgress(duration > 0 ? (remainingRef.current / duration) * 100 : 0)
+      if (remainingRef.current <= 0) {
+        window.clearInterval(interval)
+        setExiting(true)
+        window.setTimeout(() => onDismiss(toast.id), 300)
+      }
     }, 50)
 
     return () => {
-      clearTimeout(timerRef.current)
-      clearInterval(interval)
+      window.clearInterval(interval)
     }
-  }, [duration, toast.id, onDismiss])
+  }, [duration, exiting, onDismiss, paused, toast.id])
 
   const handleDismiss = () => {
-    clearTimeout(timerRef.current)
     setExiting(true)
-    setTimeout(() => onDismiss(toast.id), 300)
+    window.setTimeout(() => onDismiss(toast.id), 300)
   }
 
   const style = TOAST_STYLES[toast.type] || TOAST_STYLES.info
@@ -113,7 +130,7 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
             : 'toastIn 0.4s cubic-bezier(.16,1,.3,1)',
         } as React.CSSProperties}
       >
-        <button className="toast-close-v2" onClick={handleDismiss} aria-label="关闭">
+        <button className="toast-close-v2" onClick={handleDismiss} aria-label={t('chatx.toast.closeAria')}>
           <X size={13} />
         </button>
 
@@ -135,14 +152,14 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
           </div>
           <div className="toast-cron-v2-text">
             <div className="toast-cron-v2-title">{toast.title}</div>
-            <div className="toast-cron-v2-by">来自 {cd.agent_name}</div>
+            <div className="toast-cron-v2-by">{t('chatx.toast.cronFrom', { name: cd.agent_name })}</div>
           </div>
         </div>
 
         <div className="toast-cron-v2-meta">
           <span className="toast-cron-v2-time">{cd.cron_natural || cd.cron}</span>
           {cd.once_completed ? (
-            <span className="toast-cron-v2-pill completed">✓ 一次性已完成</span>
+            <span className="toast-cron-v2-pill completed">{t('chatx.toast.cronOnceCompleted')}</span>
           ) : (
             <span className="toast-cron-v2-pill recurring">{cd.mode_label}</span>
           )}
@@ -166,6 +183,8 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
   return (
     <div
       className="toast-card"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
       style={{
         '--toast-color': toast.color || style.color,
         animation: exiting
@@ -178,9 +197,23 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
       </div>
       <div className="toast-body">
         <div className="toast-title">{toast.title}</div>
-        <div className="toast-desc">{toast.desc}</div>
+        <div className="toast-desc" title={toast.desc}>{toast.desc}</div>
+        {toast.actions && toast.actions.length > 0 && (
+          <div className="toast-actions">
+            {toast.actions.map((act, idx) => (
+              <button
+                key={`${act.label}-${idx}`}
+                type="button"
+                className={`toast-action-btn${act.primary ? ' is-primary' : ''}`}
+                onClick={() => act.onClick()}
+              >
+                {act.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
-      <button className="toast-close" onClick={handleDismiss}>
+      <button className="toast-close" onClick={handleDismiss} aria-label={t('chatx.toast.closeAria')}>
         <X size={12} />
       </button>
       <div className="toast-progress">
@@ -196,8 +229,15 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
   )
 }
 
+interface WebviewDownloadFinishedPayload {
+  path?: string | null
+  file_name?: string
+  success: boolean
+}
+
 // ---- Toast 容器 ----
 export function ToastProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n()
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const idCounter = useRef(0)
 
@@ -209,6 +249,73 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const removeToast = useCallback((id: string) => {
     setToasts(prev => prev.filter(t => t.id !== id))
   }, [])
+
+  // 监听 Tauri 桌面端 WebView 下载完成事件（含共创画布内导出按钮），给出清晰落盘反馈与快捷打开入口
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return undefined
+    let unlisten: (() => void) | null = null
+    let disposed = false
+
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<WebviewDownloadFinishedPayload>('webview-download-finished', (event) => {
+          const payload = event.payload
+          if (!payload) return
+          const fileName = (payload.file_name || '').trim() || 'download'
+          const savedPath = (payload.path || '').trim()
+
+          if (payload.success) {
+            addToast({
+              type: 'info',
+              icon: '📥',
+              color: '#34d399',
+              urgency: 'high',
+              duration: 7500,
+              title: t('chatx.toast.downloadSaved', { name: fileName }),
+              desc: savedPath || t('chatx.toast.downloadSavedDesc'),
+              actions: savedPath
+                ? [
+                    {
+                      label: t('chatx.toast.openFile'),
+                      primary: true,
+                      onClick: () => { void openLocalFile(savedPath) },
+                    },
+                    {
+                      label: t('chatx.toast.revealFolder'),
+                      onClick: () => { void revealLocalFile(savedPath) },
+                    },
+                  ]
+                : undefined,
+            })
+          } else {
+            addToast({
+              type: 'info',
+              icon: '⚠️',
+              color: '#f59e0b',
+              urgency: 'high',
+              duration: 6000,
+              title: t('chatx.toast.downloadFailed', { name: fileName }),
+              desc: t('chatx.toast.downloadFailedDesc'),
+            })
+          }
+        }),
+      )
+      .then((fn) => {
+        if (disposed) {
+          fn()
+        } else {
+          unlisten = fn
+        }
+      })
+      .catch(() => {
+        /* non-tauri or listener init failure */
+      })
+
+    return () => {
+      disposed = true
+      if (unlisten) unlisten()
+    }
+  }, [addToast, t])
 
   return (
     <ToastContext.Provider value={{ addToast, removeToast }}>

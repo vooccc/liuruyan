@@ -33,6 +33,7 @@ import AcpEngineIcon from '../AcpEngineIcon'
 import { invalidateAcpOptionsCache } from '../AcpRoleModelPicker'
 import AcpRoleEditorModal from './AcpRoleEditorModal'
 import './AcpSettings.css'
+import { useI18n } from '../../i18n'
 
 interface ExternalAgentQuickCreatePanelProps {
   onCreated: (role: AcpRoleRecord) => void
@@ -56,6 +57,7 @@ export default function ExternalAgentQuickCreatePanel({
   onCreated,
   onOpenAdvancedSettings,
 }: ExternalAgentQuickCreatePanelProps) {
+  const { t } = useI18n()
   const [engines, setEngines] = useState<AcpEngineRow[]>([])
   const [presets, setPresets] = useState<AcpInstructionPreset[]>([])
   const [loading, setLoading] = useState(true)
@@ -129,7 +131,7 @@ export default function ExternalAgentQuickCreatePanel({
         setEngines((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
         if (updated.status.connected) {
           setAwaitingLogin(null)
-          setNotice(`${name} 官方登录成功，现在可以一键接入`)
+          setNotice(t('settingsConnect.acpQuick.noticeLoggedIn', { name: name }))
         }
       } catch {
         // 静默重试
@@ -176,7 +178,7 @@ export default function ExternalAgentQuickCreatePanel({
       await launchAcpEngineLogin(engine.id)
       invalidateAcpOptionsCache(engine.id)
       setAwaitingLogin({ engineId: engine.id, name: engine.name, startedAt: Date.now() })
-      setNotice(`已打开 ${engine.name} 官方登录终端，授权完成后切回此窗口自动就绪`)
+      setNotice(t('settingsConnect.acpQuick.noticeLoginOpened', { name: engine.name }))
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
     }
@@ -209,7 +211,7 @@ export default function ExternalAgentQuickCreatePanel({
     return (
       <div className="ws-ext-loading">
         <Loader2 size={15} className="spin" />
-        <span>正在检测本机官方外部智能体…</span>
+        <span>{t('settingsConnect.acpQuick.loading')}</span>
       </div>
     )
   }
@@ -217,9 +219,9 @@ export default function ExternalAgentQuickCreatePanel({
   return (
     <div className="ws-ext-panel">
       <div className="workshop-step-intro ws-ext-intro">
-        <h3 className="workshop-step-title">接入本机外部智能体</h3>
+        <h3 className="workshop-step-title">{t('settingsConnect.acpQuick.title')}</h3>
         <p className="workshop-step-hint">
-          复用官方 CLI 登录态与原生工具链，接入后可直接单聊或拉进议事厅协作；多账号可在聊天底栏随时手动切换
+          {t('settingsConnect.acpQuick.hint')}
         </p>
       </div>
 
@@ -246,16 +248,16 @@ export default function ExternalAgentQuickCreatePanel({
                   ? 'is-installed'
                   : 'is-missing'
           const pillLabel = isAwaiting
-            ? '等待登录…'
+            ? t('settingsConnect.acpQuick.status.awaiting')
             : isProbing && !connected
-              ? '检测中…'
+              ? t('settingsConnect.acpQuick.status.checking')
               : connected
-                ? '已就绪'
+                ? t('settingsConnect.acpQuick.status.ready')
                 : authRequired
-                  ? '需官方登录'
+                  ? t('settingsConnect.acpQuick.status.authRequired')
                   : installed
-                    ? '已安装'
-                    : '未安装'
+                    ? t('settingsConnect.acpQuick.status.installed')
+                    : t('settingsConnect.acpQuick.status.missing')
 
           return (
             <div key={engine.id} className={`ws-ext-card ${connected ? 'is-ready' : ''}`}>
@@ -287,16 +289,18 @@ export default function ExternalAgentQuickCreatePanel({
                 {connected && modelCount > 0 && (
                   <span className="acp-meta-chip">
                     <Sparkles size={10.5} />
-                    <span>{modelCount} 个模型</span>
+                    <span>{t('settingsConnect.acpQuick.modelsCount', { count: modelCount })}</span>
                   </span>
                 )}
                 {engine.supports_multi_account && installed && (
                   <span className="acp-meta-chip">
-                    {(engine.accounts || []).length} 个账号
+                    {t('settingsConnect.acpQuick.accountsCount', { count: (engine.accounts || []).length })}
                   </span>
                 )}
                 {engine.role_count > 0 && (
-                  <span className="acp-meta-chip">已接入 {engine.role_count} 个</span>
+                  <span className="acp-meta-chip">
+                    {t('settingsConnect.acpQuick.attachedCount', { count: engine.role_count })}
+                  </span>
                 )}
               </div>
 
@@ -308,7 +312,7 @@ export default function ExternalAgentQuickCreatePanel({
                     className="acp-btn acp-btn-icon acp-btn-soft"
                     style={{ width: 24, height: 24 }}
                     onClick={() => handleCopyInstall(engine)}
-                    title="复制安装命令"
+                    title={t('settingsConnect.acpQuick.copyInstallTitle')}
                   >
                     {copiedId === engine.id ? <Check size={12} /> : <Copy size={12} />}
                   </button>
@@ -321,7 +325,7 @@ export default function ExternalAgentQuickCreatePanel({
                     style={{ width: 28, height: 28 }}
                     disabled={isProbing}
                     onClick={() => void handleProbe(engine)}
-                    title="刷新探测状态"
+                    title={t('settingsConnect.acpQuick.probeTitle')}
                   >
                     {isProbing ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
                   </button>
@@ -333,7 +337,7 @@ export default function ExternalAgentQuickCreatePanel({
                       onClick={() => void handleLogin(engine)}
                     >
                       <LogIn size={12} />
-                      <span>官方登录</span>
+                      <span>{t('settingsConnect.acpQuick.officialLogin')}</span>
                     </button>
                   )}
 
@@ -345,7 +349,7 @@ export default function ExternalAgentQuickCreatePanel({
                       onClick={() => void handleQuickEnable(engine)}
                     >
                       {isCreating ? <Loader2 size={12} className="spin" /> : <Zap size={12} />}
-                      <span>一键接入</span>
+                      <span>{t('settingsConnect.acpQuick.quickEnable')}</span>
                     </button>
                   ) : (
                     <button
@@ -357,7 +361,7 @@ export default function ExternalAgentQuickCreatePanel({
                       }}
                     >
                       <Plus size={12} />
-                      <span>派生新工位</span>
+                      <span>{t('settingsConnect.acpQuick.deriveRole')}</span>
                     </button>
                   )}
 
@@ -368,10 +372,10 @@ export default function ExternalAgentQuickCreatePanel({
                       setRoleModalEngineId(engine.id)
                       setRoleModalOpen(true)
                     }}
-                    title="自定义名称、职责简报、默认模型或新增隔离账号"
+                    title={t('settingsConnect.acpQuick.customizeTitle')}
                   >
                     <SlidersHorizontal size={12} />
-                    <span>定制</span>
+                    <span>{t('settingsConnect.acpQuick.customize')}</span>
                   </button>
                 </div>
               )}
@@ -382,7 +386,7 @@ export default function ExternalAgentQuickCreatePanel({
 
       <div className="ws-ext-footer">
         <span className="ws-ext-footer-hint">
-          提示：同一引擎默认只需接入 1 个角色，多账号直接在聊天底栏手动切换；仅需分不同职责工位时再「派生新工位」。
+          {t('settingsConnect.acpQuick.footerHint')}
         </span>
         {onOpenAdvancedSettings && (
           <button
@@ -391,7 +395,7 @@ export default function ExternalAgentQuickCreatePanel({
             onClick={onOpenAdvancedSettings}
           >
             <Settings2 size={12} />
-            <span>高级设置 / 自定义 CLI</span>
+            <span>{t('settingsConnect.acpQuick.advancedBtn')}</span>
           </button>
         )}
       </div>

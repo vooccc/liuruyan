@@ -1,5 +1,6 @@
 import { PenLine, ShieldAlert, Terminal, Trash2 } from 'lucide-react'
 import type { ToolPermissionDecision, ToolPermissionRequestEvent } from '../api/chat'
+import { useI18n } from '../i18n'
 
 interface ToolPermissionCardProps {
   request: ToolPermissionRequestEvent
@@ -31,6 +32,7 @@ export default function ToolPermissionCard({
   submitting = false,
   onDecision,
 }: ToolPermissionCardProps) {
+  const { t } = useI18n()
   const Icon = getKindIcon(request.kind)
   const extraCount = Math.max(0, pendingCount - 1)
 
@@ -38,7 +40,7 @@ export default function ToolPermissionCard({
     <div
       className={`tool-perm-card is-${request.kind || 'other'}`}
       role="alertdialog"
-      aria-label={request.title || '操作权限确认'}
+      aria-label={request.title || t('chatx.perm.ariaFallback')}
     >
       <div className="tool-perm-header">
         <span className="tool-perm-icon">
@@ -47,10 +49,10 @@ export default function ToolPermissionCard({
         {agentName && (
           <span className="tool-perm-agent">{agentName}</span>
         )}
-        <span className="tool-perm-title">{request.title || '请求执行变更操作'}</span>
+        <span className="tool-perm-title">{request.title || t('chatx.perm.titleFallback')}</span>
         <code className="tool-perm-tool">{request.tool_name}</code>
         {extraCount > 0 && (
-          <span className="tool-perm-queue">+{extraCount} 待确认</span>
+          <span className="tool-perm-queue">{t('chatx.perm.queueExtra', { count: extraCount })}</span>
         )}
       </div>
 
@@ -67,16 +69,16 @@ export default function ToolPermissionCard({
           disabled={submitting}
           onClick={() => onDecision('deny')}
         >
-          拒绝
+          {t('chatx.perm.deny')}
         </button>
         <button
           type="button"
           className="tool-perm-btn tool-perm-btn-session"
           disabled={submitting}
           onClick={() => onDecision('allow_session')}
-          title="批准本次并在本会话切回自动执行"
+          title={t('chatx.perm.allowSessionTitle')}
         >
-          本会话自动放行
+          {t('chatx.perm.allowSession')}
         </button>
         <button
           type="button"
@@ -84,7 +86,7 @@ export default function ToolPermissionCard({
           disabled={submitting}
           onClick={() => onDecision('allow')}
         >
-          允许本次
+          {t('chatx.perm.allowOnce')}
         </button>
       </div>
     </div>

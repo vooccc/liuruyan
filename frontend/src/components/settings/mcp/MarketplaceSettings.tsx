@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react'
 import { Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { getMarketplaces, setMarketplaces } from '../../../api/mcp'
+import { useI18n } from '../../../i18n'
 
 interface Props {
   /** registry tab 内嵌时按这个回调通知父刷 catalog */
@@ -15,6 +16,7 @@ interface Props {
 }
 
 export default function MarketplaceSettings({ onCatalogChanged }: Props) {
+  const { t } = useI18n()
   const [urls, setUrls] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -55,11 +57,11 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
     const u = draft.trim()
     if (!u) return
     if (!/^https?:\/\//.test(u)) {
-      setError('URL 必须以 http:// 或 https:// 开头')
+      setError(t('settingsCore.mcp.mktErrProtocol'))
       return
     }
     if (urls.includes(u)) {
-      setError('该 URL 已订阅')
+      setError(t('settingsCore.mcp.mktErrDuplicate'))
       return
     }
     const next = [...urls, u]
@@ -74,20 +76,19 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
   return (
     <div className="mcp-marketplace-settings">
       <div className="mcp-marketplace-head">
-        <h4>Marketplace 订阅</h4>
+        <h4>{t('settingsCore.mcp.mktTitle')}</h4>
         {onCatalogChanged ? (
           <button
             type="button"
             className="mcp-link-btn"
             onClick={() => onCatalogChanged()}
           >
-            <RefreshCw size={12} /> 刷新目录
+            <RefreshCw size={12} /> {t('settingsCore.mcp.mktRefresh')}
           </button>
         ) : null}
       </div>
       <p className="mcp-marketplace-hint">
-        从远程 URL 拉 MCP server 目录条目（schema 同内置目录）。1 小时缓存；
-        URL 拉失败不影响内置和其它订阅。同名条目以内置为准。
+        {t('settingsCore.mcp.mktHint')}
       </p>
 
       <div className="mcp-marketplace-add">
@@ -109,7 +110,7 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
           disabled={saving || !draft.trim()}
           onClick={() => void handleAdd()}
         >
-          <Plus size={14} /> 添加
+          <Plus size={14} /> {t('settingsCore.mcp.mktAddBtn')}
         </button>
       </div>
 
@@ -117,11 +118,11 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
 
       {loading && urls.length === 0 ? (
         <div className="mcp-marketplace-empty">
-          <Loader2 size={14} className="mcp-spin" /> 加载中…
+          <Loader2 size={14} className="mcp-spin" /> {t('settingsCore.mcp.mktLoading')}
         </div>
       ) : urls.length === 0 ? (
         <p className="mcp-marketplace-empty">
-          （暂无订阅。例：raycast / 自家镜像 / 团队内部 catalog）
+          {t('settingsCore.mcp.mktEmpty')}
         </p>
       ) : (
         <ul className="mcp-marketplace-list">
@@ -133,7 +134,7 @@ export default function MarketplaceSettings({ onCatalogChanged }: Props) {
                 className="mcp-icon-btn mcp-icon-btn-danger"
                 onClick={() => void handleRemove(u)}
                 disabled={saving}
-                title="移除"
+                title={t('settingsCore.mcp.mktRemoveTitle')}
               >
                 <Trash2 size={14} />
               </button>

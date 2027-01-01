@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
 import { Check, ChevronDown, ChevronRight, CornerDownLeft, Loader2, Square } from 'lucide-react'
 import type { Agent, Model } from '../api/chat'
 import ChatModelPicker, { type ModelTuningPatch } from './ChatModelPicker'
@@ -9,11 +9,11 @@ import type { ReasoningEffortSelection } from './reasoningEffort'
 // 撤除本功能：删掉本 import + 下方 <VoiceInputSlot> 渲染块，再删 frontend/src/voice/ 目录。
 import { VoiceInputSlot, type VoiceStreamButtonRef } from '../voice'
 import { SendGlyph } from './conversationUi'
-import { CHAT_UI_TEXT } from './chatUiText'
+import { useI18n } from '../i18n'
 import {
-  EXECUTION_PERMISSION_OPTIONS,
+  getLocalizedExecutionPermissionOption,
+  getLocalizedExecutionPermissionOptions,
   type ExecutionPermissionMode,
-  getExecutionPermissionOption,
 } from './chatInputModes'
 
 interface ChatInputBottomToolbarProps {
@@ -65,6 +65,55 @@ interface ChatInputBottomToolbarProps {
   micButtonRef?: Ref<VoiceStreamButtonRef>
 }
 
+/**
+ * 单聊输入框底栏自适应单行收拢阶梯（从宽松到紧凑，逐级隐藏次要标签，杜绝右侧权限/发送区掉到第二行）：
+ *   0: 全展开默认态（+ / 完整模型名·思考深度·引擎/渠道 / 上下文环 / 权限文字 / 语音 / 发送）
+ *   1: 隐藏模型胶囊次要引擎/渠道后缀与账号微标（· Antigravity / · OpenAI Codex），仍完整保留模型名、思考深度与权限文字
+ *   2: 收拢右侧执行权限文字（「自动执行 / 变更前确认 / 只读分析」缩为语义盾牌图标 + ▾）并微收间距
+ *   3: 隐藏模型胶囊内联思考深度与窗口尾标（· 极高 / 200K），插话按钮缩为图标
+ *   4: 超窄屏兜底：最紧间距，模型名按剩余宽度优雅省略号截断，始终严守单行
+ */
+const CHAT_TOOLBAR_COMPACT_LEVELS = ['0', '1', '2', '3', '4'] as const
+type ChatToolbarCompactLevel = (typeof CHAT_TOOLBAR_COMPACT_LEVELS)[number]
+
+function measureBottomToolbarFits(
+  toolbarEl: HTMLDivElement,
+  leftEl: HTMLDivElement,
+  rightEl: HTMLDivElement,
+): boolean {
+  const toolbarRect = toolbarEl.getBoundingClientRect()
+  // JSDOM 或隐藏态（宽度为 0）：保持默认完整态，不做盲目折叠
+  if (toolbarRect.width <= 0) return true
+
+  const leftRect = leftEl.getBoundingClientRect()
+  const rightRect = rightEl.getBoundingClientRect()
+
+  if (rightRect.right > toolbarRect.right + 0.5) return false
+
+  let contentRight = leftRect.left
+  for (let i = 0; i < leftEl.children.length; i += 1) {
+    const child = leftEl.children[i] as HTMLElement
+    const rect = child.getBoundingClientRect()
+    if (rect.width <= 0) continue
+    if (rect.right > contentRight) {
+      contentRight = rect.right
+    }
+  }
+  const maxAllowedRight = Math.min(leftRect.right, rightRect.left)
+  if (contentRight > maxAllowedRight + 0.5) return false
+
+  const modelSelector = leftEl.querySelector('.model-selector') as HTMLElement | null
+  if (modelSelector && modelSelector.clientWidth > 0 && modelSelector.scrollWidth > modelSelector.clientWidth + 1) {
+    return false
+  }
+  const modelName = leftEl.querySelector('.model-current-name') as HTMLElement | null
+  if (modelName && modelName.clientWidth > 0 && modelName.scrollWidth > modelName.clientWidth + 1) {
+    return false
+  }
+
+  return true
+}
+
 export default function ChatInputBottomToolbar({
   sessionId,
   leftActions,
@@ -101,10 +150,91 @@ export default function ChatInputBottomToolbar({
   onVoicePolished,
   micButtonRef,
 }: ChatInputBottomToolbarProps) {
+  const { locale, t } = useI18n()
   const [showModePicker, setShowModePicker] = useState(false)
   const modePanelRef = useRef<HTMLDivElement>(null)
-  const selectedMode = getExecutionPermissionOption(selectedInputMode)
+  const toolbarRef = useRef<HTMLDivElement>(null)
+  const toolbarLeftRef = useRef<HTMLDivElement>(null)
+  const toolbarRightRef = useRef<HTMLDivElement>(null)
+  const permissionOptions = getLocalizedExecutionPermissionOptions(locale)
+  const selectedMode = getLocalizedExecutionPermissionOption(selectedInputMode, locale)
   const SelectedModeIcon = selectedMode.icon
+
+  const syncToolbarCompactLevel = useCallback(() => {
+    const toolbarEl = toolbarRef.current
+    const leftEl = toolbarLeftRef.current
+    const rightEl = toolbarRightRef.current
+    if (!toolbarEl || !leftEl || !rightEl) return
+
+    const width = toolbarEl.getBoundingClientRect().width
+    if (width <= 0) {
+      toolbarEl.dataset.compact = '0'
+      return
+    }
+
+    let chosen: ChatToolbarCompactLevel = CHAT_TOOLBAR_COMPACT_LEVELS[CHAT_TOOLBAR_COMPACT_LEVELS.length - 1]
+    for (const level of CHAT_TOOLBAR_COMPACT_LEVELS) {
+      toolbarEl.dataset.compact = level
+      if (measureBottomToolbarFits(toolbarEl, leftEl, rightEl)) {
+        chosen = level
+        break
+      }
+    }
+    toolbarEl.dataset.compact = chosen
+  }, [])
+
+  useLayoutEffect(() => {
+    syncToolbarCompactLevel()
+  }, [
+    syncToolbarCompactLevel,
+    sessionId,
+    selectedInputMode,
+    selectedModel,
+    selectedProvider,
+    currentModelMeta?.name,
+    reasoningEffort,
+    contextWindow,
+    currentAgent?.id,
+    currentAgent?.runtime?.type,
+    currentAgent?.runtime?.model,
+    currentAgent?.runtime?.thought_level,
+    isLoading,
+    isWaitingAskChoice,
+    canSubmit,
+    canSteer,
+    steering,
+    locale,
+    onVoiceTranscription,
+  ])
+
+  useEffect(() => {
+    const toolbarEl = toolbarRef.current
+    const leftEl = toolbarLeftRef.current
+    const rightEl = toolbarRightRef.current
+    if (!toolbarEl) return undefined
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        syncToolbarCompactLevel()
+      })
+      ro.observe(toolbarEl)
+    }
+
+    let mo: MutationObserver | null = null
+    if (typeof MutationObserver !== 'undefined') {
+      mo = new MutationObserver(() => {
+        syncToolbarCompactLevel()
+      })
+      if (leftEl) mo.observe(leftEl, { childList: true, subtree: true, characterData: true })
+      if (rightEl) mo.observe(rightEl, { childList: true, subtree: true, characterData: true })
+    }
+
+    return () => {
+      ro?.disconnect()
+      mo?.disconnect()
+    }
+  }, [syncToolbarCompactLevel])
 
   useEffect(() => {
     if (!showModePicker) return undefined
@@ -129,45 +259,47 @@ export default function ChatInputBottomToolbar({
   }, [showModePicker])
 
   return (
-    <div className="input-bottom-toolbar">
-      {leftActions}
+    <div className="input-bottom-toolbar" ref={toolbarRef}>
+      <div className="input-bottom-toolbar-left" ref={toolbarLeftRef}>
+        {leftActions}
 
-      {currentAgent?.runtime?.type === 'acp' ? (
-        <Suspense fallback={null}>
-          <AcpRoleModelPicker
-            agent={currentAgent}
-            onOpenAcpSettings={() => window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))}
+        {currentAgent?.runtime?.type === 'acp' ? (
+          <Suspense fallback={null}>
+            <AcpRoleModelPicker
+              agent={currentAgent}
+              onOpenAcpSettings={() => window.dispatchEvent(new CustomEvent('liuruyan:open-acp-settings'))}
+            />
+          </Suspense>
+        ) : (
+          <ChatModelPicker
+            currentModelMeta={currentModelMeta}
+            customModels={customModels}
+            loadingModels={loadingModels}
+            selectedModel={selectedModel}
+            selectedProvider={selectedProvider}
+            showModelPicker={showModelPicker}
+            modelBtnRef={modelBtnRef}
+            pickerPanelRef={pickerPanelRef}
+            getModelProvider={getModelProvider}
+            onTogglePicker={onToggleModelPicker}
+            onSelectCustomModel={onSelectCustomModel}
+            onOpenModelSettings={onOpenModelSettings}
+            reasoningEffort={reasoningEffort}
+            contextWindow={contextWindow}
+            onSelectModelTuning={onSelectModelTuning}
           />
-        </Suspense>
-      ) : (
-        <ChatModelPicker
-          currentModelMeta={currentModelMeta}
-          customModels={customModels}
-          loadingModels={loadingModels}
-          selectedModel={selectedModel}
-          selectedProvider={selectedProvider}
-          showModelPicker={showModelPicker}
-          modelBtnRef={modelBtnRef}
-          pickerPanelRef={pickerPanelRef}
-          getModelProvider={getModelProvider}
-          onTogglePicker={onToggleModelPicker}
-          onSelectCustomModel={onSelectCustomModel}
-          onOpenModelSettings={onOpenModelSettings}
-          reasoningEffort={reasoningEffort}
-          contextWindow={contextWindow}
-          onSelectModelTuning={onSelectModelTuning}
-        />
-      )}
+        )}
 
-      <SessionTokenUsageBadge sessionId={sessionId} />
+        <SessionTokenUsageBadge sessionId={sessionId} />
+      </div>
 
-      <div className="input-right-actions">
+      <div className="input-right-actions" ref={toolbarRightRef}>
         <div className="mode-selector-anchor" ref={modePanelRef}>
           <button
             type="button"
             className={`mode-selector perm-selector is-${selectedMode.accent} ${showModePicker ? 'open' : ''}`}
             onClick={() => setShowModePicker((previous) => !previous)}
-            title={CHAT_UI_TEXT.modeSwitchTitle}
+            title={`${selectedMode.label} · ${t('chat.mode.switchTitle')}`}
             aria-expanded={showModePicker}
             aria-haspopup="menu"
           >
@@ -179,7 +311,7 @@ export default function ChatInputBottomToolbar({
           {showModePicker && (
             <div className="mode-picker-panel perm-picker-panel" role="menu">
               <div className="perm-picker-header">
-                <span className="perm-picker-heading">执行权限</span>
+                <span className="perm-picker-heading">{t('chat.mode.heading')}</span>
                 {onOpenPermissionSettings && (
                   <button
                     type="button"
@@ -189,14 +321,14 @@ export default function ChatInputBottomToolbar({
                       onOpenPermissionSettings()
                     }}
                   >
-                    <span>Guardian 规则</span>
+                    <span>{t('chat.mode.guardianRules')}</span>
                     <ChevronRight size={11} />
                   </button>
                 )}
               </div>
 
               <div className="perm-picker-list">
-                {EXECUTION_PERMISSION_OPTIONS.map((option) => {
+                {permissionOptions.map((option) => {
                   const Icon = option.icon
                   const isActive = option.key === selectedInputMode
                   return (
@@ -245,17 +377,17 @@ export default function ChatInputBottomToolbar({
                 className="acp-steer-btn"
                 onClick={onSteer}
                 disabled={steering}
-                title="不中断当前执行，立即向正在运行的 ACP 智能体追加引导（Enter）"
+                title={t('chat.steer.title')}
               >
                 {steering ? <Loader2 size={12} className="spin" /> : <CornerDownLeft size={12} />}
-                <span>插话</span>
+                <span>{t('chat.steer.label')}</span>
               </button>
             )}
             <button
               type="button"
               className="send-button-modern stop-button"
               onClick={onStop}
-              title={CHAT_UI_TEXT.stopTitle}
+              title={t('chat.stopTitle')}
             >
               <Square size={14} fill="currentColor" />
             </button>
@@ -264,7 +396,7 @@ export default function ChatInputBottomToolbar({
                 type="button"
                 className="send-button-modern"
                 onClick={onSubmit}
-                title="跳过上方选择卡并发送此消息（含图片/文字）"
+                title={t('chat.skipAskSendTitle')}
               >
                 <SendGlyph />
               </button>
@@ -276,7 +408,7 @@ export default function ChatInputBottomToolbar({
             disabled={!canSubmit}
             className="send-button-modern"
             onClick={onSubmit}
-            title={CHAT_UI_TEXT.sendTitle}
+            title={t('chat.sendTitle')}
           >
             <SendGlyph />
           </button>

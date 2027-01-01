@@ -20,6 +20,7 @@ import {
 import { getLryStatus } from '../api/lry'
 import { getRuntime } from '../runtime'
 import { API_BASE } from '../api/base'
+import { useI18n } from '../i18n'
 import GitBranchSwitcher from './GitBranchSwitcher'
 
 const RECENT_WORKSPACES_KEY = 'lry_recent_workspaces'
@@ -59,6 +60,7 @@ function WorkspacePopover({
   onClose,
   triggerRef,
 }: WorkspacePopoverProps) {
+  const { t } = useI18n()
   const popoverRef = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState<'local' | 'remote'>(isRemote ? 'remote' : 'local')
   const [remoteSubTab, setRemoteSubTab] = useState<'ssh' | 'wsl'>(
@@ -84,7 +86,7 @@ function WorkspacePopover({
   const handleApplyManualPath = async () => {
     const trimmed = manualPath.trim().replace(/^["']|["']$/g, '').trim()
     if (!trimmed) {
-      setError('请输入项目绝对路径')
+      setError(t('workspace.err.emptyPath'))
       return
     }
     setBusy(true)
@@ -93,7 +95,7 @@ function WorkspacePopover({
       await onSelectLocalPath(trimmed)
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '绑定项目路径失败')
+      setError(err instanceof Error ? err.message : t('workspace.err.bindLocal'))
     } finally {
       setBusy(false)
     }
@@ -162,7 +164,7 @@ function WorkspacePopover({
     try {
       const runtime = await getRuntime()
       const selected = await runtime.dialog.pickDirectory({
-        title: '选择工作区项目文件夹',
+        title: t('workspace.pickDialogTitle'),
         defaultPath: currentPath || defaultPath || undefined,
       })
       if (selected) {
@@ -170,9 +172,9 @@ function WorkspacePopover({
         onClose()
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '选择文件夹失败'
+      const msg = err instanceof Error ? err.message : t('workspace.err.pickDir')
       if (msg.includes('dialog.pickDirectory') || msg.includes('当前运行环境不可用')) {
-        setError('当前为浏览器模式，无法调起系统文件夹选择器。请在下方直接输入或粘贴项目绝对路径。')
+        setError(t('workspace.err.webNoPicker'))
       } else {
         setError(msg)
       }
@@ -183,7 +185,7 @@ function WorkspacePopover({
 
   const handleApplySsh = async () => {
     if (!sshHost.trim()) {
-      setError('请输入远程服务器主机 IP 或域名')
+      setError(t('workspace.err.emptySshHost'))
       return
     }
     const host = sshHost.trim()
@@ -197,7 +199,7 @@ function WorkspacePopover({
       await onSelectRemote(sshUrl)
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '绑定远程工作区失败')
+      setError(err instanceof Error ? err.message : t('workspace.err.bindRemote'))
     } finally {
       setBusy(false)
     }
@@ -213,7 +215,7 @@ function WorkspacePopover({
       await onSelectRemote(fullWslPath)
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '绑定 WSL 工作区失败')
+      setError(err instanceof Error ? err.message : t('workspace.err.bindWsl'))
     } finally {
       setBusy(false)
     }
@@ -226,7 +228,11 @@ function WorkspacePopover({
         <div className="ws-popover-title">
           <span className={`ws-status-dot ${isRemote ? 'is-remote' : 'is-local'}`} />
           <span className="ws-popover-title-text">
-            {isRemote ? '远程连接' : isCustom ? '指定项目' : '默认根目录'}
+            {isRemote
+              ? t('workspace.status.remote')
+              : isCustom
+                ? t('workspace.status.custom')
+                : t('workspace.status.default')}
           </span>
         </div>
         <div className="ws-popover-quick-tools">
@@ -235,7 +241,7 @@ function WorkspacePopover({
               type="button"
               className="ws-popover-tool-btn"
               onClick={handleCopyPath}
-              title={copied ? '已复制！' : '复制完整路径'}
+              title={copied ? t('workspace.copiedBang') : t('workspace.copyPath')}
             >
               {copied ? <Check size={12} className="text-success" /> : <Copy size={12} />}
             </button>
@@ -245,7 +251,7 @@ function WorkspacePopover({
               type="button"
               className="ws-popover-tool-btn"
               onClick={handleOpenFolderInExplorer}
-              title="在系统文件管理器中打开"
+              title={t('workspace.openExplorer')}
             >
               <ExternalLink size={12} />
             </button>
@@ -255,7 +261,7 @@ function WorkspacePopover({
 
       {/* 当前路径预览卡片 */}
       <div className="ws-popover-path-bar" title={currentPath}>
-        <span className="ws-popover-path-text">{currentPath || '(未设置工作区路径)'}</span>
+        <span className="ws-popover-path-text">{currentPath || t('workspace.unsetPath')}</span>
       </div>
 
       {/* 选项卡：本地项目 vs 远程连接 */}
@@ -266,7 +272,7 @@ function WorkspacePopover({
           onClick={() => setTab('local')}
         >
           <Folder size={12} />
-          <span>本地项目</span>
+          <span>{t('workspace.tab.local')}</span>
         </button>
         <button
           type="button"
@@ -274,7 +280,7 @@ function WorkspacePopover({
           onClick={() => setTab('remote')}
         >
           <Globe size={12} />
-          <span>远程连接</span>
+          <span>{t('workspace.tab.remote')}</span>
         </button>
       </div>
 
@@ -293,19 +299,19 @@ function WorkspacePopover({
                 <FolderOpen size={15} />
               </div>
               <div className="ws-popover-action-meta">
-                <span className="ws-popover-action-main">打开本地文件夹…</span>
-                <span className="ws-popover-action-sub">唤起系统资源管理器挑选项目</span>
+                <span className="ws-popover-action-main">{t('workspace.pickLocalMain')}</span>
+                <span className="ws-popover-action-sub">{t('workspace.pickLocalSub')}</span>
               </div>
             </button>
 
             {/* 手动输入绝对路径（支持纯 Web 模式或快速粘贴路径） */}
             <div className="ws-popover-manual-block">
-              <div className="ws-popover-section-label">手动指定项目路径</div>
+              <div className="ws-popover-section-label">{t('workspace.manualSection')}</div>
               <div className="ws-popover-manual-row">
                 <input
                   type="text"
                   className="ws-popover-manual-input"
-                  placeholder="输入绝对路径，如 ."
+                  placeholder={t('workspace.manualPlaceholder')}
                   value={manualPath}
                   onChange={(e) => setManualPath(e.target.value)}
                   onKeyDown={(e) => {
@@ -322,7 +328,7 @@ function WorkspacePopover({
                   onClick={handleApplyManualPath}
                   disabled={busy || !manualPath.trim()}
                 >
-                  确定
+                  {t('workspace.apply')}
                 </button>
               </div>
             </div>
@@ -330,7 +336,7 @@ function WorkspacePopover({
             {/* 最近使用项目列表 */}
             {recentList.length > 0 && (
               <div className="ws-popover-recent-block">
-                <div className="ws-popover-section-label">最近使用</div>
+                <div className="ws-popover-section-label">{t('workspace.recentSection')}</div>
                 <div className="ws-popover-items-list">
                   {recentList.map((recentPath) => {
                     const isSelected =
@@ -353,7 +359,7 @@ function WorkspacePopover({
                         <div className="ws-popover-item-info">
                           <div className="ws-popover-item-name">
                             <span>{leaf}</span>
-                            {isDefault && <span className="ws-item-tag">默认</span>}
+                            {isDefault && <span className="ws-item-tag">{t('workspace.defaultBadge')}</span>}
                           </div>
                           <div className="ws-popover-item-path">{recentPath}</div>
                         </div>
@@ -377,14 +383,14 @@ function WorkspacePopover({
                 disabled={busy}
               >
                 <RotateCcw size={12} />
-                <span>恢复为工程默认根目录</span>
+                <span>{t('workspace.resetDefault')}</span>
               </button>
             )}
           </div>
         ) : (
           <div className="ws-popover-remote-pane">
             <div className="ws-popover-remote-notice">
-              💡 远程工作区当前处于实验性阶段，建议优先在本地检出代码以享受完整工具链支持。
+              {t('workspace.remoteNotice')}
             </div>
 
             {/* 子选项卡：SSH vs WSL */}
@@ -395,7 +401,7 @@ function WorkspacePopover({
                 onClick={() => setRemoteSubTab('ssh')}
               >
                 <Server size={11} />
-                <span>SSH 主机</span>
+                <span>{t('workspace.subtab.ssh')}</span>
               </button>
               <button
                 type="button"
@@ -403,7 +409,7 @@ function WorkspacePopover({
                 onClick={() => setRemoteSubTab('wsl')}
               >
                 <Terminal size={11} />
-                <span>WSL 子系统</span>
+                <span>{t('workspace.subtab.wsl')}</span>
               </button>
             </div>
 
@@ -411,7 +417,7 @@ function WorkspacePopover({
               <div className="ws-popover-form">
                 <div className="ws-form-grid-2">
                   <div className="ws-form-field">
-                    <label>主机 / IP</label>
+                    <label>{t('workspace.ssh.host')}</label>
                     <input
                       type="text"
                       className="ws-form-input"
@@ -421,7 +427,7 @@ function WorkspacePopover({
                     />
                   </div>
                   <div className="ws-form-field" style={{ width: '70px' }}>
-                    <label>端口</label>
+                    <label>{t('workspace.ssh.port')}</label>
                     <input
                       type="text"
                       className="ws-form-input"
@@ -433,7 +439,7 @@ function WorkspacePopover({
                 </div>
 
                 <div className="ws-form-field">
-                  <label>用户名</label>
+                  <label>{t('workspace.ssh.user')}</label>
                   <input
                     type="text"
                     className="ws-form-input"
@@ -444,7 +450,7 @@ function WorkspacePopover({
                 </div>
 
                 <div className="ws-form-field">
-                  <label>远程项目目录</label>
+                  <label>{t('workspace.ssh.remotePath')}</label>
                   <input
                     type="text"
                     className="ws-form-input"
@@ -467,13 +473,13 @@ function WorkspacePopover({
                   onClick={handleApplySsh}
                   disabled={busy || !sshHost.trim()}
                 >
-                  连接并绑定远程工作区
+                  {t('workspace.ssh.submit')}
                 </button>
               </div>
             ) : (
               <div className="ws-popover-form">
                 <div className="ws-form-field">
-                  <label>WSL 发行版名称</label>
+                  <label>{t('workspace.wsl.distro')}</label>
                   <div className="ws-distro-presets">
                     {['Ubuntu', 'Debian', 'openSUSE'].map((d) => (
                       <button
@@ -489,7 +495,7 @@ function WorkspacePopover({
                 </div>
 
                 <div className="ws-form-field">
-                  <label>Linux 内部路径</label>
+                  <label>{t('workspace.wsl.linuxPath')}</label>
                   <input
                     type="text"
                     className="ws-form-input"
@@ -511,7 +517,7 @@ function WorkspacePopover({
                   onClick={handleApplyWsl}
                   disabled={busy}
                 >
-                  绑定 WSL 工作区
+                  {t('workspace.wsl.submit')}
                 </button>
               </div>
             )}
@@ -529,6 +535,7 @@ function WorkspacePopover({
    ============================================================================ */
 
 function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceBarProps) {
+  const { t } = useI18n()
   const [customWorkspacePath, setCustomWorkspacePath] = useState<string | null>(null)
   const [workspacePopoverOpen, setWorkspacePopoverOpen] = useState(false)
   const [busyToast, setBusyToast] = useState(false)
@@ -581,7 +588,7 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
   const remoteKind = currentWorkspacePath.startsWith('\\\\wsl$') ? 'WSL' : 'SSH'
 
   // 短名称提取
-  let workspaceShortName = '指定工作区'
+  let workspaceShortName = t('workspace.shortDefault')
   if (currentWorkspacePath) {
     if (isRemoteWorkspace) {
       if (currentWorkspacePath.startsWith('ssh://')) {
@@ -590,7 +597,8 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
         const lastLeaf = afterProtocol.split('/').filter(Boolean).pop() || ''
         workspaceShortName = `${hostPart}:${lastLeaf}`
       } else {
-        workspaceShortName = currentWorkspacePath.split(/[\\/]/).filter(Boolean).pop() || '远程'
+        workspaceShortName =
+          currentWorkspacePath.split(/[\\/]/).filter(Boolean).pop() || t('workspace.shortRemote')
       }
     } else {
       workspaceShortName = currentWorkspacePath.split(/[\\/]/).filter(Boolean).pop() || currentWorkspacePath
@@ -678,8 +686,8 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
           }}
           title={
             isBusy
-              ? '任务正在执行中，已锁定当前工作区以防文件读写冲突'
-              : `当前工作区: ${currentWorkspacePath || '未指定'}\n点击快速切换项目或连接远程`
+              ? t('workspace.triggerBusyTitle')
+              : t('workspace.triggerTitle', { path: currentWorkspacePath || t('workspace.unsetShort') })
           }
         >
           {isRemoteWorkspace ? (
@@ -689,7 +697,9 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
           )}
           <span className="ws-label">{workspaceShortName}</span>
           {isRemoteWorkspace && <span className="ws-remote-badge">{remoteKind}</span>}
-          {isCustomWorkspace && !isRemoteWorkspace && <span className="ws-custom-badge">指定</span>}
+          {isCustomWorkspace && !isRemoteWorkspace && (
+            <span className="ws-custom-badge">{t('workspace.customBadge')}</span>
+          )}
           {isBusy ? (
             <Lock size={11} className="ws-lock-icon" aria-hidden="true" />
           ) : (
@@ -704,7 +714,7 @@ function WorkspaceBar({ sessionId, isBusy = false, onEnsureSession }: WorkspaceB
         {busyToast && (
           <div className="ws-busy-toast">
             <Lock size={12} className="ws-busy-toast-icon" aria-hidden="true" />
-            <span>任务执行中，已锁定工作区与分支切换以防冲突</span>
+            <span>{t('workspace.busyToast')}</span>
           </div>
         )}
 

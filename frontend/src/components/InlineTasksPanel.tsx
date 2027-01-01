@@ -14,6 +14,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronUp } from 'lucide-react'
 import { API_BASE } from '../api/base'
+import { useI18n } from '../i18n'
 import { useSessionTasks } from '../hooks/useSessionTasks'
 import {
   useTasksStore,
@@ -174,6 +175,7 @@ export function renderTaskDescription(text: string): ReactNode[] {
 }
 
 export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
+  const { t } = useI18n()
   const { tasks } = useSessionTasks(sid)
 
   const sortedTasks = useMemo(() => sortTasksDeterministically(tasks), [tasks])
@@ -435,7 +437,7 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
             </svg>
           </span>
           <span className="inline-tasks-morph-pill-label">
-            {completedCount}/{total} 步骤
+            {t('chatx.tasks.stepsPill', { completed: completedCount, total })}
           </span>
         </div>
       </div>
@@ -488,7 +490,7 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
             ) : (
               <>
                 <ProgressRing done={completedCount} total={total} hasFailed={hasFailed} />
-                <span className="inline-tasks-header-title">执行计划</span>
+                <span className="inline-tasks-header-title">{t('chatx.tasks.planTitle')}</span>
               </>
             )
           ) : (
@@ -501,9 +503,9 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
               <span className="inline-tasks-header-title">
                 {allDone
                   ? completedCount === total
-                    ? '全部任务已完成'
-                    : '任务已结束'
-                  : '执行计划'}
+                    ? t('chatx.tasks.allDone')
+                    : t('chatx.tasks.ended')
+                  : t('chatx.tasks.planTitle')}
               </span>
             </>
           )}
@@ -527,7 +529,7 @@ export default function InlineTasksPanel({ sid }: InlineTasksPanelProps) {
 
       <div className={`inline-tasks-body-wrap${collapsed ? ' is-collapsed' : ''}`}>
         <div className="inline-tasks-body-inner">
-          <div className="inline-tasks-list" role="list" aria-label="任务执行计划">
+          <div className="inline-tasks-list" role="list" aria-label={t('chatx.tasks.planListAria')}>
             {sortedTasks.map((task, idx) => {
               const isLast = idx === sortedTasks.length - 1
               return (

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Copy, Terminal } from 'lucide-react'
 import type { ContentSegment } from '../api/chat'
+import { useI18n } from '../i18n'
 
 /**
  * CommandStreamCard —— 渲染 execute_command 的 SSE 流式输出（live terminal 卡）。
@@ -196,6 +197,7 @@ interface CommandStreamCardProps {
 }
 
 export function CommandStreamCard({ chunks }: CommandStreamCardProps) {
+  const { t } = useI18n()
   const [expanded, setExpanded] = useState(true)
   const userToggledRef = useRef(false)
   const autoCollapsedRef = useRef(false)
@@ -327,14 +329,14 @@ export function CommandStreamCard({ chunks }: CommandStreamCardProps) {
           userToggledRef.current = true
           setExpanded((v) => !v)
         }}
-        title={meta.command || '执行命令'}
+        title={meta.command || t('chatx.cmdStream.execCommand')}
       >
         <span className="chain-tool-leading">
           <Terminal size={14} />
           <span className="chain-tool-name">
             {meta.shell ? `${meta.shell} ` : ''}
             {/* 缺 command 文本时不再裸露 toolu_bdrk_xxx 内部 ID——那是调试信息不是界面文案 */}
-            <code className="chain-command-stream-cmd">{meta.command || '终端输出'}</code>
+            <code className="chain-command-stream-cmd">{meta.command || t('chatx.cmdStream.terminalOutput')}</code>
           </span>
         </span>
         <span className="chain-command-stream-meta">
@@ -363,8 +365,8 @@ export function CommandStreamCard({ chunks }: CommandStreamCardProps) {
                 void handleCopy()
               }
             }}
-            title="复制全部输出"
-            aria-label="复制全部输出"
+            title={t('chatx.cmdStream.copyAllOutput')}
+            aria-label={t('chatx.cmdStream.copyAllOutput')}
           >
             <Copy size={12} />
           </span>
@@ -378,7 +380,7 @@ export function CommandStreamCard({ chunks }: CommandStreamCardProps) {
         <div ref={bodyRef} className="chain-command-stream-body">
           {lines.length === 0 ? (
             <div className="chain-command-stream-empty">
-              {doneInfo.done ? '无输出' : '等待输出…'}
+              {doneInfo.done ? t('chatx.cmdStream.noOutput') : t('chatx.cmdStream.waitingOutput')}
             </div>
           ) : (
             <pre className="chain-command-stream-pre">

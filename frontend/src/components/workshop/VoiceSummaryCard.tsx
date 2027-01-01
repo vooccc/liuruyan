@@ -16,6 +16,7 @@ import {
   TTSConfigResponse,
 } from '../../api/tts'
 import CharacterWorkshopVoiceTab from '../CharacterWorkshopVoiceTab'
+import { useI18n, type TranslationKey, type TranslationParams } from '../../i18n'
 
 interface VoiceSummaryCardProps {
   mode: 'create' | 'edit'
@@ -24,26 +25,35 @@ interface VoiceSummaryCardProps {
   onOpenGlobalSettings?: () => void
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
-  openai_compat: 'OpenAI 兼容',
-  gptsovits_compat: 'GPT-SoVITS',
-  tencent_compat: '腾讯云',
-  baidu_compat: '百度云',
-  aliyun_compat: '阿里云',
+const PROVIDER_LABEL_KEYS: Record<string, TranslationKey> = {
+  openai_compat: 'workshop.voice.provider.openai',
+  gptsovits_compat: 'workshop.voice.provider.gptsovits',
+  tencent_compat: 'workshop.voice.provider.tencent',
+  baidu_compat: 'workshop.voice.provider.baidu',
+  aliyun_compat: 'workshop.voice.provider.aliyun',
 }
 
-function summarizeVoice(override: TTSAgentOverride | null, globalCfg: TTSConfigResponse | null): string {
+type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string
+
+function summarizeVoice(
+  override: TTSAgentOverride | null,
+  globalCfg: TTSConfigResponse | null,
+  t: TranslateFn,
+): string {
   const hasOverride = Boolean(
     override &&
     Object.values(override).some(v => v !== undefined && v !== null && String(v).trim() !== ''),
   )
   const effectiveProvider = override?.provider_type || globalCfg?.config.provider_type || ''
-  const providerLabel = PROVIDER_LABELS[effectiveProvider] || effectiveProvider || '未配置引擎'
+  const providerKey = PROVIDER_LABEL_KEYS[effectiveProvider]
+  const providerLabel = providerKey
+    ? t(providerKey)
+    : (effectiveProvider || t('workshop.voice.noEngineConfigured'))
 
   const resolveBaiduLabel = (per?: number) => {
     if (per === undefined || per === null) return ''
     const hit = globalCfg?.baidu_voices?.find(v => v.per === per)
-    return hit ? hit.name : `音色 ${per}`
+    return hit ? hit.name : t('workshop.voice.voiceIdLabel', { id: per })
   }
 
   const resolveAliyunLabel = (voice?: string) => {
@@ -59,11 +69,13 @@ function summarizeVoice(override: TTSAgentOverride | null, globalCfg: TTSConfigR
     } else if (effectiveProvider === 'aliyun_compat') {
       globalVoice = resolveAliyunLabel(globalCfg?.config.aliyun_voice)
     } else if (effectiveProvider === 'tencent_compat' && globalCfg?.config.tencent_voice_type) {
-      globalVoice = `音色 ${globalCfg.config.tencent_voice_type}`
+      globalVoice = t('workshop.voice.voiceIdLabel', { id: globalCfg.config.tencent_voice_type })
     } else if (effectiveProvider === 'openai_compat') {
       globalVoice = globalCfg?.config.voice || ''
     }
-    return globalVoice ? `跟随全局（${providerLabel} · ${globalVoice}）` : `跟随全局（${providerLabel}）`
+    return globalVoice
+      ? t('workshop.voice.summaryFollowGlobalDetail', { provider: providerLabel, detail: globalVoice })
+      : t('workshop.voice.followGlobalWithVal', { value: providerLabel })
   }
 
   let detail = ''
@@ -73,15 +85,17 @@ function summarizeVoice(override: TTSAgentOverride | null, globalCfg: TTSConfigR
     detail = resolveAliyunLabel(override?.aliyun_voice || globalCfg?.config.aliyun_voice)
   } else if (effectiveProvider === 'tencent_compat') {
     const vt = override?.tencent_voice_type ?? globalCfg?.config.tencent_voice_type
-    detail = vt ? `音色 ${vt}` : ''
+    detail = vt ? t('workshop.voice.voiceIdLabel', { id: vt }) : ''
   } else if (effectiveProvider === 'gptsovits_compat') {
     const ref = override?.gptsovits_refer_wav_path || ''
-    detail = ref ? ref.split(/[\\/]/).pop() || '自定义参考音频' : ''
+    detail = ref ? ref.split(/[\\/]/).pop() || t('workshop.voice.customRefAudio') : ''
   } else {
     detail = override?.voice || globalCfg?.config.voice || ''
   }
 
-  return detail ? `专属覆盖（${providerLabel} · ${detail}）` : `专属覆盖（${providerLabel}）`
+  return detail
+    ? t('workshop.voice.summaryOverrideDetail', { provider: providerLabel, detail })
+    : t('workshop.voice.summaryOverride', { provider: providerLabel })
 }
 
 export default function VoiceSummaryCard({
@@ -90,6 +104,7 @@ export default function VoiceSummaryCard({
   agentName,
   onOpenGlobalSettings,
 }: VoiceSummaryCardProps) {
+  const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const [override, setOverride] = useState<TTSAgentOverride | null>(null)
   const [globalCfg, setGlobalCfg] = useState<TTSConfigResponse | null>(null)
@@ -157,7 +172,9 @@ export default function VoiceSummaryCard({
     setTesting(true)
     setTestErr(null)
     try {
-      const sample = agentName ? `你好，我是${agentName}。` : '你好，这是我的声音。'
+      const sample = agentName
+        ? t('workshop.voice.defaultSampleWithName', { name: agentName })
+        : t('workshop.voice.defaultSample')
       const blob = await testTTS(sample, { agentId })
       if (lastUrlRef.current) URL.revokeObjectURL(lastUrlRef.current)
       const url = blobToAudioURL(blob)
@@ -172,7 +189,7 @@ export default function VoiceSummaryCard({
       await audioRef.current.play()
     } catch (e: any) {
       setPlaying(false)
-      setTestErr(e?.detail || e?.message || '试听失败，请先在「设置 → 辅助功能 → 语音输出」确认引擎已配置')
+      setTestErr(e?.detail || e?.message || t('workshop.voice.previewFailedHint'))
     } finally {
       setTesting(false)
     }
@@ -184,8 +201,8 @@ export default function VoiceSummaryCard({
         <div className="ws-voice-card-row">
           <div className="ws-voice-card-info">
             <Volume2 size={14} className="ws-voice-card-icon" />
-            <span className="ws-voice-card-title">专属声线</span>
-            <span className="ws-voice-card-summary">创建角色后即可配置专属音色与参考音频</span>
+            <span className="ws-voice-card-title">{t('workshop.voice.cardTitle')}</span>
+            <span className="ws-voice-card-summary">{t('workshop.voice.createDisabledHint')}</span>
           </div>
         </div>
       </div>
@@ -197,9 +214,9 @@ export default function VoiceSummaryCard({
       <div className="ws-voice-card-row">
         <div className="ws-voice-card-info">
           <Volume2 size={14} className="ws-voice-card-icon" />
-          <span className="ws-voice-card-title">专属声线</span>
+          <span className="ws-voice-card-title">{t('workshop.voice.cardTitle')}</span>
           <span className="ws-voice-card-summary">
-            {loading ? '读取中…' : summarizeVoice(override, globalCfg)}
+            {loading ? t('workshop.voice.reading') : summarizeVoice(override, globalCfg, t)}
           </span>
         </div>
         <div className="ws-voice-card-actions">
@@ -208,7 +225,7 @@ export default function VoiceSummaryCard({
             className={`ws-subtle-btn ${playing ? 'active' : ''}`}
             onClick={() => void handleQuickPreview()}
             disabled={testing}
-            title={playing ? '停止试听' : '使用当前角色生效音色试听一句'}
+            title={playing ? t('workshop.voice.stopPreviewTitle') : t('workshop.voice.quickPreviewTitle')}
           >
             {testing ? (
               <Loader2 size={13} className="spin" />
@@ -217,14 +234,14 @@ export default function VoiceSummaryCard({
             ) : (
               <PlayCircle size={13} />
             )}
-            <span>{playing ? '停止' : '试听'}</span>
+            <span>{playing ? t('workshop.voice.stop') : t('workshop.voice.previewBtn')}</span>
           </button>
           <button
             type="button"
             className={`ws-subtle-btn ${expanded ? 'active' : ''}`}
             onClick={handleToggleExpand}
           >
-            <span>{expanded ? '收起' : '配置音色'}</span>
+            <span>{expanded ? t('workshop.collapse') : t('workshop.voice.configureBtn')}</span>
             {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
         </div>

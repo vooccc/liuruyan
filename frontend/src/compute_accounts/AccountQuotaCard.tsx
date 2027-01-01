@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 import { getAccountQuota } from './api'
 import type { AccountQuotaResult, QuotaBucketInfo } from './types'
+import { useI18n, t as tGlobal } from '../i18n'
 
 interface Props {
   providerId: string
@@ -62,6 +63,7 @@ export function useAccountQuota(
   accountId?: string,
   options: UseAccountQuotaOptions = {},
 ) {
+  const { t } = useI18n()
   const { initialQuota = null, disabled = false, onAccountMutated } = options
   const storageKey = `lry_quota_${providerId}_${accountId || 'default'}`
 
@@ -112,7 +114,7 @@ export function useAccountQuota(
 
   const loadQuota = async (force = false) => {
     if (disabled) {
-      setError('该账号已停用或暂停调度，已拦截配额查询')
+      setError(t('compute.quota.errDisabledBlocked'))
       return
     }
     if (loading || refreshing || cooldownSec > 0) return
@@ -144,7 +146,7 @@ export function useAccountQuota(
           setCooldownSec(10)
         }
       } else {
-        setError(data.error || '获取配额数据异常')
+        setError(data.error || t('compute.quota.errFetchFailed'))
         if (data.validation_url) {
           setValidationUrl(data.validation_url)
         }
@@ -156,7 +158,7 @@ export function useAccountQuota(
         }
       }
     } catch (e: any) {
-      setError(e.message || '网络连接超时')
+      setError(e.message || t('compute.quota.errTimeout'))
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -202,9 +204,9 @@ function renderCockpitBucket(
   const resetText = bucket?.reset_in
     ? `${bucket.reset_in}${bucket.reset_formatted ? ` (${bucket.reset_formatted})` : ''}`
     : hasData
-    ? '额度充裕'
+    ? tGlobal('compute.quota.ample')
     : loading
-    ? '读取中...'
+    ? tGlobal('compute.quota.loading')
     : '—'
 
   return (
@@ -244,6 +246,7 @@ export function AccountQuotaBars({
   quota: AccountQuotaResult | null
   loading?: boolean
 }) {
+  const { t } = useI18n()
   const claude5h = quota?.claude?.five_hour
   const claudeWeekly = quota?.claude?.weekly
   const gemini5h = quota?.gemini?.five_hour
@@ -266,20 +269,20 @@ export function AccountQuotaBars({
       {/* 5h 配额行（并排严格水平对齐） */}
       <div className="ca-cp-data-row">
         <div className="ca-cp-cell">
-          {renderCockpitBucket(claude5h, '5 小时窗口', loading)}
+          {renderCockpitBucket(claude5h, t('compute.quota.window5h'), loading)}
         </div>
         <div className="ca-cp-cell">
-          {renderCockpitBucket(gemini5h, '5 小时窗口', loading)}
+          {renderCockpitBucket(gemini5h, t('compute.quota.window5h'), loading)}
         </div>
       </div>
 
       {/* 周配额行（并排严格水平对齐） */}
       <div className="ca-cp-data-row">
         <div className="ca-cp-cell">
-          {renderCockpitBucket(claudeWeekly, '周配额', loading)}
+          {renderCockpitBucket(claudeWeekly, t('compute.quota.windowWeekly'), loading)}
         </div>
         <div className="ca-cp-cell">
-          {renderCockpitBucket(geminiWeekly, '周配额', loading)}
+          {renderCockpitBucket(geminiWeekly, t('compute.quota.windowWeekly'), loading)}
         </div>
       </div>
     </div>
@@ -301,6 +304,7 @@ export default function AccountQuotaCard({
   authValidationUrl = null,
   onAccountMutated,
 }: Props) {
+  const { t } = useI18n()
   const {
     quota,
     loading,
@@ -320,8 +324,8 @@ export default function AccountQuotaCard({
   const effectiveValidationUrl = validationUrl || authValidationUrl
   const disabledTip =
     disabledReason === 'TOS_VIOLATION'
-      ? '该账号已因 TOS_VIOLATION 停用，禁止发起配额查询'
-      : '该账号已暂停调度，重新启用后可手动查询配额'
+      ? t('compute.quota.disabledTosTip')
+      : t('compute.quota.disabledPausedTip')
 
   // 若尚未手动查询过，渲染低侵入、100% 零网络请求的“按需查询”占位栏
   if (!quota && !loading) {
@@ -335,14 +339,14 @@ export default function AccountQuotaCard({
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-color)' }}>
-                  配额监控（纯按需防风控模式）
+                  {t('compute.quota.idleTitle')}
                 </span>
-                <span className="ca-quota-safe-badge">零自动探测</span>
+                <span className="ca-quota-safe-badge">{t('compute.quota.zeroAutoProbe')}</span>
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                 {disabled
                   ? disabledTip
-                  : '打开面板仅读取本地缓存快照；仅在您主动点击时查询单个健康账号。'}
+                  : t('compute.quota.idleDesc')}
               </div>
             </div>
           </div>
@@ -351,12 +355,12 @@ export default function AccountQuotaCard({
             type="button"
             onClick={() => loadQuota(false)}
             disabled={disabled || cooldownSec > 0}
-            title={disabled ? disabledTip : cooldownSec > 0 ? `冷却避让中 (${cooldownSec}s)` : '手动查询当前账号配额'}
+            title={disabled ? disabledTip : cooldownSec > 0 ? t('compute.quota.cooldownTip', { sec: cooldownSec }) : t('compute.quota.manualQueryTip')}
             className="ca-btn ca-btn-primary ca-btn-sm"
             style={{ flexShrink: 0, fontSize: '11px', padding: '5px 12px', gap: '5px' }}
           >
             <Zap size={12} />
-            {disabled ? '已跳过' : cooldownSec > 0 ? `${cooldownSec}s` : '查询配额'}
+            {disabled ? t('compute.common.skipped') : cooldownSec > 0 ? `${cooldownSec}s` : t('compute.common.queryQuota')}
           </button>
         </div>
 
@@ -371,7 +375,7 @@ export default function AccountQuotaCard({
                 rel="noopener noreferrer"
                 style={{ marginLeft: 'auto', textDecoration: 'underline', flexShrink: 0 }}
               >
-                前往验证
+                {t('compute.common.goVerify')}
               </a>
             )}
           </div>
@@ -390,10 +394,10 @@ export default function AccountQuotaCard({
           </div>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span className="ca-quota-title">实时配额余量</span>
-              <span className="ca-quota-safe-badge" title="仅在手动点击时查询，内置 5 分钟磁盘持久化缓存与异常指数退避">
+              <span className="ca-quota-title">{t('compute.quota.liveTitle')}</span>
+              <span className="ca-quota-safe-badge" title={t('compute.quota.safeBadgeTip')}>
                 <ShieldCheck size={11} />
-                安全防风控
+                {t('compute.quota.safeBadge')}
               </span>
             </div>
             {accountEmail && (
@@ -404,8 +408,8 @@ export default function AccountQuotaCard({
 
         <div className="ca-quota-actions">
           {lastUpdatedText && (
-            <span className="ca-quota-cached-tag" title="上次同步快照时间">
-              更新于 {lastUpdatedText}
+            <span className="ca-quota-cached-tag" title={t('compute.quota.lastSyncTip')}>
+              {t('compute.quota.updatedAt', { time: lastUpdatedText })}
             </span>
           )}
           <button
@@ -417,15 +421,15 @@ export default function AccountQuotaCard({
               disabled
                 ? disabledTip
                 : cooldownSec > 0
-                  ? `防频繁刷新冷却中 (${cooldownSec}s)`
-                  : '点击手动拉取最新配额'
+                  ? t('compute.quota.refreshCooldownTip', { sec: cooldownSec })
+                  : t('compute.quota.manualRefreshTip')
             }
           >
             <RefreshCw
               size={12}
               className={refreshing || loading ? 'animate-spin' : ''}
             />
-            {disabled ? '已跳过' : cooldownSec > 0 ? `${cooldownSec}s` : '刷新'}
+            {disabled ? t('compute.common.skipped') : cooldownSec > 0 ? `${cooldownSec}s` : t('compute.common.refresh')}
           </button>
         </div>
       </div>
@@ -442,7 +446,7 @@ export default function AccountQuotaCard({
               rel="noopener noreferrer"
               style={{ marginLeft: 'auto', textDecoration: 'underline', flexShrink: 0 }}
             >
-              前往验证
+              {t('compute.common.goVerify')}
             </a>
           )}
         </div>

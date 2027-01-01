@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { API_BASE } from '../api/base'
 import { openExternal } from '../lib/externalLinks'
+import { useI18n } from '../i18n'
 
 export type UpdatePhase =
   | 'idle'
@@ -156,6 +157,7 @@ function mapServerTelemetry(data: Record<string, any>): DownloadTelemetry {
 }
 
 export function useAutoUpdater() {
+  const { t } = useI18n()
   const [phase, setPhase] = useState<UpdatePhase>('idle')
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
@@ -274,14 +276,14 @@ export function useAutoUpdater() {
     }
 
     if (!tel.installerPath) {
-      setError('尚未检测到已就绪的安装包，请重新下载。')
+      setError(t('compute.updater.errNoInstaller'))
       setPhase('available')
       return
     }
 
     const officialSha256 = (info?.sha256 || '').trim().replace(/^sha256:/i, '').toLowerCase()
     if (!/^[0-9a-f]{64}$/.test(officialSha256)) {
-      setError('安全校验拦截：该版本缺少官方 SHA-256 摘要，无法执行自动安装，请使用手动下载。')
+      setError(t('compute.updater.errMissingSha256'))
       setStatusMessage(null)
       setPhase('ready')
       return
@@ -290,7 +292,7 @@ export function useAutoUpdater() {
     try {
       setPhase('installing')
       setError(null)
-      setStatusMessage('正在验证安装包并启动自动升级程序…')
+      setStatusMessage(t('compute.updater.statusInstalling'))
       const { invoke } = await import('@tauri-apps/api/core')
       await invoke('install_downloaded_update', {
         installerPath: tel.installerPath,
@@ -300,7 +302,7 @@ export function useAutoUpdater() {
       })
       // 成功拉起后 Rust 端会关闭后端并退出当前进程，由 NSIS 完成覆盖与自动重启
     } catch (err: any) {
-      const msg = typeof err === 'string' ? err : err?.message || '启动自动安装失败'
+      const msg = typeof err === 'string' ? err : err?.message || t('compute.updater.errInstallStart')
       setError(msg)
       setStatusMessage(null)
       // 保留 ready 状态以便用户直接重试安装，无需重新下载
@@ -352,8 +354,8 @@ export function useAutoUpdater() {
           setError(null)
           setStatusMessage(
             mapped.sha256Verified
-              ? '更新包已通过官方 SHA-256 安全校验，随时可一键重启安装'
-              : '更新包已下载完成，随时可一键重启安装'
+              ? t('compute.updater.statusReadyVerified')
+              : t('compute.updater.statusReadyUnverified')
           )
           if (pendingAutoInstallRef.current && runtimeRef.current.canAutoInstall) {
             pendingAutoInstallRef.current = false
@@ -363,12 +365,12 @@ export function useAutoUpdater() {
           clearPollTimer()
           pendingAutoInstallRef.current = false
           setPhase('available')
-          setStatusMessage('已暂停下载（已保留断点分片，再次点击可续传）')
+          setStatusMessage(t('compute.updater.statusPausedResume'))
         } else if (data.state === 'error') {
           clearPollTimer()
           pendingAutoInstallRef.current = false
           setPhase('error')
-          setError(data.error || '更新包下载失败，请稍后重试')
+          setError(data.error || t('compute.updater.errDownloadFailed'))
         }
       } catch {
         // 单次轮询抖动忽略，下个周期继续
@@ -399,7 +401,7 @@ export function useAutoUpdater() {
           return
         }
         setPhase('available')
-        setError(`暂未找到 v${target.version} 的 Windows 安装包，请稍后重试或手动查看发布页。`)
+        setError(t('compute.updater.errNoWinInstaller', { version: target.version }))
         return
       }
 
@@ -425,7 +427,7 @@ export function useAutoUpdater() {
 
         if (!res.ok) {
           const detail = await res.json().catch(() => ({}))
-          throw new Error(detail?.detail || `启动下载失败 (HTTP ${res.status})`)
+          throw new Error(detail?.detail || t('compute.updater.errStartDownloadHttp', { status: res.status }))
         }
 
         const data = await res.json()
@@ -437,8 +439,8 @@ export function useAutoUpdater() {
           setPhase('ready')
           setStatusMessage(
             mapped.sha256Verified
-              ? '更新包已通过官方 SHA-256 校验，可直接重启安装'
-              : '更新包已就绪，可直接重启安装'
+              ? t('compute.updater.statusReadyDirectVerified')
+              : t('compute.updater.statusReadyDirect')
           )
           if (autoInstallAfterDownload && runtimeRef.current.canAutoInstall) {
             pendingAutoInstallRef.current = false
@@ -451,7 +453,7 @@ export function useAutoUpdater() {
       } catch (err: any) {
         pendingAutoInstallRef.current = false
         setPhase('error')
-        setError(err?.message || '无法启动自动下载，请检查网络或使用手动下载')
+        setError(err?.message || t('compute.updater.errCannotStartDownload'))
       }
     },
     [installNow, clearCountdownTimer, beginAutoInstallCountdown, startPollingDownload]
@@ -471,7 +473,7 @@ export function useAutoUpdater() {
       // ignore
     }
     setPhase(updateInfoRef.current ? 'available' : 'idle')
-    setStatusMessage('已暂停下载，已下载部分已保留，下次可断点续传')
+    setStatusMessage(t('compute.updater.statusPausedManual'))
   }, [clearCountdownTimer, clearPollTimer])
 
   // 检查更新（优先走后端智能代理检测，兼容前端直连 GitHub Releases API 降级）
@@ -553,7 +555,7 @@ export function useAutoUpdater() {
                   setTelemetry(readyTel)
                   telemetryRef.current = readyTel
                   setPhase('ready')
-                  setStatusMessage('新版本安装包已在后台准备就绪，点击即可无缝自动更新')
+                  setStatusMessage(t('compute.updater.statusCachedReady'))
                   return
                 }
 
@@ -598,7 +600,7 @@ export function useAutoUpdater() {
                 setUpdateInfo(null)
                 updateInfoRef.current = null
                 setPhase('up-to-date')
-                setStatusMessage(`当前已是最新版本 (v${localVer})`)
+                setStatusMessage(t('compute.updater.statusUpToDate', { version: localVer }))
               }
               return
             } else if (data.message) {
@@ -671,20 +673,20 @@ export function useAutoUpdater() {
                 setUpdateInfo(null)
                 updateInfoRef.current = null
                 setPhase('up-to-date')
-                setStatusMessage(`当前已是最新版本 (v${localVer})`)
+                setStatusMessage(t('compute.updater.statusUpToDate', { version: localVer }))
               }
               return
             }
           } else if (ghRes.status === 404) {
             setPhase('error')
-            if (manual) setError('未在 GitHub 检索到公开发布的 Release。')
+            if (manual) setError(t('compute.updater.errNoGithubRelease'))
             return
           }
         } catch (ghErr) {
           console.warn('[AutoUpdater] 直连 GitHub API 失败:', ghErr)
           setPhase('error')
           if (manual) {
-            setError('网络连接受限，无法连接至 GitHub Releases。请检查网络代理或点击下方「手动下载」。')
+            setError(t('compute.updater.errNetworkLimited'))
           }
         }
       } finally {
@@ -707,7 +709,7 @@ export function useAutoUpdater() {
       const refreshed = updateInfoRef.current
       if (!refreshed || refreshed === target) return
       if (refreshed.version !== target.version) {
-        setError(`最新版本已变为 v${refreshed.version}，请确认版本后再次点击更新。`)
+        setError(t('compute.updater.errVersionChanged', { version: refreshed.version }))
         return
       }
     }

@@ -7,6 +7,7 @@ import {
   type GuardianConfigResponse,
 } from '../../api/guardian'
 import GuardianConfigPanel from '../GuardianConfigPanel'
+import { useI18n } from '../../i18n'
 
 interface PermissionsSettingsProps {
   /** 由外部传入：从主聊天跳过来时聚焦该 agent；为 null/undefined 则停在「全局默认」 */
@@ -20,6 +21,7 @@ interface PermissionsSettingsProps {
  * 表单与服务端值的 diff 用 JSON.stringify 浅比，足够（结构稳定 + 不大）。
  */
 export default function PermissionsSettings({ focusAgentId }: PermissionsSettingsProps) {
+  const { t } = useI18n()
   const [serverState, setServerState] = useState<GuardianConfigResponse | null>(null)
   const [form, setForm] = useState<GuardianConfig>({})
   const [activeAgentId, setActiveAgentId] = useState<string | null>(focusAgentId ?? null)
@@ -39,7 +41,7 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
       setServerState(data)
       setForm(data.config ?? {})
     } catch (exc) {
-      setLoadErr(exc instanceof Error ? exc.message : '读取权限配置失败')
+      setLoadErr(exc instanceof Error ? exc.message : t('settingsCore.perm.loadFailed'))
     } finally {
       setLoading(false)
     }
@@ -90,7 +92,7 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
       setSavedToastVisible(true)
       setTimeout(() => setSavedToastVisible(false), 2500)
     } catch (exc) {
-      setSaveErr(exc instanceof Error ? exc.message : '保存权限配置失败')
+      setSaveErr(exc instanceof Error ? exc.message : t('settingsCore.perm.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -111,17 +113,17 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
           <ShieldCheck size={17} />
         </div>
         <div className="settings-permissions-hero-text">
-          <h2>权限管理</h2>
+          <h2>{t('settingsCore.perm.title')}</h2>
           <p>
-            约束跨角色与系统级动作；每个角色自己的工作目录始终可读可写。
+            {t('settingsCore.perm.subtitle')}
           </p>
         </div>
         <div className="settings-permissions-hero-stats">
           <span className="settings-permissions-pill">
-            <strong>{serverState?.agents.length ?? '—'}</strong> 角色
+            <strong>{serverState?.agents.length ?? '—'}</strong> {t('settingsCore.perm.agentsUnit')}
           </span>
           <span className={`settings-permissions-pill ${overrideAgentCount > 0 ? 'active' : ''}`}>
-            <strong>{overrideAgentCount}</strong> 已自定义
+            <strong>{overrideAgentCount}</strong> {t('settingsCore.perm.customizedUnit')}
           </span>
         </div>
       </header>
@@ -130,13 +132,13 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
       <section className="settings-permissions-body">
         {loading && (
           <div className="settings-permissions-loading">
-            <Loader2 size={14} className="spin" /> 加载权限配置中…
+            <Loader2 size={14} className="spin" /> {t('settingsCore.perm.loading')}
           </div>
         )}
         {loadErr && (
           <div className="settings-permissions-load-err">
             <AlertCircle size={14} /> {loadErr}
-            <button type="button" className="guardian-bar-btn" onClick={refresh}>重试</button>
+            <button type="button" className="guardian-bar-btn" onClick={refresh}>{t('settingsCore.common.retry')}</button>
           </div>
         )}
         {!loading && !loadErr && (
@@ -161,11 +163,11 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
               </span>
             ) : hasDirty ? (
               <span className="settings-permissions-status dirty">
-                有未保存的修改
+                {t('settingsCore.perm.unsavedChanges')}
               </span>
             ) : (
               <span className="settings-permissions-status idle">
-                <CheckCircle2 size={14} /> 已与服务端同步
+                <CheckCircle2 size={14} /> {t('settingsCore.perm.synced')}
               </span>
             )}
           </div>
@@ -176,7 +178,7 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
               onClick={handleReset}
               disabled={!hasDirty || saving}
             >
-              <RotateCcw size={13} /> 撤销修改
+              <RotateCcw size={13} /> {t('settingsCore.perm.revert')}
             </button>
             <button
               type="button"
@@ -185,7 +187,7 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
               disabled={!hasDirty || saving}
             >
               {saving ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={13} />}
-              {saving ? '保存中…' : '保存并立即生效'}
+              {saving ? t('settingsCore.perm.saving') : t('settingsCore.perm.saveApply')}
             </button>
           </div>
         </footer>
@@ -193,7 +195,7 @@ export default function PermissionsSettings({ focusAgentId }: PermissionsSetting
 
       {savedToastVisible && (
         <div className="settings-permissions-toast">
-          <CheckCircle2 size={14} /> 已保存，下次工具调用立即生效
+          <CheckCircle2 size={14} /> {t('settingsCore.perm.savedToast')}
         </div>
       )}
     </div>

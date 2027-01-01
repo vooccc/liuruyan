@@ -25,37 +25,39 @@ import {
   updateVoiceStreamRules,
   type VoiceStreamConfigResponse,
 } from './types'
+import { useI18n, t as tGlobal } from '../i18n'
 
 const MODEL_OPTIONS: Array<{ value: string; label: string; note: string }> = [
   {
     value: 'paraformer-realtime-v2',
-    label: 'Paraformer v2 · 推荐',
-    note: '阿里云百炼实时识别，中文准、延迟低、成熟稳定',
+    get label() { return tGlobal('settingsOps.vstream.model.paraformerLabel') },
+    get note() { return tGlobal('settingsOps.vstream.model.paraformerNote') },
   },
   {
     value: 'fun-asr-realtime',
     label: 'Fun-ASR',
-    note: '支持上下文热词增强，适合含专有名词的口述',
+    get note() { return tGlobal('settingsOps.vstream.model.funAsrNote') },
   },
   {
     value: 'qwen-audio-3.1-asr-flash-streaming',
     label: 'Qwen-Audio Flash',
-    note: '千问流式语音识别，多语种自动检测',
+    get note() { return tGlobal('settingsOps.vstream.model.qwenNote') },
   },
 ]
 
 const ENGINE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: 'local', label: '本地 SenseVoice · 免 Key' },
-  { value: 'dashscope', label: '云端 DashScope' },
+  { value: 'local', get label() { return tGlobal('settingsOps.vstream.engine.local') } },
+  { value: 'dashscope', get label() { return tGlobal('settingsOps.vstream.engine.dashscope') } },
 ]
 
 const LANGUAGE_OPTIONS: Array<{ label: string; hints: string[]; desc: string }> = [
-  { label: '自动检测', hints: [], desc: '中英混说或多语种场景推荐' },
-  { label: '中文优先', hints: ['zh'], desc: '固定提示 zh，纯中文识别更稳定' },
-  { label: '英文优先', hints: ['en'], desc: '固定提示 en，纯英文识别更稳定' },
+  { get label() { return tGlobal('settingsOps.vstream.lang.autoLabel') }, hints: [], get desc() { return tGlobal('settingsOps.vstream.lang.autoDesc') } },
+  { get label() { return tGlobal('settingsOps.vstream.lang.zhLabel') }, hints: ['zh'], get desc() { return tGlobal('settingsOps.vstream.lang.zhDesc') } },
+  { get label() { return tGlobal('settingsOps.vstream.lang.enLabel') }, hints: ['en'], get desc() { return tGlobal('settingsOps.vstream.lang.enDesc') } },
 ]
 
 export default function VoiceStreamSettingsPane() {
+  const { t: tr } = useI18n()
   const [status, setStatus] = useState<VoiceStreamConfigResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadErr, setLoadErr] = useState<string | null>(null)
@@ -113,7 +115,7 @@ export default function VoiceStreamSettingsPane() {
     if (data) {
       setStatus(data)
     } else {
-      setLoadErr('后端未响应（功能未挂载或服务未启动）')
+      setLoadErr(tr('settingsOps.vstream.backendOffline'))
     }
     setLoading(false)
   }, [])
@@ -142,7 +144,7 @@ export default function VoiceStreamSettingsPane() {
   if (loading) {
     return (
       <div className="tts-v2-state">
-        <Loader2 size={16} className="spin" /> 加载流式语音配置…
+        <Loader2 size={16} className="spin" /> {tr('settingsOps.vstream.loading')}
       </div>
     )
   }
@@ -150,9 +152,9 @@ export default function VoiceStreamSettingsPane() {
   if (loadErr || !status) {
     return (
       <div className="tts-v2-state is-err">
-        <AlertCircle size={16} /> {loadErr ?? '未知错误'}
+        <AlertCircle size={16} /> {loadErr ?? tr('settingsOps.common.unknownError')}
         <button type="button" className="tts-v2-btn" onClick={refresh}>
-          重试
+          {tr('settingsOps.common.retry')}
         </button>
       </div>
     )
@@ -173,51 +175,51 @@ export default function VoiceStreamSettingsPane() {
             <AudioWaveform size={17} />
           </span>
           <div>
-            <h2>流式语音输入</h2>
-            <p>麦克风边说边上屏；支持本地 SenseVoice 免 Key 离线或阿里云 DashScope 实时识别。</p>
+            <h2>{tr('settingsOps.vstream.title')}</h2>
+            <p>{tr('settingsOps.vstream.desc')}</p>
           </div>
         </div>
         <div className="tts-v2-head-right">
           {saving ? (
             <span className="tts-v2-sync-pill">
-              <Loader2 size={12} className="spin" /> 保存中
+              <Loader2 size={12} className="spin" /> {tr('settingsOps.common.saving')}
             </span>
           ) : saveErr ? (
             <span className="tts-v2-sync-pill is-err" title={saveErr}>
-              <AlertCircle size={12} /> 保存失败
+              <AlertCircle size={12} /> {tr('settingsOps.common.saveFailed')}
             </span>
           ) : enabled && status.available ? (
             <span className="tts-v2-sync-pill">
-              <CheckCircle2 size={12} /> 已就绪
+              <CheckCircle2 size={12} /> {tr('settingsOps.vstream.ready')}
             </span>
           ) : (
             <span className="tts-v2-sync-pill">
-              <CheckCircle2 size={12} /> 已同步
+              <CheckCircle2 size={12} /> {tr('settingsOps.common.synced')}
             </span>
           )}
-          <label className="tts-v2-switch" title={enabled ? '点击关闭流式语音输入' : '点击开启流式语音输入'}>
+          <label className="tts-v2-switch" title={enabled ? tr('settingsOps.vstream.switchOffTitle') : tr('settingsOps.vstream.switchOnTitle')}>
             <input
               type="checkbox"
               checked={enabled}
               onChange={(e) => void apply({ enabled: e.target.checked })}
             />
             <span className="tts-v2-switch-track" />
-            <span className="tts-v2-switch-text">{enabled ? '已启用' : '已停用'}</span>
+            <span className="tts-v2-switch-text">{enabled ? tr('settingsOps.common.enabled') : tr('settingsOps.common.disabled')}</span>
           </label>
         </div>
       </header>
 
       {!enabled ? (
         <div className="tts-v2-muted-note">
-          流式语音输入当前已停用；开启后输入框麦克风将自动切为边说边出字模式，不可用时安全回退。
+          {tr('settingsOps.vstream.disabledNote')}
         </div>
       ) : (
         <>
           {/* ── 卡片 1：识别引擎与语种 ── */}
           <section className="tts-v2-card">
             <div className="tts-v2-engine-bar">
-              <span className="tts-v2-card-title">识别引擎</span>
-              <div className="tts-v2-provider-tabs" role="tablist" aria-label="流式识别引擎">
+              <span className="tts-v2-card-title">{tr('settingsOps.vstream.engineTitle')}</span>
+              <div className="tts-v2-provider-tabs" role="tablist" aria-label={tr('settingsOps.vstream.engineAria')}>
                 {ENGINE_OPTIONS.map((e) => (
                   <button
                     key={e.value}
@@ -237,14 +239,14 @@ export default function VoiceStreamSettingsPane() {
               <div className="tts-v2-status-bar">
                 {status.local.ready ? (
                   <span className="tts-v2-status-ok">
-                    <CheckCircle2 size={14} /> 本地模型已就绪：{status.local.model}（全离线运行 · 隐私不出本机）
+                    <CheckCircle2 size={14} /> {tr('settingsOps.vstream.localReady', { model: status.local.model })}
                   </span>
                 ) : (
                   <>
                     <div className="tts-v2-status-line">
                       <span className="tts-v2-status-warn">
                         <AlertCircle size={14} />
-                        本地模型未下载（约 230MB，下载一次永久离线，与语音转写共享）
+                        {tr('settingsOps.vstream.localMissing')}
                       </span>
                       {status.local.download?.phase !== 'downloading' && (
                         <button
@@ -253,7 +255,7 @@ export default function VoiceStreamSettingsPane() {
                           onClick={() => void handleDownloadModel()}
                         >
                           <Download size={13} />
-                          {status.local.download?.phase === 'error' ? '重试下载' : '下载模型'}
+                          {status.local.download?.phase === 'error' ? tr('settingsOps.stt.retryDownload') : tr('settingsOps.stt.downloadModel')}
                         </button>
                       )}
                     </div>
@@ -280,7 +282,7 @@ export default function VoiceStreamSettingsPane() {
 
                     {status.local.download?.phase === 'error' && (
                       <span className="tts-v2-err-pill" style={{ cursor: 'default' }}>
-                        <AlertCircle size={13} /> 下载失败：{status.local.download.error}
+                        <AlertCircle size={13} /> {tr('settingsOps.stt.downloadFailed', { err: status.local.download.error })}
                       </span>
                     )}
 
@@ -295,8 +297,8 @@ export default function VoiceStreamSettingsPane() {
             ) : (
               <div className="tts-v2-form">
                 <div className="tts-v2-row-between">
-                  <span className="tts-v2-sub-title">实时识别模型</span>
-                  <div className="tts-v2-seg" role="radiogroup" aria-label="DashScope 实时识别模型">
+                  <span className="tts-v2-sub-title">{tr('settingsOps.vstream.dashModelTitle')}</span>
+                  <div className="tts-v2-seg" role="radiogroup" aria-label={tr('settingsOps.vstream.dashModelAria')}>
                     {MODEL_OPTIONS.map((m) => (
                       <button
                         key={m.value}
@@ -312,7 +314,7 @@ export default function VoiceStreamSettingsPane() {
                   </div>
                 </div>
                 <p className="tts-v2-mode-desc">
-                  {currentDashModel.note} · 自动复用「模型服务」里的 DashScope API Key。
+                  {tr('settingsOps.vstream.dashModelDesc', { note: currentDashModel.note })}
                 </p>
               </div>
             )}
@@ -321,10 +323,10 @@ export default function VoiceStreamSettingsPane() {
 
             <div className="tts-v2-row-between">
               <div>
-                <div className="tts-v2-sub-title">默认语种</div>
+                <div className="tts-v2-sub-title">{tr('settingsOps.vstream.defaultLangTitle')}</div>
                 <div className="tts-v2-sub-desc">{currentLang.desc}</div>
               </div>
-              <div className="tts-v2-seg" role="radiogroup" aria-label="识别语种偏好">
+              <div className="tts-v2-seg" role="radiogroup" aria-label={tr('settingsOps.vstream.defaultLangAria')}>
                 {LANGUAGE_OPTIONS.map((o) => {
                   const active = JSON.stringify(o.hints) === JSON.stringify(status.language_hints ?? [])
                   return (
@@ -347,7 +349,7 @@ export default function VoiceStreamSettingsPane() {
               <div className="tts-v2-warn-pill">
                 <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
                 <span>
-                  {status.reason} — 云端模式请在「模型服务」为 DashScope 配置 Key；本地模式请先完成模型下载。
+                  {tr('settingsOps.vstream.unavailableWarn', { reason: status.reason })}
                 </span>
               </div>
             )}
@@ -357,9 +359,9 @@ export default function VoiceStreamSettingsPane() {
           <section className="tts-v2-card">
             <div className="tts-v2-row-between">
               <div>
-                <div className="tts-v2-card-title">LLM 纠错润色</div>
+                <div className="tts-v2-card-title">{tr('settingsOps.vstream.polishTitle')}</div>
                 <div className="tts-v2-sub-desc">
-                  原稿先上屏不等待，后台静默清理语气词、错别字与标点；失败自动保留原稿。
+                  {tr('settingsOps.vstream.polishDesc')}
                 </div>
               </div>
               <label className="tts-v2-switch">
@@ -369,7 +371,7 @@ export default function VoiceStreamSettingsPane() {
                   onChange={(e) => void apply({ polish_enabled: e.target.checked })}
                 />
                 <span className="tts-v2-switch-track" />
-                <span className="tts-v2-switch-text">{status.polish.enabled ? '已开启' : '关闭'}</span>
+                <span className="tts-v2-switch-text">{status.polish.enabled ? tr('settingsOps.vstream.polishOn') : tr('settingsOps.vstream.polishOff')}</span>
               </label>
             </div>
 
@@ -397,7 +399,7 @@ export default function VoiceStreamSettingsPane() {
               >
                 <span className="tts-v2-acc-title">
                   <SlidersHorizontal size={14} />
-                  <span>成稿替换规则（正则 / 专有名词纠错 · 进阶）</span>
+                  <span>{tr('settingsOps.vstream.rulesAccTitle')}</span>
                 </span>
                 {rulesOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
@@ -428,6 +430,7 @@ function PolishModelRow({
   setModelDraft: (v: string | null) => void
   apply: (patch: Parameters<typeof updateVoiceStreamConfig>[0]) => Promise<void>
 }) {
+  const { t: tr } = useI18n()
   const curProvider = providers.find((p) => p.id === status.polish.provider_id)
   const curHasModels = (curProvider?.models?.length ?? 0) > 0
   const anyModels = providers.some((p) => (p.models?.length ?? 0) > 0)
@@ -450,7 +453,7 @@ function PolishModelRow({
       type="text"
       className="tts-v2-input"
       value={modelDraft ?? status.polish.model}
-      placeholder="纠错模型名"
+      placeholder={tr('settingsOps.vstream.polishModelPlaceholder')}
       onChange={(e) => setModelDraft(e.target.value)}
       onBlur={() => {
         const v = (modelDraft ?? '').trim()
@@ -468,32 +471,32 @@ function PolishModelRow({
       {!anyModels && !curHasModels ? (
         <div className="tts-v2-grid-2">
           <div className="tts-v2-field">
-            <span className="tts-v2-field-label">纠错服务商</span>
+            <span className="tts-v2-field-label">{tr('settingsOps.vstream.polishProviderLabel')}</span>
             <select
               className="tts-v2-select"
               value={status.polish.provider_id}
               onChange={(e) => void apply({ polish_provider_id: e.target.value })}
             >
               {providers.some((p) => p.id === status.polish.provider_id) ? null : (
-                <option value={status.polish.provider_id}>{status.polish.provider_id}（当前）</option>
+                <option value={status.polish.provider_id}>{tr('settingsOps.vstream.polishCurrent', { id: status.polish.provider_id })}</option>
               )}
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
-                  {p.has_api_key ? '' : ' · 未配 Key'}
+                  {p.has_api_key ? '' : tr('settingsOps.tts.openai.noKeySuffix')}
                 </option>
               ))}
             </select>
           </div>
           <div className="tts-v2-field">
-            <span className="tts-v2-field-label">纠错模型</span>
+            <span className="tts-v2-field-label">{tr('settingsOps.vstream.polishModelLabel')}</span>
             {manualInput}
           </div>
         </div>
       ) : (
         <div className={curProvider && !curHasModels ? 'tts-v2-grid-2' : ''}>
           <div className="tts-v2-field">
-            <span className="tts-v2-field-label">纠错模型</span>
+            <span className="tts-v2-field-label">{tr('settingsOps.vstream.polishModelLabel')}</span>
             <select
               className="tts-v2-select"
               value={value}
@@ -505,12 +508,12 @@ function PolishModelRow({
                   (p.models ?? []).some((m) => m.id === status.polish.model),
               ) ? null : (
                 <option value={value}>
-                  {status.polish.provider_id} · {status.polish.model}（当前）
+                  {tr('settingsOps.vstream.polishCurrentPair', { provider: status.polish.provider_id, model: status.polish.model })}
                 </option>
               )}
               {providers.map((p) =>
                 (p.models?.length ?? 0) > 0 ? (
-                  <optgroup key={p.id} label={`${p.name}${p.has_api_key ? '' : ' · 未配 Key'}`}>
+                  <optgroup key={p.id} label={`${p.name}${p.has_api_key ? '' : tr('settingsOps.tts.openai.noKeySuffix')}`}>
                     {p.models!.map((m) => (
                       <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
                         {m.name || m.id}
@@ -519,7 +522,7 @@ function PolishModelRow({
                   </optgroup>
                 ) : (
                   <option key={p.id} value={`${p.id}::`}>
-                    {p.name}（无模型列表 · 手动输入）
+                    {tr('settingsOps.vstream.polishNoModelsManual', { name: p.name })}
                   </option>
                 ),
               )}
@@ -527,7 +530,7 @@ function PolishModelRow({
           </div>
           {curProvider && !curHasModels && (
             <div className="tts-v2-field">
-              <span className="tts-v2-field-label">手动填写模型名</span>
+              <span className="tts-v2-field-label">{tr('settingsOps.vstream.polishManualModelLabel')}</span>
               {manualInput}
             </div>
           )}
@@ -537,19 +540,19 @@ function PolishModelRow({
       {curProvider && !curProvider.has_api_key && (
         <div className="tts-v2-warn-pill">
           <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span>Provider「{curProvider.name}」尚未配置 API Key，请前往「模型服务」填写，否则仅执行本地保守清理。</span>
+          <span>{tr('settingsOps.vstream.polishWarnNoKey', { name: curProvider.name })}</span>
         </div>
       )}
       {providers.length > 0 && !curProvider && (
         <div className="tts-v2-warn-pill">
           <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span>当前纠错 provider「{status.polish.provider_id}」未启用或已删除，请在上方重新选择。</span>
+          <span>{tr('settingsOps.vstream.polishWarnDisabled', { id: status.polish.provider_id })}</span>
         </div>
       )}
       {!status.polish.has_api_key && !providers.length && (
         <div className="tts-v2-warn-pill">
           <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span>纠错 provider「{status.polish.provider_id}」未配 Key，当前仅运行本地保守清理。</span>
+          <span>{tr('settingsOps.vstream.polishWarnLocalOnly', { id: status.polish.provider_id })}</span>
         </div>
       )}
     </>
@@ -560,6 +563,7 @@ function PolishModelRow({
  * RulesEditor：成稿替换规则编辑器（每行一条「模式 = 替换文本」，支持正则与 $1 捕获组）。
  */
 function RulesEditor() {
+  const { t: tr } = useI18n()
   const [content, setContent] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -571,7 +575,7 @@ function RulesEditor() {
     loadTimerRef.current = setTimeout(() => {
       fetchVoiceStreamRules()
         .then((c) => setContent(c))
-        .catch(() => setContent('# 加载失败：后端未就绪，稍后重试'))
+        .catch(() => setContent(tr('settingsOps.vstream.rulesLoadFailed')))
     }, 120)
     return () => {
       if (loadTimerRef.current) clearTimeout(loadTimerRef.current)
@@ -584,7 +588,7 @@ function RulesEditor() {
     setErr('')
     try {
       const n = await updateVoiceStreamRules(content)
-      setSavedMsg(`已保存（生效 ${n} 条）`)
+      setSavedMsg(tr('settingsOps.vstream.rulesSaved', { count: n }))
       setDirty(false)
       setTimeout(() => setSavedMsg(''), 3000)
     } catch (e) {
@@ -595,13 +599,13 @@ function RulesEditor() {
   }
 
   if (content === null) {
-    return <span className="tts-v2-field-hint">加载替换规则中…</span>
+    return <span className="tts-v2-field-hint">{tr('settingsOps.vstream.rulesLoading')}</span>
   }
 
   return (
     <div className="tts-v2-form">
       <span className="tts-v2-field-hint">
-        每行一条「模式 = 替换文本」，支持正则与 <code>$1</code> 引用。识别结果先过规则再走 LLM，适合人名、单位符号等固定纠错（如 <code>毫安时 = mAh</code>）。
+        {tr('settingsOps.vstream.rulesHintLead')} <code>$1</code> {tr('settingsOps.vstream.rulesHintMid')} <code>{tr('settingsOps.vstream.rulesHintExample')}</code>）。
       </span>
       <textarea
         className="tts-v2-textarea"
@@ -621,7 +625,7 @@ function RulesEditor() {
             disabled={!dirty || saving}
             onClick={() => void save()}
           >
-            {saving ? '保存中…' : '保存规则'}
+            {saving ? tr('settingsOps.common.savingEllipsis') : tr('settingsOps.vstream.saveRulesBtn')}
           </button>
           {savedMsg && (
             <span className="tts-v2-status-ok" style={{ fontSize: 12 }}>

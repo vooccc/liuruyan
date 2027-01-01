@@ -1,3 +1,5 @@
+import { t, type Locale } from '../i18n'
+
 export interface CollabSceneConfig {
   color: string
   emoji: string
@@ -5,79 +7,101 @@ export interface CollabSceneConfig {
   arc: string
 }
 
+export function getCollabSceneConfig(sceneType?: string | null, locale?: Locale): CollabSceneConfig {
+  if (sceneType === 'game') {
+    return {
+      color: 'var(--scene-encounter)',
+      emoji: '',
+      label: t('collab.scene.game.label', undefined, locale),
+      arc: t('collab.scene.game.arc', undefined, locale),
+    }
+  }
+  return {
+    color: 'var(--scene-free)',
+    emoji: '',
+    label: t('collab.scene.free.label', undefined, locale),
+    arc: t('collab.scene.free.arc', undefined, locale),
+  }
+}
+
 export const COLLAB_SCENE_CONFIGS: Record<string, CollabSceneConfig> = {
-  free: { color: 'var(--scene-free)', emoji: '', label: '自由', arc: '无预设剧本，纯多人协作讨论' },
-  game: { color: 'var(--scene-encounter)', emoji: '', label: '游戏局', arc: '确定性裁判驱动 · 多角色趣味博弈' },
+  free: {
+    color: 'var(--scene-free)',
+    emoji: '',
+    get label() { return t('collab.scene.free.label') },
+    get arc() { return t('collab.scene.free.arc') },
+  },
+  game: {
+    color: 'var(--scene-encounter)',
+    emoji: '',
+    get label() { return t('collab.scene.game.label') },
+    get arc() { return t('collab.scene.game.arc') },
+  },
 }
 
 export const COLLAB_UI_TEXT = {
-  userName: '我',
-  userAvatar: '我',
-  agentName: '角色',
+  get userName() { return t('collab.ui.userName') },
+  get userAvatar() { return t('collab.ui.userAvatar') },
+  get agentName() { return t('collab.ui.agentName') },
   agentAvatar: '✨',
-  systemName: '系统',
+  get systemName() { return t('collab.ui.systemName') },
   systemAvatar: 'ⓘ',
-  loadingHistory: '正在加载协作历史...',
-  emptySceneTitle: '场景协作已就绪',
-  emptyTip: '在下方输入框发送消息开始协作',
-  sendLabel: '发送',
-  stopLabel: '停止',
-  dismissTitle: '解散并删除当前协作会话',
-  dismissLabel: '解散协作',
-  closeTitle: '关闭',
-  closeLabel: '关闭',
-  noReplyMessage: '未收到角色回复，可能后端未启动或当前协作已经结束。',
-  requestFailedPrefix: '请求失败：',
-  unknownError: '未知错误',
-  sceneModeHint: '场景阶段会影响角色回复节奏与协作氛围',
+  get loadingHistory() { return t('collab.ui.loadingHistory') },
+  get emptySceneTitle() { return t('collab.ui.emptySceneTitle') },
+  get emptyTip() { return t('collab.ui.emptyTip') },
+  get sendLabel() { return t('collab.ui.sendLabel') },
+  get stopLabel() { return t('collab.ui.stopLabel') },
+  get dismissTitle() { return t('collab.ui.dismissTitle') },
+  get dismissLabel() { return t('collab.ui.dismissLabel') },
+  get closeTitle() { return t('collab.ui.closeTitle') },
+  get closeLabel() { return t('collab.ui.closeLabel') },
+  get noReplyMessage() { return t('collab.ui.noReplyMessage') },
+  get requestFailedPrefix() { return t('collab.ui.requestFailedPrefix') },
+  get unknownError() { return t('collab.ui.unknownError') },
+  get sceneModeHint() { return t('collab.ui.sceneModeHint') },
   /** scene_update（is_active=false）：时间线里的散会系统行 */
-  sceneEndedMessage: '本场议事已散会',
+  get sceneEndedMessage() { return t('collab.ui.sceneEndedMessage') },
   /** header 副标题的散会后缀 */
-  sceneEndedLabel: '已散会',
+  get sceneEndedLabel() { return t('collab.ui.sceneEndedLabel') },
   /** 散会后输入框 placeholder */
-  sceneEndedPlaceholder: '本场已散会，无法继续发言',
+  get sceneEndedPlaceholder() { return t('collab.ui.sceneEndedPlaceholder') },
   /** 自由模式 / 无叙事阶段时的输入框 placeholder */
-  freeInputPlaceholder: '在议事厅说点什么...',
+  get freeInputPlaceholder() { return t('collab.ui.freeInputPlaceholder') },
   /** 并行盲答模式输入框 placeholder */
-  parallelInputPlaceholder: '并行盲答：输入议题，各位将同时独立作答，互不见彼此答案...',
+  get parallelInputPlaceholder() { return t('collab.ui.parallelInputPlaceholder') },
   /** 并行盲答一键汇总提示词 */
-  parallelSynthesisPrompt:
-    '请综合上面各位刚才的独立盲答，提炼共同共识、核心分歧，并给出你的最终综合建议。',
+  get parallelSynthesisPrompt() { return t('collab.ui.parallelSynthesisPrompt') },
   /** 并行盲答一键互相点评提示词 */
-  parallelCritiquePrompt:
-    '现在你们可以看到彼此刚才的独立回答了。请针对其他人的观点做补充、质疑或修正，重点指出最有价值的分歧点。',
+  get parallelCritiquePrompt() { return t('collab.ui.parallelCritiquePrompt') },
   /** 并行盲答一键让未调工具的角色实地核查提示词（泳道内独立执行，不引用他人结论） */
-  parallelToolVerifyPrompt:
-    '你上一轮主要是从概念视角作答，还没有调用工具实地查证。请直接调用你可用的文件/代码/检索工具检查目标实际情况，再补充基于真实证据的独立判断与改进建议。',
+  get parallelToolVerifyPrompt() { return t('collab.ui.parallelToolVerifyPrompt') },
   /** 泳道内调完工具但正文过短时一键续写完整结论提示词（无需重复调工具） */
-  parallelContinueConclusionPrompt:
-    '你刚才已经调用工具完成了部分现场排查，但还没有给出完整的最终结论。请直接基于你刚才已拿到的工具结果，输出完整、清晰、可落地的分析与建议（无需重复做已查过的读取）。',
+  get parallelContinueConclusionPrompt() { return t('collab.ui.parallelContinueConclusionPrompt') },
   /** 仅发送附件且文字留空时的默认分析指令 */
-  attachmentOnlyDefaultPrompt:
-    '请查看上传的附件并结合内容给出你的分析。',
+  get attachmentOnlyDefaultPrompt() { return t('collab.ui.attachmentOnlyDefaultPrompt') },
   /** 空回兜底内联提示文案 */
-  emptyReplyFallbackHint:
-    '本轮未输出正文（可能模型空返回或中途中断），可直接点击下方「重试本列」单独重跑。',
+  get emptyReplyFallbackHint() { return t('collab.ui.emptyReplyFallbackHint') },
   /** 存在未合流泳道时，底部主输入框默认合流提示 */
-  parallelMergePlaceholder:
-    '在此输入将合流上方独立支线，各方互见彼此全部结论并进入公共讨论...',
+  get parallelMergePlaceholder() { return t('collab.ui.parallelMergePlaceholder') },
   /** 存在未合流泳道且用户显式选择再次盲答时的底部主输入框提示 */
-  parallelMergeForkPlaceholder:
-    '在此输入将先合流上方支线，再围绕新议题立即开启下一波独立盲答...',
-} as const
-
-export function formatCollabLanePlaceholder(agentName: string) {
-  return `向 ${agentName} 单独追问（仅 TA 可见）...`
+  get parallelMergeForkPlaceholder() { return t('collab.ui.parallelMergeForkPlaceholder') },
 }
 
-export function formatCollabFollowUpPlaceholder(agentName: string) {
-  return `向 ${agentName} 追问、要求补充或指定核查方向...`
+export function formatCollabLanePlaceholder(agentName: string, locale?: Locale) {
+  return t('collab.ui.lanePlaceholder', { agentName }, locale)
 }
 
-export function formatCollabEmptyDescription(agentNames: string[]) {
-  return `输入消息后，${agentNames.join('、')} 会依次回应。`
+export function formatCollabFollowUpPlaceholder(agentName: string, locale?: Locale) {
+  return t('collab.ui.followUpPlaceholder', { agentName }, locale)
 }
 
-export function formatCollabRequestErrorMessage(error?: string) {
-  return `${COLLAB_UI_TEXT.requestFailedPrefix}${error || COLLAB_UI_TEXT.unknownError}`
+export function formatCollabEmptyDescription(agentNames: string[], locale?: Locale) {
+  const sep = t('collab.ui.listSep', undefined, locale)
+  return t('collab.ui.emptyDescription', { names: agentNames.join(sep) }, locale)
+}
+
+export function formatCollabRequestErrorMessage(error?: string, locale?: Locale) {
+  const prefix = t('collab.ui.requestFailedPrefix', undefined, locale)
+  const fallback = t('collab.ui.unknownError', undefined, locale)
+  return `${prefix}${error || fallback}`
 }

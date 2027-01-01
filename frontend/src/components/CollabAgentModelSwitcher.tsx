@@ -17,6 +17,7 @@ import { getBrandName } from './BrandIcon'
 import { ProviderAvatar, type ProviderLike } from './ProviderAvatar'
 import { formatCollabModelShortName } from './collabRuntime'
 import { AcpModelOptionPanel } from './AcpRoleModelPicker'
+import { useI18n } from '../i18n'
 
 function modelToProviderLike(m: Model | null | undefined): ProviderLike {
   return {
@@ -84,6 +85,7 @@ function SearchableModelList({
   onResetDefault,
   onCancel,
 }: SearchableModelListProps) {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -145,16 +147,16 @@ function SearchableModelList({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="搜索模型或服务商..."
+          placeholder={t('collab.model.searchPlaceholder')}
           className="collab-model-search-input"
-          aria-label="搜索模型"
+          aria-label={t('collab.model.searchAria')}
         />
         {query && (
           <button
             type="button"
             className="collab-model-search-clear"
             onClick={() => setQuery('')}
-            aria-label="清空搜索"
+            aria-label={t('collab.model.clearSearchAria')}
           >
             <X size={12} />
           </button>
@@ -167,12 +169,12 @@ function SearchableModelList({
             {loading && models.length === 0 ? (
               <span className="collab-model-loading-row">
                 <Loader2 size={13} className="animate-spin" />
-                <span>正在拉取可用模型…</span>
+                <span>{t('collab.model.loading')}</span>
               </span>
             ) : models.length === 0 ? (
               <div className="collab-model-empty-stack">
                 <span>
-                  {loadError ? '模型列表拉取失败，请检查后端服务状态' : '暂无可用模型，请先在设置中心配置模型'}
+                  {loadError ? t('collab.model.loadFailed') : t('collab.model.emptyCatalog')}
                 </span>
                 {onRefresh && (
                   <button
@@ -181,12 +183,12 @@ function SearchableModelList({
                     onClick={onRefresh}
                   >
                     <RotateCcw size={11.5} />
-                    <span>重新拉取</span>
+                    <span>{t('collab.model.retryFetch')}</span>
                   </button>
                 )}
               </div>
             ) : (
-              '没有匹配的模型'
+              t('collab.model.noMatch')
             )}
           </div>
         ) : (
@@ -237,10 +239,10 @@ function SearchableModelList({
             className="collab-model-reset-btn"
             disabled={saving}
             onClick={onResetDefault}
-            title="清除该角色的专属模型覆盖，恢复跟随全局默认模型"
+            title={t('collab.model.resetDefaultTitle')}
           >
             <RotateCcw size={12} />
-            <span>恢复跟随全局默认</span>
+            <span>{t('collab.model.resetDefault')}</span>
           </button>
         </div>
       )}
@@ -281,6 +283,7 @@ export function CollabSingleAgentModelPopover({
   onSelect,
   onClose,
 }: CollabSingleAgentModelPopoverProps) {
+  const { t } = useI18n()
   const popoverRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; openUp: boolean }>({
     top: 0,
@@ -355,15 +358,15 @@ export function CollabSingleAgentModelPopover({
       className={`collab-model-popover is-single${pos.openUp ? ' is-open-up' : ''}`}
       style={pos.openUp ? { bottom: pos.bottom, left: pos.left } : { top: pos.top, left: pos.left }}
       role="dialog"
-      aria-label={`切换 ${agentName} 的模型`}
+      aria-label={t('collab.model.switchAgentTitle', { agentName })}
     >
       <div className="collab-model-popover-head">
-        <span className="collab-model-popover-title">切换 {agentName} 的模型</span>
+        <span className="collab-model-popover-title">{t('collab.model.switchAgentTitle', { agentName })}</span>
         <button
           type="button"
           className="collab-model-popover-close"
           onClick={onClose}
-          aria-label="关闭"
+          aria-label={t('collab.ui.closeLabel')}
         >
           <X size={13} />
         </button>
@@ -433,6 +436,7 @@ export function CollabTeamModelsButton({
   disabled = false,
   onSelectAgentModel,
 }: CollabTeamModelsButtonProps) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -506,11 +510,11 @@ export function CollabTeamModelsButton({
             return next
           })
         }}
-        title="查看并直接切换本场各位参与角色的大模型（立即生效，同步保存至角色配置）"
+        title={t('collab.model.teamBtnTitle')}
         aria-expanded={open}
       >
         <Cpu size={13} />
-        <span>角色模型</span>
+        <span>{t('collab.model.teamBtnLabel')}</span>
         <ChevronDown size={11.5} className={`collab-tray-models-arrow${open ? ' is-open' : ''}`} />
       </button>
 
@@ -520,7 +524,7 @@ export function CollabTeamModelsButton({
           className="collab-model-popover is-team"
           style={{ bottom: pos.bottom, right: pos.right }}
           role="dialog"
-          aria-label="议事厅角色模型配置"
+          aria-label={t('collab.model.teamDialogAria')}
         >
           {editingAgentId ? (
             <>
@@ -540,7 +544,7 @@ export function CollabTeamModelsButton({
                     setOpen(false)
                     setEditingAgentId(null)
                   }}
-                  aria-label="关闭"
+                  aria-label={t('collab.ui.closeLabel')}
                 >
                   <X size={13} />
                 </button>
@@ -589,12 +593,12 @@ export function CollabTeamModelsButton({
           ) : (
             <>
               <div className="collab-model-popover-head">
-                <span className="collab-model-popover-title">本场角色模型（点击即换）</span>
+                <span className="collab-model-popover-title">{t('collab.model.teamDialogTitle')}</span>
                 <button
                   type="button"
                   className="collab-model-popover-close"
                   onClick={() => setOpen(false)}
-                  aria-label="关闭"
+                  aria-label={t('collab.ui.closeLabel')}
                 >
                   <X size={13} />
                 </button>
@@ -618,7 +622,7 @@ export function CollabTeamModelsButton({
                           onRefresh()
                         }
                       }}
-                      title={`点击切换 ${name} 的大模型`}
+                      title={t('collab.model.teamRowTitle', { name })}
                     >
                       <span className="collab-team-model-agent">
                         <span className="collab-team-model-avatar">
@@ -636,13 +640,13 @@ export function CollabTeamModelsButton({
                           <span className="acp-inline-tag">ACP</span>
                         )}
                       </span>
-                      <span className="collab-team-model-pill" title={active?.model || '跟随默认'}>
+                      <span className="collab-team-model-pill" title={active?.model || t('collab.model.followDefault')}>
                         <span>
                           {isSaving
-                            ? '保存中…'
+                            ? t('collab.model.saving')
                             : agent?.runtime?.type === 'acp'
-                              ? (agent.runtime.model && agent.runtime.model !== 'default' ? agent.runtime.model : 'CLI 默认')
-                              : shortModel || '默认模型'}
+                              ? (agent.runtime.model && agent.runtime.model !== 'default' ? agent.runtime.model : t('collab.model.cliDefault'))
+                              : shortModel || t('collab.model.defaultModel')}
                         </span>
                         <ChevronDown size={11} />
                       </span>

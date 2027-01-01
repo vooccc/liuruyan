@@ -30,14 +30,15 @@ import {
   type VoiceTranscriptionResponseFormat,
   type VoiceTranscriptionResult,
 } from '../../api/voiceTranscription'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 const LANGUAGE_CHOICES = [
-  { value: '', label: '自动检测（推荐，中英混说）' },
-  { value: 'zh', label: '中文（zh）' },
-  { value: 'en', label: '英文（en）' },
-  { value: 'ja', label: '日文（ja）' },
-  { value: 'yue', label: '粤语（yue）' },
-  { value: 'ko', label: '韩文（ko）' },
+  { value: '', get label() { return tGlobal('settingsOps.stt.lang.auto') } },
+  { value: 'zh', get label() { return tGlobal('settingsOps.stt.lang.zh') } },
+  { value: 'en', get label() { return tGlobal('settingsOps.stt.lang.en') } },
+  { value: 'ja', get label() { return tGlobal('settingsOps.stt.lang.ja') } },
+  { value: 'yue', get label() { return tGlobal('settingsOps.stt.lang.yue') } },
+  { value: 'ko', get label() { return tGlobal('settingsOps.stt.lang.ko') } },
 ]
 
 function formatTime(sec?: number): string {
@@ -48,6 +49,7 @@ function formatTime(sec?: number): string {
 }
 
 export default function VoiceTranscriptionPane() {
+  const { t } = useI18n()
   const [data, setData] = useState<VoiceTranscriptionConfigResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadErr, setLoadErr] = useState<string | null>(null)
@@ -184,7 +186,7 @@ export default function VoiceTranscriptionPane() {
   if (loading) {
     return (
       <div className="tts-v2-state">
-        <Loader2 size={16} className="spin" /> 加载语音转写配置…
+        <Loader2 size={16} className="spin" /> {t('settingsOps.stt.loading')}
       </div>
     )
   }
@@ -192,9 +194,9 @@ export default function VoiceTranscriptionPane() {
   if (loadErr || !data) {
     return (
       <div className="tts-v2-state is-err">
-        <AlertCircle size={16} /> 加载失败：{loadErr ?? '未知错误'}
+        <AlertCircle size={16} /> {t('settingsOps.common.loadFailedDetail', { err: loadErr ?? t('settingsOps.common.unknownError') })}
         <button type="button" className="tts-v2-btn" onClick={refresh}>
-          重试
+          {t('settingsOps.common.retry')}
         </button>
       </div>
     )
@@ -211,36 +213,36 @@ export default function VoiceTranscriptionPane() {
             <FileAudio size={17} />
           </span>
           <div>
-            <h2>语音转写</h2>
-            <p>供对话附件 read_file 与 transcribe_audio 工具将音视频转为文字，支持本地离线或云端接口。</p>
+            <h2>{t('settingsOps.stt.title')}</h2>
+            <p>{t('settingsOps.stt.desc')}</p>
           </div>
         </div>
         <div className="tts-v2-head-right">
           {saving ? (
             <span className="tts-v2-sync-pill">
-              <Loader2 size={12} className="spin" /> 保存中
+              <Loader2 size={12} className="spin" /> {t('settingsOps.common.saving')}
             </span>
           ) : saveErr ? (
             <span className="tts-v2-sync-pill is-err" title={saveErr}>
-              <AlertCircle size={12} /> 保存失败
+              <AlertCircle size={12} /> {t('settingsOps.common.saveFailed')}
             </span>
           ) : !data.available ? (
             <span className="tts-v2-sync-pill" style={{ color: '#d97706' }} title={data.reason}>
-              <AlertCircle size={12} /> 未就绪
+              <AlertCircle size={12} /> {t('settingsOps.stt.notReady')}
             </span>
           ) : (
             <span className="tts-v2-sync-pill">
-              <CheckCircle2 size={12} /> 已同步
+              <CheckCircle2 size={12} /> {t('settingsOps.common.synced')}
             </span>
           )}
-          <label className="tts-v2-switch" title={config.enabled ? '点击停用工具转写' : '点击启用工具转写'}>
+          <label className="tts-v2-switch" title={config.enabled ? t('settingsOps.stt.switchOffTitle') : t('settingsOps.stt.switchOnTitle')}>
             <input
               type="checkbox"
               checked={config.enabled}
               onChange={(e) => void apply({ enabled: e.target.checked })}
             />
             <span className="tts-v2-switch-track" />
-            <span className="tts-v2-switch-text">{config.enabled ? '已启用' : '已停用'}</span>
+            <span className="tts-v2-switch-text">{config.enabled ? t('settingsOps.common.enabled') : t('settingsOps.common.disabled')}</span>
           </label>
         </div>
       </header>
@@ -248,8 +250,8 @@ export default function VoiceTranscriptionPane() {
       {/* ── 卡片 1：转写引擎 + 内联在线测试 ── */}
       <section className="tts-v2-card">
         <div className="tts-v2-engine-bar">
-          <span className="tts-v2-card-title">转写引擎</span>
-          <div className="tts-v2-provider-tabs" role="tablist" aria-label="转写引擎">
+          <span className="tts-v2-card-title">{t('settingsOps.stt.engineTitle')}</span>
+          <div className="tts-v2-provider-tabs" role="tablist" aria-label={t('settingsOps.stt.engineTitle')}>
             <button
               type="button"
               role="tab"
@@ -260,7 +262,7 @@ export default function VoiceTranscriptionPane() {
                 void apply({ provider_type: 'local_sensevoice' })
               }}
             >
-              本地 SenseVoice · 离线
+              {t('settingsOps.stt.tabLocal')}
             </button>
             <button
               type="button"
@@ -272,7 +274,7 @@ export default function VoiceTranscriptionPane() {
                 void apply({ provider_type: 'openai_compat' })
               }}
             >
-              OpenAI 兼容接口
+              {t('settingsOps.stt.tabOpenAI')}
             </button>
           </div>
         </div>
@@ -284,13 +286,13 @@ export default function VoiceTranscriptionPane() {
                 {local.ready ? (
                   <span className="tts-v2-status-ok">
                     <CheckCircle2 size={14} />
-                    本地模型已就绪（{local.dir}）{local.vad_ready ? ' · VAD 可用' : ' · 固定分段'}
+                    {t('settingsOps.stt.localReady', { dir: local.dir, vad: local.vad_ready ? t('settingsOps.stt.vadReady') : t('settingsOps.stt.vadFixed') })}
                   </span>
                 ) : (
                   <>
                     <div className="tts-v2-status-line">
                       <span className="tts-v2-status-warn">
-                        <AlertCircle size={14} /> 本地模型未就绪（约 230MB，下载后与流式语音共享）
+                        <AlertCircle size={14} /> {t('settingsOps.stt.localMissing')}
                       </span>
                       {local.download?.phase !== 'downloading' && (
                         <button
@@ -299,7 +301,7 @@ export default function VoiceTranscriptionPane() {
                           onClick={() => void handleDownloadModel()}
                         >
                           <Download size={13} />
-                          {local.download?.phase === 'error' ? '重试下载' : '下载模型'}
+                          {local.download?.phase === 'error' ? t('settingsOps.stt.retryDownload') : t('settingsOps.stt.downloadModel')}
                         </button>
                       )}
                     </div>
@@ -319,7 +321,7 @@ export default function VoiceTranscriptionPane() {
                     )}
                     {local.download?.phase === 'error' && (
                       <span className="tts-v2-err-pill" style={{ cursor: 'default' }}>
-                        <AlertCircle size={13} /> 下载失败：{local.download.error}
+                        <AlertCircle size={13} /> {t('settingsOps.stt.downloadFailed', { err: local.download.error })}
                       </span>
                     )}
                     {dlReqErr && (
@@ -332,17 +334,17 @@ export default function VoiceTranscriptionPane() {
 
                 <span className="tts-v2-field-hint">
                   {capabilities.ffmpeg
-                    ? '✓ 已检测到 ffmpeg，支持 .wav / .mp3 / .m4a / .ogg / .flac / .mp4 全格式本地转写。'
+                    ? t('settingsOps.stt.capFfmpeg')
                     : capabilities.local_winrt
-                    ? '✓ 已启用 Windows 原生解码（.wav / .mp3 / .m4a / .aac / .wma / .mp4）；如需 .ogg / .opus / .webm 可装 ffmpeg。'
-                    : '未检测到 ffmpeg：当前原生支持 .wav；如需直转 .mp3 / .m4a 请安装 ffmpeg 或切至 OpenAI 兼容接口。'}
+                    ? t('settingsOps.stt.capWinrt')
+                    : t('settingsOps.stt.capNone')}
                 </span>
               </div>
 
               <div className="tts-v2-row-between">
                 <div>
-                  <div className="tts-v2-sub-title">Silero VAD 自动按停顿切句</div>
-                  <div className="tts-v2-sub-desc">长录音推荐开启，可自动切分并生成分段时间戳</div>
+                  <div className="tts-v2-sub-title">{t('settingsOps.stt.vadTitle')}</div>
+                  <div className="tts-v2-sub-desc">{t('settingsOps.stt.vadDesc')}</div>
                 </div>
                 <label className="tts-v2-switch">
                   <input
@@ -359,14 +361,14 @@ export default function VoiceTranscriptionPane() {
                 className="tts-v2-more-toggle"
                 onClick={() => setMoreOpen((v) => !v)}
               >
-                <span>更多参数（单段时长 / 线程数 / 模型目录）</span>
+                <span>{t('settingsOps.stt.localMoreToggle')}</span>
                 {moreOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               </button>
 
               {moreOpen && (
                 <div className="tts-v2-form tts-v2-more-box">
                   <div className="tts-v2-grid-2">
-                    <Field label="单段最大时长（秒）">
+                    <Field label={t('settingsOps.stt.maxSegSecLabel')}>
                       <input
                         className="tts-v2-input"
                         type="number"
@@ -381,7 +383,7 @@ export default function VoiceTranscriptionPane() {
                         }}
                       />
                     </Field>
-                    <Field label="推理线程数">
+                    <Field label={t('settingsOps.stt.threadsLabel')}>
                       <input
                         className="tts-v2-input"
                         type="number"
@@ -397,12 +399,12 @@ export default function VoiceTranscriptionPane() {
                       />
                     </Field>
                   </div>
-                  <Field label="自定义模型目录（留空自动复用共享目录）">
+                  <Field label={t('settingsOps.stt.localDirLabel')}>
                     <input
                       className="tts-v2-input"
                       type="text"
                       value={localDirDraft ?? config.local_model_dir}
-                      placeholder="留空自动探测 <data_dir>/models/voice_stream"
+                      placeholder={t('settingsOps.stt.localDirPlaceholder')}
                       onChange={(e) => setLocalDirDraft(e.target.value)}
                       onBlur={() => {
                         if (localDirDraft !== null) {
@@ -423,13 +425,13 @@ export default function VoiceTranscriptionPane() {
             <div className="tts-v2-form">
               <div className="tts-v2-grid-2">
                 <Field
-                  label="服务商来源"
+                  label={t('settingsOps.stt.providerLabel')}
                   badge={
                     selectedProvider ? (
                       selectedProvider.has_api_key ? (
-                        <span className="tts-v2-badge-ok">复用 Key</span>
+                        <span className="tts-v2-badge-ok">{t('settingsOps.stt.reuseKey')}</span>
                       ) : (
-                        <span className="tts-v2-badge-warn">未配 Key</span>
+                        <span className="tts-v2-badge-warn">{t('settingsOps.common.noKey')}</span>
                       )
                     ) : undefined
                   }
@@ -450,18 +452,18 @@ export default function VoiceTranscriptionPane() {
                       void apply(patch)
                     }}
                   >
-                    <option value="">自定义端点（手动填写 / 环境变量）</option>
+                    <option value="">{t('settingsOps.stt.customEndpoint')}</option>
                     {data.eligible_providers.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
-                        {p.is_aggregator ? ' · 聚合站' : ''}
-                        {p.has_api_key ? '' : ' · 未配 Key'}
+                        {p.is_aggregator ? t('settingsOps.tts.openai.aggregatorSuffix') : ''}
+                        {p.has_api_key ? '' : t('settingsOps.tts.openai.noKeySuffix')}
                       </option>
                     ))}
                   </select>
                 </Field>
 
-                <Field label="转写模型">
+                <Field label={t('settingsOps.stt.modelLabel')}>
                   <Combobox
                     value={modelDraft ?? config.model}
                     options={modelSuggestions}
@@ -474,7 +476,7 @@ export default function VoiceTranscriptionPane() {
                         void apply({ model: trimmed })
                       }
                     }}
-                    ariaLabel="转写模型名称"
+                    ariaLabel={t('settingsOps.stt.modelAria')}
                   />
                 </Field>
               </div>
@@ -482,7 +484,7 @@ export default function VoiceTranscriptionPane() {
               {selectedProvider && !selectedProvider.has_api_key && (
                 <div className="tts-v2-warn-pill">
                   <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-                  <span>「{selectedProvider.name}」尚未配置 API Key，请前往「设置 → 模型服务」填写，或切为自定义端点。</span>
+                  <span>{t('settingsOps.stt.providerNoKeyWarn', { name: selectedProvider.name })}</span>
                 </div>
               )}
 
@@ -516,9 +518,9 @@ export default function VoiceTranscriptionPane() {
                     label="API Key"
                     badge={
                       config.has_api_key ? (
-                        <span className="tts-v2-badge-ok">已配置</span>
+                        <span className="tts-v2-badge-ok">{t('settingsOps.common.configured')}</span>
                       ) : env_fallback.has_openai_api_key ? (
-                        <span className="tts-v2-badge-ok">环境变量</span>
+                        <span className="tts-v2-badge-ok">{t('settingsOps.stt.envVarBadge')}</span>
                       ) : undefined
                     }
                   >
@@ -530,13 +532,13 @@ export default function VoiceTranscriptionPane() {
                           apiKeyDraft !== null
                             ? apiKeyDraft
                             : config.has_api_key
-                            ? '••••••已配置'
+                            ? t('settingsOps.common.maskedConfigured')
                             : ''
                         }
                         placeholder={
                           env_fallback.has_openai_api_key
-                            ? '已检测到 OPENAI_API_KEY（可覆盖）'
-                            : 'sk-...（本地服务可留空）'
+                            ? t('settingsOps.stt.apiKeyEnvPlaceholder')
+                            : t('settingsOps.stt.apiKeyLocalPlaceholder')
                         }
                         onFocus={() => {
                           if (config.has_api_key && apiKeyDraft === null) {
@@ -559,7 +561,7 @@ export default function VoiceTranscriptionPane() {
                         type="button"
                         className="tts-v2-icon-btn"
                         onClick={() => setShowApiKey((prev) => !prev)}
-                        title={showApiKey ? '隐藏' : '显示'}
+                        title={showApiKey ? t('settingsOps.common.hide') : t('settingsOps.common.show')}
                       >
                         {showApiKey ? <Eye size={14} /> : <EyeOff size={14} />}
                       </button>
@@ -573,13 +575,13 @@ export default function VoiceTranscriptionPane() {
                 className="tts-v2-more-toggle"
                 onClick={() => setMoreOpen((v) => !v)}
               >
-                <span>更多参数（响应格式 / 请求超时）</span>
+                <span>{t('settingsOps.stt.openaiMoreToggle')}</span>
                 {moreOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               </button>
 
               {moreOpen && (
                 <div className="tts-v2-grid-2 tts-v2-more-box">
-                  <Field label="响应格式">
+                  <Field label={t('settingsOps.stt.respFormatLabel')}>
                     <select
                       className="tts-v2-select"
                       value={config.response_format}
@@ -587,15 +589,15 @@ export default function VoiceTranscriptionPane() {
                         void apply({ response_format: e.target.value as VoiceTranscriptionResponseFormat })
                       }
                     >
-                      <option value="json">json（默认，全模型兼容）</option>
-                      <option value="verbose_json">verbose_json（含分段时间戳）</option>
-                      <option value="text">text（纯文本）</option>
-                      <option value="srt">srt（字幕格式）</option>
-                      <option value="vtt">vtt（WebVTT 字幕）</option>
+                      <option value="json">{t('settingsOps.stt.respJson')}</option>
+                      <option value="verbose_json">{t('settingsOps.stt.respVerboseJson')}</option>
+                      <option value="text">{t('settingsOps.stt.respText')}</option>
+                      <option value="srt">{t('settingsOps.stt.respSrt')}</option>
+                      <option value="vtt">{t('settingsOps.stt.respVtt')}</option>
                     </select>
                   </Field>
 
-                  <Field label="请求超时（秒）">
+                  <Field label={t('settingsOps.stt.timeoutLabel')}>
                     <input
                       className="tts-v2-input"
                       type="number"
@@ -634,11 +636,11 @@ export default function VoiceTranscriptionPane() {
             type="button"
             className="tts-v2-btn tts-v2-file-btn"
             onClick={() => fileInputRef.current?.click()}
-            title={testFile ? testFile.name : '选择要测试转写的音视频文件'}
+            title={testFile ? testFile.name : t('settingsOps.stt.pickFileTitle')}
           >
             <Upload size={13} style={{ flexShrink: 0 }} />
             <span className="tts-v2-file-name">
-              {testFile ? testFile.name : '选择音视频文件试转…'}
+              {testFile ? testFile.name : t('settingsOps.stt.pickFilePlaceholder')}
             </span>
           </button>
 
@@ -648,7 +650,7 @@ export default function VoiceTranscriptionPane() {
               checked={testTimestamps}
               onChange={(e) => setTestTimestamps(e.target.checked)}
             />
-            <span>时间戳</span>
+            <span>{t('settingsOps.stt.timestampsLabel')}</span>
           </label>
 
           <button
@@ -658,12 +660,12 @@ export default function VoiceTranscriptionPane() {
             onClick={() => void handleRunTest()}
           >
             {testing ? <Loader2 size={14} className="spin" /> : <PlayCircle size={14} />}
-            <span>{testing ? '转写中' : '试转'}</span>
+            <span>{testing ? t('settingsOps.stt.transcribing') : t('settingsOps.stt.testBtn')}</span>
           </button>
         </div>
 
         {testErr && (
-          <div className="tts-v2-err-pill" onClick={() => setTestErr(null)} title="点击关闭">
+          <div className="tts-v2-err-pill" onClick={() => setTestErr(null)} title={t('settingsOps.stt.dismissTitle')}>
             <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
             <span style={{ whiteSpace: 'pre-wrap' }}>{testErr}</span>
           </div>
@@ -673,16 +675,16 @@ export default function VoiceTranscriptionPane() {
           <div className="tts-v2-test-result">
             <div className="tts-v2-row-between">
               <span className="tts-v2-field-hint">
-                引擎 <code>{testResult.backend}</code> · 模型 <code>{testResult.model}</code>
-                {testResult.duration_sec !== undefined ? ` · 时长 ${testResult.duration_sec}s` : ''}
-                {testElapsedMs !== null ? ` · 耗时 ${(testElapsedMs / 1000).toFixed(2)}s` : ''}
+                {t('settingsOps.stt.resultEngine')} <code>{testResult.backend}</code> {t('settingsOps.stt.resultModel')} <code>{testResult.model}</code>
+                {testResult.duration_sec !== undefined ? t('settingsOps.stt.resultDuration', { sec: testResult.duration_sec }) : ''}
+                {testElapsedMs !== null ? t('settingsOps.stt.resultElapsed', { sec: (testElapsedMs / 1000).toFixed(2) }) : ''}
               </span>
               <button type="button" className="tts-v2-btn" onClick={() => void handleCopyResult()}>
                 {copied ? <CheckCircle2 size={12} /> : <Copy size={12} />}
-                <span>{copied ? '已复制' : '复制正文'}</span>
+                <span>{copied ? t('settingsOps.common.copied') : t('settingsOps.stt.copyText')}</span>
               </button>
             </div>
-            <div className="tts-v2-test-text">{testResult.text || '（未识别出有效语音内容）'}</div>
+            <div className="tts-v2-test-text">{testResult.text || t('settingsOps.stt.noSpeechDetected')}</div>
             {testResult.segments && testResult.segments.length > 0 && (
               <div className="tts-v2-test-segments">
                 {testResult.segments.map((seg, idx) => (
@@ -702,9 +704,9 @@ export default function VoiceTranscriptionPane() {
 
       {/* ── 卡片 2：转写偏好 ── */}
       <section className="tts-v2-card">
-        <span className="tts-v2-card-title">转写偏好</span>
+        <span className="tts-v2-card-title">{t('settingsOps.stt.prefsTitle')}</span>
         <div className="tts-v2-grid-2">
-          <Field label="默认语种">
+          <Field label={t('settingsOps.stt.defaultLangLabel')}>
             <select
               className="tts-v2-select"
               value={config.language}
@@ -718,12 +720,12 @@ export default function VoiceTranscriptionPane() {
             </select>
           </Field>
 
-          <Field label="词汇提示（Prompt · OpenAI 兼容生效）">
+          <Field label={t('settingsOps.stt.promptLabel')}>
             <input
               className="tts-v2-input"
               type="text"
               value={promptDraft ?? config.prompt}
-              placeholder="如：柳如烟、FastAPI、Whisper"
+              placeholder={t('settingsOps.stt.promptPlaceholder')}
               onChange={(e) => setPromptDraft(e.target.value)}
               onBlur={() => {
                 if (promptDraft !== null) {
@@ -743,8 +745,8 @@ export default function VoiceTranscriptionPane() {
 
         <div className="tts-v2-row-between">
           <div>
-            <div className="tts-v2-sub-title">自动清理句首独立语气词</div>
-            <div className="tts-v2-sub-desc">去除句首「呃」「嗯」等口头禅；默认关闭以保留忠实原文</div>
+            <div className="tts-v2-sub-title">{t('settingsOps.stt.polishTitle')}</div>
+            <div className="tts-v2-sub-desc">{t('settingsOps.stt.polishDesc')}</div>
           </div>
           <label className="tts-v2-switch">
             <input
@@ -795,6 +797,7 @@ function Combobox({
   onCommit: (v: string) => void
   ariaLabel?: string
 }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -862,7 +865,7 @@ function Combobox({
             inputRef.current?.focus()
           }}
           tabIndex={-1}
-          aria-label="展开推荐模型列表"
+          aria-label={t('settingsOps.stt.comboboxAria')}
         >
           <ChevronDown size={14} />
         </button>

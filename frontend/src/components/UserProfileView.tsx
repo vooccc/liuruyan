@@ -22,6 +22,7 @@ import {
 } from '../api/chat'
 import { renderChatMarkdown } from './chatMarkdown'
 import { useAlertDialog, useConfirmDialog } from './ConfirmDialog'
+import { useI18n } from '../i18n'
 
 interface UserProfileViewProps {
   agentId?: string
@@ -44,6 +45,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
 
   const { alert: alertAction, dialog: alertDialog } = useAlertDialog()
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
+  const { t } = useI18n()
 
   useEffect(() => {
     loadProfile()
@@ -77,7 +79,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
       setSavedSuccess(true)
       setTimeout(() => setSavedSuccess(false), 2000)
     } catch (err: any) {
-      await alertAction(err?.message ? `保存失败：${err.message}` : '保存失败')
+      await alertAction(err?.message ? t('memory.user.error.saveDetail', { error: String(err.message) }) : t('memory.user.error.save'))
     } finally {
       setSaving(false)
     }
@@ -85,8 +87,8 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
 
   async function handleReset() {
     const ok = await confirm(
-      '确定要重置用户画像吗？',
-      '重置后将恢复为出厂默认模板，重置前会自动留存快照以便撤销。'
+      t('memory.user.confirm.resetTitle'),
+      t('memory.user.confirm.resetMessage'),
     )
     if (!ok) return
 
@@ -99,7 +101,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
       const histRes = await getUserProfileHistory(agentId).catch(() => ({ history: [] }))
       setHistory(histRes.history || [])
     } catch (err: any) {
-      await alertAction(err?.message ? `重置失败：${err.message}` : '重置失败')
+      await alertAction(err?.message ? t('memory.user.error.resetDetail', { error: String(err.message) }) : t('memory.user.error.reset'))
     } finally {
       setSaving(false)
     }
@@ -123,12 +125,12 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
       } else {
         await alertAction(
           res.skipped_reason === 'no_change'
-            ? '现有画像已包含该偏好，无需重复写入。'
-            : `未更新画像（${res.skipped_reason || '模型未返回有效变更'}）`,
+            ? t('memory.user.evolveNoChange')
+            : t('memory.user.evolveSkipped', { reason: res.skipped_reason || t('memory.user.evolveNoEffectiveChange') }),
         )
       }
     } catch (err: any) {
-      await alertAction(err?.message ? `融合失败：${err.message}` : '融合失败')
+      await alertAction(err?.message ? t('memory.user.error.evolveDetail', { error: String(err.message) }) : t('memory.user.error.evolve'))
     } finally {
       setEvolving(false)
     }
@@ -136,10 +138,10 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
 
   async function handleRollback(item: UserProfileHistoryItem) {
     const ok = await confirm(
-      '撤销此次画像变更？',
-      `将恢复到「${item.insight}」写入之前的版本。`,
+      t('memory.user.confirm.rollbackTitle'),
+      t('memory.user.confirm.rollbackMessage', { insight: item.insight || '' }),
       'warning',
-      '撤销',
+      t('memory.user.undoBtn'),
     )
     if (!ok) return
     setSaving(true)
@@ -151,7 +153,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
       const histRes = await getUserProfileHistory(agentId).catch(() => ({ history: [] }))
       setHistory(histRes.history || [])
     } catch (err: any) {
-      await alertAction(err?.message ? `撤销失败：${err.message}` : '撤销失败')
+      await alertAction(err?.message ? t('memory.user.error.rollbackDetail', { error: String(err.message) }) : t('memory.user.error.rollback'))
     } finally {
       setSaving(false)
     }
@@ -164,17 +166,17 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
         <div>
           <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
             <User size={18} style={{ color: 'var(--primary, #3b82f6)' }} />
-            <span>用户画像与深度印象</span>
+            <span>{t('memory.user.title')}</span>
           </h3>
           <p style={{ margin: '4px 0 0 0', fontSize: 12, color: 'var(--text-muted)' }}>
-            记录对你的核心认知、交互偏好与长期习惯（USER.md，对话中按需自主沉淀，支持手动编辑与演进回滚）
+            {t('memory.user.subtitle')}
           </p>
         </div>
 
         <div className="edit-actions" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           {savedSuccess && (
             <span style={{ fontSize: 12, color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Check size={14} /> 已更新
+              <Check size={14} /> {t('memory.user.updated')}
             </span>
           )}
 
@@ -186,10 +188,10 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                   setShowAddHabit(v => !v)
                   setShowHistory(false)
                 }}
-                title="补充一条偏好或习惯，智能融入对应章节"
+                title={t('memory.user.addHabitTitle')}
               >
                 <Plus size={13} style={{ display: 'inline', marginRight: 3 }} />
-                补充习惯
+                {t('memory.user.addHabitBtn')}
               </button>
               <button
                 className="text-btn"
@@ -197,10 +199,10 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                   setShowHistory(v => !v)
                   setShowAddHabit(false)
                 }}
-                title="查看画像自动演进与修改历史"
+                title={t('memory.user.historyTitle')}
               >
                 <History size={13} style={{ display: 'inline', marginRight: 3 }} />
-                演进记录{history.length > 0 ? ` (${history.length})` : ''}
+                {t('memory.user.historyBtn')}{history.length > 0 ? ` (${history.length})` : ''}
               </button>
               <button
                 className="text-btn"
@@ -210,25 +212,25 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                   setShowHistory(false)
                   setShowAddHabit(false)
                 }}
-                title="编辑画像"
+                title={t('memory.user.editTitle')}
               >
                 <Pencil size={13} style={{ display: 'inline', marginRight: 4 }} />
-                编辑
+                {t('memory.user.editBtn')}
               </button>
               <button
                 className="text-btn"
                 onClick={handleReset}
-                title="重置为默认模板"
+                title={t('memory.user.resetTitle')}
                 style={{ opacity: 0.8 }}
               >
                 <RotateCcw size={13} style={{ display: 'inline', marginRight: 4 }} />
-                重置
+                {t('memory.user.resetBtn')}
               </button>
               <button
                 className="text-btn"
                 onClick={loadProfile}
                 disabled={loading}
-                title="刷新"
+                title={t('memory.user.refreshTitle')}
               >
                 <RefreshCw size={12} className={loading ? 'spin' : ''} />
               </button>
@@ -241,7 +243,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                 disabled={saving}
                 style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px' }}
               >
-                <Save size={14} /> {saving ? '保存中…' : '保存'}
+                <Save size={14} /> {saving ? t('memory.user.saving') : t('memory.user.save')}
               </button>
               <button
                 className="icon-btn-sm"
@@ -252,7 +254,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                 disabled={saving}
                 style={{ padding: '4px 10px' }}
               >
-                取消
+                {t('memory.user.cancel')}
               </button>
             </>
           )}
@@ -266,7 +268,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
             className="namespace-new-input"
             value={habitInput}
             onChange={e => setHabitInput(e.target.value)}
-            placeholder="输入一条长期偏好或习惯（如：先给结论再给细节；反感冗余标题）"
+            placeholder={t('memory.user.habitPlaceholder')}
             onKeyDown={e => {
               if (e.key === 'Enter') void handleEvolveHabit()
               if (e.key === 'Escape') setShowAddHabit(false)
@@ -277,7 +279,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
             onClick={() => void handleEvolveHabit()}
             disabled={evolving || !habitInput.trim()}
           >
-            {evolving ? '融合中…' : '融入画像'}
+            {evolving ? t('memory.user.evolving') : t('memory.user.mergeIntoProfile')}
           </button>
         </div>
       )}
@@ -286,7 +288,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
       {showHistory && !isEditing && (
         <div className="user-profile-history-panel">
           {history.length === 0 ? (
-            <p className="empty-hint" style={{ margin: 0 }}>暂无自动演进记录</p>
+            <p className="empty-hint" style={{ margin: 0 }}>{t('memory.user.historyEmpty')}</p>
           ) : (
             <div className="user-profile-history-list">
               {history.map(item => (
@@ -294,7 +296,13 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                   <div className="user-profile-history-main">
                     <div className="user-profile-history-top">
                       <span className={`user-profile-kind-pill is-${item.kind || 'auto'}`}>
-                        {item.kind === 'manual' ? '手动融合' : item.kind === 'rollback' ? '回滚' : item.kind === 'reset' ? '重置' : '自动提纯'}
+                        {item.kind === 'manual'
+                          ? t('memory.user.kind.manual')
+                          : item.kind === 'rollback'
+                            ? t('memory.user.kind.rollback')
+                            : item.kind === 'reset'
+                              ? t('memory.user.kind.reset')
+                              : t('memory.user.kind.auto')}
                       </span>
                       <span className="user-profile-history-insight">{item.insight}</span>
                       <span className="user-profile-history-ts">{(item.ts || '').replace('T', ' ').slice(0, 16)}</span>
@@ -302,7 +310,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                     {(item.reason || item.session_id) && (
                       <div className="user-profile-history-sub">
                         {item.reason && <span>{item.reason}</span>}
-                        {item.session_id && <span> · 会话 {item.session_id.slice(0, 8)}</span>}
+                        {item.session_id && <span> · {t('memory.user.historySession', { id: item.session_id.slice(0, 8) })}</span>}
                       </div>
                     )}
                   </div>
@@ -311,9 +319,9 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
                       className="ns-btn-xs"
                       onClick={() => void handleRollback(item)}
                       disabled={saving}
-                      title="恢复到这次修改之前的版本"
+                      title={t('memory.user.undoTitle')}
                     >
-                      <Undo2 size={11} /> 撤销
+                      <Undo2 size={11} /> {t('memory.user.undoBtn')}
                     </button>
                   )}
                 </div>
@@ -328,7 +336,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
         {loading && !content ? (
           <div className="empty-state">
             <RefreshCw size={28} className="spin" />
-            <p>正在读取用户画像…</p>
+            <p>{t('memory.user.loading')}</p>
           </div>
         ) : isEditing ? (
           <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 8 }}>
@@ -336,7 +344,7 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
               className="memory-editor"
               value={editContent}
               onChange={e => setEditContent(e.target.value)}
-              placeholder="# USER.md — 关于老板的认知与偏好..."
+              placeholder={t('memory.user.editorPlaceholder')}
               style={{
                 flex: 1,
                 minHeight: 380,
@@ -361,8 +369,8 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
               }}
             />
             <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
-              <span>支持 Markdown 格式 · 按 Ctrl+Enter 快捷保存，Esc 取消</span>
-              <span>{editContent.length} 字符</span>
+              <span>{t('memory.user.editorHint')}</span>
+              <span>{t('memory.user.charCount', { count: editContent.length })}</span>
             </div>
           </div>
         ) : content ? (
@@ -381,8 +389,8 @@ export default function UserProfileView({ agentId }: UserProfileViewProps) {
         ) : (
           <div className="empty-state">
             <Sparkles size={32} style={{ color: 'var(--text-muted)' }} />
-            <p>暂无用户画像记录</p>
-            <p className="hint">点击右上角「重置」或「编辑」即可开始记录我对你的了解</p>
+            <p>{t('memory.user.emptyTitle')}</p>
+            <p className="hint">{t('memory.user.emptyHint')}</p>
           </div>
         )}
       </div>

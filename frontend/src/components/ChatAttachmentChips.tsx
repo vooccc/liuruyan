@@ -1,5 +1,6 @@
 import { useState, type MouseEvent } from 'react'
 import { AlertCircle, FileAudio, FileText, FileVideo, Loader2, Play, X } from 'lucide-react'
+import { useI18n } from '../i18n'
 import type { ChatAttachment } from './useChatAttachments'
 import ImageLightbox from './ImageLightbox'
 import VideoLightbox from './VideoLightbox'
@@ -32,6 +33,7 @@ function ImageThumb({
   onRemove: (id: string) => void
   onPreview: (att: ChatAttachment) => void
 }) {
+  const { t } = useI18n()
   const titleText = att.status === 'failed' ? (att.error || att.name) : (att.path || att.name)
   const previewable = !!att.thumbUrl
   const handleClick = () => {
@@ -45,7 +47,11 @@ function ImageThumb({
   return (
     <div
       className={`chat-attachment-thumb is-${att.status}${previewable ? ' is-clickable' : ''}`}
-      title={previewable ? `${titleText}（点击${att.isVideo ? '播放视频' : '查看大图'}）` : titleText}
+      title={previewable
+        ? (att.isVideo
+            ? t('chatx.attach.clickPlayVideo', { title: titleText })
+            : t('chatx.attach.clickViewLarge', { title: titleText }))
+        : titleText}
       role={previewable ? 'button' : undefined}
       tabIndex={previewable ? 0 : undefined}
       onClick={handleClick}
@@ -94,8 +100,8 @@ function ImageThumb({
       <button
         type="button"
         className="chat-attachment-thumb-remove"
-        aria-label="移除附件"
-        title="移除附件"
+        aria-label={t('chatx.attach.remove')}
+        title={t('chatx.attach.remove')}
         onClick={handleRemoveClick}
       >
         <X size={12} />
@@ -105,6 +111,7 @@ function ImageThumb({
 }
 
 export default function ChatAttachmentChips({ attachments, onRemove }: ChatAttachmentChipsProps) {
+  const { t } = useI18n()
   const [previewing, setPreviewing] = useState<ChatAttachment | null>(null)
   if (attachments.length === 0) return null
   // previewing 可能因为 attachments 变化（如被 remove）而失效，渲染前同步一下
@@ -135,8 +142,8 @@ export default function ChatAttachmentChips({ attachments, onRemove }: ChatAttac
             <button
               type="button"
               className="chat-attachment-chip-remove"
-              aria-label="移除附件"
-              title="移除附件"
+              aria-label={t('chatx.attach.remove')}
+              title={t('chatx.attach.remove')}
               onClick={() => onRemove(att.id)}
             >
               <X size={12} />

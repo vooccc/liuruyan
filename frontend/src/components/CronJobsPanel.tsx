@@ -5,6 +5,7 @@ import { API_BASE } from '../api/base'
 import { startPolling } from '../lib/pollingLoop'
 import { subscribeEventChannel } from '../lib/eventSocket'
 import { useConfirmDialog } from './ConfirmDialog'
+import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../i18n'
 
 /**
  * 定时任务面板（仅 list / 暂停-恢复 / 删除；创建仍走对话）
@@ -36,34 +37,38 @@ interface CronJobsPanelProps {
   onClose: () => void
 }
 
-function formatRelative(ts: number | null): string {
-  if (!ts) return '从未触发'
+type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string
+
+function formatRelative(ts: number | null, locale: Locale, t: TranslateFn): string {
+  if (!ts) return t('workshop.cron.neverFired')
   const now = Date.now() / 1000
   const diff = now - ts
-  if (diff < 60) return '刚刚'
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
-  return new Date(ts * 1000).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  if (diff < 60) return t('workshop.cron.justNow')
+  if (diff < 3600) return t('workshop.cron.minutesAgo', { count: Math.floor(diff / 60) })
+  if (diff < 86400) return t('workshop.cron.hoursAgo', { count: Math.floor(diff / 3600) })
+  return new Date(ts * 1000).toLocaleDateString(locale === 'en-US' ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric' })
 }
 
-function formatNextFire(iso: string | null): string {
+function formatNextFire(iso: string | null, t: TranslateFn): string {
   if (!iso) return '—'
   // ISO "2026-05-01T09:03" → "5/1 09:03"
   const d = new Date(iso)
   if (isNaN(d.getTime())) return iso
   const now = new Date()
+  const timeStr = `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
   const sameDay = d.toDateString() === now.toDateString()
   if (sameDay) {
-    return `今天 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
+    return t('workshop.cron.todayAt', { time: timeStr })
   }
   const tomorrow = new Date(now); tomorrow.setDate(tomorrow.getDate() + 1)
   if (d.toDateString() === tomorrow.toDateString()) {
-    return `明天 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
+    return t('workshop.cron.tomorrowAt', { time: timeStr })
   }
-  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
+  return `${d.getMonth() + 1}/${d.getDate()} ${timeStr}`
 }
 
 export default function CronJobsPanel({ agentId, onClose }: CronJobsPanelProps) {
+  const { t } = useI18n()
   const [jobs, setJobs] = useState<CronJob[]>([])
   const [loading, setLoading] = useState(false)
   const [featureEnabled, setFeatureEnabled] = useState(true)
@@ -110,10 +115,10 @@ export default function CronJobsPanel({ agentId, onClose }: CronJobsPanelProps) 
 
   const deleteJob = async (job: CronJob) => {
     const ok = await askConfirm(
-      '删除定时任务',
-      `确认删除『${job.description}』？此操作不可撤销。`,
+      t('workshop.cron.deleteConfirmTitle'),
+      t('workshop.cron.deleteConfirmDesc', { desc: job.description || '' }),
       'danger',
-      '删除',
+      t('common.delete'),
     )
     if (!ok) return
     try {
@@ -185,14 +190,14 @@ export default function CronJobsPanel({ agentId, onClose }: CronJobsPanelProps) 
       <div className="cron-panel-header">
         <div className="cron-panel-title">
           <Clock size={16} strokeWidth={1.5} />
-          <span>定时任务</span>
+          <span>{t('workshop.cron.title')}</span>
           {jobs.length > 0 && <span className="cron-panel-count">{jobs.length}</span>}
         </div>
         <div className="cron-panel-actions">
-          <button onClick={fetchJobs} disabled={loading} title="刷新" className="cron-btn-icon">
+          <button onClick={fetchJobs} disabled={loading} title={t('workshop.cron.refreshTitle')} className="cron-btn-icon">
             <RefreshCw size={14} strokeWidth={1.5} className={loading ? 'spinning' : ''} />
           </button>
-          <button onClick={onClose} title="关闭" className="cron-btn-icon cron-btn-close">
+          <button onClick={onClose} title={t('workshop.cron.closeTitle')} className="cron-btn-icon cron-btn-close">
             <X size={14} strokeWidth={1.5} />
           </button>
         </div>
@@ -201,13 +206,13 @@ export default function CronJobsPanel({ agentId, onClose }: CronJobsPanelProps) 
       <div className="cron-panel-body">
         {!featureEnabled ? (
           <EmptyState
-            title="功能未启用"
-            hint="设置 FEATURE_CRON_TOOL=true 后重启后端。"
+            title={t('workshop.cron.disabledTitle')}
+            hint={t('workshop.cron.disabledHint')}
           />
         ) : jobs.length === 0 ? (
           <EmptyState
-            title="还没有定时任务"
-            hint={'跟当前角色说『每天早 9:03 提醒我喝水』即可建一条。\ncron 表达式让她翻译比手写顺手。'}
+            title={t('workshop.cron.emptyTitle')}
+            hint={t('workshop.cron.emptyHint')}
           />
         ) : (
           <div className="cron-list">
@@ -256,6 +261,7 @@ function CronJobCard({
   onToggle: () => void
   onDelete: () => void
 }) {
+  const { t, locale } = useI18n()
   const isOnce = job.mode === 'once'
   const isOnceCompleted = isOnce && !job.enabled && job.fire_count > 0
   const isPaused = !job.enabled && !isOnceCompleted  // 手动暂停（recurring）
@@ -272,22 +278,22 @@ function CronJobCard({
   let nextText: string
   let nextCls: string
   if (isOnceCompleted) {
-    tag = { cls: 'tag-completed', text: '已完成' }
-    nextText = '一次性已完成'
+    tag = { cls: 'tag-completed', text: t('workshop.cron.statusCompleted') }
+    nextText = t('workshop.cron.nextOnceCompleted')
     nextCls = 'completed'
   } else if (isPaused) {
-    tag = { cls: 'tag-paused', text: '已暂停' }
-    nextText = '已暂停'
+    tag = { cls: 'tag-paused', text: t('workshop.cron.statusPaused') }
+    nextText = t('workshop.cron.statusPaused')
     nextCls = 'paused'
   } else {
-    tag = { cls: `tag-${job.mode}`, text: isOnce ? '一次性' : '周期' }
-    nextText = formatNextFire(job.next_fire_at)
+    tag = { cls: `tag-${job.mode}`, text: isOnce ? t('workshop.cron.modeOnce') : t('workshop.cron.modeRecurring') }
+    nextText = formatNextFire(job.next_fire_at, t)
     nextCls = ''
   }
 
   return (
     <div className={cardClass}>
-      {pulsing && <div className="cron-fired-badge">⚡ 刚刚触发</div>}
+      {pulsing && <div className="cron-fired-badge">{t('workshop.cron.justFiredBadge')}</div>}
       <div className="cron-card-row1">
         <div className="cron-card-desc" title={job.description}>
           {isOnceCompleted && <Check size={13} strokeWidth={2.4} className="check-icon" />}
@@ -299,13 +305,13 @@ function CronJobCard({
         <div className="cron-card-actions">
           <button
             onClick={onToggle}
-            title={job.enabled ? '暂停' : '恢复'}
+            title={job.enabled ? t('workshop.cron.pauseTitle') : t('workshop.cron.resumeTitle')}
             disabled={isOnceCompleted}
             className={`cron-card-btn ${job.enabled ? 'toggle-on' : ''}`}
           >
             {job.enabled ? <Pause size={12} /> : <Play size={12} />}
           </button>
-          <button onClick={onDelete} title="删除" className="cron-card-btn delete">
+          <button onClick={onDelete} title={t('workshop.cron.deleteTitle')} className="cron-card-btn delete">
             <Trash2 size={12} />
           </button>
         </div>
@@ -314,9 +320,9 @@ function CronJobCard({
       <div className="cron-expr">{job.cron}</div>
 
       <div className="cron-stats">
-        <span>触发 <b>{job.fire_count}</b> 次</span>
-        <span>上次 <b>{formatRelative(job.last_fired_at)}</b></span>
-        <span className={`next-fire ${nextCls}`}>下次 <b>{nextText}</b></span>
+        <span>{t('workshop.cron.statFiredPrefix')}<b>{job.fire_count}</b>{t('workshop.cron.statFiredSuffix')}</span>
+        <span>{t('workshop.cron.statLastPrefix')}<b>{formatRelative(job.last_fired_at, locale, t)}</b></span>
+        <span className={`next-fire ${nextCls}`}>{t('workshop.cron.statNextPrefix')}<b>{nextText}</b></span>
       </div>
     </div>
   )

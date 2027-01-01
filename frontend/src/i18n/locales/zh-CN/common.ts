@@ -1,0 +1,15 @@
+export const commonZhCN = {
+  'common.cancel': '取消',
+  'common.save': '保存',
+  'common.delete': '删除',
+  'common.remove': '移除',
+  'common.retry': '重试',
+  'common.loading': '加载中…',
+  'common.unknownError': '未知错误',
+  'common.time.justNow': '刚刚',
+  'common.time.minutes': '{count}分钟',
+  'common.time.hours': '{count}小时',
+  'common.time.days': '{count}天',
+  'common.time.months': '{count}个月',
+  'common.time.years': '{count}年',
+} as const

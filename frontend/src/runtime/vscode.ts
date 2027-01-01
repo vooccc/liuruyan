@@ -276,6 +276,19 @@ const vscodeShell: RuntimeShell = {
       console.warn('[runtime/vscode] window.open failed', err)
     }
   },
+  async openLocalFile(path, opts) {
+    try {
+      const resp = await vscodeIde.openFile({
+        fsPath: path,
+        line: opts?.line ? Math.max(0, opts.line - 1) : undefined,
+      })
+      return Boolean(resp.opened)
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[runtime/vscode] openLocalFile failed', err)
+      return false
+    }
+  },
 }
 
 export async function createVSCodeRuntime(): Promise<Runtime> {

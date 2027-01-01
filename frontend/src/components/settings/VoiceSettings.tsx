@@ -32,6 +32,7 @@ import {
 import AuxModelsFooter from './AuxModelsFooter'
 import TTSPane from './TTSPane'
 import FastContextPane from './FastContextPane'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 /**
  * 设置 →「辅助功能」tab（原「语音输入」，2026-05-27 改名）。
@@ -72,39 +73,39 @@ interface SubTabDef {
 const SUB_TABS: SubTabDef[] = [
   {
     id: 'translate',
-    label: '翻译',
+    get label() { return tGlobal('settingsOps.aux.tab.translate') },
     icon: <Languages size={16} />,
-    desc: '思考块翻译模型（未来还会有话题命名 / 记忆压缩等）',
+    get desc() { return tGlobal('settingsOps.aux.tab.translateDesc') },
   },
   {
     id: 'voice_stream',
-    label: '流式语音',
+    get label() { return tGlobal('settingsOps.aux.tab.voiceStream') },
     icon: <AudioWaveform size={16} />,
-    desc: '边说边出字：云端 DashScope 或本地 SenseVoice（免 key），唯一的语音输入入口',
+    get desc() { return tGlobal('settingsOps.aux.tab.voiceStreamDesc') },
   },
   {
     id: 'voice_transcription',
-    label: '语音转写',
+    get label() { return tGlobal('settingsOps.aux.tab.voiceTranscription') },
     icon: <FileAudio size={16} />,
-    desc: '音频文件转写（本地 SenseVoice / OpenAI 兼容接口），供对话附件 read_file 与 transcribe_audio 工具调用',
+    get desc() { return tGlobal('settingsOps.aux.tab.voiceTranscriptionDesc') },
   },
   {
     id: 'tts',
-    label: '语音输出',
+    get label() { return tGlobal('settingsOps.aux.tab.tts') },
     icon: <Volume2 size={16} />,
-    desc: 'TTS：把回复念出来。基于 <say> 标签 + 三档策略，避免长篇朗读',
+    get desc() { return tGlobal('settingsOps.aux.tab.ttsDesc') },
   },
   {
     id: 'search',
-    label: '搜索引擎',
+    get label() { return tGlobal('settingsOps.aux.tab.search') },
     icon: <Search size={16} />,
-    desc: '联网搜索 key（Tavily）—— 柳如烟全局搜索与内容模块「联网搜资料」共用',
+    get desc() { return tGlobal('settingsOps.aux.tab.searchDesc') },
   },
   {
     id: 'fast_context',
-    label: '代码探索',
+    get label() { return tGlobal('settingsOps.aux.tab.fastContext') },
     icon: <Code2 size={16} />,
-    desc: 'Fast Context：基于多轮推演的语义代码检索，支持自选模型与 Devin 凭据',
+    get desc() { return tGlobal('settingsOps.aux.tab.fastContextDesc') },
   },
 ]
 
@@ -115,6 +116,7 @@ export default function VoiceSettings({
   initialSubTab?: AuxSubTab
   subTabNonce?: number
 } = {}) {
+  const { t } = useI18n()
   const [subTab, setSubTab] = useState<AuxSubTab>(() => {
     if (initialSubTab) return initialSubTab
     try {
@@ -143,7 +145,7 @@ export default function VoiceSettings({
 
   return (
     <div className="aux-settings">
-      <aside className="aux-settings-subnav" aria-label="辅助功能分类">
+      <aside className="aux-settings-subnav" aria-label={t('settingsOps.aux.navAria')}>
         <nav>
           {SUB_TABS.map((item) => (
             <button
@@ -159,7 +161,7 @@ export default function VoiceSettings({
           ))}
         </nav>
       </aside>
-      <section className="aux-settings-pane" aria-label="辅助功能内容">
+      <section className="aux-settings-pane" aria-label={t('settingsOps.aux.paneAria')}>
         {subTab === 'translate' && <TranslatePane />}
         {subTab === 'voice_stream' && <VoiceStreamSettingsPane />}
         {subTab === 'voice_transcription' && <VoiceTranscriptionPane />}
@@ -174,6 +176,7 @@ export default function VoiceSettings({
 /* ── 翻译 pane ───────────────────────────────────────────────── */
 
 function TranslatePane() {
+  const { t } = useI18n()
   return (
     <div className="voice-settings">
       <header className="voice-settings-hero">
@@ -181,10 +184,9 @@ function TranslatePane() {
           <Languages size={20} />
         </div>
         <div className="voice-settings-hero-text">
-          <h2>翻译</h2>
+          <h2>{t('settingsOps.aux.tab.translate')}</h2>
           <p>
-            指定思考块「翻译」按钮使用的模型。<strong>建议挑一个非 reasoning 的 fast model</strong>，
-            避免主对话是 reasoning model 时翻译跑题；留空则跟随当前会话 model，后端会自动关 reasoning 兜底。
+            {t('settingsOps.aux.translate.descLead')}<strong>{t('settingsOps.aux.translate.descStrong')}</strong>{t('settingsOps.aux.translate.descTail')}
           </p>
         </div>
       </header>
@@ -212,29 +214,29 @@ const ENGINE_METAS: Record<string, EngineMeta> = {
   devin: {
     key: 'devin',
     title: 'Devin',
-    tag: '代码 / 技术高精搜索',
-    subtitle: '基于 Devin 官方云端服务的高精技术与文档搜索（已对齐本机客户端）',
+    get tag() { return tGlobal('settingsOps.search.devin.tag') },
+    get subtitle() { return tGlobal('settingsOps.search.devin.subtitle') },
     placeholder: 'devin-session-token$xxxxxxxxxxxxxxxxxxxx',
-    hint: '支持个人 sessionToken（形如 devin-session-token$...）。若已在电脑上登录 Devin，可通过会话提取并粘贴在此。',
+    get hint() { return tGlobal('settingsOps.search.devin.hint') },
     icon: 'devin',
   },
   codex: {
     key: 'codex',
     title: 'Codex',
-    tag: 'OpenAI 原生搜索 · 免配 Key',
-    subtitle: '复用已登录的 Codex 算力账号执行 OpenAI 原生实时联网搜索（按官方模型优先级自动选用，免配密钥）',
+    get tag() { return tGlobal('settingsOps.search.codex.tag') },
+    get subtitle() { return tGlobal('settingsOps.search.codex.subtitle') },
     placeholder: '',
-    hint: '使用 Codex 模型聊天时会原生直通 web_search；其他模型（Claude / Gemini 等）可按此处优先级借用此引擎。',
+    get hint() { return tGlobal('settingsOps.search.codex.hint') },
     icon: 'codex',
     accountBound: true,
   },
   exa: {
     key: 'exa',
     title: 'Exa',
-    tag: '每月 $10 免费额度',
-    subtitle: '专为 AI 打造的神经语义搜索引擎，开源技术与研发排错命中极准',
+    get tag() { return tGlobal('settingsOps.search.exa.tag') },
+    get subtitle() { return tGlobal('settingsOps.search.exa.subtitle') },
     placeholder: 'exa-xxxxxxxxxxxxxxxxxxxx',
-    hint: '去 exa.ai 免费注册（新用户送 $20，每月赠送 $10 额度约 1400 次搜索，免绑信用卡）。',
+    get hint() { return tGlobal('settingsOps.search.exa.hint') },
     urlText: 'exa.ai',
     url: 'https://exa.ai',
     icon: 'exa',
@@ -242,10 +244,10 @@ const ENGINE_METAS: Record<string, EngineMeta> = {
   tavily: {
     key: 'tavily',
     title: 'Tavily',
-    tag: '每月 1000 次免费',
-    subtitle: '通用网页搜索与中文增强，结果纯净、无广告骚扰',
+    get tag() { return tGlobal('settingsOps.search.tavily.tag') },
+    get subtitle() { return tGlobal('settingsOps.search.tavily.subtitle') },
     placeholder: 'tvly-xxxxxxxxxxxxxxxxxxxx',
-    hint: '去 app.tavily.com 免费注册（每月免费 1000 次调用额度，免绑信用卡）。',
+    get hint() { return tGlobal('settingsOps.search.tavily.hint') },
     urlText: 'app.tavily.com',
     url: 'https://app.tavily.com',
     icon: 'tavily',
@@ -253,6 +255,7 @@ const ENGINE_METAS: Record<string, EngineMeta> = {
 }
 
 function SearchEnginePane() {
+  const { t } = useI18n()
   const [data, setData] = useState<SearchSettingsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadErr, setLoadErr] = useState<string | null>(null)
@@ -271,9 +274,9 @@ function SearchEnginePane() {
       const res = await fetchLocalDevinToken()
       if (res.success && res.token) {
         setKeys((prev) => ({ ...prev, devin: res.token! }))
-        setSyncMsg({ type: 'ok', text: `已成功读取本机 Devin 登录态 (${res.masked})，点击下方保存即可应用` })
+        setSyncMsg({ type: 'ok', text: t('settingsOps.search.syncOk', { masked: res.masked }) })
       } else {
-        setSyncMsg({ type: 'err', text: res.error || '未检测到有效 Token' })
+        setSyncMsg({ type: 'err', text: res.error || t('settingsOps.search.syncNoToken') })
       }
     } catch (e) {
       setSyncMsg({ type: 'err', text: e instanceof Error ? e.message : String(e) })
@@ -409,7 +412,7 @@ function SearchEnginePane() {
   if (loading) {
     return (
       <div style={{ padding: 24, display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Loader2 size={16} className="spin" /> 加载搜索引擎配置…
+        <Loader2 size={16} className="spin" /> {t('settingsOps.search.loading')}
       </div>
     )
   }
@@ -417,9 +420,9 @@ function SearchEnginePane() {
   if (loadErr || !data) {
     return (
       <div style={{ padding: 24, color: 'var(--accent-red)' }}>
-        <AlertCircle size={16} /> 加载失败：{loadErr ?? '未知错误'}
+        <AlertCircle size={16} /> {t('settingsOps.common.loadFailedDetail', { err: loadErr ?? t('settingsOps.common.unknownError') })}
         <button type="button" className="toolbar-action-btn" onClick={refresh} style={{ marginLeft: 12 }}>
-          重试
+          {t('settingsOps.common.retry')}
         </button>
       </div>
     )
@@ -435,10 +438,9 @@ function SearchEnginePane() {
           <Search size={20} />
         </div>
         <div className="voice-settings-hero-text">
-          <h2>搜索引擎</h2>
+          <h2>{t('settingsOps.aux.tab.search')}</h2>
           <p>
-            配置与编排 <strong>Devin</strong>、<strong>Codex</strong>、<strong>Exa</strong>、<strong>Tavily</strong> 四大 AI 搜索引擎。
-            通过上下箭头自定义调用优先级；任一引擎失败或额度耗尽时，系统将<strong>自动沿流水线无缝降级</strong>，末尾恒有百度与 Bing 兜底。
+            {t('settingsOps.search.heroLead')} <strong>Devin</strong>、<strong>Codex</strong>、<strong>Exa</strong>、<strong>Tavily</strong> {t('settingsOps.search.heroMid')}<strong>{t('settingsOps.search.heroStrong')}</strong>{t('settingsOps.search.heroTail')}
           </p>
         </div>
       </header>
@@ -447,7 +449,7 @@ function SearchEnginePane() {
       <section className="search-pipeline-box">
         <div className="search-pipeline-title">
           <ShieldCheck size={15} style={{ color: 'var(--primary-color)' }} />
-          <span>当前搜索级联流水线（按先后尝试）</span>
+          <span>{t('settingsOps.search.pipelineTitle')}</span>
         </div>
         <div className="search-pipeline-flow">
           {activeChain.map((k, idx) => {
@@ -460,16 +462,16 @@ function SearchEnginePane() {
                 <div className={`search-step-pill ${isFirst ? 'first' : ''} ${!isConfigured ? 'unconfigured' : ''}`}>
                   <span className="step-num">#{idx + 1}</span>
                   <span className="step-name">{meta.title}</span>
-                  <span className="step-tag">{isFirst ? '首选' : '备选'}</span>
-                  {!isConfigured && <span className="step-warn-dot" title="尚未配置密钥，调用时将跳过此引擎" />}
+                  <span className="step-tag">{isFirst ? t('settingsOps.search.stepPrimary') : t('settingsOps.search.stepBackup')}</span>
+                  {!isConfigured && <span className="step-warn-dot" title={t('settingsOps.search.stepUnconfiguredTitle')} />}
                 </div>
                 <ArrowRight size={13} className="search-step-arrow" />
               </div>
             )
           })}
           <div className="search-step-pill fallback">
-            <span className="step-name">🛡️ 百度 / Bing</span>
-            <span className="step-tag">永久安全气囊</span>
+            <span className="step-name">{t('settingsOps.search.fallbackName')}</span>
+            <span className="step-tag">{t('settingsOps.search.fallbackTag')}</span>
           </div>
         </div>
       </section>
@@ -495,7 +497,7 @@ function SearchEnginePane() {
                     className="search-rank-btn"
                     onClick={() => moveUp(index)}
                     disabled={index === 0}
-                    title="上移（优先使用）"
+                    title={t('settingsOps.search.moveUpTitle')}
                   >
                     <ChevronUp size={14} />
                   </button>
@@ -504,7 +506,7 @@ function SearchEnginePane() {
                     className="search-rank-btn"
                     onClick={() => moveDown(index)}
                     disabled={index === priority.length - 1}
-                    title="下移"
+                    title={t('settingsOps.search.moveDownTitle')}
                   >
                     <ChevronDown size={14} />
                   </button>
@@ -523,12 +525,12 @@ function SearchEnginePane() {
                     <span className="search-card-badge">{meta.tag}</span>
                     {isDevin && localDevin?.installed && (
                       <span className="search-card-detected-pill" title={localDevin.path}>
-                        ✓ 已对齐本机 v{localDevin.ideVersion} / 核心 v{localDevin.extensionVersion}
+                        {t('settingsOps.search.devinDetected', { ide: localDevin.ideVersion, ext: localDevin.extensionVersion })}
                       </span>
                     )}
                     {meta.accountBound && cfg?.configured && cfg.default_model && (
-                      <span className="search-card-detected-pill" title="严格跟随 Codex 服务端官方 priority 优先级自动选用">
-                        ✓ 官方优先模型：{cfg.default_model}
+                      <span className="search-card-detected-pill" title={t('settingsOps.search.codexPriorityTitle')}>
+                        {t('settingsOps.search.codexPriorityPill', { model: cfg.default_model })}
                       </span>
                     )}
                   </div>
@@ -538,10 +540,10 @@ function SearchEnginePane() {
                     type="button"
                     className={`search-card-toggle ${isEnabled ? 'on' : 'off'}`}
                     onClick={() => toggleEnabled(engKey)}
-                    title={isEnabled ? '点击停用' : '点击启用'}
+                    title={isEnabled ? t('settingsOps.search.toggleOffTitle') : t('settingsOps.search.toggleOnTitle')}
                   >
                     <span className="toggle-indicator" />
-                    <span className="toggle-text">{isEnabled ? '已启用' : '已停用'}</span>
+                    <span className="toggle-text">{isEnabled ? t('settingsOps.common.enabled') : t('settingsOps.common.disabled')}</span>
                   </button>
                 </div>
 
@@ -563,7 +565,7 @@ function SearchEnginePane() {
                       type="button"
                       className="toolbar-action-btn"
                       onClick={() => setReveals((prev) => ({ ...prev, [engKey]: !prev[engKey] }))}
-                      title={reveals[engKey] ? '隐藏' : '显示'}
+                      title={reveals[engKey] ? t('settingsOps.common.hide') : t('settingsOps.common.show')}
                       style={{ flexShrink: 0 }}
                     >
                       {reveals[engKey] ? <Eye size={15} /> : <EyeOff size={15} />}
@@ -575,10 +577,10 @@ function SearchEnginePane() {
                         className="search-sync-token-btn"
                         onClick={handleSyncDevinToken}
                         disabled={syncingToken}
-                        title="点击手动读取本机 Devin 当前登录的 Session Token 并填入"
+                        title={t('settingsOps.search.syncBtnTitle')}
                       >
                         <RefreshCw size={12} className={syncingToken ? 'spin' : ''} />
-                        <span>{syncingToken ? '读取中…' : '获取本机登录态'}</span>
+                        <span>{syncingToken ? t('settingsOps.search.syncing') : t('settingsOps.search.syncBtn')}</span>
                       </button>
                     )}
                   </div>
@@ -597,24 +599,24 @@ function SearchEnginePane() {
                     {meta.accountBound ? (
                       cfg?.configured ? (
                         <span className="voice-settings-status ok">
-                          <CheckCircle2 size={13} /> 已自动复用算力账号：<code>{cfg.masked}</code>
+                          <CheckCircle2 size={13} /> {t('settingsOps.search.codexConfigured')}<code>{cfg.masked}</code>
                         </span>
                       ) : (
                         <span className="voice-settings-status" style={{ opacity: 0.7 }}>
-                          <AlertCircle size={13} /> 未登录 Codex 算力账号（前往「模型服务 → 算力账号」登录后自动生效）
+                          <AlertCircle size={13} /> {t('settingsOps.search.codexNotConfigured')}
                         </span>
                       )
                     ) : cfg?.configured ? (
                       <span className="voice-settings-status ok">
-                        <CheckCircle2 size={13} /> 已配置：<code>{cfg.masked}</code>
+                        <CheckCircle2 size={13} /> {t('settingsOps.search.keyConfigured')}<code>{cfg.masked}</code>
                       </span>
                     ) : cfg?.env_fallback ? (
                       <span className="voice-settings-status">
-                        <CheckCircle2 size={13} style={{ color: 'var(--accent-green)' }} /> 已通过环境变量 / .env 配置（在此填写可覆盖）
+                        <CheckCircle2 size={13} style={{ color: 'var(--accent-green)' }} /> {t('settingsOps.search.keyEnvFallback')}
                       </span>
                     ) : (
                       <span className="voice-settings-status" style={{ opacity: 0.7 }}>
-                        <AlertCircle size={13} /> 未配置密钥
+                        <AlertCircle size={13} /> {t('settingsOps.search.keyMissing')}
                       </span>
                     )}
                   </div>
@@ -647,18 +649,18 @@ function SearchEnginePane() {
           onClick={save}
           disabled={saving || !isDirty}
         >
-          {saving ? <Loader2 size={14} className="spin" /> : '保存搜索引擎设置'}
+          {saving ? <Loader2 size={14} className="spin" /> : t('settingsOps.search.saveBtn')}
         </button>
 
-        {isDirty && <span className="search-dirty-hint">有未保存的调整（优先级顺序或密钥修改）</span>}
+        {isDirty && <span className="search-dirty-hint">{t('settingsOps.search.dirtyHint')}</span>}
         {saveSuccess && (
           <span className="search-save-toast ok">
-            <CheckCircle2 size={14} /> 搜索引擎配置与调用顺序已保存并立即生效！
+            <CheckCircle2 size={14} /> {t('settingsOps.search.saveSuccess')}
           </span>
         )}
         {saveErr && (
           <span className="search-save-toast err">
-            <AlertCircle size={14} /> 保存失败：{saveErr}
+            <AlertCircle size={14} /> {t('settingsOps.common.saveFailedDetail', { err: saveErr })}
           </span>
         )}
       </div>

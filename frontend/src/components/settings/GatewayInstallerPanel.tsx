@@ -41,6 +41,7 @@ import {
 import { type ProviderView, listProviders } from '../../api/providers'
 import AcpEngineIcon from '../AcpEngineIcon'
 import { useConfirmDialog } from '../ConfirmDialog'
+import { useI18n } from '../../i18n'
 
 interface Props {
   enabled: boolean
@@ -154,6 +155,7 @@ function _loadCodexState(): CodexState {
 }
 
 export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
+  const { t } = useI18n()
   const [items, setItems] = useState<GatewayInstallerEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -229,7 +231,7 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
       const current = cwdMap[id] || undefined
       const picked = await runtime.dialog.pickDirectory({
         defaultPath: current,
-        title: '选择工作区',
+        title: t('settingsConnect.gwInstallers.pickDirTitle'),
       })
       if (picked) setCwdFor(id, picked)
     } catch (e) {
@@ -255,7 +257,7 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
     try {
       const cwd = (cwdMap[id] || '').trim() || undefined
       const r = await launchGatewayLauncherTerminal(id, shellMode, cwd)
-      setLaunchToast({ ok: true, text: r.message || '已在新终端窗口启动' })
+      setLaunchToast({ ok: true, text: r.message || t('settingsConnect.gwInstallers.launchedDefault') })
     } catch (e) {
       setLaunchToast({ ok: false, text: e instanceof Error ? e.message : String(e) })
     } finally {
@@ -334,10 +336,10 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
         !force && items.find((i) => i.info.id === id)?.status.state === 'external_modified'
       if (knownExternalMod) {
         const ok = await confirm(
-          '强制覆盖',
-          '该文件被外部改动过（如 CLI 运行时写回的内部状态）；强制覆盖会先将当前文件另备份一份再写入。是否继续？',
+          t('settingsConnect.gwInstallers.forceOverwriteTitle'),
+          t('settingsConnect.gwInstallers.forceOverwriteKnownBody'),
           'warning',
-          '强制覆盖',
+          t('settingsConnect.gwInstallers.forceOverwriteTitle'),
         )
         if (!ok) return
         force = true
@@ -349,10 +351,10 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
       const msg = e instanceof Error ? e.message : String(e)
       if (msg.includes('外部') && !force) {
         const ok = await confirm(
-          '强制覆盖',
-          `${msg}\n\n是否强制覆盖？（会先将当前文件另备份一份再写入）`,
+          t('settingsConnect.gwInstallers.forceOverwriteTitle'),
+          t('settingsConnect.gwInstallers.forceOverwriteFallbackBody', { msg: msg }),
           'warning',
-          '强制覆盖',
+          t('settingsConnect.gwInstallers.forceOverwriteTitle'),
         )
         if (ok) {
           await onInstall(id, true)
@@ -371,12 +373,12 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
       const knownExternalMod =
         items.find((i) => i.info.id === id)?.status.state === 'external_modified'
       const ok = await confirm(
-        knownExternalMod ? '强制还原' : '卸载 CLI 接入',
+        knownExternalMod ? t('settingsConnect.gwInstallers.forceRestoreTitle') : t('settingsConnect.gwInstallers.uninstallTitle'),
         knownExternalMod
-          ? '该文件被外部改动过；强制还原会丢失外部改动，将文件回滚到最近一次备份。是否继续？'
-          : '卸载该 CLI 的接入配置？将自动还原到最近一次备份。',
+          ? t('settingsConnect.gwInstallers.forceRestoreKnownBody')
+          : t('settingsConnect.gwInstallers.uninstallBody'),
         'danger',
-        knownExternalMod ? '强制还原' : '卸载',
+        knownExternalMod ? t('settingsConnect.gwInstallers.forceRestoreTitle') : t('settingsConnect.gwInstallers.uninstallBtn'),
       )
       if (!ok) return
       if (knownExternalMod) force = true
@@ -391,10 +393,10 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
       const msg = e instanceof Error ? e.message : String(e)
       if (msg.includes('外部') && !force) {
         const ok = await confirm(
-          '强制还原',
-          `${msg}\n\n是否强制还原？（会丢失你对该文件的手动改动）`,
+          t('settingsConnect.gwInstallers.forceRestoreTitle'),
+          t('settingsConnect.gwInstallers.forceRestoreFallbackBody', { msg: msg }),
           'danger',
-          '强制还原',
+          t('settingsConnect.gwInstallers.forceRestoreTitle'),
         )
         if (ok) {
           await onUninstall(id, true)
@@ -430,20 +432,20 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
       <section className="gw-section">
         <div className="gw-section-head">
           <div className="gw-section-title-group">
-            <span className="gw-section-title">CLI 客户端一键接入</span>
+            <span className="gw-section-title">{t('settingsConnect.gwInstallers.sectionTitle')}</span>
             {items.length > 0 && (
               <span className="gw-count-pill">
-                {installedCount} / {items.length} 已接入
+                {installedCount} / {items.length} {t('settingsConnect.gwInstallers.state.installed')}
               </span>
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div className="gw-seg-track is-sm" role="group" aria-label="终端命令语法">
+            <div className="gw-seg-track is-sm" role="group" aria-label={t('settingsConnect.gwInstallers.shellAria')}>
               <button
                 type="button"
                 className={`gw-seg-btn ${shellMode === 'powershell' ? 'is-active' : ''}`}
                 onClick={() => setShellMode('powershell')}
-                title="启动与复制命令使用 PowerShell 语法"
+                title={t('settingsConnect.gwInstallers.powershellTitle')}
               >
                 PowerShell
               </button>
@@ -451,7 +453,7 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
                 type="button"
                 className={`gw-seg-btn ${shellMode === 'posix' ? 'is-active' : ''}`}
                 onClick={() => setShellMode('posix')}
-                title="启动与复制命令使用 POSIX Shell 语法"
+                title={t('settingsConnect.gwInstallers.posixTitle')}
               >
                 POSIX
               </button>
@@ -461,8 +463,8 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
               className="gw-btn-icon is-bordered"
               onClick={() => void refresh()}
               disabled={loading}
-              title="刷新接入状态"
-              aria-label="刷新接入状态"
+              title={t('settingsConnect.gwInstallers.refreshAria')}
+              aria-label={t('settingsConnect.gwInstallers.refreshAria')}
             >
               <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             </button>
@@ -473,7 +475,7 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
           <div className="gw-alert is-error">
             <AlertCircle size={14} />
             <span className="gw-alert-text">{error}</span>
-            <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label="关闭错误">
+            <button type="button" className="gw-btn-icon is-sm" onClick={() => setError(null)} aria-label={t('settingsConnect.gateway.closeErrorAria')}>
               ×
             </button>
           </div>
@@ -489,7 +491,7 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
         {loading && items.length === 0 ? (
           <div className="gw-card gw-loading">
             <Loader2 size={14} className="spin" />
-            <span>正在检测本地 CLI 配置状态…</span>
+            <span>{t('settingsConnect.gwInstallers.loading')}</span>
           </div>
         ) : (
           <div className="gw-card is-clipped gw-divider-y">
@@ -528,7 +530,7 @@ export default function GatewayInstallerPanel({ enabled, launchers }: Props) {
         )}
 
         {items.length > 0 && (
-          <p className="gw-foot-note">写入前自动备份原配置文件，卸载可一键还原至最近备份。</p>
+          <p className="gw-foot-note">{t('settingsConnect.gwInstallers.footNote')}</p>
         )}
       </section>
 
@@ -596,6 +598,7 @@ function InstallerRow({
   onCopyCommand: (cmd: string) => void
   copied: boolean
 }) {
+  const { t } = useI18n()
   const { info, status } = entry
   const installed = status.state === 'installed_pointing_to_us'
   const elsewhere = status.state === 'installed_pointing_elsewhere'
@@ -624,8 +627,8 @@ function InstallerRow({
   const needsAttention = (codexNeedsModel || claudeNeedsProvider) && !optionsOpen
 
   const statusTip = [
-    status.last_install_at ? `上次接入 ${formatTs(status.last_install_at)}` : '',
-    status.backup_count > 0 ? `${status.backup_count} 个备份` : '',
+    status.last_install_at ? t('settingsConnect.gwInstallers.lastInstall', { time: formatTs(status.last_install_at) }) : '',
+    status.backup_count > 0 ? t('settingsConnect.gwInstallers.backupCount', { count: status.backup_count }) : '',
   ]
     .filter(Boolean)
     .join(' · ')
@@ -657,10 +660,10 @@ function InstallerRow({
             className="gw-btn-ghost"
             onClick={onPreview}
             disabled={busy}
-            title="预览将要写入的内容（不修改文件）"
+            title={t('settingsConnect.gwInstallers.previewTitle')}
           >
             <Eye size={12.5} />
-            <span>预览</span>
+            <span>{t('settingsConnect.gwInstallers.preview')}</span>
           </button>
 
           {!installed ? (
@@ -671,14 +674,14 @@ function InstallerRow({
               disabled={installDisabled}
               title={
                 codexNeedsModel
-                  ? '请先在下方配置选项中选择默认模型'
+                  ? t('settingsConnect.gwInstallers.codexNeedModelTitle')
                   : claudeNeedsProvider
-                    ? '直连模式需先选择服务商'
-                    : '写入配置（原文件自动备份）'
+                    ? t('settingsConnect.gwInstallers.claudeNeedProviderTitle')
+                    : t('settingsConnect.gwInstallers.installTitle')
               }
             >
               {busy ? <Loader2 size={12.5} className="spin" /> : <PlugZap size={12.5} />}
-              <span>{busy ? '处理中' : '一键接入'}</span>
+              <span>{busy ? t('settingsConnect.gwInstallers.working') : t('settingsConnect.gwInstallers.installBtn')}</span>
             </button>
           ) : (
             <button
@@ -686,10 +689,10 @@ function InstallerRow({
               className="gw-btn-danger"
               onClick={onUninstall}
               disabled={busy}
-              title="卸载接入并还原最近一次备份"
+              title={t('settingsConnect.gwInstallers.uninstallRowTitle')}
             >
               {busy ? <Loader2 size={12.5} className="spin" /> : <Trash2 size={12.5} />}
-              <span>{busy ? '处理中' : '卸载'}</span>
+              <span>{busy ? t('settingsConnect.gwInstallers.working') : t('settingsConnect.gwInstallers.uninstallBtn')}</span>
             </button>
           )}
         </div>
@@ -711,8 +714,8 @@ function InstallerRow({
             onClick={() => setOptionsOpen((v) => !v)}
           >
             {optionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <span>接入参数</span>
-            {needsAttention && <span className="gw-need-dot" title="有待填写的必填项" />}
+            <span>{t('settingsConnect.gwInstallers.optionsToggle')}</span>
+            {needsAttention && <span className="gw-need-dot" title={t('settingsConnect.gwInstallers.optionsMissingDot')} />}
           </button>
           {optionsOpen && (
             <div className="gw-opt-panel" style={{ marginTop: 6 }}>
@@ -755,7 +758,7 @@ function InstallerRow({
                 onClick={() => onCopyCommand(launcherCmd)}
               >
                 {copied ? <Check size={11.5} /> : <Copy size={11.5} />}
-                <span>{copied ? '已复制' : '复制'}</span>
+                <span>{copied ? t('settingsConnect.gwInstallers.copied') : t('settingsConnect.gwInstallers.copy')}</span>
               </button>
             </div>
             <button
@@ -763,10 +766,10 @@ function InstallerRow({
               className="gw-btn-primary"
               onClick={onLaunch}
               disabled={launching}
-              title="在新终端窗口启动"
+              title={t('settingsConnect.gwInstallers.launchTitle')}
             >
               {launching ? <Loader2 size={12.5} className="spin" /> : <Play size={12} />}
-              <span>启动终端</span>
+              <span>{t('settingsConnect.gwInstallers.launchBtn')}</span>
             </button>
           </div>
 
@@ -775,7 +778,7 @@ function InstallerRow({
               type="text"
               value={cwd}
               onChange={(e) => onCwdChange(e.target.value)}
-              placeholder="工作区目录（可选，留空使用默认目录）"
+              placeholder={t('settingsConnect.gwInstallers.cwdPlaceholder')}
               className="gw-input is-sm gw-mono"
               style={{ flex: 1 }}
               spellCheck={false}
@@ -784,8 +787,8 @@ function InstallerRow({
               type="button"
               className="gw-btn-icon is-bordered"
               onClick={onPickCwd}
-              title="选择工作区目录"
-              aria-label="选择工作区目录"
+              title={t('settingsConnect.gwInstallers.pickCwdAria')}
+              aria-label={t('settingsConnect.gwInstallers.pickCwdAria')}
             >
               <FolderOpen size={13} />
             </button>
@@ -794,8 +797,8 @@ function InstallerRow({
                 type="button"
                 className="gw-btn-icon is-bordered"
                 onClick={() => onCwdChange('')}
-                title="清除工作区目录"
-                aria-label="清除工作区目录"
+                title={t('settingsConnect.gwInstallers.clearCwdAria')}
+                aria-label={t('settingsConnect.gwInstallers.clearCwdAria')}
               >
                 <X size={13} />
               </button>
@@ -807,7 +810,7 @@ function InstallerRow({
                 onClick={() => setNotesOpen((v) => !v)}
               >
                 {notesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                <span>说明</span>
+                <span>{t('settingsConnect.gwInstallers.notesToggle')}</span>
               </button>
             )}
           </div>
@@ -840,6 +843,7 @@ function CodexOptions({
   availableModels: GatewayModelInfo[]
   disabled: boolean
 }) {
+  const { t } = useI18n()
   const aliases = availableModels.filter((m) => m.transport === 'alias')
   const direct = state.mode === 'direct'
   const concrete = availableModels.filter(
@@ -855,9 +859,9 @@ function CodexOptions({
         <label className="gw-opt-field">
           <span
             className="gw-opt-label"
-            title="网关：经本地转发（支持别名 / fallback / 用量统计）；直连：服务商地址与密钥直接写入配置"
+            title={t('settingsConnect.gwInstallers.codexModeTitle')}
           >
-            接入模式
+            {t('settingsConnect.gwInstallers.modeLabel')}
           </span>
           <select
             value={state.mode}
@@ -865,23 +869,23 @@ function CodexOptions({
             disabled={disabled}
             className="gw-select"
           >
-            <option value="gateway">网关（本地转发）</option>
+            <option value="gateway">{t('settingsConnect.gwInstallers.modeGateway')}</option>
             <option value="direct" disabled={providers.length === 0}>
-              直连服务商{providers.length === 0 ? '（无可用 OpenAI 服务商）' : ''}
+              {t('settingsConnect.gwInstallers.modeDirect')}{providers.length === 0 ? '（无可用 OpenAI 服务商）' : ''}
             </option>
           </select>
         </label>
 
         {direct && (
           <label className="gw-opt-field">
-            <span className="gw-opt-label">目标服务商</span>
+            <span className="gw-opt-label">{t('settingsConnect.gwInstallers.targetProvider')}</span>
             <select
               value={state.directProvider}
               onChange={(e) => onStateChange({ ...state, directProvider: e.target.value })}
               disabled={disabled || providers.length === 0}
               className={`gw-select ${needProvider ? 'is-invalid' : ''}`}
             >
-              <option value="">— 请选择 —</option>
+              <option value="">{t('settingsConnect.gwInstallers.selectPlaceholder')}</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name || p.id}
@@ -895,9 +899,9 @@ function CodexOptions({
         <label className="gw-opt-field">
           <span
             className="gw-opt-label"
-            title="必填：不选会导致 Codex 使用内置默认模型而返回 404"
+            title={t('settingsConnect.gwInstallers.defaultModelTitle')}
           >
-            默认模型 *
+            {t('settingsConnect.gwInstallers.defaultModelLabel')}
           </span>
           <select
             value={state.defaultModel}
@@ -905,9 +909,9 @@ function CodexOptions({
             disabled={disabled || availableModels.length === 0 || (direct && !state.directProvider)}
             className={`gw-select ${needSelect ? 'is-invalid' : ''}`}
           >
-            <option value="">— 必选 —</option>
+            <option value="">{t('settingsConnect.gwInstallers.requiredPlaceholder')}</option>
             {!direct && aliases.length > 0 && (
-              <optgroup label="别名">
+              <optgroup label={t('settingsConnect.gwInstallers.optgroupAliases')}>
                 {aliases.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.id}
@@ -916,7 +920,7 @@ function CodexOptions({
               </optgroup>
             )}
             {concrete.length > 0 && (
-              <optgroup label={direct ? '该服务商的模型' : '模型'}>
+              <optgroup label={direct ? t('settingsConnect.gwInstallers.optgroupProviderModels') : t('settingsConnect.gwInstallers.optgroupModels')}>
                 {concrete.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.id}
@@ -929,7 +933,7 @@ function CodexOptions({
         </label>
 
         <label className="gw-opt-field">
-          <span className="gw-opt-label">推理强度</span>
+          <span className="gw-opt-label">{t('settingsConnect.gwInstallers.reasoningLabel')}</span>
           <select
             value={state.reasoningEffort}
             onChange={(e) =>
@@ -951,7 +955,7 @@ function CodexOptions({
 
       {direct && selectedProvider && !selectedProvider.has_api_key && (
         <div style={{ fontSize: 11.5, color: 'var(--gw-warn)' }}>
-          该服务商未配置 API Key，仅免鉴权端点可用。
+          {t('settingsConnect.gwInstallers.noKeyWarn')}
         </div>
       )}
     </>
@@ -975,6 +979,7 @@ function ClaudeOptions({
   availableModels: GatewayModelInfo[]
   disabled: boolean
 }) {
+  const { t } = useI18n()
   const direct = state.mode === 'direct'
   const needProvider = direct && !state.directProvider
   const selectedProvider = providers.find((p) => p.id === state.directProvider)
@@ -990,9 +995,9 @@ function ClaudeOptions({
         <label className="gw-opt-field">
           <span
             className="gw-opt-label"
-            title="网关：经本地转发（支持别名 / fallback / 协议互转 / 用量统计）；直连：仅支持 Anthropic 协议服务商"
+            title={t('settingsConnect.gwInstallers.claudeModeTitle')}
           >
-            接入模式
+            {t('settingsConnect.gwInstallers.modeLabel')}
           </span>
           <select
             value={state.mode}
@@ -1000,23 +1005,23 @@ function ClaudeOptions({
             disabled={disabled}
             className="gw-select"
           >
-            <option value="gateway">网关（本地转发）</option>
+            <option value="gateway">{t('settingsConnect.gwInstallers.modeGateway')}</option>
             <option value="direct" disabled={providers.length === 0}>
-              直连服务商{providers.length === 0 ? '（无可用 Anthropic 服务商）' : ''}
+              {t('settingsConnect.gwInstallers.modeDirect')}{providers.length === 0 ? '（无可用 Anthropic 服务商）' : ''}
             </option>
           </select>
         </label>
 
         {direct && (
           <label className="gw-opt-field">
-            <span className="gw-opt-label">目标服务商</span>
+            <span className="gw-opt-label">{t('settingsConnect.gwInstallers.targetProvider')}</span>
             <select
               value={state.directProvider}
               onChange={(e) => onStateChange({ ...state, directProvider: e.target.value })}
               disabled={disabled || providers.length === 0}
               className={`gw-select ${needProvider ? 'is-invalid' : ''}`}
             >
-              <option value="">— 请选择 —</option>
+              <option value="">{t('settingsConnect.gwInstallers.selectPlaceholder')}</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name || p.id}
@@ -1029,16 +1034,16 @@ function ClaudeOptions({
 
         {(['haiku', 'sonnet', 'opus'] as const).map((role) => (
           <label key={role} className="gw-opt-field">
-            <span className="gw-opt-label">{role.charAt(0).toUpperCase() + role.slice(1)} 角色</span>
+            <span className="gw-opt-label">{t('settingsConnect.gwInstallers.claudeRoleLabel', { role: role.charAt(0).toUpperCase() + role.slice(1) })}</span>
             <select
               value={models[role]}
               onChange={(e) => onModelsChange({ ...models, [role]: e.target.value })}
               disabled={modelsDisabled}
               className="gw-select"
             >
-              <option value="">默认</option>
+              <option value="">{t('settingsConnect.gwInstallers.defaultOption')}</option>
               {!direct && aliases.length > 0 && (
-                <optgroup label="别名">
+                <optgroup label={t('settingsConnect.gwInstallers.optgroupAliases')}>
                   {aliases.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.id}
@@ -1047,7 +1052,7 @@ function ClaudeOptions({
                 </optgroup>
               )}
               {concrete.length > 0 && (
-                <optgroup label={direct ? '该服务商的模型' : '模型'}>
+                <optgroup label={direct ? t('settingsConnect.gwInstallers.optgroupProviderModels') : t('settingsConnect.gwInstallers.optgroupModels')}>
                   {concrete.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.id}
@@ -1063,7 +1068,7 @@ function ClaudeOptions({
 
       {direct && selectedProvider && !selectedProvider.has_api_key && (
         <div style={{ fontSize: 11.5, color: 'var(--gw-warn)' }}>
-          该服务商未配置 API Key，仅免鉴权端点可用。
+          {t('settingsConnect.gwInstallers.noKeyWarn')}
         </div>
       )}
     </>
@@ -1071,12 +1076,13 @@ function ClaudeOptions({
 }
 
 function StatusBadge({ state }: { state: GatewayInstallerState }) {
+  const { t } = useI18n()
   const map: Record<GatewayInstallerState, { cls: string; label: string; icon: React.ReactNode }> = {
-    not_installed: { cls: 'is-none', label: '未接入', icon: <Plug size={10.5} /> },
-    installed_pointing_to_us: { cls: 'is-ok', label: '已接入', icon: <CheckCircle2 size={10.5} /> },
-    installed_pointing_elsewhere: { cls: 'is-warn', label: '指向其他', icon: <AlertCircle size={10.5} /> },
-    external_modified: { cls: 'is-err', label: '外部改动过', icon: <AlertCircle size={10.5} /> },
-    error: { cls: 'is-err', label: '异常', icon: <AlertCircle size={10.5} /> },
+    not_installed: { cls: 'is-none', label: t('settingsConnect.gwInstallers.state.notInstalled'), icon: <Plug size={10.5} /> },
+    installed_pointing_to_us: { cls: 'is-ok', label: t('settingsConnect.gwInstallers.state.installed'), icon: <CheckCircle2 size={10.5} /> },
+    installed_pointing_elsewhere: { cls: 'is-warn', label: t('settingsConnect.gwInstallers.state.elsewhere'), icon: <AlertCircle size={10.5} /> },
+    external_modified: { cls: 'is-err', label: t('settingsConnect.gwInstallers.state.externalMod'), icon: <AlertCircle size={10.5} /> },
+    error: { cls: 'is-err', label: t('settingsConnect.gwInstallers.state.error'), icon: <AlertCircle size={10.5} /> },
   }
   const s = map[state]
   return (
@@ -1098,6 +1104,7 @@ function PreviewModal({
   installerName: string
   onClose: () => void
 }) {
+  const { t } = useI18n()
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
@@ -1113,33 +1120,33 @@ function PreviewModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="gw-modal-card" role="dialog" aria-modal="true" aria-label={`预览 ${installerName} 接入`}>
+      <div className="gw-modal-card" role="dialog" aria-modal="true" aria-label={t('settingsConnect.gwInstallers.previewModalAria', { name: installerName })}>
         <div className="gw-modal-head">
-          <span>配置变更预览 · {installerName}</span>
-          <button type="button" className="gw-btn-icon" onClick={onClose} aria-label="关闭预览">
+          <span>{t('settingsConnect.gwInstallers.previewModalTitle', { name: installerName })}</span>
+          <button type="button" className="gw-btn-icon" onClick={onClose} aria-label={t('settingsConnect.gwInstallers.previewCloseAria')}>
             <X size={15} />
           </button>
         </div>
         <div className="gw-modal-body">
           <div className="gw-modal-meta">
             <div>
-              目标文件：<code className="gw-inline-code">{data.target_path}</code>
+              {t('settingsConnect.gwInstallers.previewTargetFile')}<code className="gw-inline-code">{data.target_path}</code>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              {data.will_create && <span className="gw-meta-chip is-allow">将新建配置文件</span>}
-              {data.will_modify && <span className="gw-meta-chip">将修改现有配置</span>}
+              {data.will_create && <span className="gw-meta-chip is-allow">{t('settingsConnect.gwInstallers.previewWillCreate')}</span>}
+              {data.will_modify && <span className="gw-meta-chip">{t('settingsConnect.gwInstallers.previewWillModify')}</span>}
               {!data.will_create && !data.will_modify && (
-                <span className="gw-meta-chip is-allow">当前已是目标配置，无需变更</span>
+                <span className="gw-meta-chip is-allow">{t('settingsConnect.gwInstallers.previewNoChange')}</span>
               )}
               {data.will_backup_to && (
                 <span className="gw-field-hint">
-                  备份路径：<code className="gw-inline-code">{data.will_backup_to}</code>
+                  {t('settingsConnect.gwInstallers.previewBackupPath')}<code className="gw-inline-code">{data.will_backup_to}</code>
                 </span>
               )}
             </div>
             {data.external_modified && (
               <div style={{ color: 'var(--gw-danger)' }}>
-                文件被外部改动过，正式写入前将再次请您确认。
+                {t('settingsConnect.gwInstallers.previewExternalWarn')}
               </div>
             )}
           </div>

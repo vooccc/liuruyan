@@ -6,6 +6,7 @@ import {
   Copy,
 } from 'lucide-react'
 import { highlightCodeLines, inferCodeLangFromPath } from './chatMarkdown'
+import { useI18n } from '../i18n'
 
 /**
  * FileDiffCard — 在 chat / collab 里展示 edit / multi_edit / write_to_file 工具的 diff。
@@ -74,6 +75,7 @@ function shortPath(path: string): string {
 }
 
 export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
+  const { t } = useI18n()
   // 默认展开；用户点击头栏折叠。大 diff 默认折叠以免炸聊天屏
   const totalLines = useMemo(
     () => payload.hunks.reduce((acc, h) => acc + h.lines.length, 0),
@@ -104,13 +106,13 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
     }
   }
 
-  let opLabel = '修改'
+  let opLabel = t('chatx.fileDiff.opEdit')
   let opClass = 'edit'
   if (payload.is_create) {
-    opLabel = '新建'
+    opLabel = t('chatx.fileDiff.opCreate')
     opClass = 'create'
   } else if (payload.is_delete) {
-    opLabel = '删除'
+    opLabel = t('chatx.fileDiff.opDelete')
     opClass = 'delete'
   }
 
@@ -136,7 +138,7 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
           <span className="file-diff-stats">
             {added > 0 && <span className="file-diff-stat-add">+{added}</span>}
             {removed > 0 && <span className="file-diff-stat-remove">-{removed}</span>}
-            {!hasChanges && <span className="file-diff-stat-noop">无变化</span>}
+            {!hasChanges && <span className="file-diff-stat-noop">{t('chatx.fileDiff.noChanges')}</span>}
           </span>
         </button>
 
@@ -144,8 +146,8 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
           type="button"
           className={`file-diff-copy-btn${pathCopied ? ' is-copied' : ''}`}
           onClick={onCopyPath}
-          title={pathCopied ? '已复制路径' : '复制完整路径'}
-          aria-label="复制完整路径"
+          title={pathCopied ? t('chatx.fileDiff.copiedPath') : t('chatx.fileDiff.copyFullPath')}
+          aria-label={t('chatx.fileDiff.copyFullPath')}
         >
           {pathCopied ? <Check size={12} /> : <Copy size={12} />}
         </button>
@@ -154,8 +156,8 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
           type="button"
           className="file-diff-collapse-btn"
           onClick={() => setCollapsed((c) => !c)}
-          title={collapsed ? '展开' : '折叠'}
-          aria-label={collapsed ? '展开 diff' : '折叠 diff'}
+          title={collapsed ? t('chatx.fileDiff.expand') : t('chatx.fileDiff.collapse')}
+          aria-label={collapsed ? t('chatx.fileDiff.expandDiffAria') : t('chatx.fileDiff.collapseDiffAria')}
           aria-expanded={!collapsed}
         >
           <ChevronRight
@@ -171,8 +173,12 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
           <AlertTriangle size={13} className="file-diff-syntax-icon" />
           <div className="file-diff-syntax-body">
             <span>
-              检测到 {payload.syntax_warning.error_count} 处语法错误
-              {payload.syntax_warning.language ? `（${payload.syntax_warning.language}）` : ''}：
+              {t('chatx.fileDiff.syntaxErrors', {
+                count: payload.syntax_warning.error_count,
+                langPart: payload.syntax_warning.language
+                  ? t('chatx.fileDiff.syntaxLangPart', { lang: payload.syntax_warning.language })
+                  : '',
+              })}
             </span>
             {payload.syntax_warning.errors.slice(0, 3).map((err, idx) => (
               <div key={idx} className="file-diff-syntax-item">
@@ -224,7 +230,7 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
           })}
           {payload.truncated && (
             <div className="file-diff-truncated-note">
-              diff 较大，已截断显示。完整内容请用 read_file 直接查看。
+              {t('chatx.fileDiff.truncatedNote')}
             </div>
           )}
         </div>
@@ -232,7 +238,7 @@ export function FileDiffCard({ payload }: { payload: FileDiffPayload }) {
 
       {!collapsed && !hasChanges && (
         <div className="file-diff-noop-note">
-          文件未发生变化（before == after）
+          {t('chatx.fileDiff.noopNote')}
         </div>
       )}
     </div>

@@ -66,6 +66,26 @@ export async function createTauriRuntime(): Promise<Runtime> {
         console.warn('[runtime/tauri] open_external failed', err)
       }
     },
+    async openLocalFile(path) {
+      try {
+        await invoke('open_local_file', { path })
+        return true
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn('[runtime/tauri] open_local_file failed', err)
+        return false
+      }
+    },
+    async revealLocalFile(path) {
+      try {
+        await invoke('reveal_local_file', { path })
+        return true
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn('[runtime/tauri] reveal_local_file failed', err)
+        return false
+      }
+    },
   }
 
   const fastImpl: RuntimeFast = {

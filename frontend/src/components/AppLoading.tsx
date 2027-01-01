@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { useI18n } from '../i18n'
 
 /**
  * 官方品牌几何智核（Vesica Piscis · 精密光棱版）
@@ -10,6 +11,7 @@ import { useEffect, useId, useState } from 'react'
  * - 中心星核使用 transform-box: fill-box; transform-origin: center 精确居中呼吸
  */
 export function VesicaLoadingLogo({ size = 88 }: { size?: number }) {
+  const { t } = useI18n()
   const uid = useId().replace(/:/g, '')
   const goldId = `vesicaGold-${uid}`
   const specId = `vesicaSpec-${uid}`
@@ -23,7 +25,7 @@ export function VesicaLoadingLogo({ size = 88 }: { size?: number }) {
         viewBox="0 0 100 100"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        aria-label="柳如烟品牌智核"
+        aria-label={t('chatx.loading.logoAria')}
       >
         <defs>
           <linearGradient id={goldId} x1="12%" y1="4%" x2="88%" y2="96%">
@@ -131,20 +133,21 @@ export interface AppLoadingProps {
   logoSize?: number
 }
 
-const DEFAULT_SUBTITLES = [
-  '连接本地协同引擎',
-  '加载角色与会话脉络',
-  '工作空间即将就绪',
-  '正在校验本地运行环境',
-]
+const DEFAULT_SUBTITLE_KEYS = [
+  'chatx.loading.sub0',
+  'chatx.loading.sub1',
+  'chatx.loading.sub2',
+  'chatx.loading.sub3',
+] as const
 
 export function AppLoading({
-  title = '柳 如 烟',
+  title,
   subtitle,
   showProgress = true,
   progress,
   logoSize = 88,
 }: AppLoadingProps) {
+  const { t } = useI18n()
   const [phase, setPhase] = useState(0)
 
   useEffect(() => {
@@ -160,7 +163,8 @@ export function AppLoading({
     }
   }, [subtitle])
 
-  const currentSub = subtitle ?? DEFAULT_SUBTITLES[phase]
+  const resolvedTitle = title === undefined ? t('chatx.loading.brandTitle') : title
+  const currentSub = subtitle ?? t(DEFAULT_SUBTITLE_KEYS[phase])
   const hasDeterminateProgress = typeof progress === 'number'
 
   return (
@@ -168,7 +172,7 @@ export function AppLoading({
       <div className="app-loading-ambient" />
       <VesicaLoadingLogo size={logoSize} />
 
-      {title ? <h2 className="loading-brand-title">{title}</h2> : null}
+      {resolvedTitle ? <h2 className="loading-brand-title">{resolvedTitle}</h2> : null}
 
       <p className="loading-status-text">
         <span key={currentSub} className="loading-status-swap">{currentSub}</span>

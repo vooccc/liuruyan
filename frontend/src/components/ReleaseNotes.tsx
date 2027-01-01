@@ -1,4 +1,5 @@
 import './ReleaseNotes.css'
+import { useI18n } from '../i18n'
 
 function inlineText(text: string) {
   return text.split(/(\*\*.*?\*\*|`[^`]+`)/g).map((part, index) => {
@@ -13,7 +14,8 @@ function inlineText(text: string) {
 }
 
 export function ReleaseNotes({ notes }: { notes: string }) {
-  if (!notes.trim()) return <p className="upd-notes-empty">此版本暂未提供更新说明。</p>
+  const { t } = useI18n()
+  if (!notes.trim()) return <p className="upd-notes-empty">{t('update.notesEmpty')}</p>
   return (
     <div className="upd-notes-content">
       {notes.trim().split('\n').map((line, index) => {

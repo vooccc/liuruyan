@@ -5,6 +5,7 @@ import {
   Copy,
 } from 'lucide-react'
 import { highlightCodeLines, inferCodeLangFromPath } from './chatMarkdown'
+import { useI18n } from '../i18n'
 
 /**
  * ReadFileCard — read_file 的结构化代码预览。
@@ -138,6 +139,7 @@ export function ReadFileCard({
   /** 可选原始入参：默认折叠在信息栏「入参」微按钮后，按需展开，不干扰代码阅读 */
   toolArgs?: Record<string, unknown> | null
 }) {
+  const { t } = useI18n()
   const [pathCopied, setPathCopied] = useState(false)
   const [showArgs, setShowArgs] = useState(false)
 
@@ -179,10 +181,13 @@ export function ReadFileCard({
   const truncatedNote = useMemo(() => {
     if (!payload.truncated) return ''
     if (typeof payload.totalLines === 'number' && payload.lines.length > 0) {
-      return `当前显示 ${payload.lines.length} 行 · 全文共 ${payload.totalLines} 行`
+      return t('chatx.readFile.truncatedCounts', {
+        shown: payload.lines.length,
+        total: payload.totalLines,
+      })
     }
-    return payload.hint || '文件较长，仅显示部分行。'
-  }, [payload.truncated, payload.totalLines, payload.lines.length, payload.hint])
+    return payload.hint || t('chatx.readFile.truncatedDefault')
+  }, [payload.truncated, payload.totalLines, payload.lines.length, payload.hint, t])
 
   return (
     <div className="read-file-card" data-lang={payload.lang || undefined}>
@@ -204,7 +209,7 @@ export function ReadFileCard({
         {typeof payload.totalLines === 'number' && (
           <>
             <span className="read-file-meta-dot" aria-hidden>·</span>
-            <span className="read-file-total">共 {payload.totalLines} 行</span>
+            <span className="read-file-total">{t('chatx.readFile.totalLines', { count: payload.totalLines })}</span>
           </>
         )}
 
@@ -216,7 +221,7 @@ export function ReadFileCard({
               onClick={() => setShowArgs((v) => !v)}
               aria-expanded={showArgs}
             >
-              入参
+              {t('chatx.readFile.argsBtn')}
             </button>
           )}
           {payload.path && (
@@ -224,10 +229,10 @@ export function ReadFileCard({
               type="button"
               className={`read-file-micro-btn${pathCopied ? ' is-copied' : ''}`}
               onClick={onCopyPath}
-              title="复制完整路径"
+              title={t('chatx.readFile.copyFullPath')}
             >
               {pathCopied ? <Check size={11.5} /> : <Copy size={11.5} />}
-              <span>{pathCopied ? '已复制' : '路径'}</span>
+              <span>{pathCopied ? t('chatx.readFile.copied') : t('chatx.readFile.pathBtn')}</span>
             </button>
           )}
         </div>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { AtSign, Paperclip, Plus } from 'lucide-react'
+import { useI18n } from '../i18n'
 
 interface ChatInputPlusMenuProps {
   /** 点击引用上下文项时调起 mention dropdown（在光标位置插 @ 触发） */
@@ -16,6 +17,7 @@ export default function ChatInputTopToolbar({
   mentionActive,
   onChooseFiles,
 }: ChatInputPlusMenuProps) {
+  const { t } = useI18n()
   const [menuOpen, setMenuOpen] = useState(false)
   const anchorRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -59,8 +61,8 @@ export default function ChatInputTopToolbar({
       <button
         type="button"
         className={`input-tool-btn ${menuOpen || mentionActive ? 'is-active' : ''}`}
-        title="添加附件或引用上下文"
-        aria-label="添加附件或引用上下文"
+        title={t('chat.plusMenu.title')}
+        aria-label={t('chat.plusMenu.title')}
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         onMouseDown={(e) => e.preventDefault()}
@@ -86,7 +88,7 @@ export default function ChatInputTopToolbar({
             onClick={handleClickAttach}
           >
             <Paperclip size={14} className="input-plus-menu-icon" />
-            <span className="input-plus-menu-label">上传文件</span>
+            <span className="input-plus-menu-label">{t('chat.plusMenu.uploadFile')}</span>
           </button>
           <button
             type="button"
@@ -96,7 +98,7 @@ export default function ChatInputTopToolbar({
             onClick={handleClickMention}
           >
             <AtSign size={14} className="input-plus-menu-icon" />
-            <span className="input-plus-menu-label">引用文件 / 召唤伙伴</span>
+            <span className="input-plus-menu-label">{t('chat.plusMenu.mentionOrSummon')}</span>
           </button>
         </div>
       )}

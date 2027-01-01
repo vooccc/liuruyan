@@ -22,6 +22,26 @@
   font-variant-numeric: tabular-nums;
 }
 
+.appearance-v2-beta-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.02em;
+  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary-color) 32%, transparent);
+}
+
+.appearance-v2-lang-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
 /* 实时阅读预览卡：直接绑定 --font-body / --fs-lg / --fs-code */
 .appearance-v2-preview {
   display: flex;

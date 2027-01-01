@@ -26,14 +26,15 @@ import {
 import { invalidateAcpOptionsCache } from '../AcpRoleModelPicker'
 
 import AcpEngineIcon, { LEGACY_ACP_EMOJI_AVATARS, parseAcpAvatarEngine } from '../AcpEngineIcon'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 const AVATAR_EMOJI_PRESETS = ['🏗️', '🔍', '🧪', '⚡', '🛠️', '📐', '🧭', '🛡️']
 
 const PERMISSION_OPTIONS: Array<{ value: '' | AcpPermissionMode; label: string; hint: string }> = [
-  { value: '', label: '跟随会话', hint: '使用当前单聊或议事厅所选权限档位' },
-  { value: 'readonly', label: '仅只读', hint: '最高安全：只读与检索，拒绝修改文件和执行变更' },
-  { value: 'confirm', label: '变更前确认', hint: '修改文件或跑命令前弹窗询问' },
-  { value: 'auto', label: '自动执行', hint: '自动批准工作区操作（议事厅建议配合 Worktree 沙箱）' },
+  { value: '', get label() { return tGlobal('settingsConnect.acpRole.perm.inherit.label') }, get hint() { return tGlobal('settingsConnect.acpRole.perm.inherit.hint') } },
+  { value: 'readonly', get label() { return tGlobal('settingsConnect.acpRole.perm.readonly.label') }, get hint() { return tGlobal('settingsConnect.acpRole.perm.readonly.hint') } },
+  { value: 'confirm', get label() { return tGlobal('settingsConnect.acpRole.perm.confirm.label') }, get hint() { return tGlobal('settingsConnect.acpRole.perm.confirm.hint') } },
+  { value: 'auto', get label() { return tGlobal('settingsConnect.acpRole.perm.auto.label') }, get hint() { return tGlobal('settingsConnect.acpRole.perm.auto.hint') } },
 ]
 
 interface AcpRoleEditorModalProps {
@@ -59,6 +60,7 @@ export default function AcpRoleEditorModal({
   onSaved,
   onEngineUpdated,
 }: AcpRoleEditorModalProps) {
+  const { t: tr } = useI18n()
   const isEditing = Boolean(editingRole)
 
   const defaultEngine = useMemo(() => {
@@ -213,7 +215,7 @@ export default function AcpRoleEditorModal({
           onEngineUpdated?.(res.engine)
           if (res.status.connected) {
             setAwaitingLogin(null)
-            setInlineNotice(`账号「${label}」已完成官方登录并就绪`)
+            setInlineNotice(tr('settingsConnect.acpRole.notice.accountLoggedIn', { label: label }))
           }
         } else {
           const updated = await probeAcpEngine(targetEngineId, { forceQuota: true })
@@ -222,7 +224,7 @@ export default function AcpRoleEditorModal({
           onEngineUpdated?.(updated)
           if (updated.status.connected) {
             setAwaitingLogin(null)
-            setInlineNotice(`${updated.name} 已完成官方登录并就绪`)
+            setInlineNotice(tr('settingsConnect.acpRole.notice.engineLoggedIn', { name: updated.name }))
           }
         }
       } catch {
@@ -293,10 +295,10 @@ export default function AcpRoleEditorModal({
           label: res.account.label,
           startedAt: Date.now(),
         })
-        setInlineNotice(`已创建并选中「${res.account.label}」，已打开官方登录终端，授权完成后自动刷新模型列表`)
+        setInlineNotice(tr('settingsConnect.acpRole.notice.accountCreatedLogin', { label: res.account.label }))
       } catch (loginExc) {
         const msg = loginExc instanceof Error ? loginExc.message : String(loginExc)
-        setInlineNotice(`已创建并选中「${res.account.label}」，请点击下方「官方登录」完成授权（${msg}）`)
+        setInlineNotice(tr('settingsConnect.acpRole.notice.accountCreatedManual', { label: res.account.label, error: msg }))
       }
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc))
@@ -319,7 +321,7 @@ export default function AcpRoleEditorModal({
           label: acc?.label || accountId,
           startedAt: Date.now(),
         })
-        setInlineNotice(`已打开「${acc?.label || accountId}」官方登录终端，授权完成后自动刷新`)
+        setInlineNotice(tr('settingsConnect.acpRole.notice.accountLoginOpened', { label: acc?.label || accountId }))
       } else {
         await launchAcpEngineLogin(activeEngine.id)
         setAwaitingLogin({
@@ -328,7 +330,7 @@ export default function AcpRoleEditorModal({
           label: activeEngine.name,
           startedAt: Date.now(),
         })
-        setInlineNotice(`已打开 ${activeEngine.name} 官方登录终端，授权完成后自动刷新`)
+        setInlineNotice(tr('settingsConnect.acpRole.notice.engineLoginOpened', { name: activeEngine.name }))
       }
       invalidateAcpOptionsCache(activeEngine.id)
     } catch (exc) {
@@ -390,9 +392,9 @@ export default function AcpRoleEditorModal({
       <form className="acp-modal" onSubmit={handleSubmit}>
         <div className="acp-modal-head">
           <h3 className="acp-modal-title">
-            {isEditing ? `编辑 ACP 角色 · ${editingRole?.name}` : '新建 ACP 工作角色'}
+            {isEditing ? tr('settingsConnect.acpRole.titleEdit', { name: editingRole?.name }) : tr('settingsConnect.acpRole.titleCreate')}
           </h3>
-          <button type="button" className="acp-btn acp-btn-icon acp-btn-soft" onClick={onClose} title="关闭">
+          <button type="button" className="acp-btn acp-btn-icon acp-btn-soft" onClick={onClose} title={tr('settingsConnect.acpRole.closeTitle')}>
             <X size={15} />
           </button>
         </div>
@@ -403,8 +405,8 @@ export default function AcpRoleEditorModal({
           {/* 1. 选择底层引擎 */}
           <div className="acp-field">
             <span className="acp-label">
-              <span>底层 ACP 引擎</span>
-              <span className="acp-label-sub">同一引擎可建多个不同职责角色</span>
+              <span>{tr('settingsConnect.acpRole.engineLabel')}</span>
+              <span className="acp-label-sub">{tr('settingsConnect.acpRole.engineSub')}</span>
             </span>
             <div className="acp-engine-selector">
               {engines.map((eng) => {
@@ -422,12 +424,12 @@ export default function AcpRoleEditorModal({
                       <div style={{ fontWeight: 600, fontSize: 12.5 }}>{eng.name}</div>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                         {engConnected
-                          ? '已连接'
+                          ? tr('settingsConnect.acpRole.engineStatus.connected')
                           : eng.status.auth_required
-                            ? '待登录'
+                            ? tr('settingsConnect.acpRole.engineStatus.authRequired')
                             : eng.status.installed
-                              ? '已安装'
-                              : '未安装'}
+                              ? tr('settingsConnect.acpRole.engineStatus.installed')
+                              : tr('settingsConnect.acpRole.engineStatus.missing')}
                       </div>
                     </span>
                   </button>
@@ -440,9 +442,9 @@ export default function AcpRoleEditorModal({
           {activeEngine?.supports_multi_account && engineAccounts.length > 0 && (
             <div className="acp-field">
               <span className="acp-label">
-                <span>绑定官方账号</span>
+                <span>{tr('settingsConnect.acpRole.accountLabel')}</span>
                 <span className="acp-label-sub">
-                  也可随时在聊天底栏手动切换，此处支持原地新增隔离账号
+                  {tr('settingsConnect.acpRole.accountSub')}
                 </span>
               </span>
               <div className="acp-seg-group">
@@ -458,9 +460,9 @@ export default function AcpRoleEditorModal({
                   const subTag = concreteId
                     ? concreteId
                     : acc.status.connected
-                      ? (acc.status.account_tier || '已就绪')
+                      ? (acc.status.account_tier || tr('settingsConnect.acpRole.accountReady'))
                       : acc.status.auth_required
-                        ? '未登录'
+                        ? tr('settingsConnect.acpRole.accountSignedOut')
                         : ''
                   return (
                     <button
@@ -486,7 +488,7 @@ export default function AcpRoleEditorModal({
                     }}
                   >
                     <Plus size={12} />
-                    <span>新增账号</span>
+                    <span>{tr('settingsConnect.acpRole.addAccount')}</span>
                   </button>
                 )}
               </div>
@@ -508,7 +510,7 @@ export default function AcpRoleEditorModal({
                         setNewAccountLabel('')
                       }
                     }}
-                    placeholder="备注名（如：工作号 / 备用号），回车即创建并打开登录终端"
+                    placeholder={tr('settingsConnect.acpRole.addAccountPlaceholder')}
                     maxLength={40}
                     autoFocus
                   />
@@ -519,7 +521,7 @@ export default function AcpRoleEditorModal({
                     disabled={!newAccountLabel.trim() || creatingAccount}
                     onClick={() => void handleCreateAccountInline()}
                   >
-                    {creatingAccount ? <Loader2 size={11} className="spin" /> : '创建并登录'}
+                    {creatingAccount ? <Loader2 size={11} className="spin" /> : tr('settingsConnect.acpRole.createAndLogin')}
                   </button>
                   <button
                     type="button"
@@ -530,7 +532,7 @@ export default function AcpRoleEditorModal({
                       setNewAccountLabel('')
                     }}
                   >
-                    取消
+                    {tr('settingsConnect.acpRole.cancel')}
                   </button>
                 </div>
               )}
@@ -547,7 +549,7 @@ export default function AcpRoleEditorModal({
                       disabled={probingEngine}
                     >
                       {probingEngine ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
-                      <span>立即检测</span>
+                      <span>{tr('settingsConnect.acpRole.checkNow')}</span>
                     </button>
                   )}
                 </div>
@@ -559,47 +561,47 @@ export default function AcpRoleEditorModal({
           <div className="acp-field-row">
             <div className="acp-field">
               <label className="acp-label" htmlFor="acp-role-name">
-                <span>角色名称</span>
-                <span className="acp-label-sub">留空自动命名</span>
+                <span>{tr('settingsConnect.acpRole.nameLabel')}</span>
+                <span className="acp-label-sub">{tr('settingsConnect.acpRole.nameSub')}</span>
               </label>
               <input
                 id="acp-role-name"
                 className="acp-input"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={activeEngine ? `如：${activeEngine.name} 架构师` : '输入角色名称'}
+                placeholder={activeEngine ? tr('settingsConnect.acpRole.namePlaceholderWithEngine', { name: activeEngine.name }) : tr('settingsConnect.acpRole.namePlaceholderFallback')}
               />
             </div>
 
             <div className="acp-field">
               <label className="acp-label" htmlFor="acp-role-desc">
-                <span>一句话定位</span>
-                <span className="acp-label-sub">可选</span>
+                <span>{tr('settingsConnect.acpRole.descLabel')}</span>
+                <span className="acp-label-sub">{tr('settingsConnect.acpRole.optional')}</span>
               </label>
               <input
                 id="acp-role-desc"
                 className="acp-input"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="如：专攻并发排查与架构评审"
+                placeholder={tr('settingsConnect.acpRole.descPlaceholder')}
               />
             </div>
           </div>
 
           <div className="acp-field">
             <span className="acp-label">
-              <span>角色图标</span>
-              <span className="acp-label-sub">默认使用引擎原生品牌图标，也可自定义 Emoji 区分多个工位</span>
+              <span>{tr('settingsConnect.acpRole.avatarLabel')}</span>
+              <span className="acp-label-sub">{tr('settingsConnect.acpRole.avatarSub')}</span>
             </span>
             <div className="acp-avatar-bar">
               <button
                 type="button"
                 className={`acp-avatar-chip acp-avatar-brand-chip ${Boolean(parseAcpAvatarEngine(avatar)) ? 'is-active' : ''}`}
                 onClick={() => setAvatar(`acp:${engineId}`)}
-                title="使用引擎官方原生图标"
+                title={tr('settingsConnect.acpRole.avatarNativeTitle')}
               >
                 <AcpEngineIcon engineId={engineId} size={18} />
-                <span style={{ fontSize: 11.5, fontWeight: 500 }}>原生图标</span>
+                <span style={{ fontSize: 11.5, fontWeight: 500 }}>{tr('settingsConnect.acpRole.avatarNative')}</span>
               </button>
               {AVATAR_EMOJI_PRESETS.map((em) => (
                 <button
@@ -616,9 +618,9 @@ export default function AcpRoleEditorModal({
                 style={{ width: 54, textAlign: 'center', padding: '5px 6px' }}
                 value={parseAcpAvatarEngine(avatar) ? '' : avatar}
                 onChange={(e) => setAvatar(e.target.value || `acp:${engineId}`)}
-                placeholder="自定义"
+                placeholder={tr('settingsConnect.acpRole.avatarCustomPlaceholder')}
                 maxLength={4}
-                title="输入自定义 Emoji（清空则恢复官方原生图标）"
+                title={tr('settingsConnect.acpRole.avatarCustomTitle')}
               />
             </div>
           </div>
@@ -626,7 +628,7 @@ export default function AcpRoleEditorModal({
           {/* 3. 模型与思考强度 */}
           <div className="acp-field">
             <span className="acp-label">
-              <span>默认模型与思考强度</span>
+              <span>{tr('settingsConnect.acpRole.modelLabel')}</span>
               <button
                 type="button"
                 className="acp-btn acp-btn-sm acp-btn-soft"
@@ -635,7 +637,7 @@ export default function AcpRoleEditorModal({
                 disabled={probingEngine || !activeEngine?.status.installed}
               >
                 {probingEngine ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
-                <span>拉取原生列表</span>
+                <span>{tr('settingsConnect.acpRole.fetchModels')}</span>
               </button>
             </span>
 
@@ -646,7 +648,7 @@ export default function AcpRoleEditorModal({
                   className={`acp-seg-btn ${model === '' ? 'is-active' : ''}`}
                   onClick={() => setModel('')}
                 >
-                  跟随 CLI 默认
+                  {tr('settingsConnect.acpRole.followCliDefault')}
                 </button>
                 {models.map((m) => (
                   <button
@@ -664,10 +666,10 @@ export default function AcpRoleEditorModal({
               <div className="acp-notice-inline" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                 <span>
                   {probingEngine
-                    ? '正在向官方 CLI 读取可用模型列表…'
+                    ? tr('settingsConnect.acpRole.modelsProbing')
                     : effectiveStatus?.auth_required
-                      ? '该账号尚未登录，可直接原地完成官方登录，或先创建角色稍后再登。'
-                      : '未探测到模型列表，将直接使用官方 CLI 的默认模型（也可点击右上角「拉取原生列表」）。'}
+                      ? tr('settingsConnect.acpRole.modelsAuthRequired')
+                      : tr('settingsConnect.acpRole.modelsEmpty')}
                 </span>
                 {effectiveStatus?.auth_required && activeEngine?.status.installed && (
                   <button
@@ -677,7 +679,7 @@ export default function AcpRoleEditorModal({
                     onClick={() => void handleLaunchInlineLogin()}
                   >
                     <LogIn size={11} />
-                    <span>官方登录</span>
+                    <span>{tr('settingsConnect.acpRole.officialLogin')}</span>
                   </button>
                 )}
               </div>
@@ -685,14 +687,14 @@ export default function AcpRoleEditorModal({
 
             {thoughtLevels.length > 0 && (
               <div style={{ marginTop: 6 }}>
-                <div className="acp-label-sub" style={{ marginBottom: 5 }}>思考强度</div>
+                <div className="acp-label-sub" style={{ marginBottom: 5 }}>{tr('settingsConnect.acpRole.thoughtLabel')}</div>
                 <div className="acp-seg-group">
                   <button
                     type="button"
                     className={`acp-seg-btn ${thoughtLevel === '' ? 'is-active' : ''}`}
                     onClick={() => setThoughtLevel('')}
                   >
-                    默认
+                    {tr('settingsConnect.acpRole.default')}
                   </button>
                   {thoughtLevels.map((t) => (
                     <button
@@ -713,8 +715,8 @@ export default function AcpRoleEditorModal({
           {/* 4. 工作职责 / 提示词（Antumi 风格，可选） */}
           <div className="acp-field">
             <span className="acp-label">
-              <span>工作职责简报（可选）</span>
-              <span className="acp-label-sub">留空 = 100% 纯原生零附加</span>
+              <span>{tr('settingsConnect.acpRole.briefLabel')}</span>
+              <span className="acp-label-sub">{tr('settingsConnect.acpRole.briefSub')}</span>
             </span>
             <div className="acp-preset-bar">
               {presets.map((p) => {
@@ -735,18 +737,18 @@ export default function AcpRoleEditorModal({
               className="acp-textarea"
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
-              placeholder="例如：你负责安全与架构审校，结论先行，不要客套，直接指出隐患和可执行的修改点。"
+              placeholder={tr('settingsConnect.acpRole.briefPlaceholder')}
             />
             <div className="acp-compliance-strip">
               <ShieldCheck size={13} />
-              <span>仅在新会话首轮作为简短工作简报发出，不替换或混淆官方系统提示词，保持原生工具能力与合规边界。</span>
+              <span>{tr('settingsConnect.acpRole.complianceNote')}</span>
             </div>
           </div>
 
           {/* 5. 默认执行权限 */}
           <div className="acp-field">
             <span className="acp-label">
-              <span>默认权限护栏</span>
+              <span>{tr('settingsConnect.acpRole.permLabel')}</span>
               <span className="acp-label-sub">
                 {PERMISSION_OPTIONS.find((o) => o.value === permissionMode)?.hint}
               </span>
@@ -775,7 +777,7 @@ export default function AcpRoleEditorModal({
                 onClick={() => setShowAdvanced((v) => !v)}
               >
                 {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <span>高级运行选项</span>
+                <span>{tr('settingsConnect.acpRole.advancedToggle')}</span>
               </button>
               {showAdvanced && (
                 <label className="acp-checkbox-row" style={{ marginTop: 4 }}>
@@ -786,8 +788,7 @@ export default function AcpRoleEditorModal({
                     style={{ marginTop: 2 }}
                   />
                   <span>
-                    加载本机 Antigravity 默认自定义扩展（`--include-default-customizations=true`）。
-                    默认关闭可显著缩短冷启动并保持上下文纯净。
+                    {tr('settingsConnect.acpRole.includeCustomizations')}
                   </span>
                 </label>
               )}
@@ -797,11 +798,11 @@ export default function AcpRoleEditorModal({
 
         <div className="acp-modal-foot">
           <button type="button" className="acp-btn" onClick={onClose} disabled={saving}>
-            取消
+            {tr('settingsConnect.acpRole.cancel')}
           </button>
           <button type="submit" className="acp-btn acp-btn-primary" disabled={saving || !activeEngine}>
             {saving && <Loader2 size={13} className="spin" />}
-            <span>{isEditing ? '保存修改' : '创建并加入角色列表'}</span>
+            <span>{isEditing ? tr('settingsConnect.acpRole.saveEdit') : tr('settingsConnect.acpRole.saveCreate')}</span>
           </button>
         </div>
       </form>

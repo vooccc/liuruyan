@@ -264,4 +264,112 @@ describe('CollabInputComposer adaptive single-row toolbar collapse', () => {
     })
     expect(toolbarEl.dataset.compact).toBe('0')
   })
+
+  it('hides parallel policy in autonomous mode, surfaces pre-check status, disables attachment entry, and blocks empty/attachment-only/blocked submits', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const onSend = vi.fn()
+
+    const renderAuto = (props?: Partial<Parameters<typeof CollabInputComposer>[0]>) => (
+      <CollabInputComposer
+        input=""
+        isChatting={false}
+        placeholder="自主协作：输入协作目标，交由 如烟大帝 统筹拆解并组织团队推进..."
+        sendLabel="发送"
+        stopLabel="停止"
+        participants={['liuruyan', 'fenglang']}
+        agents={AGENTS}
+        speakers={[]}
+        collabMode="parallel"
+        autonomousMode={true}
+        autonomousLeadName="如烟大帝"
+        autonomousMemberCount={2}
+        autonomousBlockReason={null}
+        onAutonomousModeChange={vi.fn()}
+        blindReadOnlyGuard
+        onBlindReadOnlyGuardChange={vi.fn()}
+        worktreeSandbox={false}
+        onWorktreeSandboxChange={vi.fn()}
+        onChooseFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onCollabModeChange={vi.fn()}
+        onSpeakersChange={vi.fn()}
+        onInputChange={vi.fn()}
+        onSend={onSend}
+        onStop={vi.fn()}
+        {...props}
+      />
+    )
+
+    dispose = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+
+    // 1) Ready autonomous mode: parallel policy hidden, attach button disabled, pre-check shows lead, empty input cannot submit
+    await act(async () => {
+      root.render(renderAuto())
+    })
+    expect(container.querySelector('.collab-parallel-policy-btn')).toBeNull()
+    const attachBtn = container.querySelector('.collab-attach-btn') as HTMLButtonElement | null
+    expect(attachBtn?.disabled).toBe(true)
+    const precheckBar = container.querySelector('[data-testid="collab-autonomous-precheck-bar"]')
+    expect(precheckBar?.textContent).toContain('如烟大帝')
+    expect((container.querySelector('.send-button-modern') as HTMLButtonElement).disabled).toBe(true)
+
+    // 2) Draft attachments present: warning bar shown, cannot submit even with text, attachments kept intact
+    await act(async () => {
+      root.render(
+        renderAuto({
+          input: '带着附件启动',
+          autonomousBlockReason: 'has_attachments',
+          attachments: [
+            {
+              id: 'att-1',
+              name: 'spec.png',
+              path: '/tmp/spec.png',
+              kind: 'image',
+              size: 1024,
+              status: 'ok',
+            } as any,
+          ],
+        }),
+      )
+    })
+    expect(
+      container.querySelector('[data-testid="collab-autonomous-precheck-bar"]')?.className,
+    ).toContain('is-warn')
+    expect(
+      container.querySelector('[data-testid="collab-autonomous-precheck-bar"]')?.textContent,
+    ).toContain('不支持携带附件')
+    expect((container.querySelector('.send-button-modern') as HTMLButtonElement).disabled).toBe(true)
+
+    // 3) All-ACP team (need_lead): warning bar shown before send, submit disabled
+    await act(async () => {
+      root.render(
+        renderAuto({
+          input: '评估架构',
+          autonomousLeadName: null,
+          autonomousBlockReason: 'need_lead',
+          attachments: [],
+        }),
+      )
+    })
+    expect(
+      container.querySelector('[data-testid="collab-autonomous-precheck-bar"]')?.textContent,
+    ).toContain('自有伙伴担任主理人')
+    expect((container.querySelector('.send-button-modern') as HTMLButtonElement).disabled).toBe(true)
+
+    // 4) Valid text + ready lead + zero attachments: submit enabled and fires onSend
+    await act(async () => {
+      root.render(renderAuto({ input: '评估自主协作界面', autonomousBlockReason: null, attachments: [] }))
+    })
+    const sendBtn = container.querySelector('.send-button-modern') as HTMLButtonElement
+    expect(sendBtn.disabled).toBe(false)
+    await act(async () => {
+      sendBtn.click()
+    })
+    expect(onSend).toHaveBeenCalledTimes(1)
+  })
 })

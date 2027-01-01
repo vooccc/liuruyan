@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronDown, ChevronRight, Sparkles } from 'lucide-react'
+import { useI18n } from '../i18n'
 import {
   useAppStore,
   type BreakdownDetailItem,
@@ -30,9 +31,7 @@ type SegmentKey = BreakdownDetailKey
 
 interface SegmentSpec {
   key: SegmentKey
-  label: string
   color: string
-  hint: string
 }
 
 /**
@@ -40,54 +39,14 @@ interface SegmentSpec {
  * 采用低饱和石印/莫兰迪色板，与暖纸/深墨主题自然融合，避免高饱和彩虹色割裂感。
  */
 const BREAKDOWN_SEGMENTS: SegmentSpec[] = [
-  {
-    key: 'tools',
-    label: '工具定义',
-    color: '#7c6fb0',
-    hint: '当轮实际下发的内置工具、MCP 及已激活延迟工具 schema',
-  },
-  {
-    key: 'system',
-    label: '系统提示',
-    color: '#4a8f73',
-    hint: '核心人格、身份设定、反思与用户认知等系统指令',
-  },
-  {
-    key: 'checkpoint',
-    label: '压缩摘要',
-    color: '#4d889c',
-    hint: '已生效的历史上下文检查点摘要（紧贴静态前缀之后）',
-  },
-  {
-    key: 'rulesSkills',
-    label: '规则与技能',
-    color: '#5c938c',
-    hint: '项目规则、工作流索引、技能清单与项目笔记',
-  },
-  {
-    key: 'memory',
-    label: '记忆上下文',
-    color: '#c2843a',
-    hint: '会话冻结的长期/项目记忆及本轮动态补充记忆',
-  },
-  {
-    key: 'messages',
-    label: '对话消息',
-    color: '#4f7bc2',
-    hint: '历史与本轮用户消息、助手回复及思考/工具调用指令',
-  },
-  {
-    key: 'toolResults',
-    label: '工具结果',
-    color: '#b8647b',
-    hint: '历史与本轮工具返回及读图结果（穿插于对话流中）',
-  },
-  {
-    key: 'dynamic',
-    label: '动态注入',
-    color: '#788292',
-    hint: '挂载于本轮用户消息尾部的运行时上下文（工作模式、Todo、回忆等）',
-  },
+  { key: 'tools', color: '#7c6fb0' },
+  { key: 'system', color: '#4a8f73' },
+  { key: 'checkpoint', color: '#4d889c' },
+  { key: 'rulesSkills', color: '#5c938c' },
+  { key: 'memory', color: '#c2843a' },
+  { key: 'messages', color: '#4f7bc2' },
+  { key: 'toolResults', color: '#b8647b' },
+  { key: 'dynamic', color: '#788292' },
 ]
 
 function fmtNum(n: number): string {
@@ -186,6 +145,7 @@ function resolveCompactionAlert(comp?: CompactionState | null): 'normal' | 'appr
 }
 
 export function SessionTokenUsageBadge({ sessionId }: Props) {
+  const { t } = useI18n()
   const usage = useAppStore((s) =>
     sessionId ? s.sessions[sessionId]?.tokenUsage ?? null : null,
   )
@@ -245,6 +205,8 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
 
     const allSegs = bd
       ? BREAKDOWN_SEGMENTS.map((spec) => {
+          const label = t(`chatx.token.seg.${spec.key}.label`)
+          const hint = t(`chatx.token.seg.${spec.key}.hint`)
           const value = readSegmentValue(bd, spec.key)
           const sharePct = estimatedTotal > 0 ? (value / estimatedTotal) * 100 : 0
           const windowPct = ctxLen > 0 ? (value / ctxLen) * 100 : 0
@@ -252,15 +214,17 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
           const details: BreakdownDetailItem[] = Array.isArray(rawItems)
             ? rawItems.filter((it) => it && it.tokens > 0)
             : []
-          let detailHint = spec.hint
+          let detailHint = hint
           if (spec.key === 'tools' && bd.toolsMeta && bd.toolsMeta.count > 0) {
-            const parts = [`${bd.toolsMeta.count} 个工具`]
-            if (bd.toolsMeta.mcpCount > 0) parts.push(`含 ${bd.toolsMeta.mcpCount} 个 MCP`)
-            if (bd.toolsMeta.deferredActive) parts.push('延迟加载已开启')
-            detailHint = `当轮实际下发 ${parts.join(' · ')}`
+            const parts = [t('chatx.token.toolsMetaCount', { count: bd.toolsMeta.count })]
+            if (bd.toolsMeta.mcpCount > 0) parts.push(t('chatx.token.toolsMetaMcp', { count: bd.toolsMeta.mcpCount }))
+            if (bd.toolsMeta.deferredActive) parts.push(t('chatx.token.toolsMetaDeferred'))
+            detailHint = t('chatx.token.toolsMetaHint', { parts: parts.join(' · ') })
           }
           return {
             ...spec,
+            label,
+            hint,
             value,
             sharePct,
             windowPct,
@@ -320,7 +284,7 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
     if (heroPctRounded != null && heroPctRounded >= 70) {
       triggerText = `${heroPctRounded}%`
     } else if (compactionAlert === 'warn' || compactionAlert === 'bad') {
-      triggerText = '压缩'
+      triggerText = t('chatx.token.triggerCompact')
     }
 
     // 缓存命中率（本次真实 + 会话累计真实）
@@ -337,14 +301,14 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
       const msgsSeg = allSegs.find((s) => s.key === 'messages')
       const toolResSeg = allSegs.find((s) => s.key === 'toolResults')
       if (toolsSeg && toolsSeg.sharePct > 40) {
-        hints.push({ text: '工具定义占比较高', actionLabel: '调整工具档位', tab: 'tools' })
+        hints.push({ text: t('chatx.token.hintToolsHigh'), actionLabel: t('chatx.token.hintToolsAction'), tab: 'tools' })
       }
       const historyShare = (msgsSeg?.sharePct || 0) + (toolResSeg?.sharePct || 0)
       if (
         (compactionAlert === 'warn' || compactionAlert === 'bad') ||
         (historyShare > 75 && heroPctRounded != null && heroPctRounded >= 50)
       ) {
-        hints.push({ text: '对话与工具历史偏高，接近自动整理压缩或可新开会话' })
+        hints.push({ text: t('chatx.token.hintHistoryHigh') })
       }
     }
 
@@ -381,7 +345,7 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
       lastCallUncached,
       hints,
     }
-  }, [usage])
+  }, [usage, t])
 
   if (!display) {
     return null
@@ -389,17 +353,26 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
 
   const ariaLabel =
     display.heroPctRounded != null && display.ctxLen > 0
-      ? `上下文占用 ${display.heroPctRounded}%（${fmtNum(display.heroUsed)} / ${fmtNum(display.ctxLen)}），累计 ${display.raw.total.toLocaleString()} Token，调用 ${display.calls} 次`
-      : `本次会话累计 ${display.raw.total.toLocaleString()} Token，调用 ${display.calls} 次`
+      ? t('chatx.token.ariaWithWindow', {
+          pct: display.heroPctRounded,
+          used: fmtNum(display.heroUsed),
+          ctxLen: fmtNum(display.ctxLen),
+          total: display.raw.total.toLocaleString(),
+          calls: display.calls,
+        })
+      : t('chatx.token.ariaNoWindow', {
+          total: display.raw.total.toLocaleString(),
+          calls: display.calls,
+        })
 
   const compactionStatusLabel =
     display.compactionAlert === 'bad'
-      ? '将触发压缩'
+      ? t('chatx.token.compaction.bad')
       : display.compactionAlert === 'warn'
-        ? '接近压缩'
+        ? t('chatx.token.compaction.warn')
         : display.compactionAlert === 'approaching'
-          ? '偏高'
-          : '正常'
+          ? t('chatx.token.compaction.approaching')
+          : t('chatx.token.compaction.normal')
 
   const compactionStatusTone =
     display.compactionAlert === 'bad'
@@ -410,23 +383,29 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
 
   const compactionDecisionLabel =
     display.compaction?.lastDecisionStatus === 'overflow'
-      ? '超限'
+      ? t('chatx.token.compactionDecision.overflow')
       : display.compaction?.lastDecisionStatus === 'warning'
-        ? '预警'
+        ? t('chatx.token.compactionDecision.warning')
         : display.compaction?.lastDecisionStatus === 'ok'
-          ? '正常'
+          ? t('chatx.token.compactionDecision.ok')
           : null
 
   const compactionTooltip = display.compaction
     ? [
-        `当前预计历史水位 ${fmtNum(display.compaction.historyTokens)}（不含系统提示、工具定义与尾部动态注入）`,
+        t('chatx.token.compactionTooltipHistory', { tokens: fmtNum(display.compaction.historyTokens) }),
         display.compaction.lastDecisionTokens != null && compactionDecisionLabel
-          ? `最近一次压缩检查：${compactionDecisionLabel}（${fmtNum(display.compaction.lastDecisionTokens)}）`
+          ? t('chatx.token.compactionTooltipLast', {
+              status: compactionDecisionLabel,
+              tokens: fmtNum(display.compaction.lastDecisionTokens),
+            })
           : null,
-        `超过 ${fmtNum(display.compaction.warningThreshold)} 进入预警，超过 ${fmtNum(display.compaction.overflowThreshold)} 触发自动整理（受冷却与保护规则约束）`,
+        t('chatx.token.compactionTooltipThresholds', {
+          warn: fmtNum(display.compaction.warningThreshold),
+          overflow: fmtNum(display.compaction.overflowThreshold),
+        }),
       ]
         .filter(Boolean)
-        .join('；')
+        .join(t('chatx.token.compactionTooltipSep'))
     : ''
 
   const showBillingBody = !display.bd || billingExpanded
@@ -435,9 +414,13 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
 
   const heroUsedTooltip = display.hasRealPrompt
     ? display.estimatedTotal > 0
-      ? `上游实测输入 ${display.heroUsed.toLocaleString()} Token；下方各分项由本地分词估算（合计 ${display.estimatedTotal.toLocaleString()}，差额 ${fmtSignedNum(display.unattributedDelta)}）`
-      : `上游实测输入 ${display.heroUsed.toLocaleString()} Token`
-    : '本地分词估算占用（尚未收到上游实测单次用量）'
+      ? t('chatx.token.heroTooltipRealWithEst', {
+          used: display.heroUsed.toLocaleString(),
+          estimated: display.estimatedTotal.toLocaleString(),
+          delta: fmtSignedNum(display.unattributedDelta),
+        })
+      : t('chatx.token.heroTooltipReal', { used: display.heroUsed.toLocaleString() })
+    : t('chatx.token.heroTooltipEst')
 
   return (
     <div
@@ -501,13 +484,13 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
           <div
             className="token-usage-badge__tooltip"
             role="dialog"
-            aria-label="上下文与 token 详情"
+            aria-label={t('chatx.token.dialogAria')}
           >
             {/* ── 1. 上下文窗口与构成（视觉唯一主角，点击支持下钻） ── */}
             {display.bd && display.visibleSegs && (
               <div className="token-usage-badge__section">
                 <div className="token-usage-badge__head">
-                  <span className="token-usage-badge__title">上下文窗口</span>
+                  <span className="token-usage-badge__title">{t('chatx.token.contextWindow')}</span>
                   {display.bd.model && (
                     <span className="token-usage-badge__model-name" title={display.bd.model}>
                       {display.bd.model}
@@ -561,8 +544,17 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                                   }}
                                   title={
                                     display.isNegativeDelta
-                                      ? `${seg.label}：${fmtNum(seg.value)}（本地估算占窗 ${fmtPct(seg.windowPct)}；彩条总宽已按实测总量等比缩放）`
-                                      : `${seg.label}：${fmtNum(seg.value)}（占窗口 ${fmtPct(seg.windowPct)} · 占本轮估算 ${fmtPct(seg.sharePct)}）`
+                                      ? t('chatx.token.segBarTitleNeg', {
+                                          label: seg.label,
+                                          value: fmtNum(seg.value),
+                                          windowPct: fmtPct(seg.windowPct),
+                                        })
+                                      : t('chatx.token.segBarTitlePos', {
+                                          label: seg.label,
+                                          value: fmtNum(seg.value),
+                                          windowPct: fmtPct(seg.windowPct),
+                                          sharePct: fmtPct(seg.sharePct),
+                                        })
                                   }
                                 />
                               )
@@ -575,7 +567,9 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                                 }}
                                 onMouseEnter={() => setHoveredKey('__delta__')}
                                 onMouseLeave={() => setHoveredKey(null)}
-                                title={`估算差额：${fmtSignedNum(display.unattributedDelta)}（上游实测高于本地估算，含图片、分词器与协议封装）`}
+                                title={t('chatx.token.deltaBarTitle', {
+                                  delta: fmtSignedNum(display.unattributedDelta),
+                                })}
                               />
                             )}
                           </div>
@@ -614,7 +608,10 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                               setExpandedSegKey((prev) => (prev === seg.key ? null : seg.key))
                             }}
                             aria-expanded={isExpanded}
-                            title={`${seg.detailHint}（本地估算 · 占本轮 ${fmtPct(seg.sharePct)}，点击展开明细）`}
+                            title={t('chatx.token.segRowTitleDrill', {
+                              hint: seg.detailHint,
+                              sharePct: fmtPct(seg.sharePct),
+                            })}
                           >
                             <span className="token-usage-badge__seg-label">
                               <span
@@ -638,7 +635,10 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                             className={`token-usage-badge__seg-row${isActive ? ' is-active' : ''}${isDimmed ? ' is-dimmed' : ''}`}
                             onMouseEnter={() => setHoveredKey(seg.key)}
                             onMouseLeave={() => setHoveredKey(null)}
-                            title={`${seg.detailHint}（本地估算 · 占本轮 ${fmtPct(seg.sharePct)}）`}
+                            title={t('chatx.token.segRowTitle', {
+                              hint: seg.detailHint,
+                              sharePct: fmtPct(seg.sharePct),
+                            })}
                           >
                             <span className="token-usage-badge__seg-label">
                               <span
@@ -674,8 +674,19 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                                   className="token-usage-badge__drill-row"
                                   title={
                                     display.ctxLen > 0
-                                      ? `${item.label}：${item.tokens.toLocaleString()} Token（占「${seg.label}」${fmtPct(subShare)} · 占整窗 ${fmtPct(subWinPct)}）`
-                                      : `${item.label}：${item.tokens.toLocaleString()} Token（占「${seg.label}」${fmtPct(subShare)}）`
+                                      ? t('chatx.token.drillRowTitleWin', {
+                                          label: item.label,
+                                          tokens: item.tokens.toLocaleString(),
+                                          segLabel: seg.label,
+                                          subShare: fmtPct(subShare),
+                                          subWinPct: fmtPct(subWinPct),
+                                        })
+                                      : t('chatx.token.drillRowTitle', {
+                                          label: item.label,
+                                          tokens: item.tokens.toLocaleString(),
+                                          segLabel: seg.label,
+                                          subShare: fmtPct(subShare),
+                                        })
                                   }
                                 >
                                   <span className="token-usage-badge__drill-left">
@@ -702,10 +713,13 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                             {showUnexplainedRow && (
                               <div
                                 className="token-usage-badge__drill-row is-muted"
-                                title={`该分类总量（${parentTotal.toLocaleString()}）与已归类明细合计（${detailSum.toLocaleString()}）之间的未归类差额`}
+                                title={t('chatx.token.unexplainedTitle', {
+                                  parentTotal: parentTotal.toLocaleString(),
+                                  detailSum: detailSum.toLocaleString(),
+                                })}
                               >
                                 <span className="token-usage-badge__drill-left">
-                                  <span className="token-usage-badge__drill-name">未归类</span>
+                                  <span className="token-usage-badge__drill-name">{t('chatx.token.unexplained')}</span>
                                 </span>
                                 <span className="token-usage-badge__drill-right">
                                   <span className="token-usage-badge__drill-tok">
@@ -719,7 +733,10 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                             )}
                             {showOverSumNote && (
                               <div className="token-usage-badge__drill-note">
-                                分段估算合计 {fmtNum(detailSum)}（较父项偏高 {fmtNum(overSumDelta)}）
+                                {t('chatx.token.overSumNote', {
+                                  detailSum: fmtNum(detailSum),
+                                  overSumDelta: fmtNum(overSumDelta),
+                                })}
                               </div>
                             )}
                           </div>
@@ -735,13 +752,21 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                       onMouseLeave={() => setHoveredKey(null)}
                       title={
                         display.unattributedDelta > 0
-                          ? `上游实测输入（${display.heroUsed.toLocaleString()}）高于本地分项估算（${display.estimatedTotal.toLocaleString()}），差额 ${fmtSignedNum(display.unattributedDelta)} 来自分词器差异、多模态图片或协议封装`
-                          : `本地分项估算（${display.estimatedTotal.toLocaleString()}）高于上游实测输入（${display.heroUsed.toLocaleString()}），差额 ${fmtSignedNum(display.unattributedDelta)} 来自分词器估算偏高；顶部彩条总宽已按实测总量对齐`
+                          ? t('chatx.token.deltaRowTitlePos', {
+                              used: display.heroUsed.toLocaleString(),
+                              estimated: display.estimatedTotal.toLocaleString(),
+                              delta: fmtSignedNum(display.unattributedDelta),
+                            })
+                          : t('chatx.token.deltaRowTitleNeg', {
+                              estimated: display.estimatedTotal.toLocaleString(),
+                              used: display.heroUsed.toLocaleString(),
+                              delta: fmtSignedNum(display.unattributedDelta),
+                            })
                       }
                     >
                       <span className="token-usage-badge__seg-label">
                         <span className="token-usage-badge__segdot is-overhead" />
-                        <span>估算差额</span>
+                        <span>{t('chatx.token.deltaLabel')}</span>
                       </span>
                       <span className="token-usage-badge__seg-right">
                         <span className="token-usage-badge__seg-tok">
@@ -762,7 +787,7 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                       <div className="token-usage-badge__seg-row is-remaining">
                         <span className="token-usage-badge__seg-label">
                           <span className="token-usage-badge__segdot is-remaining" />
-                          <span>可用空间</span>
+                          <span>{t('chatx.token.remaining')}</span>
                         </span>
                         <span className="token-usage-badge__seg-right">
                           <span className="token-usage-badge__seg-tok">
@@ -790,7 +815,7 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                           openSettingsTab(h.tab!)
                         }}
                       >
-                        {h.actionLabel || '去设置'}
+                        {h.actionLabel || t('chatx.token.goSettings')}
                         <ArrowUpRight size={11} />
                       </button>
                     )}
@@ -811,7 +836,7 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                           title={compactionTooltip}
                         >
                           <span className="token-usage-badge__compact-left">
-                            <span className="token-usage-badge__subtitle">历史压缩</span>
+                            <span className="token-usage-badge__subtitle">{t('chatx.token.historyCompaction')}</span>
                             <span
                               className={`token-usage-badge__status-tag tone-${compactionStatusTone}`}
                             >
@@ -848,24 +873,26 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                                       100
                                     }%`,
                                   }}
-                                  title={`预警阈值 ${fmtNum(display.compaction.warningThreshold)}`}
+                                  title={t('chatx.token.warningThresholdTitle', {
+                                    threshold: fmtNum(display.compaction.warningThreshold),
+                                  })}
                                 />
                               )}
                           </div>
                         )}
                         {display.compaction.count > 0 && (
                           <div className="token-usage-badge__compact-history">
-                            <span>已压缩 {display.compaction.count} 次</span>
+                            <span>{t('chatx.token.compactedCount', { count: display.compaction.count })}</span>
                             {display.compaction.lastFreed != null &&
                               display.compaction.lastFreed > 0 && (
-                                <span>最近释放 {fmtNum(display.compaction.lastFreed)}</span>
+                                <span>{t('chatx.token.lastFreed', { freed: fmtNum(display.compaction.lastFreed) })}</span>
                               )}
                           </div>
                         )}
                       </>
                     ) : (
                       <div className="token-usage-badge__compact-row">
-                        <span className="token-usage-badge__subtitle">历史压缩阈值</span>
+                        <span className="token-usage-badge__subtitle">{t('chatx.token.historyCompactionThreshold')}</span>
                         <span className="token-usage-badge__compact-val">
                           {fmtNum(display.bd.compactThreshold || 0)}
                         </span>
@@ -879,20 +906,25 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
               {/* ── 缓存命中（本次请求 vs 会话累计，去重复绿条与徽章） ── */}
               <div className="token-usage-badge__subcard-block">
                 <div className="token-usage-badge__head">
-                  <span className="token-usage-badge__subtitle">缓存命中</span>
+                  <span className="token-usage-badge__subtitle">{t('chatx.token.cacheHit')}</span>
                 </div>
 
                 {display.lastCall && display.lastCallCacheRate != null ? (
                   <div className="token-usage-badge__cache-rows">
                     <div
                       className="token-usage-badge__cache-row"
-                      title={`最近一次主对话：缓存命中 ${display.lastCall.cacheRead.toLocaleString()}，新增非缓存输入 ${display.lastCallUncached.toLocaleString()}`}
+                      title={t('chatx.token.cacheLastCallTitle', {
+                        cacheRead: display.lastCall.cacheRead.toLocaleString(),
+                        uncached: display.lastCallUncached.toLocaleString(),
+                      })}
                     >
-                      <span className="token-usage-badge__cache-label">本次请求</span>
+                      <span className="token-usage-badge__cache-label">{t('chatx.token.thisRequest')}</span>
                       <span className="token-usage-badge__cache-right">
                         <span className="token-usage-badge__cache-detail">
-                          命中 {fmtNum(display.lastCall.cacheRead)} · 新增{' '}
-                          {fmtNum(display.lastCallUncached)}
+                          {t('chatx.token.cacheDetailBoth', {
+                            cacheRead: fmtNum(display.lastCall.cacheRead),
+                            uncached: fmtNum(display.lastCallUncached),
+                          })}
                         </span>
                         <span
                           className={`token-usage-badge__cache-rate tone-${cacheTone(display.lastCallCacheRate)}`}
@@ -903,12 +935,16 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                     </div>
                     <div
                       className="token-usage-badge__cache-row"
-                      title={`本次会话累计缓存命中 ${display.raw.cacheRead.toLocaleString()} Token`}
+                      title={t('chatx.token.cacheCumulativeTitle', {
+                        cacheRead: display.raw.cacheRead.toLocaleString(),
+                      })}
                     >
-                      <span className="token-usage-badge__cache-label">会话累计</span>
+                      <span className="token-usage-badge__cache-label">{t('chatx.token.sessionCumulative')}</span>
                       <span className="token-usage-badge__cache-right">
                         <span className="token-usage-badge__cache-detail">
-                          命中 {fmtNum(display.raw.cacheRead)}
+                          {t('chatx.token.cacheDetailHit', {
+                            cacheRead: fmtNum(display.raw.cacheRead),
+                          })}
                         </span>
                         <span className="token-usage-badge__cache-rate is-secondary">
                           {fmtPct(display.cumulativeCacheRate)}
@@ -920,12 +956,16 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                   <div className="token-usage-badge__cache-rows">
                     <div
                       className="token-usage-badge__cache-row"
-                      title={`本次会话累计缓存命中 ${display.raw.cacheRead.toLocaleString()} Token`}
+                      title={t('chatx.token.cacheCumulativeTitle', {
+                        cacheRead: display.raw.cacheRead.toLocaleString(),
+                      })}
                     >
-                      <span className="token-usage-badge__cache-label">会话累计</span>
+                      <span className="token-usage-badge__cache-label">{t('chatx.token.sessionCumulative')}</span>
                       <span className="token-usage-badge__cache-right">
                         <span className="token-usage-badge__cache-detail">
-                          命中 {fmtNum(display.raw.cacheRead)}
+                          {t('chatx.token.cacheDetailHit', {
+                            cacheRead: fmtNum(display.raw.cacheRead),
+                          })}
                         </span>
                         <span
                           className={`token-usage-badge__cache-rate tone-${cacheTone(display.cumulativeCacheRate)}`}
@@ -952,9 +992,12 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                   aria-expanded={billingExpanded}
                 >
                   <span className="token-usage-badge__billing-toggle-left">
-                    <span className="token-usage-badge__subtitle">本次会话累计</span>
+                    <span className="token-usage-badge__subtitle">{t('chatx.token.sessionBilling')}</span>
                     <span className="token-usage-badge__billing-summary">
-                      {display.calls} 次 · {fmtNum(display.raw.total)}
+                      {t('chatx.token.callsSummary', {
+                        calls: display.calls,
+                        total: fmtNum(display.raw.total),
+                      })}
                     </span>
                   </span>
                   <span className="token-usage-badge__billing-toggle-right">
@@ -964,9 +1007,12 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                 </button>
               ) : (
                 <div className="token-usage-badge__head">
-                  <span className="token-usage-badge__title">本次会话累计</span>
+                  <span className="token-usage-badge__title">{t('chatx.token.sessionBilling')}</span>
                   <span className="token-usage-badge__billing-summary">
-                    {display.calls} 次调用 · {display.lastCallAt}
+                    {t('chatx.token.callsCountWithTime', {
+                      calls: display.calls,
+                      time: display.lastCallAt,
+                    })}
                   </span>
                 </div>
               )}
@@ -975,32 +1021,32 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
                 <>
                   <div className="token-usage-badge__billing-grid">
                     <div className="token-usage-badge__metric">
-                      <span className="token-usage-badge__metric-label">累计 Token</span>
+                      <span className="token-usage-badge__metric-label">{t('chatx.token.totalTokens')}</span>
                       <span className="token-usage-badge__metric-val is-strong">
                         {display.raw.total.toLocaleString()}
                       </span>
                     </div>
                     <div className="token-usage-badge__metric">
-                      <span className="token-usage-badge__metric-label">缓存读取</span>
+                      <span className="token-usage-badge__metric-label">{t('chatx.token.cacheRead')}</span>
                       <span className="token-usage-badge__metric-val">
                         {display.raw.cacheRead.toLocaleString()}
                       </span>
                     </div>
                     <div className="token-usage-badge__metric">
-                      <span className="token-usage-badge__metric-label">非缓存输入</span>
+                      <span className="token-usage-badge__metric-label">{t('chatx.token.uncachedInput')}</span>
                       <span className="token-usage-badge__metric-val">
                         {display.raw.input.toLocaleString()}
                       </span>
                     </div>
                     <div className="token-usage-badge__metric">
-                      <span className="token-usage-badge__metric-label">输出</span>
+                      <span className="token-usage-badge__metric-label">{t('chatx.token.output')}</span>
                       <span className="token-usage-badge__metric-val">
                         {display.raw.output.toLocaleString()}
                       </span>
                     </div>
                     {display.raw.cacheCreate > 0 && (
                       <div className="token-usage-badge__metric token-usage-badge__metric--wide">
-                        <span className="token-usage-badge__metric-label">缓存创建</span>
+                        <span className="token-usage-badge__metric-label">{t('chatx.token.cacheCreate')}</span>
                         <span className="token-usage-badge__metric-val">
                           {display.raw.cacheCreate.toLocaleString()}
                         </span>
@@ -1010,12 +1056,12 @@ export function SessionTokenUsageBadge({ sessionId }: Props) {
 
                   <div className="token-usage-badge__foot">
                     <span>
-                      {display.calls} 次调用
+                      {t('chatx.token.callsCount', { calls: display.calls })}
                       {display.bd?.round != null && display.bd.round > 0
-                        ? ` · 工具第 ${display.bd.round + 1} 轮`
+                        ? t('chatx.token.toolRound', { round: display.bd.round + 1 })
                         : ''}
                     </span>
-                    <span>最近 {display.lastCallAt}</span>
+                    <span>{t('chatx.token.recentAt', { time: display.lastCallAt })}</span>
                   </div>
                 </>
               )}

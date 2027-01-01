@@ -10,6 +10,7 @@ import {
   type TopicLinkGraph,
 } from '../../api/chat'
 import { useConfirmDialog } from '../ConfirmDialog'
+import { useI18n } from '../../i18n'
 import AnchorDriftBadge from './AnchorDriftBadge'
 
 interface NamespaceTopicsPanelProps {
@@ -53,6 +54,7 @@ export default function NamespaceTopicsPanel({
   const [mergeTarget, setMergeTarget] = useState('')
 
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
+  const { t } = useI18n()
 
   // 切换项目时重置展开状态
   useEffect(() => {
@@ -80,13 +82,13 @@ export default function NamespaceTopicsPanel({
         }
       })
       .catch(e => {
-        if (!cancelled) onError(`加载树叉失败: ${(e as Error).message || e}`)
+        if (!cancelled) onError(t('memory.projects.topics.errorLoad', { error: (e as Error)?.message || String(e || '') }))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
     return () => { cancelled = true }
-  }, [nsId, agentId, selectedTopic, onError])
+  }, [nsId, agentId, selectedTopic, onError, t])
 
   async function handleSaveTopic() {
     if (!selectedTopic) return
@@ -98,7 +100,7 @@ export default function NamespaceTopicsPanel({
       onTopicsChanged(res.topics || [])
       if (onGraphDirty) void onGraphDirty()
     } catch (e) {
-      onError(`保存树叉失败: ${(e as Error).message || e}`)
+      onError(t('memory.projects.topics.errorSave', { error: (e as Error)?.message || String(e || '') }))
     }
     setSaving(false)
   }
@@ -118,17 +120,17 @@ export default function NamespaceTopicsPanel({
       setDraft(initial)
       setEditing(true)
     } catch (e) {
-      onError(`创建树叉失败: ${(e as Error).message || e}`)
+      onError(t('memory.projects.topics.errorCreate', { error: (e as Error)?.message || String(e || '') }))
     }
     setSaving(false)
   }
 
   async function handleDeleteTopic(topicName: string) {
     const ok = await confirm(
-      '删除专题树叉',
-      `确定删除树叉「${topicName}」？timeline.jsonl 中的原始历史事件仍保留。`,
+      t('memory.projects.topics.confirmDeleteTitle'),
+      t('memory.projects.topics.confirmDeleteMessage', { name: topicName || '' }),
       'danger',
-      '删除',
+      t('memory.projects.topics.confirmDeleteBtn'),
     )
     if (!ok) return
     try {
@@ -141,7 +143,7 @@ export default function NamespaceTopicsPanel({
       }
       if (onGraphDirty) void onGraphDirty()
     } catch (e) {
-      onError(`删除树叉失败: ${(e as Error).message || e}`)
+      onError(t('memory.projects.topics.errorDelete', { error: (e as Error)?.message || String(e || '') }))
     }
   }
 
@@ -158,12 +160,12 @@ export default function NamespaceTopicsPanel({
       setSelectedTopic(res.target_topic)
       if (onGraphDirty) void onGraphDirty()
     } catch (e) {
-      onError(`合并树叉失败: ${(e as Error).message || e}`)
+      onError(t('memory.projects.topics.errorMerge', { error: (e as Error)?.message || String(e || '') }))
     }
     setSaving(false)
   }
 
-  const activeMeta = selectedTopic ? topics.find(t => t.name === selectedTopic) : undefined
+  const activeMeta = selectedTopic ? topics.find(topic => topic.name === selectedTopic) : undefined
 
   const selectedOutgoing = useMemo(
     () => (selectedTopic ? topicLinks?.outgoing?.[selectedTopic] || activeMeta?.links || [] : []),
@@ -184,13 +186,13 @@ export default function NamespaceTopicsPanel({
       <div className="ns-topics-header">
         <span className="ns-topics-title">
           <GitBranch size={13} />
-          <span>专题树叉 ({topics.length})</span>
+          <span>{t('memory.projects.topics.header', { count: topics.length })}</span>
           {brokenLinks.length > 0 && (
             <span
               className="ns-broken-link-badge"
               title={brokenLinks.map(b => `${b.source} -> [[${b.target}]]`).join('\n')}
             >
-              <AlertTriangle size={11} /> {brokenLinks.length} 处断链
+              <AlertTriangle size={11} /> {t('memory.projects.topics.brokenLinksBadge', { count: brokenLinks.length })}
             </span>
           )}
         </span>
@@ -198,9 +200,9 @@ export default function NamespaceTopicsPanel({
           type="button"
           className="ns-btn-xs"
           onClick={() => setCreating(v => !v)}
-          title="手动新建专题树叉"
+          title={t('memory.projects.topics.createTitle')}
         >
-          <Plus size={11} /> 新建树叉
+          <Plus size={11} /> {t('memory.projects.topics.createBtn')}
         </button>
       </div>
 
@@ -208,7 +210,7 @@ export default function NamespaceTopicsPanel({
         <div className="ns-topic-create-row">
           <input
             className="namespace-new-input"
-            placeholder="专题名称（如：架构与边界 / 证据链，≤8字佳）"
+            placeholder={t('memory.projects.topics.createPlaceholder')}
             value={newName}
             onChange={e => setNewName(e.target.value)}
             onKeyDown={e => {
@@ -223,43 +225,43 @@ export default function NamespaceTopicsPanel({
             disabled={saving || !newName.trim()}
             onClick={() => void handleCreateTopic()}
           >
-            创建
+            {t('memory.projects.topics.createSubmit')}
           </button>
           <button type="button" className="icon-btn-sm" onClick={() => setCreating(false)}>
-            取消
+            {t('memory.projects.topics.cancel')}
           </button>
         </div>
       )}
 
       {topics.length > 0 ? (
         <div className="ns-topic-pills">
-          {topics.map(t => {
-            const isSelected = selectedTopic === t.name
-            const outCount = (topicLinks?.outgoing?.[t.name] || t.links || []).length
-            const inCount = (topicLinks?.incoming?.[t.name] || []).length
+          {topics.map(topic => {
+            const isSelected = selectedTopic === topic.name
+            const outCount = (topicLinks?.outgoing?.[topic.name] || topic.links || []).length
+            const inCount = (topicLinks?.incoming?.[topic.name] || []).length
             const linkTotal = outCount + inCount
             return (
               <button
-                key={t.name}
+                key={topic.name}
                 type="button"
                 className={`ns-topic-pill ${isSelected ? 'active' : ''}`}
-                onClick={() => setSelectedTopic(isSelected ? null : t.name)}
-                title={t.summary || `${t.name} (${t.chars} 字)`}
+                onClick={() => setSelectedTopic(isSelected ? null : topic.name)}
+                title={topic.summary || t('memory.projects.topics.pillTitle', { name: topic.name || '', chars: topic.chars ?? 0 })}
               >
-                <span>{t.name}</span>
+                <span>{topic.name}</span>
                 {linkTotal > 0 && (
-                  <span className="ns-topic-pill-links" title={`出链 ${outCount} / 入链 ${inCount}`}>
+                  <span className="ns-topic-pill-links" title={t('memory.projects.topics.pillLinksTitle', { out: outCount, in: inCount })}>
                     <Link2 size={10} /> {linkTotal}
                   </span>
                 )}
-                <span className="ns-topic-pill-chars">{t.chars}字</span>
+                <span className="ns-topic-pill-chars">{t('memory.projects.topics.pillChars', { chars: topic.chars ?? 0 })}</span>
               </button>
             )
           })}
         </div>
       ) : (
         <div className="ns-meta-empty" style={{ marginTop: 4 }}>
-          暂未长出专题树叉；随着对话深入会自动按主题归枝，也可手动新建
+          {t('memory.projects.topics.empty')}
         </div>
       )}
 
@@ -269,28 +271,28 @@ export default function NamespaceTopicsPanel({
             <div className="ns-topic-viewer-title">
               <strong>{selectedTopic}</strong>
               {activeMeta?.updated_at && (
-                <span className="ns-topic-updated">更新于 {activeMeta.updated_at.replace('T', ' ')}</span>
+                <span className="ns-topic-updated">{t('memory.projects.topics.updatedAt', { time: activeMeta.updated_at.replace('T', ' ') })}</span>
               )}
             </div>
             <div className="ns-topic-viewer-actions">
               {!editing ? (
                 <>
                   <button type="button" className="ns-btn-xs" onClick={() => setEditing(true)}>
-                    编辑
+                    {t('memory.projects.topics.editBtn')}
                   </button>
                   <button
                     type="button"
                     className="ns-btn-xs"
                     onClick={() => { setMerging(v => !v); setMergeTarget('') }}
-                    title="重命名或合并到另一个树叉"
+                    title={t('memory.projects.topics.mergeTitle')}
                   >
-                    <GitMerge size={11} /> 合并/改名
+                    <GitMerge size={11} /> {t('memory.projects.topics.mergeBtn')}
                   </button>
                   <button
                     type="button"
                     className="ns-btn-xs danger"
                     onClick={() => void handleDeleteTopic(selectedTopic)}
-                    title="删除此树叉"
+                    title={t('memory.projects.topics.deleteTitle')}
                   >
                     <Trash2 size={11} />
                   </button>
@@ -298,7 +300,7 @@ export default function NamespaceTopicsPanel({
                     type="button"
                     className="ns-btn-xs"
                     onClick={() => setSelectedTopic(null)}
-                    title="收起"
+                    title={t('memory.projects.topics.collapseTitle')}
                   >
                     <X size={11} />
                   </button>
@@ -311,14 +313,14 @@ export default function NamespaceTopicsPanel({
                     disabled={saving}
                     onClick={() => void handleSaveTopic()}
                   >
-                    <Save size={12} /> {saving ? '...' : '保存'}
+                    <Save size={12} /> {saving ? '...' : t('memory.projects.topics.saveBtn')}
                   </button>
                   <button
                     type="button"
                     className="icon-btn-sm"
                     onClick={() => { setEditing(false); setDraft(content) }}
                   >
-                    取消
+                    {t('memory.projects.topics.cancel')}
                   </button>
                 </>
               )}
@@ -330,14 +332,14 @@ export default function NamespaceTopicsPanel({
               <input
                 className="namespace-new-input"
                 list={`ns-merge-targets-${nsId}`}
-                placeholder="输入目标树叉名（选已有则合并，新名则重命名）"
+                placeholder={t('memory.projects.topics.mergePlaceholder')}
                 value={mergeTarget}
                 onChange={e => setMergeTarget(e.target.value)}
               />
               <datalist id={`ns-merge-targets-${nsId}`}>
                 {topics
-                  .filter(t => t.name !== selectedTopic)
-                  .map(t => <option key={t.name} value={t.name} />)}
+                  .filter(topic => topic.name !== selectedTopic)
+                  .map(topic => <option key={topic.name} value={topic.name} />)}
               </datalist>
               <button
                 type="button"
@@ -345,10 +347,10 @@ export default function NamespaceTopicsPanel({
                 disabled={saving || !mergeTarget.trim() || mergeTarget.trim() === selectedTopic}
                 onClick={() => void handleMergeTopic()}
               >
-                确认
+                {t('memory.projects.topics.confirmBtn')}
               </button>
               <button type="button" className="icon-btn-sm" onClick={() => setMerging(false)}>
-                取消
+                {t('memory.projects.topics.cancel')}
               </button>
             </div>
           )}
@@ -372,7 +374,7 @@ export default function NamespaceTopicsPanel({
                       type="button"
                       className="wiki-link-chip is-out"
                       onClick={() => setSelectedTopic(tgt)}
-                      title={`跳转至引用专题 [[${tgt}]]`}
+                      title={t('memory.projects.topics.outgoingTitle', { target: tgt })}
                     >
                       <ArrowRight size={10} /> [[{tgt}]]
                     </button>
@@ -382,9 +384,9 @@ export default function NamespaceTopicsPanel({
                       <span
                         key="in-FACTS"
                         className="wiki-link-chip is-in is-static"
-                        title="被项目状态卡（FACTS.md）引用"
+                        title={t('memory.projects.topics.incomingFactsTitle')}
                       >
-                        <ArrowLeft size={10} /> 状态卡
+                        <ArrowLeft size={10} /> {t('memory.projects.topics.incomingFactsLabel')}
                       </span>
                     ) : (
                       <button
@@ -392,7 +394,7 @@ export default function NamespaceTopicsPanel({
                         type="button"
                         className="wiki-link-chip is-in"
                         onClick={() => setSelectedTopic(src)}
-                        title={`被专题「${src}」引用，点击跳转`}
+                        title={t('memory.projects.topics.incomingTopicTitle', { source: src })}
                       >
                         <ArrowLeft size={10} /> {src}
                       </button>
@@ -402,7 +404,7 @@ export default function NamespaceTopicsPanel({
                     <span
                       key={`cross-${c.ns}-${c.topic}-${idx}`}
                       className="wiki-link-chip is-cross"
-                      title={`跨项目关联：${c.ns}:${c.topic}`}
+                      title={t('memory.projects.topics.crossProjectTitle', { ns: c.ns || '', topic: c.topic || '' })}
                     >
                       <Link2 size={10} /> {c.ns}:{c.topic}
                     </span>
@@ -413,7 +415,7 @@ export default function NamespaceTopicsPanel({
           )}
 
           {loading ? (
-            <div className="ns-meta-empty">加载中...</div>
+            <div className="ns-meta-empty">{t('memory.projects.topics.loading')}</div>
           ) : editing ? (
             <textarea
               className="memory-editor"

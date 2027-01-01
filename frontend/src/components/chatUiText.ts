@@ -1,9 +1,50 @@
 import { API_HOST_PORT } from '../api/base'
+import { t, type Locale } from '../i18n'
 
 export interface ChatSlashCommand {
   command: string
   description: string
   prompt: string
+}
+
+export function getChatSlashCommands(locale?: Locale): ChatSlashCommand[] {
+  return [
+    {
+      command: t('chatx.slash.translate.cmd', undefined, locale),
+      description: t('chatx.slash.translate.desc', undefined, locale),
+      prompt: t('chatx.slash.translate.prompt', undefined, locale),
+    },
+    {
+      command: t('chatx.slash.summarize.cmd', undefined, locale),
+      description: t('chatx.slash.summarize.desc', undefined, locale),
+      prompt: t('chatx.slash.summarize.prompt', undefined, locale),
+    },
+    {
+      command: t('chatx.slash.code.cmd', undefined, locale),
+      description: t('chatx.slash.code.desc', undefined, locale),
+      prompt: t('chatx.slash.code.prompt', undefined, locale),
+    },
+    {
+      command: t('chatx.slash.explain.cmd', undefined, locale),
+      description: t('chatx.slash.explain.desc', undefined, locale),
+      prompt: t('chatx.slash.explain.prompt', undefined, locale),
+    },
+    {
+      command: t('chatx.slash.polish.cmd', undefined, locale),
+      description: t('chatx.slash.polish.desc', undefined, locale),
+      prompt: t('chatx.slash.polish.prompt', undefined, locale),
+    },
+    {
+      command: t('chatx.slash.analyze.cmd', undefined, locale),
+      description: t('chatx.slash.analyze.desc', undefined, locale),
+      prompt: t('chatx.slash.analyze.prompt', undefined, locale),
+    },
+    {
+      command: '/goal',
+      description: t('chatx.slash.goal.desc', undefined, locale),
+      prompt: '/goal ',
+    },
+  ]
 }
 
 export const CHAT_SLASH_COMMANDS: ChatSlashCommand[] = [
@@ -45,16 +86,20 @@ export const CHAT_UI_TEXT = {
   stopTitle: '\u505c\u6b62\u751f\u6210',
 } as const
 
-export function formatChatSessionTitle(agentId: string, agentName: string) {
+export function formatChatSessionTitle(agentId: string, agentName: string, locale?: Locale) {
   return agentId === 'default'
-    ? '\u65b0\u5bf9\u8bdd'
-    : `\u4e0e${agentName}\u7684\u5bf9\u8bdd`
+    ? t('chatx.ui.newChat', undefined, locale)
+    : t('chatx.ui.chatWithAgent', { agentName }, locale)
 }
 
-export function formatChatStreamErrorMessage(error?: string) {
-  return `\n\n${CHAT_UI_TEXT.requestPrefix}${error || CHAT_UI_TEXT.requestFailed}`
+export function formatChatStreamErrorMessage(error?: string, locale?: Locale) {
+  const prefix = t('chatx.ui.requestPrefix', undefined, locale)
+  const fallback = t('chatx.ui.requestFailed', undefined, locale)
+  return `\n\n${prefix}${error || fallback}`
 }
 
-export function formatChatRequestErrorMessage(error: string) {
-  return `${CHAT_UI_TEXT.requestPrefix}${error}\n\n${CHAT_UI_TEXT.backendCheckMessage}`
+export function formatChatRequestErrorMessage(error: string, locale?: Locale) {
+  const prefix = t('chatx.ui.requestPrefix', undefined, locale)
+  const checkMsg = t('chatx.ui.backendCheckMessage', { hostPort: API_HOST_PORT }, locale)
+  return `${prefix}${error}\n\n${checkMsg}`
 }

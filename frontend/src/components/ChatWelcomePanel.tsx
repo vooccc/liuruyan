@@ -1,4 +1,5 @@
 import type { Agent } from '../api/chat'
+import { t as tGlobal, useI18n, type Locale } from '../i18n'
 import AgentAvatar from './AgentAvatar'
 
 interface ChatWelcomePanelProps {
@@ -10,15 +11,19 @@ interface ChatWelcomePanelProps {
   onQuickCommand?: (command: string) => void
 }
 
-export function getWelcomeTimeGreeting(userTitle?: string | null, date: Date = new Date()): string {
-  const title = userTitle?.trim() || '老板'
+export function getWelcomeTimeGreeting(
+  userTitle?: string | null,
+  date: Date = new Date(),
+  locale?: Locale,
+): string {
+  const title = userTitle?.trim() || tGlobal('chat.welcome.defaultUserTitle', undefined, locale)
   const hour = date.getHours()
-  if (hour >= 5 && hour < 9) return `早上好，${title}`
-  if (hour >= 9 && hour < 12) return `上午好，${title}`
-  if (hour >= 12 && hour < 14) return `中午好，${title}`
-  if (hour >= 14 && hour < 18) return `下午好，${title}`
-  if (hour >= 18 && hour < 23) return `晚上好，${title}`
-  return `夜深了，${title}`
+  if (hour >= 5 && hour < 9) return tGlobal('chat.welcome.earlyMorning', { title }, locale)
+  if (hour >= 9 && hour < 12) return tGlobal('chat.welcome.morning', { title }, locale)
+  if (hour >= 12 && hour < 14) return tGlobal('chat.welcome.noon', { title }, locale)
+  if (hour >= 14 && hour < 18) return tGlobal('chat.welcome.afternoon', { title }, locale)
+  if (hour >= 18 && hour < 23) return tGlobal('chat.welcome.evening', { title }, locale)
+  return tGlobal('chat.welcome.lateNight', { title }, locale)
 }
 
 export default function ChatWelcomePanel({
@@ -26,7 +31,8 @@ export default function ChatWelcomePanel({
   avatarSrc,
   userTitle,
 }: ChatWelcomePanelProps) {
-  const greeting = getWelcomeTimeGreeting(userTitle)
+  const { locale, t } = useI18n()
+  const greeting = getWelcomeTimeGreeting(userTitle, undefined, locale)
 
   return (
     <div className="welcome-message">
@@ -52,7 +58,7 @@ export default function ChatWelcomePanel({
           </div>
         </div>
         <h2>{greeting}</h2>
-        <p className="welcome-subtitle">{currentAgent?.description || '有什么可以帮您的？'}</p>
+        <p className="welcome-subtitle">{currentAgent?.description || t('chat.welcome.defaultSubtitle')}</p>
       </div>
     </div>
   )

@@ -32,6 +32,7 @@ import {
   type ImportReport,
 } from '../api/exportImport'
 import { getRuntime, type RuntimeKind } from '../runtime'
+import { useI18n, type Locale } from '../i18n'
 
 type Tab = 'export-agents' | 'export-memory' | 'import'
 
@@ -41,6 +42,7 @@ interface Props {
 }
 
 export default function ExportImportDialog({ open, onClose }: Props) {
+  const { t } = useI18n()
   const [tab, setTab] = useState<Tab>('export-agents')
   const [agents, setAgents] = useState<AgentSummary[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -75,12 +77,12 @@ export default function ExportImportDialog({ open, onClose }: Props) {
         setSelected(new Set(data.map((a) => a.agent_id))) // 默认全选
       })
       .catch((e) => {
-        if (alive) setErrMsg(`加载失败：${(e as Error).message}`)
+        if (alive) setErrMsg(t('workshop.export.loadFailed', { error: (e as Error).message || '' }))
       })
     return () => {
       alive = false
     }
-  }, [open, tab])
+  }, [open, tab, t])
 
   // 切 tab 时清掉成功 / 报告状态（避免视觉残留）
   useEffect(() => {
@@ -120,7 +122,7 @@ export default function ExportImportDialog({ open, onClose }: Props) {
 
   const handleExportAgents = async () => {
     if (selected.size === 0) {
-      setErrMsg('至少勾选一个角色')
+      setErrMsg(t('workshop.export.selectAtLeastOne'))
       return
     }
     setBusy(true)
@@ -141,7 +143,7 @@ export default function ExportImportDialog({ open, onClose }: Props) {
             setExportSuccess({ ...result, path: target })
           }
         } catch (e) {
-          setErrMsg(`保存失败：${(e as Error).message}（文件仍保留在 ${result.path}）`)
+          setErrMsg(t('workshop.export.saveFailedKeepPath', { error: (e as Error).message || '', path: result.path || '' }))
           setExportSuccess(result)
         }
       } else {
@@ -172,7 +174,7 @@ export default function ExportImportDialog({ open, onClose }: Props) {
             setExportSuccess({ ...result, path: target })
           }
         } catch (e) {
-          setErrMsg(`保存失败：${(e as Error).message}（文件仍保留在 ${result.path}）`)
+          setErrMsg(t('workshop.export.saveFailedKeepPath', { error: (e as Error).message || '', path: result.path || '' }))
           setExportSuccess(result)
         }
       } else {
@@ -218,9 +220,9 @@ export default function ExportImportDialog({ open, onClose }: Props) {
         <div className="confirm-header" style={{ justifyContent: 'space-between', marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <FileArchive size={20} className="confirm-icon info" />
-            <span className="confirm-title">数据导入 / 导出</span>
+            <span className="confirm-title">{t('workshop.export.title')}</span>
           </div>
-          <button className="eid-close-btn" onClick={onClose} disabled={busy} aria-label="关闭">
+          <button className="eid-close-btn" onClick={onClose} disabled={busy} aria-label={t('workshop.export.closeAria')}>
             <X size={18} />
           </button>
         </div>
@@ -228,13 +230,13 @@ export default function ExportImportDialog({ open, onClose }: Props) {
         {/* Tabs */}
         <div className="eid-tabs">
           <TabBtn active={tab === 'export-agents'} onClick={() => setTab('export-agents')}>
-            <Package size={14} /> 导出角色
+            <Package size={14} /> {t('workshop.export.tabAgents')}
           </TabBtn>
           <TabBtn active={tab === 'export-memory'} onClick={() => setTab('export-memory')}>
-            <Database size={14} /> 导出记忆
+            <Database size={14} /> {t('workshop.export.tabMemory')}
           </TabBtn>
           <TabBtn active={tab === 'import'} onClick={() => setTab('import')}>
-            <Upload size={14} /> 导入
+            <Upload size={14} /> {t('workshop.export.tabImport')}
           </TabBtn>
         </div>
 
@@ -253,9 +255,9 @@ export default function ExportImportDialog({ open, onClose }: Props) {
                 lineHeight: 1.5,
               }}
             >
-              <strong>导出功能仅桌面版可用</strong>
+              <strong>{t('workshop.export.webNoticeTitle')}</strong>
               <div style={{ marginTop: 4, color: 'var(--text-muted, #8b949e)' }}>
-                你正通过浏览器 / PWA 访问柳如烟（远程模式）。请回到电脑上的柳如烟桌面版执行导出，或先在桌面版导出后通过云盘 / IM 发到手机。
+                {t('workshop.export.webNoticeDesc')}
               </div>
             </div>
           )}
@@ -280,13 +282,13 @@ export default function ExportImportDialog({ open, onClose }: Props) {
               <div className="eid-success-banner" style={{ marginTop: 14 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <FolderOpen size={16} />
-                  <strong>{cancelled ? '已生成（未保存到指定位置）' : '已导出到本地'}</strong>
+                  <strong>{cancelled ? t('workshop.export.successCancelled') : t('workshop.export.successSaved')}</strong>
                 </div>
                 <div style={{ marginTop: 6 }}>
-                  文件：<code>{exportSuccess.filename}</code>（{formatBytes(exportSuccess.size_bytes)}）
+                  {t('workshop.export.filePrefix')}<code>{exportSuccess.filename}</code>{t('workshop.export.fileSizeWrap', { size: formatBytes(exportSuccess.size_bytes) })}
                 </div>
                 <div style={{ marginTop: 4 }}>
-                  位置：<code>{exportSuccess.path}</code>
+                  {t('workshop.export.pathPrefix')}<code>{exportSuccess.path}</code>
                 </div>
                 <button
                   className="eid-mini-btn"
@@ -294,7 +296,7 @@ export default function ExportImportDialog({ open, onClose }: Props) {
                   onClick={() => openExportsDir().catch(() => {})}
                 >
                   <FolderOpen size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                  打开默认导出文件夹
+                  {t('workshop.export.openDirBtn')}
                 </button>
               </div>
             )
@@ -310,10 +312,10 @@ export default function ExportImportDialog({ open, onClose }: Props) {
               className="confirm-btn info"
               onClick={handleExportAgents}
               disabled={busy || selected.size === 0 || isWebMode}
-              title={isWebMode ? '请在电脑桌面版柳如烟中使用导出' : undefined}
+              title={isWebMode ? t('workshop.export.desktopOnlyTooltip') : undefined}
             >
               {busy ? <Loader2 size={14} className="eid-spin" /> : <Download size={14} />}
-              <span style={{ marginLeft: 6 }}>导出 {selected.size} 个角色</span>
+              <span style={{ marginLeft: 6 }}>{t('workshop.export.exportAgentsBtn', { count: selected.size })}</span>
             </button>
           )}
           {tab === 'export-memory' && (
@@ -321,14 +323,14 @@ export default function ExportImportDialog({ open, onClose }: Props) {
               className="confirm-btn info"
               onClick={handleExportMemory}
               disabled={busy || isWebMode}
-              title={isWebMode ? '请在电脑桌面版柳如烟中使用导出' : undefined}
+              title={isWebMode ? t('workshop.export.desktopOnlyTooltip') : undefined}
             >
               {busy ? <Loader2 size={14} className="eid-spin" /> : <Download size={14} />}
-              <span style={{ marginLeft: 6 }}>导出全局记忆</span>
+              <span style={{ marginLeft: 6 }}>{t('workshop.export.exportMemoryBtn')}</span>
             </button>
           )}
           <button className="confirm-btn cancel" onClick={onClose} disabled={busy}>
-            关闭
+            {t('workshop.export.closeBtn')}
           </button>
         </div>
       </div>
@@ -362,17 +364,23 @@ function ExportAgentsPane({
   allSelected: boolean
   noneSelected: boolean
 }) {
+  const { t, locale } = useI18n()
   if (agents.length === 0) {
-    return <p className="eid-empty">暂无角色。</p>
+    return <p className="eid-empty">{t('workshop.export.noAgents')}</p>
   }
+  const toggleLabel = allSelected
+    ? t('workshop.export.deselectAll')
+    : noneSelected
+      ? t('workshop.export.selectAll')
+      : t('workshop.export.selectAll')
   return (
     <div>
       <div className="eid-list-toolbar">
-        <span>共 {agents.length} 个角色，已选 {selected.size}</span>
+        <span>{t('workshop.export.selectedSummary', { total: agents.length, selected: selected.size })}</span>
         <div className="eid-toolbar-actions">
-          <button className="eid-mini-btn" onClick={onToggleAll} title={allSelected ? '取消全选' : '全选'}>
+          <button className="eid-mini-btn" onClick={onToggleAll} title={toggleLabel}>
             {allSelected ? <CheckSquare size={12} /> : <Square size={12} />}
-            <span style={{ marginLeft: 4 }}>{allSelected ? '取消全选' : noneSelected ? '全选' : '全选'}</span>
+            <span style={{ marginLeft: 4 }}>{toggleLabel}</span>
           </button>
         </div>
       </div>
@@ -389,7 +397,7 @@ function ExportAgentsPane({
               <div className="eid-agent-info">
                 <span className="eid-agent-name">{a.name}</span>
                 <span className="eid-agent-meta">
-                  {a.session_count} 个会话{a.last_active ? ` · ${formatDate(a.last_active)}` : ''}
+                  {t('workshop.export.sessionCount', { count: a.session_count })}{a.last_active ? ` · ${formatDate(a.last_active, locale)}` : ''}
                 </span>
               </div>
               <code className="eid-agent-id">{a.agent_id}</code>
@@ -402,10 +410,11 @@ function ExportAgentsPane({
 }
 
 function ExportMemoryPane() {
+  const { t } = useI18n()
   return (
     <div className="eid-info-pane">
-      <p>把全局系统记忆目录打包成 ZIP（含历史备份兼容目录）。</p>
-      <p className="eid-hint">提示：单个角色的对话记录、用户画像、项目档案与伙伴印象都会随「导出角色」一并导出。</p>
+      <p>{t('workshop.export.memoryDesc')}</p>
+      <p className="eid-hint">{t('workshop.export.memoryHint')}</p>
     </div>
   )
 }
@@ -418,6 +427,7 @@ function ImportPane({
   report: ImportReport | null
   busy: boolean
 }) {
+  const { t } = useI18n()
   return (
     <div>
       {!report && (
@@ -431,9 +441,9 @@ function ImportPane({
           ) : (
             <Upload size={32} className="eid-dropzone-icon" />
           )}
-          <span className="eid-dropzone-title">{busy ? '导入中…' : '点击选择 或 拖入 ZIP 文件'}</span>
+          <span className="eid-dropzone-title">{busy ? t('workshop.export.importing') : t('workshop.export.dropzoneTitle')}</span>
           <span className="eid-dropzone-sub">
-            同 ID 角色合并：设定以本机为准，新 session / 日记补入
+            {t('workshop.export.dropzoneSub')}
           </span>
           <input type="file" accept=".zip" onChange={onPickFile} style={{ display: 'none' }} disabled={busy} />
         </label>
@@ -444,28 +454,29 @@ function ImportPane({
 }
 
 function ImportReportView({ report }: { report: ImportReport }) {
+  const { t } = useI18n()
   const ok = report.errors.length === 0
   return (
     <div>
       <div className={`eid-report-banner ${ok ? 'ok' : 'err'}`}>
-        <strong>{ok ? '✓ 导入完成' : '⚠ 导入完成，但有错误'}</strong>
-        <span style={{ marginLeft: 8, opacity: 0.8 }}>类型：{report.kind}</span>
+        <strong>{ok ? t('workshop.export.importSuccess') : t('workshop.export.importWithErrors')}</strong>
+        <span style={{ marginLeft: 8, opacity: 0.8 }}>{t('workshop.export.reportKind', { kind: report.kind || '' })}</span>
       </div>
 
-      {report.kind === 'agents' && <Stat label="新拷入角色" items={report.new_agents} />}
-      {report.kind === 'agents' && <Stat label="同 ID 合并的角色" items={report.merged_agents} />}
+      {report.kind === 'agents' && <Stat label={t('workshop.export.statNewAgents')} items={report.new_agents} />}
+      {report.kind === 'agents' && <Stat label={t('workshop.export.statMergedAgents')} items={report.merged_agents} />}
       {report.added_sessions.length > 0 && (
-        <Stat label="补入的新会话" items={report.added_sessions} />
+        <Stat label={t('workshop.export.statAddedSessions')} items={report.added_sessions} />
       )}
       {report.skipped_sessions.length > 0 && (
-        <Stat label="跳过的已存在会话" items={report.skipped_sessions} dim />
+        <Stat label={t('workshop.export.statSkippedSessions')} items={report.skipped_sessions} dim />
       )}
       <p className="eid-report-stat dim" style={{ marginTop: 10 }}>
-        新文件：{report.added_files_count} · 跳过：{report.skipped_files_count}
+        {t('workshop.export.statFiles', { added: report.added_files_count, skipped: report.skipped_files_count })}
       </p>
       {report.errors.length > 0 && (
         <div style={{ marginTop: 10 }}>
-          <strong style={{ color: 'var(--accent-red)' }}>错误（{report.errors.length}）</strong>
+          <strong style={{ color: 'var(--accent-red)' }}>{t('workshop.export.statErrors', { count: report.errors.length })}</strong>
           <ul style={{ margin: 0, paddingLeft: 18 }}>
             {report.errors.map((e, i) => (
               <li key={i} style={{ color: 'var(--accent-red)', fontSize: 12 }}>
@@ -480,18 +491,19 @@ function ImportReportView({ report }: { report: ImportReport }) {
 }
 
 function Stat({ label, items, dim }: { label: string; items: string[]; dim?: boolean }) {
+  const { t } = useI18n()
   if (items.length === 0) return null
   return (
     <p className={`eid-report-stat ${dim ? 'dim' : ''}`}>
-      <strong>{label}（{items.length}）：</strong>
+      <strong>{t('workshop.export.statItemLabel', { label, count: items.length })}</strong>
       <span style={{ marginLeft: 4 }}>{items.join(', ')}</span>
     </p>
   )
 }
 
-function formatDate(iso: string): string {
+function formatDate(iso: string, locale: Locale): string {
   try {
-    return new Date(iso).toLocaleDateString()
+    return new Date(iso).toLocaleDateString(locale === 'en-US' ? 'en-US' : undefined)
   } catch {
     return iso
   }

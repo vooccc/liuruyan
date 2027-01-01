@@ -9,6 +9,7 @@ import {
   type UpdateRuntimeInfo,
 } from '../hooks/useAutoUpdater'
 import { openExternal } from '../lib/externalLinks'
+import { useI18n } from '../i18n'
 
 interface UpdaterContextType {
   phase: UpdatePhase
@@ -47,6 +48,7 @@ const UpdaterContext = createContext<UpdaterContextType | null>(null)
 const SIMULATED_TOTAL_BYTES = 97_120_400
 
 export function UpdaterProvider({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n()
   const realUpdater = useAutoUpdater()
   const [showModal, setShowModal] = useState(false)
   const [simulatedUpdateInfo, setSimulatedUpdateInfo] = useState<UpdateInfo | null>(null)
@@ -101,18 +103,14 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
     setSimulatedUpdateInfo({
       version: nextVer,
       currentVersion: cur,
-      releaseName: `柳如烟 v${nextVer} 正式版`,
+      releaseName: t('compute.updater.simReleaseName', { version: nextVer }),
       date: new Date().toISOString(),
       assetName: `liuruyan_${nextVer}_x64-setup.exe`,
       assetSize: SIMULATED_TOTAL_BYTES,
       sha256: 'cb2d9d70406b3bbe8acb9c51de97da0ce57815dd9406dfb447110e7c18162613',
       downloadUrl: `https://github.com/vooccc/liuruyan/releases/download/v${nextVer}/liuruyan_${nextVer}_x64-setup.exe`,
       htmlUrl: 'https://github.com/vooccc/liuruyan/releases',
-      body: `### ✨ 柳如烟 v${nextVer} 新特性更新
-
-- **🚀 全程自动化无感更新引擎**：应用内后台流式下载、断点续传、SHA-256 安全校验与一键覆盖升级自动重启；
-- **💎 全新版本与更新中心**：精密品牌版本名片、4 步更新流水线、自动化策略开关与历史版本时间轴；
-- **⚡ 网络智能链路加速**：自动探测本地代理并支持官方摘要校验镜像兜底，告别手动前往官网寻找安装包。`,
+      body: t('compute.updater.simReleaseNotes', { version: nextVer }),
     })
     setSimPhase('available')
     setSimTelemetry({
@@ -224,7 +222,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
       error: isSimulated ? null : realUpdater.error,
       statusMessage: isSimulated
         ? simPhase === 'ready'
-          ? '演示更新包已通过 SHA-256 校验并就绪'
+          ? t('compute.updater.simReady')
           : null
         : realUpdater.statusMessage,
       currentInstalledVersion: realUpdater.currentInstalledVersion,

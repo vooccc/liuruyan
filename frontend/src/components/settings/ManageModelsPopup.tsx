@@ -21,6 +21,7 @@ import {
 import { ProviderAvatar } from '../ProviderAvatar'
 import { groupModelsByDefault } from '../../utils/modelGroup'
 import { BACKEND_TAG_LABELS, BACKEND_TAG_COLORS } from '../../utils/inferModelCapabilities'
+import { useI18n, type TranslationKey } from '../../i18n'
 
 /* ============================================================================
    类型
@@ -28,16 +29,23 @@ import { BACKEND_TAG_LABELS, BACKEND_TAG_COLORS } from '../../utils/inferModelCa
 
 type FilterTab = 'all' | 'free' | 'vision' | 'websearch' | 'reasoning' | 'function_calling' | 'embedding' | 'rerank'
 
-const TAB_DEFS: Array<{ id: FilterTab; label: string; hint?: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'free', label: '免费', hint: '仅显示免费模型' },
-  { id: 'vision', label: '视觉' },
-  { id: 'websearch', label: '联网', hint: '支持联网搜索的模型（如 *-online、perplexity sonar）' },
-  { id: 'reasoning', label: '推理' },
-  { id: 'function_calling', label: '工具', hint: '支持函数调用 / tools' },
-  { id: 'embedding', label: '嵌入' },
-  { id: 'rerank', label: '重排' },
+const TAB_DEFS: Array<{ id: FilterTab; labelKey: TranslationKey; hintKey?: TranslationKey }> = [
+  { id: 'all', labelKey: 'manageModels.tab.all' },
+  { id: 'free', labelKey: 'modelTag.free', hintKey: 'manageModels.tab.freeHint' },
+  { id: 'vision', labelKey: 'modelTag.vision' },
+  { id: 'websearch', labelKey: 'modelTag.websearch', hintKey: 'manageModels.tab.websearchHint' },
+  { id: 'reasoning', labelKey: 'modelTag.reasoning' },
+  { id: 'function_calling', labelKey: 'modelTag.function_calling', hintKey: 'manageModels.tab.toolsHint' },
+  { id: 'embedding', labelKey: 'modelTag.embedding' },
+  { id: 'rerank', labelKey: 'modelTag.rerank' },
 ]
+
+const BACKEND_TAG_KEY_MAP: Partial<Record<string, TranslationKey>> = {
+  free: 'modelTag.free',
+  reasoning: 'modelTag.reasoning',
+  vision: 'modelTag.vision',
+  websearch: 'modelTag.websearch',
+}
 
 function matchFilter(m: DiscoveredModel, tab: FilterTab): boolean {
   if (tab === 'all') return true
@@ -71,6 +79,7 @@ interface ManageModelsPopupProps {
 export default function ManageModelsPopup({
   provider, existingIds, onClose, onImported,
 }: ManageModelsPopupProps) {
+  const { t } = useI18n()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [models, setModels] = useState<DiscoveredModel[]>([])
@@ -92,7 +101,7 @@ export default function ManageModelsPopup({
       setModels(res.models)
       setDiscoverStats({ total: res.count, free: res.free_count })
     } catch (e) {
-      setError(e instanceof Error ? e.message : '拉取失败')
+      setError(e instanceof Error ? e.message : t('manageModels.fetchFailed'))
     } finally {
       setLoading(false)
     }
@@ -203,7 +212,7 @@ export default function ManageModelsPopup({
       onImported(diff.toAdd.length)
       setTimeout(onClose, 200)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败')
+      setError(e instanceof Error ? e.message : t('addModel.saveFailed'))
     } finally {
       setImporting(false)
     }
@@ -228,19 +237,17 @@ export default function ManageModelsPopup({
         <header className="lr-mm-header">
           <ProviderAvatar provider={provider} size={22} />
           <div className="lr-mm-header__text">
-            <div className="lr-mm-header__title">{provider.name} · 模型管理</div>
+            <div className="lr-mm-header__title">{t('manageModels.title', { provider: provider.name })}</div>
             <div className="lr-mm-header__sub">
               {!loading && !error && (
                 <>
-                  共 <b>{discoverStats.total}</b> 个模型
-                  {discoverStats.free > 0 && (
-                    <>，其中 <b className="lr-mm-freecount">{discoverStats.free}</b> 个免费</>
-                  )}
+                  {t('manageModels.totalCount', { total: discoverStats.total })}
+                  {discoverStats.free > 0 && t('manageModels.freeCount', { free: discoverStats.free })}
                 </>
               )}
             </div>
           </div>
-          <button type="button" className="lr-mm-close" onClick={onClose} title="关闭 (Esc)">
+          <button type="button" className="lr-mm-close" onClick={onClose} title={t('addProvider.closeTitle')}>
             <X size={16} />
           </button>
         </header>
@@ -253,11 +260,11 @@ export default function ManageModelsPopup({
               type="text"
               autoFocus
               value={query}
-              placeholder="搜索模型 ID / 显示名"
+              placeholder={t('manageModels.searchPlaceholder')}
               onChange={(e) => setQuery(e.target.value)}
             />
             {query && (
-              <button type="button" onClick={() => setQuery('')} title="清空">
+              <button type="button" onClick={() => setQuery('')} title={t('providers.clearSearch')}>
                 <X size={12} />
               </button>
             )}
@@ -271,11 +278,11 @@ export default function ManageModelsPopup({
                 aria-selected={tab === def.id}
                 className={`lr-mm-tab ${tab === def.id ? 'active' : ''}`}
                 onClick={() => setTab(def.id)}
-                title={def.hint}
+                title={def.hintKey ? t(def.hintKey) : undefined}
               >
                 {def.id === 'free' && <Sparkles size={11} />}
                 {def.id === 'all' && <Filter size={11} />}
-                <span>{def.label}</span>
+                <span>{t(def.labelKey)}</span>
                 <span className="lr-mm-tab__count">{counts[def.id]}</span>
               </button>
             ))}
@@ -285,22 +292,26 @@ export default function ManageModelsPopup({
         {/* 批量操作条 */}
         <div className="lr-mm-bulk">
           <span className="lr-mm-bulk__meta">
-            显示 {filtered.length}
+            {t('manageModels.showing', { count: filtered.length })}
             {selected.size > 0 && (
-              <> · 已勾 <b>{selected.size}</b></>
+              <> · {t('manageModels.selected', { count: selected.size })}</>
             )}
             {hasChanges && (
               <span className="lr-mm-bulk__diff">
-                {diff.toAdd.length > 0 && <> · 将加入 <b className="lr-mm-diff-add">+{diff.toAdd.length}</b></>}
-                {diff.toRemove.length > 0 && <> · 将移除 <b className="lr-mm-diff-rm">-{diff.toRemove.length}</b></>}
+                {diff.toAdd.length > 0 && (
+                  <> · {t('manageModels.willAdd')} <b className="lr-mm-diff-add">+{diff.toAdd.length}</b></>
+                )}
+                {diff.toRemove.length > 0 && (
+                  <> · {t('manageModels.willRemove')} <b className="lr-mm-diff-rm">-{diff.toRemove.length}</b></>
+                )}
               </span>
             )}
           </span>
           <div className="lr-mm-bulk__actions">
             <button type="button" className="lr-mm-btn ghost" onClick={selectAllFiltered}
-              disabled={loading || filtered.length === 0}>全选筛选项</button>
+              disabled={loading || filtered.length === 0}>{t('manageModels.selectAllFiltered')}</button>
             <button type="button" className="lr-mm-btn ghost" onClick={clearFilteredSelection}
-              disabled={loading || filtered.length === 0}>取消筛选项</button>
+              disabled={loading || filtered.length === 0}>{t('manageModels.clearFiltered')}</button>
           </div>
         </div>
 
@@ -309,20 +320,20 @@ export default function ManageModelsPopup({
           {loading && (
             <div className="lr-mm-state">
               <Loader2 size={18} className="spin" />
-              <span>正在从 {provider.name} 拉取模型…</span>
+              <span>{t('manageModels.fetching', { provider: provider.name })}</span>
             </div>
           )}
           {error && !loading && (
             <div className="lr-mm-state error">
               <AlertTriangle size={16} />
               <span>{error}</span>
-              <button type="button" className="lr-mm-btn primary" onClick={fetchOnce}>重试</button>
+              <button type="button" className="lr-mm-btn primary" onClick={fetchOnce}>{t('common.retry')}</button>
             </div>
           )}
           {!loading && !error && filtered.length === 0 && (
             <div className="lr-mm-state muted">
               <Globe size={16} />
-              <span>没有匹配的模型</span>
+              <span>{t('manageModels.noMatches')}</span>
             </div>
           )}
           {!loading && !error && (
@@ -340,7 +351,7 @@ export default function ManageModelsPopup({
         {/* 底部确认 */}
         <footer className="lr-mm-footer">
           <div className="lr-mm-footer__actions">
-            <button type="button" className="lr-mm-btn ghost" onClick={onClose} disabled={importing}>取消</button>
+            <button type="button" className="lr-mm-btn ghost" onClick={onClose} disabled={importing}>{t('common.cancel')}</button>
             <button
               type="button"
               className="lr-mm-btn primary"
@@ -349,8 +360,8 @@ export default function ManageModelsPopup({
             >
               {importing ? <Loader2 size={13} className="spin" /> : <Check size={13} />}
               {hasChanges
-                ? <>保存{diff.toAdd.length > 0 && ` +${diff.toAdd.length}`}{diff.toRemove.length > 0 && ` −${diff.toRemove.length}`}</>
-                : '无修改'}
+                ? <>{t('common.save')}{diff.toAdd.length > 0 && ` +${diff.toAdd.length}`}{diff.toRemove.length > 0 && ` −${diff.toRemove.length}`}</>
+                : t('manageModels.noChanges')}
             </button>
           </div>
         </footer>
@@ -378,6 +389,7 @@ function ModelDiscoverList({
   onToggle: (id: string) => void
   onSetSelected: (next: Set<string>) => void
 }) {
+  const { t } = useI18n()
   const groups = useMemo(() => groupModelsByDefault(filtered, providerId), [filtered, providerId])
   const groupKeys = useMemo(() => Object.keys(groups), [groups])
 
@@ -423,15 +435,18 @@ function ModelDiscoverList({
         <span className="lr-mm-row__id">{m.id}</span>
         <span className="lr-mm-row__tags">
           {m.is_free && (
-            <span className="lr-chip lr-chip--free" title={`免费 (${m.free_reason})`}>
-              <Sparkles size={9} strokeWidth={2.5} />免费
+            <span className="lr-chip lr-chip--free" title={t('manageModels.freeWithReason', { reason: m.free_reason || '' })}>
+              <Sparkles size={9} strokeWidth={2.5} />{t('modelTag.free')}
             </span>
           )}
-          {tagsShown.map((t) => (
-            <span key={t} className={`lr-chip lr-chip--cap ${TAG_COLOR_CLASS[t] ?? 'cap-gray'}`}>
-              {TAG_LABELS[t] ?? t}
-            </span>
-          ))}
+          {tagsShown.map((tag) => {
+            const labelKey = BACKEND_TAG_KEY_MAP[tag]
+            return (
+              <span key={tag} className={`lr-chip lr-chip--cap ${TAG_COLOR_CLASS[tag] ?? 'cap-gray'}`}>
+                {labelKey ? t(labelKey) : (TAG_LABELS[tag] ?? tag)}
+              </span>
+            )
+          })}
           {m.context_length && (
             <span className="lr-chip lr-chip--cap cap-gray">
               {m.context_length >= 1000000
@@ -440,8 +455,8 @@ function ModelDiscoverList({
             </span>
           )}
         </span>
-        {willAdd && <span className="lr-mm-row__badge add">将加入</span>}
-        {willRemove && <span className="lr-mm-row__badge rm">将移除</span>}
+        {willAdd && <span className="lr-mm-row__badge add">{t('manageModels.willAdd')}</span>}
+        {willRemove && <span className="lr-mm-row__badge rm">{t('manageModels.willRemove')}</span>}
       </button>
     )
   }
@@ -499,9 +514,13 @@ function ModelDiscoverList({
                 type="button"
                 className={`lr-mm-group__pickall ${state === 'all' ? 'is-all' : state === 'partial' ? 'is-partial' : ''}`}
                 onClick={(e) => toggleGroupSelection(gk, e)}
-                title={state === 'all' ? '取消选择本组' : '选择本组全部'}
+                title={state === 'all' ? t('manageModels.groupUnselectTitle') : t('manageModels.groupSelectTitle')}
               >
-                {state === 'all' ? '取消本组' : state === 'partial' ? '全选本组' : '选本组'}
+                {state === 'all'
+                  ? t('manageModels.groupUnselect')
+                  : state === 'partial'
+                    ? t('manageModels.groupSelectAll')
+                    : t('manageModels.groupPick')}
               </button>
             </div>
             {!isCollapsed && (

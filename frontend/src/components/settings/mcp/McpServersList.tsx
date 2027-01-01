@@ -16,6 +16,7 @@ import {
 import type { MCPServerListItem, MCPServerState } from '../../../api/mcp'
 import { useConfirmDialog } from '../../ConfirmDialog'
 import McpServerIcon from './McpServerIcon'
+import { useI18n, t as tGlobal } from '../../../i18n'
 
 interface Props {
   servers: MCPServerListItem[]
@@ -38,9 +39,10 @@ export default function McpServersList({
   onReauth,
   onPickFromCatalog,
 }: Props) {
+  const { t: tr } = useI18n()
   if (loading && servers.length === 0) {
     return (
-      <div className="mcp-skeleton-list" aria-busy="true" aria-label="加载 MCP 服务列表">
+      <div className="mcp-skeleton-list" aria-busy="true" aria-label={tr('settingsCore.mcp.loadingListAria')}>
         {[0, 1, 2].map((idx) => (
           <div key={idx} className="mcp-skeleton-card" />
         ))}
@@ -54,13 +56,13 @@ export default function McpServersList({
         <div className="mcp-empty-icon" aria-hidden="true">
           <Plug size={20} strokeWidth={1.7} />
         </div>
-        <h3 className="mcp-empty-title">尚未接入 MCP 服务</h3>
+        <h3 className="mcp-empty-title">{tr('settingsCore.mcp.emptyTitle')}</h3>
         <p className="mcp-empty-sub">
-          从发现市场一键安装精选服务，或手动添加自定义 stdio / HTTP MCP Server，扩展角色的工具能力。
+          {tr('settingsCore.mcp.emptySub')}
         </p>
         <button type="button" className="mcp-btn mcp-btn-primary" onClick={onPickFromCatalog}>
           <Compass size={14} />
-          <span>浏览发现市场</span>
+          <span>{tr('settingsCore.mcp.browseCatalogBtn')}</span>
         </button>
       </div>
     )
@@ -93,6 +95,7 @@ interface CardProps {
 }
 
 function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: CardProps) {
+  const { t: tr } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [toolFilter, setToolFilter] = useState('')
@@ -170,7 +173,7 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
               <span className="mcp-transport-chip">{transportLabel}</span>
               {isAgentScoped ? (
                 <span className="mcp-scope-chip">
-                  仅限 {config.agents.length} 角色
+                  仅限 {config.agents.length} {tr('settingsCore.perm.agentsUnit')}
                 </span>
               ) : null}
             </div>
@@ -195,10 +198,10 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
               className="mcp-reauth-btn"
               disabled={busy}
               onClick={() => void runBusy(() => onReauth(item.server_id))}
-              title="前往 OAuth 授权"
+              title={tr('settingsCore.mcp.reauthTitle')}
             >
               <KeyRound size={12.5} />
-              <span>去授权</span>
+              <span>{tr('settingsCore.mcp.reauthBtn')}</span>
             </button>
           ) : null}
 
@@ -206,11 +209,11 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
             type="button"
             className={`mcp-tools-trigger ${expanded ? 'is-open' : ''}`}
             onClick={() => setExpanded((v) => !v)}
-            title={expanded ? '收起工具列表' : '查看已暴露的工具'}
+            title={expanded ? tr('settingsCore.mcp.collapseToolsTitle') : tr('settingsCore.mcp.expandToolsTitle')}
             aria-expanded={expanded}
           >
             <Wrench size={12} />
-            <span>{tools.length} 工具</span>
+            <span>{tools.length} {tr('settingsCore.tools.title')}</span>
             <ChevronDown size={13} className="mcp-tools-chevron" />
           </button>
 
@@ -220,11 +223,11 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
             type="button"
             role="switch"
             aria-checked={Boolean(config.enabled)}
-            aria-label={config.enabled ? `禁用 ${item.server_id}` : `启用 ${item.server_id}`}
+            aria-label={config.enabled ? tr('settingsCore.mcp.disableServerAria', { id: item.server_id }) : tr('settingsCore.mcp.enableServerAria', { id: item.server_id })}
             className={`mcp-switch ${config.enabled ? 'is-on' : ''}`}
             disabled={busy}
             onClick={() => void runBusy(() => onToggle(item.server_id, !config.enabled))}
-            title={config.enabled ? '点击禁用' : '点击启用'}
+            title={config.enabled ? tr('settingsCore.mcp.clickToDisable') : tr('settingsCore.mcp.clickToEnable')}
           >
             <span className="mcp-switch-thumb" />
           </button>
@@ -234,8 +237,8 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
             className="mcp-icon-btn"
             disabled={busy || !config.enabled}
             onClick={() => void runBusy(() => onRestart(item.server_id))}
-            title="重启服务"
-            aria-label={`重启 ${item.server_id}`}
+            title={tr('settingsCore.mcp.restartTitle')}
+            aria-label={tr('settingsCore.mcp.restartAria', { id: item.server_id })}
           >
             {busy ? <Loader2 size={14} className="mcp-spin" /> : <RotateCw size={14} />}
           </button>
@@ -246,17 +249,17 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
             disabled={busy}
             onClick={async () => {
               const ok = await askConfirm(
-                '删除 MCP server',
-                `删除 MCP server 「${item.server_id}」？`,
+                tr('settingsCore.mcp.deleteConfirmTitle'),
+                tr('settingsCore.mcp.deleteConfirmMessage', { id: item.server_id }),
                 'danger',
-                '删除',
+                tr('settingsCore.common.delete'),
               )
               if (ok) {
                 void runBusy(() => onDelete(item.server_id))
               }
             }}
-            title="删除服务"
-            aria-label={`删除 ${item.server_id}`}
+            title={tr('settingsCore.mcp.deleteTitle')}
+            aria-label={tr('settingsCore.mcp.deleteAria', { id: item.server_id })}
           >
             <Trash2 size={14} />
           </button>
@@ -282,14 +285,14 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
                   type="text"
                   value={toolFilter}
                   onChange={(e) => setToolFilter(e.target.value)}
-                  placeholder={`筛选 ${tools.length} 个工具…`}
+                  placeholder={tr('settingsCore.mcp.filterToolsPlaceholder', { count: tools.length })}
                 />
                 {toolFilter ? (
                   <button
                     type="button"
                     className="mcp-drawer-search-clear"
                     onClick={() => setToolFilter('')}
-                    aria-label="清空筛选"
+                    aria-label={tr('settingsCore.mcp.clearFilterAria')}
                   >
                     <X size={11.5} />
                   </button>
@@ -299,9 +302,9 @@ function ServerCard({ item, iconUrl, onToggle, onRestart, onDelete, onReauth }: 
           </div>
 
           {tools.length === 0 ? (
-            <p className="mcp-drawer-empty">此服务目前未暴露任何工具。</p>
+            <p className="mcp-drawer-empty">{tr('settingsCore.mcp.noToolsExposed')}</p>
           ) : filteredTools.length === 0 ? (
-            <p className="mcp-drawer-empty">未找到匹配「{toolFilter}」的工具。</p>
+            <p className="mcp-drawer-empty">{tr('settingsCore.mcp.noMatchingTools', { query: toolFilter })}</p>
           ) : (
             <ul className="mcp-tool-grid">
               {filteredTools.map((t) => (
@@ -331,14 +334,14 @@ const STATE_META: Record<
   MCPServerState | 'disabled',
   { label: string; tone: StateTone; spinning?: boolean }
 > = {
-  running: { label: '运行中', tone: 'running' },
-  starting: { label: '启动中', tone: 'starting', spinning: true },
-  stopping: { label: '停止中', tone: 'starting', spinning: true },
-  idle: { label: '待机', tone: 'idle' },
-  disabled: { label: '已禁用', tone: 'idle' },
-  degraded: { label: '异常', tone: 'error' },
-  needs_oauth: { label: '待授权', tone: 'warn' },
-  needs_reauth: { label: '需重授权', tone: 'warn' },
+  running: { get label() { return tGlobal('settingsCore.mcp.statRunning') }, tone: 'running' },
+  starting: { get label() { return tGlobal('settingsCore.mcp.stateStarting') }, tone: 'starting', spinning: true },
+  stopping: { get label() { return tGlobal('settingsCore.mcp.stateStopping') }, tone: 'starting', spinning: true },
+  idle: { get label() { return tGlobal('settingsCore.mcp.stateIdle') }, tone: 'idle' },
+  disabled: { get label() { return tGlobal('settingsCore.mcp.stateDisabled') }, tone: 'idle' },
+  degraded: { get label() { return tGlobal('settingsCore.mcp.stateDegraded') }, tone: 'error' },
+  needs_oauth: { get label() { return tGlobal('settingsCore.mcp.stateNeedsOauth') }, tone: 'warn' },
+  needs_reauth: { get label() { return tGlobal('settingsCore.mcp.stateNeedsReauth') }, tone: 'warn' },
 }
 
 function StatePill({ state }: { state: MCPServerState | 'disabled' }) {

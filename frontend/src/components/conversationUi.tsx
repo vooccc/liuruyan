@@ -1,5 +1,6 @@
 import { Check, Copy, PenLine, Trash2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { useI18n } from '../i18n'
 
 interface ConversationMessageMetaProps {
   className: string
@@ -47,12 +48,13 @@ interface CopyMessageButtonProps {
 export function CopyMessageButton({
   copied,
   onCopy,
-  title = '复制',
+  title,
 }: CopyMessageButtonProps) {
+  const { t } = useI18n()
   return (
-    <button className="msg-action-btn" onClick={onCopy} title={title}>
+    <button className="msg-action-btn" onClick={onCopy} title={title ?? t('chat.msg.copy')}>
       {copied ? <Check size={14} /> : <Copy size={14} />}
-      {copied ? '已复制' : ''}
+      {copied ? t('chat.msg.copied') : ''}
     </button>
   )
 }
@@ -72,14 +74,15 @@ export function InplaceEditButton({
   onInplaceEdit,
   active,
   disabled,
-  title = '编辑本条消息（不截断、不影响之后对话）',
+  title,
 }: InplaceEditButtonProps) {
+  const { t } = useI18n()
   return (
     <button
       className={`msg-action-btn ${active ? 'is-active' : ''}`}
       onClick={onInplaceEdit}
       disabled={disabled}
-      title={title}
+      title={title ?? t('chat.msg.editDefaultTitle')}
     >
       <PenLine size={14} />
     </button>
@@ -97,14 +100,15 @@ interface RollbackMessageButtonProps {
 export function RollbackMessageButton({
   onRollback,
   disabled,
-  title = '回滚到此处（删除该条及之后所有消息）',
+  title,
 }: RollbackMessageButtonProps) {
+  const { t } = useI18n()
   return (
     <button
       className="msg-action-btn"
       onClick={onRollback}
       disabled={disabled}
-      title={title}
+      title={title ?? t('chat.msg.rollbackTitle')}
     >
       <Undo2 size={14} />
     </button>
@@ -127,14 +131,15 @@ interface DeleteMessageButtonProps {
 export function DeleteMessageButton({
   onDelete,
   disabled,
-  title = '删除此条（不影响之后对话）',
+  title,
 }: DeleteMessageButtonProps) {
+  const { t } = useI18n()
   return (
     <button
       className="msg-action-btn"
       onClick={onDelete}
       disabled={disabled}
-      title={title}
+      title={title ?? t('chat.msg.deleteTitle')}
     >
       <Trash2 size={14} />
     </button>

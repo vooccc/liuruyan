@@ -27,6 +27,7 @@ import {
   type EmbeddingStatsResponse,
   type EmbeddingTestResult,
 } from '../../api/embedding'
+import { useI18n } from '../../i18n'
 
 /**
  * 设置 → 长期记忆（Embedding 向量语义检索，v2 极简卡片布局）。
@@ -35,6 +36,7 @@ import {
  * 与辅助功能下的 TTSPane / 流式语音 / 语音转写保持一致的视觉密度与质感。
  */
 export default function EmbeddingSettings() {
+  const { t } = useI18n()
   const [data, setData] = useState<EmbeddingConfigResponse | null>(null)
   const [stats, setStats] = useState<EmbeddingStatsResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -160,7 +162,7 @@ export default function EmbeddingSettings() {
     return (
       <div className="tts-v2-state">
         <Loader2 size={16} className="spin" />
-        <span>加载长期记忆向量配置…</span>
+        <span>{t('settingsOps.emb.loading')}</span>
       </div>
     )
   }
@@ -169,9 +171,9 @@ export default function EmbeddingSettings() {
     return (
       <div className="tts-v2-state is-err">
         <AlertCircle size={16} />
-        <span>加载失败：{loadErr ?? '未知错误'}</span>
+        <span>{t('settingsOps.common.loadFailedDetail', { err: loadErr ?? t('settingsOps.common.unknownError') })}</span>
         <button type="button" className="tts-v2-btn" onClick={refresh}>
-          重试
+          {t('settingsOps.common.retry')}
         </button>
       </div>
     )
@@ -190,20 +192,20 @@ export default function EmbeddingSettings() {
             <Brain size={17} />
           </span>
           <div>
-            <h2>长期记忆 · 向量检索</h2>
-            <p>将 recall_memory 从字面匹配升级为语义近邻；关闭时自动回落 BM25。</p>
+            <h2>{t('settingsOps.emb.title')}</h2>
+            <p>{t('settingsOps.emb.desc')}</p>
           </div>
         </div>
         <div className="tts-v2-head-right">
           <span className="embedding-v2-stat-pill">
-            <Database size={12} /> {totalVectors.toLocaleString()} 条向量
+            <Database size={12} /> {t('settingsOps.emb.vectorCount', { count: totalVectors.toLocaleString() })}
           </span>
           {isReady && (
             <span className="embedding-v2-stat-pill ok">
               <Sparkles size={12} /> {shortModel(cfg.model)} · {cfg.dim}d
             </span>
           )}
-          <label className="tts-v2-switch" title={cfg.enabled ? '点击关闭向量语义检索' : '点击启用向量语义检索'}>
+          <label className="tts-v2-switch" title={cfg.enabled ? t('settingsOps.emb.switchOnTitle') : t('settingsOps.emb.switchOffTitle')}>
             <input
               type="checkbox"
               checked={cfg.enabled}
@@ -211,7 +213,7 @@ export default function EmbeddingSettings() {
               onChange={(e) => void toggleEnabled(e.target.checked)}
             />
             <span className="tts-v2-switch-track" />
-            <span className="tts-v2-switch-text">{cfg.enabled ? '已启用' : '未启用'}</span>
+            <span className="tts-v2-switch-text">{cfg.enabled ? t('settingsOps.common.enabled') : t('settingsOps.emb.notEnabled')}</span>
           </label>
         </div>
       </header>
@@ -219,13 +221,13 @@ export default function EmbeddingSettings() {
       {/* ── 卡片 1：服务商与连接配置（融合快捷选择 + 2 列网格 + 单行测试/保存栏）── */}
       <section className="tts-v2-card">
         <div className="tts-v2-row-between">
-          <span className="tts-v2-card-title">向量服务配置</span>
+          <span className="tts-v2-card-title">{t('settingsOps.emb.cardConfigTitle')}</span>
           {data.eligible_providers.length === 0 ? (
             <span className="tts-v2-field-hint">
-              请先到 <strong>模型服务</strong> 配置 OpenAI 兼容服务商，或手动填写下方端点
+              {t('settingsOps.emb.noProviderLead')} <strong>{t('settingsOps.emb.noProviderStrong')}</strong> {t('settingsOps.emb.noProviderTail')}
             </span>
           ) : (
-            <span className="tts-v2-field-hint">快捷套用服务商推荐配置，也可下方自定义</span>
+            <span className="tts-v2-field-hint">{t('settingsOps.emb.hasProviderHint')}</span>
           )}
         </div>
 
@@ -240,7 +242,7 @@ export default function EmbeddingSettings() {
         <div className="tts-v2-form">
           <div className="tts-v2-grid-2">
             <div className="tts-v2-field">
-              <span className="tts-v2-field-label">Base URL（不含 /embeddings）</span>
+              <span className="tts-v2-field-label">{t('settingsOps.emb.baseUrlLabel')}</span>
               <input
                 className="tts-v2-input"
                 type="text"
@@ -264,7 +266,7 @@ export default function EmbeddingSettings() {
                   type="button"
                   className="tts-v2-icon-btn"
                   onClick={() => setShowApiKey((v) => !v)}
-                  title={showApiKey ? '隐藏' : '显示'}
+                  title={showApiKey ? t('settingsOps.common.hide') : t('settingsOps.common.show')}
                 >
                   {showApiKey ? <Eye size={14} /> : <EyeOff size={14} />}
                 </button>
@@ -274,7 +276,7 @@ export default function EmbeddingSettings() {
 
           <div className="embedding-v2-model-row">
             <div className="tts-v2-field">
-              <span className="tts-v2-field-label">Embedding 模型</span>
+              <span className="tts-v2-field-label">{t('settingsOps.emb.modelLabel')}</span>
               <input
                 className="tts-v2-input"
                 type="text"
@@ -285,7 +287,7 @@ export default function EmbeddingSettings() {
             </div>
 
             <div className="tts-v2-field">
-              <span className="tts-v2-field-label">向量维度</span>
+              <span className="tts-v2-field-label">{t('settingsOps.emb.dimLabel')}</span>
               <input
                 className="tts-v2-input embedding-v2-dim-input"
                 type="number"
@@ -310,7 +312,7 @@ export default function EmbeddingSettings() {
               disabled={testing || !draft.base_url || !draft.api_key || !draft.model || !draft.dim}
             >
               {testing ? <Loader2 size={13} className="spin" /> : <Zap size={13} />}
-              测试连通
+              {t('settingsOps.emb.testBtn')}
             </button>
             {testResult && (
               <TestResultPill
@@ -333,7 +335,7 @@ export default function EmbeddingSettings() {
               onClick={saveDraft}
             >
               {saving ? <Loader2 size={13} className="spin" /> : null}
-              {hasUnsaved ? '保存配置' : '已同步'}
+              {hasUnsaved ? t('settingsOps.common.saveConfig') : t('settingsOps.common.synced')}
             </button>
           </div>
         </div>
@@ -344,17 +346,17 @@ export default function EmbeddingSettings() {
         <section className="tts-v2-card">
           <div className="tts-v2-row-between">
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              <span className="tts-v2-card-title">向量库总览</span>
-              <span className="tts-v2-field-hint">共 {stats.buckets.length} 个分桶</span>
+              <span className="tts-v2-card-title">{t('settingsOps.emb.cardBucketsTitle')}</span>
+              <span className="tts-v2-field-hint">{t('settingsOps.emb.bucketsCount', { count: stats.buckets.length })}</span>
             </div>
             <button
               type="button"
               className="tts-v2-btn embedding-btn-mini"
               onClick={() => void refresh()}
-              title="刷新统计"
+              title={t('settingsOps.emb.refreshStatsTitle')}
             >
               <RefreshCw size={12} />
-              刷新
+              {t('settingsOps.common.refresh')}
             </button>
           </div>
           <BucketDashboard
@@ -367,7 +369,7 @@ export default function EmbeddingSettings() {
       ) : stats && cfg.enabled ? (
         <div className="tts-v2-muted-note">
           <Database size={13} style={{ verticalAlign: -2, marginRight: 6 }} />
-          还没有向量索引；角色沉淀新记忆后会自动建立，或后续可在此一键全量重算。
+          {t('settingsOps.emb.emptyVectorsNote')}
         </div>
       ) : null}
     </div>
@@ -387,6 +389,7 @@ function ProviderSelect({
   selectedId: string | null
   onSelect: (p: EmbeddingEligibleProvider) => void
 }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const selected = providers.find((p) => p.id === selectedId) ?? null
@@ -412,7 +415,7 @@ function ProviderSelect({
         {selected ? (
           <ProviderRowInline provider={selected} />
         ) : (
-          <span className="embedding-provider-placeholder">点击选择快捷 Provider（如硅基流动免费 bge-m3）…</span>
+          <span className="embedding-provider-placeholder">{t('settingsOps.emb.providerPlaceholder')}</span>
         )}
         <ChevronDown size={14} className="embedding-provider-chevron" />
       </button>
@@ -439,7 +442,7 @@ function ProviderSelect({
                   onSelect(p)
                   setOpen(false)
                 }}
-                title={disabled ? '该 provider 还没配 API Key — 请到「模型服务」填写' : undefined}
+                title={disabled ? t('settingsOps.emb.providerNoKeyTitle') : undefined}
               >
                 <ProviderRowInline provider={p} showStatus />
                 {isSel && <CheckCircle2 size={14} className="embedding-provider-check" />}
@@ -459,27 +462,28 @@ function ProviderRowInline({
   provider: EmbeddingEligibleProvider
   showStatus?: boolean
 }) {
+  const { t } = useI18n()
   const isFree = provider.id === 'siliconflow'
   return (
     <div className="embedding-provider-inline">
       <span className="embedding-provider-inline-name">{provider.name}</span>
-      {isFree && <span className="embedding-provider-free">免费</span>}
+      {isFree && <span className="embedding-provider-free">{t('settingsOps.emb.freeTag')}</span>}
       {provider.recommended ? (
         <>
           <span className="embedding-provider-inline-sep">·</span>
           <code className="embedding-provider-inline-model">
             {shortModel(provider.recommended.model)}
           </code>
-          <span className="embedding-provider-inline-dim">{provider.recommended.dim}维</span>
+          <span className="embedding-provider-inline-dim">{t('settingsOps.emb.dimUnit', { dim: provider.recommended.dim })}</span>
         </>
       ) : (
         <>
           <span className="embedding-provider-inline-sep">·</span>
-          <span className="embedding-provider-inline-no-rec">需手填模型</span>
+          <span className="embedding-provider-inline-no-rec">{t('settingsOps.emb.manualModel')}</span>
         </>
       )}
       {showStatus && !provider.has_api_key && (
-        <span className="embedding-provider-inline-warn">未配 Key</span>
+        <span className="embedding-provider-inline-warn">{t('settingsOps.common.noKey')}</span>
       )}
     </div>
   )
@@ -497,10 +501,11 @@ function TestResultPill({
   result: EmbeddingTestResult
   onAutoFixDim: (d: number) => void
 }) {
+  const { t } = useI18n()
   if (result.ok) {
     return (
       <span className="embedding-test-pill ok">
-        <CheckCircle2 size={12} /> 连通 · {result.dim} 维 · {result.elapsed_ms}ms
+        <CheckCircle2 size={12} /> {t('settingsOps.emb.testOk', { dim: result.dim, ms: result.elapsed_ms })}
       </span>
     )
   }
@@ -509,14 +514,14 @@ function TestResultPill({
   return (
     <span className="embedding-test-pill err">
       <AlertCircle size={12} />
-      <span>{result.error || '失败'}</span>
+      <span>{result.error || t('settingsOps.emb.testFailed')}</span>
       {dimMismatch && (
         <button
           type="button"
           className="embedding-test-fix"
           onClick={() => onAutoFixDim(result.dim)}
         >
-          改为 {result.dim} 维
+          {t('settingsOps.emb.autoFixDim', { dim: result.dim })}
         </button>
       )}
     </span>
@@ -543,6 +548,7 @@ function BucketDashboard({
   isReady: boolean
   onAfterReindex?: () => void
 }) {
+  const { t } = useI18n()
   const sorted = [...buckets].sort((a, b) => b.count - a.count)
   const max = Math.max(1, ...sorted.map((b) => b.count))
   const [activeKey, setActiveKey] = useState<string | null>(null)
@@ -642,7 +648,7 @@ function BucketDashboard({
                 ...r,
                 [key]: {
                   ok: false,
-                  text: `已取消 · 已处理 ${cur.processed}/${cur.total}（成功 ${cur.succeeded} · 失败 ${cur.failed}）`,
+                  text: t('settingsOps.emb.reindexCanceled', { processed: cur.processed, total: cur.total, succeeded: cur.succeeded, failed: cur.failed }),
                 },
               }))
             }
@@ -683,15 +689,15 @@ function BucketDashboard({
             <div className="embedding-bucket-row">
               <div className="embedding-bucket-name">
                 <span className={`embedding-bucket-tag ${b.scope === 'shared' ? 'shared' : 'private'}`}>
-                  {b.scope === 'shared' ? '共享' : '私有'}
+                  {b.scope === 'shared' ? t('settingsOps.emb.scopeShared') : t('settingsOps.emb.scopePrivate')}
                 </span>
                 <span className="embedding-bucket-id">
-                  {b.scope === 'shared' ? '所有角色共用' : b.agent_id}
+                  {b.scope === 'shared' ? t('settingsOps.emb.scopeSharedDesc') : b.agent_id}
                 </span>
               </div>
               <div className="embedding-bucket-count">
                 <strong>{b.count.toLocaleString()}</strong>
-                <span>条 · {sharePct}%</span>
+                <span>{t('settingsOps.emb.bucketCountShare', { pct: sharePct })}</span>
               </div>
             </div>
 
@@ -739,10 +745,10 @@ function BucketDashboard({
                   type="button"
                   className="embedding-btn-ghost embedding-btn-mini embedding-btn-danger"
                   onClick={() => onCancel(key)}
-                  title="取消重算（已处理的部分仍有效）"
+                  title={t('settingsOps.emb.cancelReindexTitle')}
                 >
                   <X size={11} />
-                  取消
+                  {t('settingsOps.common.cancel')}
                 </button>
               ) : (
                 <button
@@ -753,13 +759,13 @@ function BucketDashboard({
                   title={
                     isReady
                       ? activeKey
-                        ? '另一个分桶正在重算'
-                        : '用当前配置重算所有向量'
-                      : '先启用并完整配置 embedding'
+                        ? t('settingsOps.emb.reindexTitleBusy')
+                        : t('settingsOps.emb.reindexTitleReady')
+                      : t('settingsOps.emb.reindexTitleNotReady')
                   }
                 >
                   <RefreshCw size={11} />
-                  重算
+                  {t('settingsOps.emb.reindexBtn')}
                 </button>
               )}
             </div>

@@ -39,6 +39,7 @@ import { installSmartScrollbar } from './lib/smartScrollbar'
 import { registerPWA } from './remote/pwa'
 import { initTheme } from './theme'
 import { initDisplayPrefs } from './displayPrefs'
+import { initI18n, t, useI18n } from './i18n'
 import { Agent, ensureDefaultAgent } from './api/chat'
 
 // 路径 A：仅在开发环境或显式开启时启用前端遥测，避免生产包捕获全部 200 OK 轮询造成 50MB+ 磁盘风暴。
@@ -59,9 +60,10 @@ installExternalLinkInterceptor()
 // 全局智能悬浮滚动条：所有可滚容器统一获得「滚动/靠近边缘即显、静置 950ms 平滑淡隐」体验
 installSmartScrollbar()
 
-// 主题与显示偏好：在 React 首次挂载前一次性写入完整 CSS 变量，并注册快捷键与多窗口同步
+// 主题、显示偏好与界面语言：在 React 首次挂载前一次性初始化，并注册快捷键与多窗口同步
 initTheme()
 initDisplayPrefs()
+initI18n()
 
 // M8a：PWA Service Worker 注册。
 // 仅在普通浏览器（runtime.kind === 'web'）注册；Tauri 桌面壳 / VSCode webview 自动跳过。
@@ -181,9 +183,9 @@ class AppErrorBoundary extends Component<
             background: 'var(--bg-secondary, #161b22)',
           }}
         >
-          <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>界面遇到了意外错误</h2>
+          <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>{t('workshop.errorBoundary.title')}</h2>
           <p style={{ margin: '0 0 12px', fontSize: 13, opacity: 0.8 }}>
-            你的本地对话与记忆数据未受影响，点击下方按钮可立即恢复界面。
+            {t('workshop.errorBoundary.desc')}
           </p>
           <pre
             style={{
@@ -213,7 +215,7 @@ class AppErrorBoundary extends Component<
                 cursor: 'pointer',
               }}
             >
-              尝试恢复
+              {t('workshop.errorBoundary.tryRecover')}
             </button>
             <button
               type="button"
@@ -228,7 +230,7 @@ class AppErrorBoundary extends Component<
                 cursor: 'pointer',
               }}
             >
-              重新加载界面
+              {t('workshop.errorBoundary.reload')}
             </button>
           </div>
         </div>
@@ -238,6 +240,7 @@ class AppErrorBoundary extends Component<
 }
 
 function RemoteAuthGate({ onUnlocked }: { onUnlocked: () => void }) {
+  const { t: tr } = useI18n()
   const [tokenInput, setTokenInput] = useState('')
   const [remember, setRemember] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -262,13 +265,13 @@ function RemoteAuthGate({ onUnlocked }: { onUnlocked: () => void }) {
         credentials: 'same-origin',
       })
       if (!res.ok) {
-        setErrMsg('访问令牌无效，请在桌面端「设置 → 远程访问」查看正确令牌。')
+        setErrMsg(tr('workshop.authGate.invalidToken'))
         return
       }
       setApiToken(trimmed, remember)
       onUnlocked()
     } catch {
-      setErrMsg('无法连接后端服务，请检查网络或确认主机已开启远程访问。')
+      setErrMsg(tr('workshop.authGate.connectFailed'))
     } finally {
       setSubmitting(false)
     }
@@ -297,15 +300,15 @@ function RemoteAuthGate({ onUnlocked }: { onUnlocked: () => void }) {
           background: 'var(--bg-secondary, #161b22)',
         }}
       >
-        <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>柳如烟 · 访问验证</h2>
+        <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>{tr('workshop.authGate.title')}</h2>
         <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--text-secondary, #8b949e)' }}>
-          当前连接受访问令牌保护。请粘贴桌面端「设置 → 远程访问」中显示的访问令牌。
+          {tr('workshop.authGate.desc')}
         </p>
         <input
           type="password"
           value={tokenInput}
           onChange={(e) => setTokenInput(e.target.value)}
-          placeholder="输入访问令牌…"
+          placeholder={tr('workshop.authGate.placeholder')}
           autoComplete="current-password"
           style={{
             width: '100%',
@@ -324,7 +327,7 @@ function RemoteAuthGate({ onUnlocked }: { onUnlocked: () => void }) {
             checked={remember}
             onChange={(e) => setRemember(e.target.checked)}
           />
-          在本设备记住访问令牌
+          {tr('workshop.authGate.remember')}
         </label>
         {errMsg && (
           <div style={{ color: 'var(--accent-red, #f85149)', fontSize: 12.5, marginBottom: 12 }}>
@@ -345,7 +348,7 @@ function RemoteAuthGate({ onUnlocked }: { onUnlocked: () => void }) {
             cursor: submitting ? 'wait' : 'pointer',
           }}
         >
-          {submitting ? '验证中…' : '验证并进入'}
+          {submitting ? tr('workshop.authGate.verifying') : tr('workshop.authGate.submit')}
         </button>
       </form>
     </div>

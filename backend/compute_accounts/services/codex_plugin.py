@@ -48,6 +48,8 @@ try:
 except Exception:
     _zstd = None  # type: ignore[assignment]
 
+from liuruyan.llm.clients.openai_responses import ResponsesReasoningFormatter
+
 from .base import (
     BaseAccountAdapter,
     TRANSIENT_TRANSPORT_RETRY_DELAYS,
@@ -1780,6 +1782,7 @@ class CodexAdapter(BaseAccountAdapter):
             terminal_done = False
             attempt_had_thinking = False
             attempt_has_output = False
+            reasoning_fmt = ResponsesReasoningFormatter()
 
             def _get_slot(event: Dict[str, Any], item: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
                 key = ""
@@ -1886,6 +1889,7 @@ class CodexAdapter(BaseAccountAdapter):
                             if etype == "response.output_text.delta":
                                 delta = event.get("delta")
                                 if isinstance(delta, str) and delta:
+                                    reasoning_fmt.reset_segment()
                                     streamed_text += delta
                                     attempt_has_output = True
                                     has_effective_output = True
@@ -1896,20 +1900,30 @@ class CodexAdapter(BaseAccountAdapter):
                                 if isinstance(final_txt, str) and final_txt.startswith(streamed_text):
                                     tail = final_txt[len(streamed_text):]
                                     if tail:
+                                        reasoning_fmt.reset_segment()
                                         streamed_text += tail
                                         attempt_has_output = True
                                         has_effective_output = True
                                         yield {"type": "delta", "content": tail}
 
-                            elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
-                                delta = event.get("delta")
-                                if isinstance(delta, str) and delta:
+                            elif etype in (
+                                "response.reasoning_summary_part.added",
+                                "response.reasoning_summary_part.done",
+                                "response.reasoning_summary_text.delta",
+                                "response.reasoning_summary_text.done",
+                                "response.reasoning_text.delta",
+                                "response.reasoning_text.done",
+                            ):
+                                out_text = reasoning_fmt.handle_event(etype, event)
+                                if out_text:
                                     attempt_had_thinking = True
-                                    yield {"type": "thinking", "content": delta}
+                                    yield {"type": "thinking", "content": out_text}
 
                             elif etype == "response.output_item.added":
                                 item = event.get("item")
-                                if isinstance(item, dict) and item.get("type") == "function_call":
+                                if isinstance(item, dict) and item.get("type") == "reasoning":
+                                    reasoning_fmt.mark_boundary()
+                                elif isinstance(item, dict) and item.get("type") == "function_call":
                                     _, slot = _get_slot(event, item)
                                     if item.get("call_id"):
                                         slot["call_id"] = str(item["call_id"])
@@ -1942,7 +1956,9 @@ class CodexAdapter(BaseAccountAdapter):
                                 if not isinstance(item, dict):
                                     continue
                                 itype = item.get("type")
-                                if itype == "function_call":
+                                if itype == "reasoning":
+                                    reasoning_fmt.mark_boundary()
+                                elif itype == "function_call":
                                     key, slot = _get_slot(event, item)
                                     if item.get("call_id"):
                                         slot["call_id"] = str(item["call_id"])
@@ -1952,6 +1968,7 @@ class CodexAdapter(BaseAccountAdapter):
                                         slot["arguments"] = item["arguments"]
                                     tc_ev = _emit_slot(key)
                                     if tc_ev:
+                                        reasoning_fmt.reset_segment()
                                         attempt_has_output = True
                                         has_effective_output = True
                                         yield tc_ev
@@ -1968,6 +1985,7 @@ class CodexAdapter(BaseAccountAdapter):
                                         if started is None:
                                             started = started_by_id
                                     if ws_note:
+                                        reasoning_fmt.note_external_thinking(ws_note)
                                         attempt_had_thinking = True
                                         chunk: Dict[str, Any] = {"type": "thinking", "content": ws_note}
                                         if isinstance(started, float):
@@ -1984,6 +2002,7 @@ class CodexAdapter(BaseAccountAdapter):
                                         if full_msg and full_msg.startswith(streamed_text):
                                             tail = full_msg[len(streamed_text):]
                                             if tail:
+                                                reasoning_fmt.reset_segment()
                                                 streamed_text += tail
                                                 attempt_has_output = True
                                                 has_effective_output = True

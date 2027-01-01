@@ -18,7 +18,7 @@
 import { useEffect, useCallback, useRef } from 'react'
 import { API_BASE } from '../api/base'
 import { startPolling } from '../lib/pollingLoop'
-import { useTasksStore, subscribeTasksChanged, type Task } from '../stores/tasksStore'
+import { useTasksStore, subscribeTasksChanged, getTasksWriteSeq, type Task } from '../stores/tasksStore'
 
 const POLL_INTERVAL_MS = 60_000
 
@@ -41,10 +41,13 @@ export function useSessionTasks(sid: string | null | undefined): UseSessionTasks
 
   const refetch = useCallback(async () => {
     if (!sid) return
+    const seqBefore = getTasksWriteSeq(sid)
     try {
       const res = await fetch(`${API_BASE}/tasks?session_id=${encodeURIComponent(sid)}`)
       if (!res.ok) return
       const data = await res.json()
+      // 若在途请求返回前，流式 todo_write 或 WS tasks_changed 快照已写入更新状态，跳过旧响应防止回滚
+      if (getTasksWriteSeq(sid) !== seqBefore) return
       if (data?.success && Array.isArray(data.tasks)) {
         setTasksRef.current(sid, data.tasks)
       }

@@ -303,6 +303,10 @@ class LiuruyanAcpHostClient:
         wait_started = time.monotonic()
         channel.in_approval = True
         try:
+            channel.queue.put_nowait(("approval_state", True))
+        except Exception:
+            pass
+        try:
             decision, _reason = await request_tool_approval(
                 session_id=channel.lry_session_id,
                 agent_id=channel.agent_id,
@@ -312,6 +316,10 @@ class LiuruyanAcpHostClient:
         finally:
             channel.in_approval = False
             channel.approval_wait_seconds += max(0.0, time.monotonic() - wait_started)
+            try:
+                channel.queue.put_nowait(("approval_state", False))
+            except Exception:
+                pass
 
         if decision in ("allow", "allow_session"):
             oid = _pick_option_id(options, allow=True, prefer_always=(decision == "allow_session"))

@@ -1676,6 +1676,53 @@
   line-height: 1.4;
 }
 
+.collab-autonomous-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  border-top-left-radius: 15px;
+  border-top-right-radius: 15px;
+  background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary));
+  border-bottom: 1px solid color-mix(in srgb, var(--primary-color) 14%, var(--border-light));
+}
+
+.collab-autonomous-bar.is-warn {
+  background: color-mix(in srgb, #d97706 8%, var(--bg-secondary));
+  border-bottom-color: color-mix(in srgb, #d97706 24%, var(--border-light));
+}
+
+.collab-autonomous-bar-icon {
+  color: var(--primary-color);
+  flex-shrink: 0;
+}
+
+.collab-autonomous-bar-icon.is-warn {
+  color: #b45309;
+}
+
+.collab-autonomous-bar-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-color);
+  flex-shrink: 0;
+}
+
+.collab-autonomous-bar.is-warn .collab-autonomous-bar-label {
+  color: #b45309;
+}
+
+.collab-autonomous-bar-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.collab-autonomous-bar.is-warn .collab-autonomous-bar-hint {
+  color: color-mix(in srgb, #92400e 86%, var(--text-color));
+}
+
 .collab-input-textarea {
   width: 100%;
   min-height: 58px;
@@ -4300,6 +4347,47 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.council-modal-bundle-pill {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.council-modal-bundle-pill.is-warn {
+  border-color: color-mix(in srgb, var(--primary-color, #8f7040) 42%, var(--border-light));
+  background: color-mix(in srgb, var(--primary-color, #8f7040) 8%, var(--bg-secondary));
+}
+
+.council-modal-bundle-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.council-modal-bundle-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.council-modal-bundle-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-color);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.council-modal-bundle-btn:hover {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
 }
 
 .council-modal-field {

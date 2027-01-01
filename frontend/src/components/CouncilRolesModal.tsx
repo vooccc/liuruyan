@@ -4,7 +4,8 @@ import { Eraser, SlidersHorizontal, X } from 'lucide-react'
 import type { Agent, CollabRoleAssignment } from '../api/chat'
 import AgentAvatar from './AgentAvatar'
 import { getAvatarFallback, getAvatarSrc } from './avatarUtils'
-import { QUICK_ROLE_ANGLES } from './collabPlaybooks'
+import { getQuickRoleAngles } from './collabPlaybooks'
+import { useI18n } from '../i18n'
 
 interface CouncilRolesModalProps {
   open: boolean
@@ -23,6 +24,8 @@ export default function CouncilRolesModal({
   initialRoles,
   onSave,
 }: CouncilRolesModalProps) {
+  const { locale, t } = useI18n()
+  const quickRoleAngles = getQuickRoleAngles(locale)
   const [drafts, setDrafts] = useState<Record<string, CollabRoleAssignment>>({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -93,7 +96,7 @@ export default function CouncilRolesModal({
       await onSave(cleaned)
       onClose()
     } catch (err: any) {
-      setError(err?.message || '保存角色分工失败')
+      setError(err?.message || t('collab.rolesModal.errSave'))
     } finally {
       setSaving(false)
     }
@@ -104,7 +107,7 @@ export default function CouncilRolesModal({
       className="council-modal-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="调整角色视角分工"
+      aria-label={t('collab.rolesModal.dialogAria')}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !saving) onClose()
       }}
@@ -116,9 +119,9 @@ export default function CouncilRolesModal({
               <SlidersHorizontal size={15} strokeWidth={1.75} />
             </span>
             <div>
-              <h3 className="council-modal-title">角色视角分工</h3>
+              <h3 className="council-modal-title">{t('collab.rolesModal.title')}</h3>
               <p className="council-modal-subtitle">
-                为不同角色指定差异化审查角度，下一轮盲答或轮答将立刻按新分工深入排查
+                {t('collab.rolesModal.subtitle')}
               </p>
             </div>
           </div>
@@ -127,7 +130,7 @@ export default function CouncilRolesModal({
             className="council-modal-close"
             onClick={onClose}
             disabled={saving}
-            aria-label="关闭"
+            aria-label={t('collab.ui.closeLabel')}
           >
             <X size={15} />
           </button>
@@ -158,8 +161,8 @@ export default function CouncilRolesModal({
                       className="council-modal-input council-role-editor-tag-input"
                       value={draft.role}
                       onChange={(e) => updateField(pid, 'role', e.target.value)}
-                      placeholder="视角名（如：架构与演进 / 蓝方挑刺）"
-                      aria-label={`${name} 的分工视角`}
+                      placeholder={t('collab.rolesModal.rolePlaceholder')}
+                      aria-label={t('collab.rolesModal.roleAria', { name })}
                     />
                   </div>
                   <input
@@ -167,11 +170,11 @@ export default function CouncilRolesModal({
                     className="council-modal-input council-role-editor-inst-input"
                     value={draft.instruction}
                     onChange={(e) => updateField(pid, 'instruction', e.target.value)}
-                    placeholder="职责说明（可选，会注入该角色的系统提示词中）"
-                    aria-label={`${name} 的职责说明`}
+                    placeholder={t('collab.rolesModal.instPlaceholder')}
+                    aria-label={t('collab.rolesModal.instAria', { name })}
                   />
                   <div className="council-role-quick-row">
-                    {QUICK_ROLE_ANGLES.map((angle) => (
+                    {quickRoleAngles.map((angle) => (
                       <button
                         key={angle.role}
                         type="button"
@@ -200,7 +203,7 @@ export default function CouncilRolesModal({
             disabled={saving}
           >
             <Eraser size={12.5} />
-            <span>清空分工</span>
+            <span>{t('collab.rolesModal.clearAll')}</span>
           </button>
           <button
             type="button"
@@ -208,7 +211,7 @@ export default function CouncilRolesModal({
             onClick={onClose}
             disabled={saving}
           >
-            取消
+            {t('collab.launcher.cancel')}
           </button>
           <button
             type="button"
@@ -216,7 +219,7 @@ export default function CouncilRolesModal({
             onClick={() => { void handleSubmit() }}
             disabled={saving}
           >
-            {saving ? '正在保存…' : '保存分工'}
+            {saving ? t('collab.rolesModal.savingBtn') : t('collab.rolesModal.saveBtn')}
           </button>
         </div>
       </div>

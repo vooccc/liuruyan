@@ -3,10 +3,13 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  PanelRightOpen,
   RefreshCcw,
   ShieldAlert,
   Terminal,
 } from 'lucide-react'
+import { useI18n } from '../i18n'
+import { useCanvasStore } from '../stores/canvasStore'
 
 /**
  * BrowserPreviewCard — 在 chat 中嵌入 URL 的 iframe 预览。
@@ -39,9 +42,12 @@ export interface BrowserPreviewPayload {
 
 export function BrowserPreviewCard({
   payload,
+  scopeKey,
 }: {
   payload: BrowserPreviewPayload
+  scopeKey?: string | null
 }) {
+  const { t } = useI18n()
   const [refreshKey, setRefreshKey] = useState(0)
   const [copied, setCopied] = useState(false)
   const [iframeLoaded, setIframeLoaded] = useState(false)
@@ -70,6 +76,42 @@ export function BrowserPreviewCard({
     }
   }
 
+  const onOpenInCanvas = () => {
+    const targetScope = scopeKey || payload.session_id || ''
+    if (!targetScope) return
+    let hostKey = `web:${payload.url.slice(0, 48)}`
+    try {
+      const parsed = new URL(payload.url)
+      hostKey = `web:${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`
+    } catch {
+      /* ignore */
+    }
+    const store = useCanvasStore.getState()
+    const existing = store.scopes[targetScope]?.artifacts.find((a) => a.id === hostKey)
+    if (existing) {
+      store.openCanvas(targetScope, hostKey)
+      return
+    }
+    store.upsertArtifact(
+      targetScope,
+      {
+        id: hostKey,
+        kind: 'web',
+        title: payload.name || payload.url,
+        sourceOrigin: 'tool',
+        version: {
+          versionId: payload.preview_id || `web-${Date.now()}`,
+          createdAt: payload.ts ? Math.round(payload.ts * 1000) : Date.now(),
+          agentId: payload.agent_id,
+          url: payload.url,
+          isLocalhost: payload.is_localhost,
+          isDevPort: payload.is_dev_port,
+        },
+      },
+      { open: true, focus: true },
+    )
+  }
+
   return (
     <div className="browser-preview-card" data-preview-id={payload.preview_id}>
       {/* 顶部工具栏：iconified label + URL + 操作 */}
@@ -77,7 +119,9 @@ export function BrowserPreviewCard({
         <div className="browser-preview-meta">
           <span
             className={`browser-preview-badge ${payload.is_localhost ? 'localhost' : 'remote'}`}
-            title={payload.is_localhost ? '本机 dev server' : '远程 URL'}
+            title={payload.is_localhost
+              ? t('chatx.browserPreview.localServerTitle')
+              : t('chatx.browserPreview.remoteUrlTitle')}
           >
             {payload.is_localhost ? <Terminal size={11} /> : <Globe size={11} />}
             <span>{payload.is_localhost ? 'localhost' : 'web'}</span>
@@ -96,11 +140,21 @@ export function BrowserPreviewCard({
           {payload.url}
         </a>
         <div className="browser-preview-actions">
+          {(scopeKey || payload.session_id) && (
+            <button
+              type="button"
+              className="browser-preview-btn"
+              onClick={onOpenInCanvas}
+              title={t('canvas.card.openInCanvas')}
+            >
+              <PanelRightOpen size={13} />
+            </button>
+          )}
           <button
             type="button"
             className="browser-preview-btn"
             onClick={() => setRefreshKey((k) => k + 1)}
-            title="刷新预览"
+            title={t('chatx.browserPreview.refreshTitle')}
           >
             <RefreshCcw size={13} />
           </button>
@@ -108,16 +162,16 @@ export function BrowserPreviewCard({
             type="button"
             className="browser-preview-btn"
             onClick={onCopy}
-            title="复制 URL"
+            title={t('chatx.browserPreview.copyUrlTitle')}
           >
             <Copy size={13} />
-            {copied && <span className="browser-preview-copied">已复制</span>}
+            {copied && <span className="browser-preview-copied">{t('chatx.browserPreview.copied')}</span>}
           </button>
           <button
             type="button"
             className="browser-preview-btn primary"
             onClick={() => window.open(payload.url, '_blank', 'noopener,noreferrer')}
-            title="在新窗口打开"
+            title={t('chatx.browserPreview.openNewWindowTitle')}
           >
             <ExternalLink size={13} />
           </button>
@@ -143,11 +197,11 @@ export function BrowserPreviewCard({
           <div className="browser-preview-hint">
             <ShieldAlert size={14} />
             <div>
-              <div className="browser-preview-hint-title">页面看起来没加载出来</div>
+              <div className="browser-preview-hint-title">{t('chatx.browserPreview.loadFailedTitle')}</div>
               <div className="browser-preview-hint-detail">
                 {payload.is_localhost
-                  ? '可能是 dev server 没启动，或端口跟 URL 不一致。点右上角"新窗口打开"在浏览器里直接看。'
-                  : '部分网站设了 X-Frame-Options/CSP 拒绝被嵌入。点右上角"新窗口打开"绕过限制。'}
+                  ? t('chatx.browserPreview.loadFailedLocal')
+                  : t('chatx.browserPreview.loadFailedRemote')}
               </div>
             </div>
           </div>

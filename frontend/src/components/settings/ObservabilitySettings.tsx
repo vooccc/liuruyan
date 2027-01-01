@@ -54,6 +54,7 @@ import {
 import { useDailyTokenStore } from '../../stores/dailyTokenStore'
 import { useAlertDialog, useConfirmDialog } from '../ConfirmDialog'
 import './ObservabilitySettings.css'
+import { useI18n, t as tGlobal } from '../../i18n'
 
 /* ========================================================================
    Types
@@ -127,20 +128,20 @@ interface InsightsData {
 }
 
 const CATEGORY_LABELS: Record<string, string> = {
-  low_success: '成功率低',
-  json_repair: 'JSON 修复频繁',
-  slow: '执行慢',
-  streak_fail: '连续失败',
-  regression: '近期回归',
-  cold: '冷门工具',
+  get low_success() { return tGlobal('settingsOps.obs.category.low_success') },
+  get json_repair() { return tGlobal('settingsOps.obs.category.json_repair') },
+  get slow() { return tGlobal('settingsOps.obs.category.slow') },
+  get streak_fail() { return tGlobal('settingsOps.obs.category.streak_fail') },
+  get regression() { return tGlobal('settingsOps.obs.category.regression') },
+  get cold() { return tGlobal('settingsOps.obs.category.cold') },
 }
 
 const RANGE_OPTIONS: Array<{ value: TokenUsageRange; label: string }> = [
-  { value: 'today', label: '今天' },
-  { value: '7d', label: '近 7 天' },
-  { value: '14d', label: '近 14 天' },
-  { value: '30d', label: '近 30 天' },
-  { value: 'all', label: '全部' },
+  { value: 'today', get label() { return tGlobal('settingsOps.obs.range.today') } },
+  { value: '7d', get label() { return tGlobal('settingsOps.obs.range.7d') } },
+  { value: '14d', get label() { return tGlobal('settingsOps.obs.range.14d') } },
+  { value: '30d', get label() { return tGlobal('settingsOps.obs.range.30d') } },
+  { value: 'all', get label() { return tGlobal('settingsOps.obs.range.all') } },
 ]
 
 function buildAgentNameMap(): Record<string, string> {
@@ -167,6 +168,7 @@ export default function ObservabilitySettings({
   initialSubTab = 'tokens',
   subTabNonce,
 }: ObservabilitySettingsProps) {
+  const { t: tr } = useI18n()
   const [tab, setTab] = useState<ObservabilitySubTab>(initialSubTab)
   const [insightBadge, setInsightBadge] = useState<{ count: number; critical: number }>({
     count: 0,
@@ -209,29 +211,29 @@ export default function ObservabilitySettings({
       <div className="obs-wb-chrome">
         <header className="obs-wb-header">
           <div className="obs-wb-header-lead">
-            <h1>运行观测</h1>
-            <span className="obs-wb-live-status" title="模型调用完成后会自动同步今日实时用量">
+            <h1>{tr('settingsOps.obs.title')}</h1>
+            <span className="obs-wb-live-status" title={tr('settingsOps.obs.liveTitle')}>
               <span className="obs-wb-live-dot" aria-hidden="true" />
-              实时记录中
+              {tr('settingsOps.obs.liveStatus')}
             </span>
           </div>
         </header>
 
-        <nav className="obs-wb-tabs" role="tablist" aria-label="运行观测分区">
+        <nav className="obs-wb-tabs" role="tablist" aria-label={tr('settingsOps.obs.tabsAria')}>
           <TabBtn
-            label="Token 用量"
+            label={tr('settingsOps.obs.tab.tokens')}
             icon={<Flame size={14} strokeWidth={1.85} />}
             active={tab === 'tokens'}
             onClick={() => setTab('tokens')}
           />
           <TabBtn
-            label="工具调用"
+            label={tr('settingsOps.obs.tab.tools')}
             icon={<BarChart3 size={14} strokeWidth={1.85} />}
             active={tab === 'tools'}
             onClick={() => setTab('tools')}
           />
           <TabBtn
-            label="运行洞察"
+            label={tr('settingsOps.obs.tab.insights')}
             icon={<Lightbulb size={14} strokeWidth={1.85} />}
             active={tab === 'insights'}
             badge={insightBadge.count}
@@ -239,7 +241,7 @@ export default function ObservabilitySettings({
             onClick={() => setTab('insights')}
           />
           <TabBtn
-            label="缓存命中"
+            label={tr('settingsOps.obs.tab.cache')}
             icon={<Gauge size={14} strokeWidth={1.85} />}
             active={tab === 'cache'}
             onClick={() => setTab('cache')}
@@ -301,6 +303,7 @@ function TabBtn({
    ======================================================================== */
 
 function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
+  const { t: tr } = useI18n()
   const [range, setRange] = useState<TokenUsageRange>('14d')
   const [data, setData] = useState<TokenUsageStatsResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -319,7 +322,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
       setData(resp)
       setSelectedIndex(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载 Token 用量失败')
+      setError(e instanceof Error ? e.message : tr('settingsOps.obs.tokens.loadFailed'))
     } finally {
       setLoading(false)
     }
@@ -350,10 +353,10 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
         const cacheDenom = h.cache_read + h.input_tokens + h.cache_create
         return {
           key: h.label,
-          shortLabel: `${String(h.hour).padStart(2, '0')}时`,
+          shortLabel: tr('settingsOps.obs.tokens.hourShort', { hour: String(h.hour).padStart(2, '0') }),
           showBaseTick: h.hour % 4 === 0 || h.hour === 23,
           isMinorTick: h.hour % 4 !== 0,
-          fullLabel: `今日 ${h.label}–${String(h.hour).padStart(2, '0')}:59`,
+          fullLabel: tr('settingsOps.obs.tokens.hourRange', { start: h.label, hour: String(h.hour).padStart(2, '0') }),
           call_count: h.call_count,
           input_tokens: h.input_tokens,
           output_tokens: h.output_tokens,
@@ -380,7 +383,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
         shortLabel: md,
         showBaseTick,
         isMinorTick: stride === 1 ? idx % 2 === 1 && !isLast : !showBaseTick,
-        fullLabel: d.date === data.today.date ? `${d.date}（今天）` : d.date,
+        fullLabel: d.date === data.today.date ? tr('settingsOps.obs.tokens.dateToday', { date: d.date }) : d.date,
         call_count: d.call_count,
         input_tokens: d.input_tokens,
         output_tokens: d.output_tokens,
@@ -430,19 +433,19 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
     const t = data.today.total_tokens
     const y = data.yesterday.total_tokens
     if (t === 0 && y > 0) {
-      return { text: '今日暂无', tone: 'neutral' as const }
+      return { text: tr('settingsOps.obs.tokens.deltaNoneToday'), tone: 'neutral' as const }
     }
     if (y === 0) {
       return t > 0
-        ? { text: '昨日无消耗', tone: 'neutral' as const }
-        : { text: '暂无消耗', tone: 'neutral' as const }
+        ? { text: tr('settingsOps.obs.tokens.deltaNoneYesterday'), tone: 'neutral' as const }
+        : { text: tr('settingsOps.obs.tokens.deltaNoUsage'), tone: 'neutral' as const }
     }
     const diffPct = ((t - y) / y) * 100
     const rounded = Math.round(Math.abs(diffPct))
-    if (rounded === 0) return { text: '较昨日持平', tone: 'neutral' as const }
+    if (rounded === 0) return { text: tr('settingsOps.obs.tokens.deltaFlat'), tone: 'neutral' as const }
     return diffPct > 0
-      ? { text: `较昨日 +${rounded}%`, tone: 'up' as const }
-      : { text: `较昨日 -${rounded}%`, tone: 'down' as const }
+      ? { text: tr('settingsOps.obs.tokens.deltaUp', { pct: rounded }), tone: 'up' as const }
+      : { text: tr('settingsOps.obs.tokens.deltaDown', { pct: rounded }), tone: 'down' as const }
   }, [data])
 
   const hasAnyCacheCreate = useMemo(
@@ -460,7 +463,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
     <div className="obs-wb-pane">
       {/* 顶部控制条 */}
       <div className="obs-wb-toolbar">
-        <div className="obs-wb-seg" role="group" aria-label="统计时间范围">
+        <div className="obs-wb-seg" role="group" aria-label={tr('settingsOps.obs.tokens.rangeAria')}>
           {RANGE_OPTIONS.map((opt) => (
             <button
               key={opt.value}
@@ -484,7 +487,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
             disabled={loading}
           >
             <RefreshCw size={12.5} strokeWidth={1.9} className={loading ? 'obs-wb-spin' : undefined} />
-            刷新
+            {tr('settingsOps.common.refresh')}
           </button>
         </div>
       </div>
@@ -494,19 +497,19 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
       {!data && !loading && !error && (
         <EmptyState
           icon={<Flame size={26} strokeWidth={1.6} />}
-          text="暂无 Token 用量数据"
-          hint="发起任意对话或议事厅协作后，每日消耗会自动累计并实时呈现。"
+          text={tr('settingsOps.obs.tokens.emptyText')}
+          hint={tr('settingsOps.obs.tokens.emptyHint')}
         />
       )}
 
       {data && (
         <>
           {/* 一体化细线 KPI 总览条（零碎框、基线严齐、主次分明） */}
-          <section className="obs-kpi-strip" aria-label="Token 核心指标总览">
+          <section className="obs-kpi-strip" aria-label={tr('settingsOps.obs.tokens.kpiAria')}>
             <div className={`obs-kpi-cell ${data.today.total_tokens > 0 ? 'is-featured' : ''}`}>
               <div className="obs-kpi-head">
                 <span className="obs-kpi-label">
-                  <Flame size={13} strokeWidth={1.85} /> 今日实时消耗
+                  <Flame size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tokens.kpiToday')}
                 </span>
               </div>
               <div className="obs-kpi-figure-row">
@@ -525,21 +528,20 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                 )}
               </div>
               <div className="obs-kpi-sub">
-                {data.today.call_count.toLocaleString()} 次 · {data.today.active_sessions} 会话 · 昨日{' '}
-                {formatTokenCount(data.yesterday.total_tokens)}
+                {tr('settingsOps.obs.tokens.kpiTodaySub', { calls: data.today.call_count.toLocaleString(), sessions: data.today.active_sessions, yesterday: formatTokenCount(data.yesterday.total_tokens) })}
               </div>
             </div>
 
             <div className="obs-kpi-cell">
               <div className="obs-kpi-head">
                 <span className="obs-kpi-label">
-                  <Coins size={13} strokeWidth={1.85} /> {rangeLabel}总计
+                  <Coins size={13} strokeWidth={1.85} /> {rangeLabel}{tr('settingsOps.obs.tokens.colTotal')}
                 </span>
               </div>
               <div className="obs-kpi-figure-row">
                 <span
                   className="obs-kpi-val"
-                  title={`${formatTokenExact(data.range_totals.total_tokens)} tokens（未缓存输入 ${formatTokenCount(data.range_totals.input_tokens)} · 缓存命中 ${formatTokenCount(data.range_totals.cache_read)} · 输出 ${formatTokenCount(data.range_totals.output_tokens)}）`}
+                  title={tr('settingsOps.obs.tokens.kpiRangeTitle', { exact: formatTokenExact(data.range_totals.total_tokens), input: formatTokenCount(data.range_totals.input_tokens), cacheRead: formatTokenCount(data.range_totals.cache_read), output: formatTokenCount(data.range_totals.output_tokens) })}
                 >
                   <MetricNumber value={formatTokenCount(data.range_totals.total_tokens)} />
                 </span>
@@ -551,15 +553,14 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                 cacheCreate={data.range_totals.cache_create}
               />
               <div className="obs-kpi-sub">
-                新输入 {formatTokenCount(data.range_totals.input_tokens)} · 输出{' '}
-                {formatTokenCount(data.range_totals.output_tokens)}
+                {tr('settingsOps.obs.tokens.kpiRangeSub', { input: formatTokenCount(data.range_totals.input_tokens), output: formatTokenCount(data.range_totals.output_tokens) })}
               </div>
             </div>
 
             <div className="obs-kpi-cell">
               <div className="obs-kpi-head">
                 <span className="obs-kpi-label">
-                  <Activity size={13} strokeWidth={1.85} /> 日均消耗
+                  <Activity size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tokens.kpiAvgDaily')}
                 </span>
               </div>
               <div className="obs-kpi-figure-row">
@@ -568,14 +569,14 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                 </span>
               </div>
               <div className="obs-kpi-sub">
-                活跃 {data.range_totals.active_days} 天 · {data.range_totals.call_count.toLocaleString()} 次调用
+                {tr('settingsOps.obs.tokens.kpiAvgDailySub', { days: data.range_totals.active_days, calls: data.range_totals.call_count.toLocaleString() })}
               </div>
             </div>
 
             <div className="obs-kpi-cell">
               <div className="obs-kpi-head">
                 <span className="obs-kpi-label">
-                  <Sparkles size={13} strokeWidth={1.85} /> 缓存命中与节省
+                  <Sparkles size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tokens.kpiCache')}
                 </span>
               </div>
               <div className="obs-kpi-figure-row">
@@ -592,8 +593,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                 </span>
               </div>
               <div className="obs-kpi-sub">
-                命中 {formatTokenCount(data.range_totals.cache_read)} · 估省 ~
-                {formatTokenCount(data.range_totals.estimated_savings_tokens)}
+                {tr('settingsOps.obs.tokens.kpiCacheSub', { cacheRead: formatTokenCount(data.range_totals.cache_read), savings: formatTokenCount(data.range_totals.estimated_savings_tokens) })}
               </div>
             </div>
           </section>
@@ -604,17 +604,17 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
               <div className="obs-chart-title-row">
                 <div className="obs-chart-title-group">
                   <h2 className="obs-wb-card-title">
-                    {isTodayMode ? '今日分时消耗趋势' : '每日 Token 消耗趋势'}
+                    {isTodayMode ? tr('settingsOps.obs.tokens.chartTitleHourly') : tr('settingsOps.obs.tokens.chartTitleDaily')}
                   </h2>
-                  <span className="obs-chart-range-tag">{isTodayMode ? '每小时' : rangeLabel}</span>
+                  <span className="obs-chart-range-tag">{isTodayMode ? tr('settingsOps.obs.tokens.chartTagHourly') : rangeLabel}</span>
                 </div>
 
-                <div className="obs-wb-legend" aria-label="图例">
-                  <span><i className="leg-dot input" />未缓存输入</span>
-                  <span><i className="leg-dot output" />输出</span>
-                  <span><i className="leg-dot cache-read" />缓存命中</span>
+                <div className="obs-wb-legend" aria-label={tr('settingsOps.obs.tokens.legendAria')}>
+                  <span><i className="leg-dot input" />{tr('settingsOps.obs.tokens.legInput')}</span>
+                  <span><i className="leg-dot output" />{tr('settingsOps.obs.tokens.legOutput')}</span>
+                  <span><i className="leg-dot cache-read" />{tr('settingsOps.obs.tab.cache')}</span>
                   {hasAnyCacheCreate && (
-                    <span><i className="leg-dot cache-create" />缓存写入</span>
+                    <span><i className="leg-dot cache-create" />{tr('settingsOps.obs.tokens.legCacheCreate')}</span>
                   )}
                 </div>
               </div>
@@ -638,36 +638,36 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                             : ''
                       }`}
                     >
-                      命中 {(activeBar.hit_ratio * 100).toFixed(1)}%
+                      {tr('settingsOps.obs.tokens.readoutHit', { pct: (activeBar.hit_ratio * 100).toFixed(1) })}
                     </span>
                   )}
                   <span className="obs-readout-sep" aria-hidden="true" />
                   <span className="obs-readout-item">
                     <i className="leg-dot input" />
-                    未缓存输入 <strong>{formatTokenCount(activeBar.input_tokens)}</strong>
+                    {tr('settingsOps.obs.tokens.legInput')} <strong>{formatTokenCount(activeBar.input_tokens)}</strong>
                   </span>
                   <span className="obs-readout-item">
                     <i className="leg-dot output" />
-                    输出 <strong>{formatTokenCount(activeBar.output_tokens)}</strong>
+                    {tr('settingsOps.obs.tokens.legOutput')} <strong>{formatTokenCount(activeBar.output_tokens)}</strong>
                   </span>
                   <span className="obs-readout-item">
                     <i className="leg-dot cache-read" />
-                    缓存命中 <strong>{formatTokenCount(activeBar.cache_read)}</strong>
+                    {tr('settingsOps.obs.tab.cache')} <strong>{formatTokenCount(activeBar.cache_read)}</strong>
                   </span>
                   {activeBar.cache_create > 0 && (
                     <span className="obs-readout-item">
                       <i className="leg-dot cache-create" />
-                      缓存写入 <strong>{formatTokenCount(activeBar.cache_create)}</strong>
+                      {tr('settingsOps.obs.tokens.legCacheCreate')} <strong>{formatTokenCount(activeBar.cache_create)}</strong>
                     </span>
                   )}
-                  <span className="obs-readout-calls">{activeBar.call_count.toLocaleString()} 次调用</span>
+                  <span className="obs-readout-calls">{tr('settingsOps.obs.tokens.readoutCalls', { calls: activeBar.call_count.toLocaleString() })}</span>
                 </div>
               )}
             </div>
 
             {chartBars.length === 0 || data.range_totals.total_tokens === 0 ? (
               <div className="obs-chart-empty">
-                <div className="obs-wb-empty-inline">当前时间范围内还没有消耗记录</div>
+                <div className="obs-wb-empty-inline">{tr('settingsOps.obs.tokens.chartEmpty')}</div>
               </div>
             ) : (
               <div className="obs-chart-body">
@@ -694,7 +694,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                       {avgLinePct !== null && (
                         <div className="obs-chart-avg-line" style={{ bottom: `${avgLinePct}%` }}>
                           <span className="obs-chart-avg-tag">
-                            日均 {formatTokenCount(data.range_totals.avg_daily_tokens)}
+                            {tr('settingsOps.obs.tokens.chartAvgTag', { avg: formatTokenCount(data.range_totals.avg_daily_tokens) })}
                           </span>
                         </div>
                       )}
@@ -703,7 +703,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                     <div
                       className={`obs-chart-bars ${chartBars.length > 18 ? 'is-dense' : ''}`}
                       role="list"
-                      aria-label="Token 用量柱状图"
+                      aria-label={tr('settingsOps.obs.tokens.chartBarsAria')}
                     >
                       {chartBars.map((bar, idx) => {
                         const totalPct =
@@ -726,7 +726,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                             onMouseEnter={() => setSelectedIndex(idx)}
                             onFocus={() => setSelectedIndex(idx)}
                             onClick={() => setSelectedIndex(idx)}
-                            aria-label={`${bar.fullLabel}: 总计 ${formatTokenExact(bar.total_tokens)} tokens`}
+                            aria-label={tr('settingsOps.obs.tokens.chartBarAria', { label: bar.fullLabel, total: formatTokenExact(bar.total_tokens) })}
                           >
                             <span className="obs-chart-col-plot">
                               {showPerchedVal && (
@@ -792,7 +792,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
           <section className="obs-ins-panel">
             <div className="obs-ins-panel-head">
               <div className="obs-ins-panel-title-wrap">
-                <h2 className="obs-wb-card-title">消耗分布明细</h2>
+                <h2 className="obs-wb-card-title">{tr('settingsOps.obs.tokens.breakdownTitle')}</h2>
                 <span className="obs-ins-panel-meta">{rangeLabel}</span>
               </div>
               <div className="obs-wb-seg is-sm" role="tablist">
@@ -803,7 +803,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                   className={`obs-wb-seg-btn ${breakdownTab === 'models' ? 'active' : ''}`}
                   onClick={() => setBreakdownTab('models')}
                 >
-                  按模型 ({data.by_model.length})
+                  {tr('settingsOps.obs.tokens.tabModels', { count: data.by_model.length })}
                 </button>
                 <button
                   type="button"
@@ -812,7 +812,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                   className={`obs-wb-seg-btn ${breakdownTab === 'agents' ? 'active' : ''}`}
                   onClick={() => setBreakdownTab('agents')}
                 >
-                  按角色 ({data.by_agent.length})
+                  {tr('settingsOps.obs.tokens.tabAgents', { count: data.by_agent.length })}
                 </button>
                 <button
                   type="button"
@@ -821,7 +821,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                   className={`obs-wb-seg-btn ${breakdownTab === 'daily' ? 'active' : ''}`}
                   onClick={() => setBreakdownTab('daily')}
                 >
-                  每日账单 ({data.daily.filter((d) => d.call_count > 0).length})
+                  {tr('settingsOps.obs.tokens.tabDaily', { count: data.daily.filter((d) => d.call_count > 0).length })}
                 </button>
               </div>
             </div>
@@ -840,7 +840,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                   total: m.total_tokens,
                 }))}
                 grandTotal={data.range_totals.total_tokens}
-                firstColLabel="模型"
+                firstColLabel={tr('settingsOps.obs.tokens.colModel')}
               />
             )}
 
@@ -858,7 +858,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                   total: a.total_tokens,
                 }))}
                 grandTotal={data.range_totals.total_tokens}
-                firstColLabel="角色"
+                firstColLabel={tr('settingsOps.obs.tokens.colAgent')}
               />
             )}
 
@@ -869,7 +869,7 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                   .reverse()
                   .map((d) => ({
                     key: d.date,
-                    label: d.date === data.today.date ? `${d.date}（今天）` : d.date,
+                    label: d.date === data.today.date ? tr('settingsOps.obs.tokens.dateToday', { date: d.date }) : d.date,
                     mono: true,
                     calls: d.call_count,
                     input: d.input_tokens,
@@ -879,13 +879,13 @@ function TokenUsageTab({ agentNameMap }: { agentNameMap: Record<string, string> 
                     total: d.total_tokens,
                   }))}
                 grandTotal={data.range_totals.total_tokens}
-                firstColLabel="日期"
+                firstColLabel={tr('settingsOps.obs.tokens.colDate')}
               />
             )}
           </section>
 
           <div className="obs-wb-footnote">
-            总计口径与会话账单一致：<code>未缓存输入 + 模型输出 + 缓存命中 + 缓存写入</code>，按本地自然日 00:00 切分统计。
+            {tr('settingsOps.obs.tokens.footnoteLead')}<code>{tr('settingsOps.obs.tokens.footnoteFormula')}</code>{tr('settingsOps.obs.tokens.footnoteTail')}
           </div>
         </>
       )}
@@ -913,8 +913,9 @@ function BreakdownTable({
   grandTotal: number
   firstColLabel: string
 }) {
+  const { t: tr } = useI18n()
   if (rows.length === 0) {
-    return <div className="obs-wb-empty-inline">暂无数据</div>
+    return <div className="obs-wb-empty-inline">{tr('settingsOps.obs.tokens.tableEmpty')}</div>
   }
   return (
     <div className="obs-wb-table-wrap">
@@ -922,13 +923,13 @@ function BreakdownTable({
         <thead>
           <tr>
             <th className="obs-wb-th">{firstColLabel}</th>
-            <th className="obs-wb-th right">占比</th>
-            <th className="obs-wb-th right">调用</th>
-            <th className="obs-wb-th right">未缓存输入</th>
-            <th className="obs-wb-th right">输出</th>
-            <th className="obs-wb-th right">缓存命中</th>
-            <th className="obs-wb-th right">命中率</th>
-            <th className="obs-wb-th right">总计</th>
+            <th className="obs-wb-th right">{tr('settingsOps.obs.tokens.colShare')}</th>
+            <th className="obs-wb-th right">{tr('settingsOps.obs.tokens.colCalls')}</th>
+            <th className="obs-wb-th right">{tr('settingsOps.obs.tokens.legInput')}</th>
+            <th className="obs-wb-th right">{tr('settingsOps.obs.tokens.legOutput')}</th>
+            <th className="obs-wb-th right">{tr('settingsOps.obs.tab.cache')}</th>
+            <th className="obs-wb-th right">{tr('settingsOps.obs.tokens.colHitRate')}</th>
+            <th className="obs-wb-th right">{tr('settingsOps.obs.tokens.colTotal')}</th>
           </tr>
         </thead>
         <tbody>
@@ -972,6 +973,7 @@ function BreakdownTable({
    ======================================================================== */
 
 function ToolStatsTab() {
+  const { t: tr } = useI18n()
   const [stats, setStats] = useState<StatsData | null>(null)
   const [registeredNames, setRegisteredNames] = useState<Set<string> | null>(null)
   const [loading, setLoading] = useState(false)
@@ -994,9 +996,9 @@ function ToolStatsTab() {
       const statsUrl =
         win === 'all' ? `${API_BASE}/tools/stats` : `${API_BASE}/tools/stats?last_n=${win}`
       const [statsRes, namesRes] = await Promise.allSettled([
-        fetch(statsUrl).then((r) => (r.ok ? r.json() : Promise.reject(new Error('获取统计失败')))),
+        fetch(statsUrl).then((r) => (r.ok ? r.json() : Promise.reject(new Error(tr('settingsOps.obs.tools.fetchStatsFailed'))))),
         fetch(`${API_BASE}/tools/registered_names`).then((r) =>
-          r.ok ? r.json() : Promise.reject(new Error('获取注册工具名失败')),
+          r.ok ? r.json() : Promise.reject(new Error(tr('settingsOps.obs.tools.fetchNamesFailed'))),
         ),
       ])
 
@@ -1017,7 +1019,7 @@ function ToolStatsTab() {
         setRegisteredNames(null)
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '未知错误')
+      setError(e instanceof Error ? e.message : tr('settingsOps.common.unknownError'))
     } finally {
       setLoading(false)
     }
@@ -1105,18 +1107,18 @@ function ToolStatsTab() {
 
   const deleteOne = async (toolName: string, isOrphan: boolean) => {
     const calls = stats?.[toolName]?.total_calls ?? 0
-    const title = isOrphan ? `删除未注册工具「${toolName}」的历史` : `删除「${toolName}」的历史`
+    const title = isOrphan ? tr('settingsOps.obs.tools.deleteOrphanTitle', { name: toolName }) : tr('settingsOps.obs.tools.deleteNormalTitle', { name: toolName })
     const message = isOrphan
-      ? `「${toolName}」不在当前注册名单里（可能是改名/废弃/MCP 掉线/模型拼错名字）。\n删掉它的 ${calls} 条历史记录？`
-      : `确定要删除「${toolName}」的 ${calls} 条历史记录吗？此操作不可撤销。`
-    const ok = await showConfirm(title, message, 'danger', '删除')
+      ? tr('settingsOps.obs.tools.deleteOrphanMsg', { name: toolName, calls: calls })
+      : tr('settingsOps.obs.tools.deleteNormalMsg', { name: toolName, calls: calls })
+    const ok = await showConfirm(title, message, 'danger', tr('settingsOps.common.delete'))
     if (!ok) return
     setDeletingTool(toolName)
     try {
       const r = await fetch(`${API_BASE}/tools/stats/${encodeURIComponent(toolName)}`, {
         method: 'DELETE',
       })
-      if (!r.ok) throw new Error('删除失败')
+      if (!r.ok) throw new Error(tr('settingsOps.obs.tools.deleteFailed'))
       setStats((prev) => {
         if (!prev) return prev
         const next = { ...prev }
@@ -1125,7 +1127,7 @@ function ToolStatsTab() {
       })
       if (expandedTool === toolName) setExpandedTool(null)
     } catch (e) {
-      void showAlert(e instanceof Error ? e.message : '删除失败')
+      void showAlert(e instanceof Error ? e.message : tr('settingsOps.obs.tools.deleteFailed'))
     } finally {
       setDeletingTool(null)
     }
@@ -1135,10 +1137,10 @@ function ToolStatsTab() {
     const targets = summary.orphanNames
     if (targets.length === 0) return
     const ok = await showConfirm(
-      `清理 ${targets.length} 个未注册工具历史`,
+      tr('settingsOps.obs.tools.cleanupOrphansTitle', { count: targets.length }),
       `将删除以下已不在当前注册列表中的工具统计记录：\n${targets.slice(0, 8).join('、')}${targets.length > 8 ? ` 等 ${targets.length} 项` : ''}\n\n此操作不可撤销。`,
       'danger',
-      '全部清理',
+      tr('settingsOps.obs.tools.cleanupOrphansConfirm'),
     )
     if (!ok) return
     setCleaningOrphans(true)
@@ -1155,7 +1157,7 @@ function ToolStatsTab() {
         return next
       })
     } catch (e) {
-      void showAlert(e instanceof Error ? e.message : '清理失败')
+      void showAlert(e instanceof Error ? e.message : tr('settingsOps.obs.tools.cleanupFailed'))
     } finally {
       setCleaningOrphans(false)
     }
@@ -1163,19 +1165,19 @@ function ToolStatsTab() {
 
   const clearStats = async () => {
     const ok = await showConfirm(
-      '清空全部工具统计',
-      '确定要清空所有工具统计数据吗？此操作不可撤销。',
+      tr('settingsOps.obs.tools.clearTitle'),
+      tr('settingsOps.obs.tools.clearMsg'),
       'danger',
-      '清空',
+      tr('settingsOps.common.clear'),
     )
     if (!ok) return
     try {
       const r = await fetch(`${API_BASE}/tools/stats`, { method: 'DELETE' })
-      if (!r.ok) throw new Error('清空失败')
+      if (!r.ok) throw new Error(tr('settingsOps.obs.tools.clearFailed'))
       setStats(null)
       setExpandedTool(null)
     } catch (e) {
-      void showAlert(e instanceof Error ? e.message : '清空失败')
+      void showAlert(e instanceof Error ? e.message : tr('settingsOps.obs.tools.clearFailed'))
     }
   }
 
@@ -1185,22 +1187,22 @@ function ToolStatsTab() {
       {alertDialog}
 
       {/* 首屏一体化 KPI 总览条 */}
-      <section className="obs-kpi-strip" aria-label="工具调用核心指标">
+      <section className="obs-kpi-strip" aria-label={tr('settingsOps.obs.tools.kpiAria')}>
         <div className="obs-kpi-cell">
           <div className="obs-kpi-head">
-            <span className="obs-kpi-label"><Activity size={13} strokeWidth={1.85} /> 窗口内总调用</span>
+            <span className="obs-kpi-label"><Activity size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tools.kpiTotalCalls')}</span>
           </div>
           <div className="obs-kpi-figure-row">
             <span className="obs-kpi-val">{summary.totalCalls.toLocaleString()}</span>
           </div>
           <div className="obs-kpi-sub">
-            {windowMode === 'all' ? '全部历史记录' : `最近 ${windowMode} 次调用采样`}
+            {windowMode === 'all' ? tr('settingsOps.obs.tools.kpiWindowAll') : tr('settingsOps.obs.tools.kpiWindowLastN', { count: windowMode })}
           </div>
         </div>
 
         <div className="obs-kpi-cell">
           <div className="obs-kpi-head">
-            <span className="obs-kpi-label"><TrendingUp size={13} strokeWidth={1.85} /> 整体成功率</span>
+            <span className="obs-kpi-label"><TrendingUp size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tools.kpiSuccessRate')}</span>
           </div>
           <div className="obs-kpi-figure-row">
             <span
@@ -1215,32 +1217,32 @@ function ToolStatsTab() {
               )}
             </span>
           </div>
-          <div className="obs-kpi-sub">按工具调用次数加权汇总</div>
+          <div className="obs-kpi-sub">{tr('settingsOps.obs.tools.kpiSuccessSub')}</div>
         </div>
 
         <div className="obs-kpi-cell">
           <div className="obs-kpi-head">
-            <span className="obs-kpi-label"><AlertCircle size={13} strokeWidth={1.85} /> 错误次数</span>
+            <span className="obs-kpi-label"><AlertCircle size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tools.kpiErrors')}</span>
           </div>
           <div className="obs-kpi-figure-row">
             <span className={`obs-kpi-val ${summary.totalErrors > 0 ? 'is-bad' : 'is-good'}`}>
               {summary.totalErrors.toLocaleString()}
             </span>
           </div>
-          <div className="obs-kpi-sub">点击下方工具行展开错误明细</div>
+          <div className="obs-kpi-sub">{tr('settingsOps.obs.tools.kpiErrorsSub')}</div>
         </div>
 
         <div className="obs-kpi-cell">
           <div className="obs-kpi-head">
-            <span className="obs-kpi-label"><Wrench size={13} strokeWidth={1.85} /> 已观测工具</span>
+            <span className="obs-kpi-label"><Wrench size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tools.kpiObserved')}</span>
           </div>
           <div className="obs-kpi-figure-row">
             <span className="obs-kpi-val">{summary.toolCount}</span>
           </div>
           <div className="obs-kpi-sub">
             {summary.orphanNames.length > 0
-              ? `含 ${summary.orphanNames.length} 个未注册历史项`
-              : '全部为当前已注册工具'}
+              ? tr('settingsOps.obs.tools.kpiObservedOrphans', { count: summary.orphanNames.length })
+              : tr('settingsOps.obs.tools.kpiObservedAllReg')}
           </div>
         </div>
       </section>
@@ -1254,17 +1256,17 @@ function ToolStatsTab() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索工具名称…"
-              aria-label="搜索工具名称"
+              placeholder={tr('settingsOps.obs.tools.searchPlaceholder')}
+              aria-label={tr('settingsOps.obs.tools.searchAria')}
             />
           </label>
 
-          <div className="obs-wb-seg is-sm" role="group" aria-label="采样窗口">
+          <div className="obs-wb-seg is-sm" role="group" aria-label={tr('settingsOps.obs.tools.windowAria')}>
             {(
               [
-                ['100', '近 100 次'],
-                ['500', '近 500 次'],
-                ['all', '全部'],
+                ['100', tr('settingsOps.obs.tools.window100')],
+                ['500', tr('settingsOps.obs.tools.window500')],
+                ['all', tr('settingsOps.obs.range.all')],
               ] as const
             ).map(([val, label]) => (
               <button
@@ -1278,12 +1280,12 @@ function ToolStatsTab() {
             ))}
           </div>
 
-          <div className="obs-wb-filter-chips" role="group" aria-label="状态筛选">
+          <div className="obs-wb-filter-chips" role="group" aria-label={tr('settingsOps.obs.tools.filterAria')}>
             {(
               [
-                ['all', '全部'],
-                ['errors', '有错误'],
-                ['repaired', '有修复'],
+                ['all', tr('settingsOps.obs.range.all')],
+                ['errors', tr('settingsOps.obs.tools.filterErrors')],
+                ['repaired', tr('settingsOps.obs.tools.filterRepaired')],
                 ['orphan', `未注册${summary.orphanNames.length > 0 ? ` (${summary.orphanNames.length})` : ''}`],
               ] as Array<[ToolFilter, string]>
             ).map(([val, label]) => (
@@ -1306,10 +1308,10 @@ function ToolStatsTab() {
               className="obs-wb-btn warn"
               disabled={cleaningOrphans}
               onClick={() => void cleanupOrphans()}
-              title="批量删除已不在当前 registry 中的旧工具统计"
+              title={tr('settingsOps.obs.tools.cleanupBtnTitle')}
             >
               <Trash2 size={13} />
-              清理 {summary.orphanNames.length} 个未注册
+              {tr('settingsOps.obs.tools.cleanupBtn', { count: summary.orphanNames.length })}
             </button>
           )}
           <button
@@ -1319,11 +1321,11 @@ function ToolStatsTab() {
             disabled={loading}
           >
             <RefreshCw size={13} className={loading ? 'obs-wb-spin' : undefined} />
-            刷新
+            {tr('settingsOps.common.refresh')}
           </button>
           <button type="button" className="obs-wb-btn danger" onClick={() => void clearStats()}>
             <Trash2 size={13} />
-            清空
+            {tr('settingsOps.common.clear')}
           </button>
         </div>
       </div>
@@ -1333,13 +1335,13 @@ function ToolStatsTab() {
       {!error && (!stats || Object.keys(stats).length === 0) && !loading && (
         <EmptyState
           icon={<BarChart3 size={28} />}
-          text="还没有工具调用记录"
-          hint="发起几次对话让角色使用工具后再回来看统计表现。"
+          text={tr('settingsOps.obs.tools.emptyText')}
+          hint={tr('settingsOps.obs.tools.emptyHint')}
         />
       )}
 
       {stats && Object.keys(stats).length > 0 && visibleTools.length === 0 && (
-        <div className="obs-wb-empty-inline">没有匹配当前搜索或筛选条件的工具</div>
+        <div className="obs-wb-empty-inline">{tr('settingsOps.obs.tools.noMatch')}</div>
       )}
 
       {stats && visibleTools.length > 0 && (
@@ -1347,13 +1349,13 @@ function ToolStatsTab() {
           <table className="obs-wb-table">
             <thead>
               <tr>
-                <ThSort field="name" label="工具名称" current={sortField} order={sortOrder} onSort={handleSort} />
-                <ThSort field="calls" label="调用" current={sortField} order={sortOrder} onSort={handleSort} align="right" />
-                <ThSort field="success" label="成功率" current={sortField} order={sortOrder} onSort={handleSort} align="right" />
-                <ThSort field="time" label="平均耗时" current={sortField} order={sortOrder} onSort={handleSort} align="right" />
-                <ThSort field="repair" label="JSON 修复" current={sortField} order={sortOrder} onSort={handleSort} align="right" />
-                <ThSort field="errors" label="错误" current={sortField} order={sortOrder} onSort={handleSort} align="right" />
-                <th className="obs-wb-th right" style={{ width: 46 }}>操作</th>
+                <ThSort field="name" label={tr('settingsOps.obs.tools.colName')} current={sortField} order={sortOrder} onSort={handleSort} />
+                <ThSort field="calls" label={tr('settingsOps.obs.tokens.colCalls')} current={sortField} order={sortOrder} onSort={handleSort} align="right" />
+                <ThSort field="success" label={tr('settingsOps.obs.tools.colSuccess')} current={sortField} order={sortOrder} onSort={handleSort} align="right" />
+                <ThSort field="time" label={tr('settingsOps.obs.tools.colTime')} current={sortField} order={sortOrder} onSort={handleSort} align="right" />
+                <ThSort field="repair" label={tr('settingsOps.obs.tools.colRepair')} current={sortField} order={sortOrder} onSort={handleSort} align="right" />
+                <ThSort field="errors" label={tr('settingsOps.obs.tools.colErrors')} current={sortField} order={sortOrder} onSort={handleSort} align="right" />
+                <th className="obs-wb-th right" style={{ width: 46 }}>{tr('settingsOps.obs.tools.colAction')}</th>
               </tr>
             </thead>
             <tbody>
@@ -1380,9 +1382,9 @@ function ToolStatsTab() {
                         {isOrphan && (
                           <span
                             className="obs-wb-orphan-badge"
-                            title="此工具不在当前 registry 注册名单里（改名 / 废弃 / MCP 掉线 / 模型拼错）"
+                            title={tr('settingsOps.obs.tools.orphanTitle')}
                           >
-                            未注册
+                            {tr('settingsOps.obs.tools.filterOrphan')}
                           </span>
                         )}
                       </td>
@@ -1411,7 +1413,7 @@ function ToolStatsTab() {
                         <button
                           type="button"
                           className={`obs-wb-row-del ${isOrphan ? 'is-prominent' : ''}`}
-                          title={isOrphan ? '删除此条未注册工具历史' : '删除此工具历史统计'}
+                          title={isOrphan ? tr('settingsOps.obs.tools.delOrphanTitle') : tr('settingsOps.obs.tools.delNormalTitle')}
                           disabled={isDeleting}
                           onClick={() => void deleteOne(name, isOrphan)}
                         >
@@ -1429,7 +1431,7 @@ function ToolStatsTab() {
                         <td colSpan={7}>
                           <div className="obs-wb-detail-box">
                             <div className="obs-wb-detail-col">
-                              <div className="obs-wb-detail-title">错误类型分布</div>
+                              <div className="obs-wb-detail-title">{tr('settingsOps.obs.tools.detailErrors')}</div>
                               {hasErr ? (
                                 <div className="obs-wb-tag-list">
                                   {Object.entries(s.error_types)
@@ -1441,27 +1443,27 @@ function ToolStatsTab() {
                                     ))}
                                 </div>
                               ) : (
-                                <span className="obs-wb-muted">无错误记录</span>
+                                <span className="obs-wb-muted">{tr('settingsOps.obs.tools.detailNoErrors')}</span>
                               )}
                             </div>
 
                             <div className="obs-wb-detail-col">
-                              <div className="obs-wb-detail-title">JSON 参数修复层</div>
+                              <div className="obs-wb-detail-title">{tr('settingsOps.obs.tools.detailRepair')}</div>
                               {hasRep ? (
                                 <div className="obs-wb-tag-list">
                                   {Object.entries(s.json_repair_layers).map(([layer, cnt]) => (
                                     <span key={layer} className="obs-wb-detail-tag warn">
-                                      第 {layer} 层 <strong>×{cnt}</strong>
+                                      {tr('settingsOps.obs.tools.detailRepairLayer', { layer: layer })} <strong>×{cnt}</strong>
                                     </span>
                                   ))}
                                 </div>
                               ) : (
-                                <span className="obs-wb-muted">参数格式稳定，未触发修复</span>
+                                <span className="obs-wb-muted">{tr('settingsOps.obs.tools.detailNoRepair')}</span>
                               )}
                             </div>
 
                             <div className="obs-wb-detail-col">
-                              <div className="obs-wb-detail-title">重试分布</div>
+                              <div className="obs-wb-detail-title">{tr('settingsOps.obs.tools.detailRetries')}</div>
                               {Object.keys(s.retry_distribution || {}).length > 0 ? (
                                 <div className="obs-wb-tag-list">
                                   {Object.entries(s.retry_distribution).map(([retryKey, pct]) => (
@@ -1505,7 +1507,7 @@ function formatIssueMetric(issue: InsightIssue): string | null {
     }
     case 'streak_fail': {
       const streak = typeof m.max_consecutive_failures === 'number' ? m.max_consecutive_failures : null
-      return streak !== null ? `连败 ${streak} 次` : null
+      return streak !== null ? tGlobal('settingsOps.obs.insights.metricStreak', { count: streak }) : null
     }
     case 'low_success': {
       const sr = typeof m.success_rate === 'number' ? m.success_rate : null
@@ -1513,7 +1515,7 @@ function formatIssueMetric(issue: InsightIssue): string | null {
     }
     case 'json_repair': {
       const rr = typeof m.repair_rate === 'number' ? m.repair_rate : null
-      return rr !== null ? `修复 ${(rr * 100).toFixed(1)}%` : null
+      return rr !== null ? tGlobal('settingsOps.obs.insights.metricRepair', { pct: (rr * 100).toFixed(1) }) : null
     }
     case 'regression': {
       const drop = typeof m.drop_pp === 'number' ? m.drop_pp : null
@@ -1521,7 +1523,7 @@ function formatIssueMetric(issue: InsightIssue): string | null {
     }
     case 'cold': {
       const cnt = typeof m.call_count === 'number' ? m.call_count : null
-      return cnt !== null ? `${cnt} 次` : null
+      return cnt !== null ? tGlobal('settingsOps.obs.insights.metricCalls', { count: cnt }) : null
     }
     default:
       return null
@@ -1535,6 +1537,7 @@ function InsightsTab({
   agentNameMap: Record<string, string>
   onSummaryLoaded: (critical: number, warning: number) => void
 }) {
+  const { t: tr } = useI18n()
   const [data, setData] = useState<InsightsData | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1552,7 +1555,7 @@ function InsightsTab({
     setError(null)
     try {
       const r = await fetch(`${API_BASE}/tools/stats/insights?per_agent=true`)
-      if (!r.ok) throw new Error('获取洞察失败')
+      if (!r.ok) throw new Error(tr('settingsOps.obs.insights.fetchFailed'))
       const d: InsightsData = await r.json()
       setData(d)
       const sev = d.summary?.issues_by_severity || {}
@@ -1561,7 +1564,7 @@ function InsightsTab({
         setError(d.summary.message)
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '未知错误')
+      setError(e instanceof Error ? e.message : tr('settingsOps.common.unknownError'))
     } finally {
       setLoading(false)
     }
@@ -1651,7 +1654,7 @@ function InsightsTab({
         : 'good'
 
   const heroStatusLabel =
-    heroTone === 'good' ? '运行稳健' : heroTone === 'warn' ? '存在关注项' : '需优先排查'
+    heroTone === 'good' ? tr('settingsOps.obs.insights.statusGood') : heroTone === 'warn' ? tr('settingsOps.obs.insights.statusWarn') : tr('settingsOps.obs.insights.statusBad')
 
   const heroSummaryText = (() => {
     if (criticalCount > 0) {
@@ -1659,25 +1662,25 @@ function InsightsTab({
     }
     if (warningCount > 0) {
       return successRate >= 0.95
-        ? `整体成功率保持高位，有 ${warningCount} 项警告建议排查。`
-        : `近期成功率略有波动，有 ${warningCount} 项警告建议排查。`
+        ? tr('settingsOps.obs.insights.summaryWarnHigh', { warning: warningCount })
+        : tr('settingsOps.obs.insights.summaryWarnLow', { warning: warningCount })
     }
     if (successRate < 0.95) {
-      return '近期整体成功率偏低，可在下方健康分排行排查具体工具。'
+      return tr('settingsOps.obs.insights.summaryLowRate')
     }
-    return '近窗口全工具调用稳定，未发现严重或警告级异常。'
+    return tr('settingsOps.obs.insights.summaryStable')
   })()
 
   return (
     <div className="obs-wb-pane">
       <div className="obs-wb-toolbar">
         <span className="obs-wb-toolbar-hint">
-          基于近期调用记录自动分析成功率回归、连续失败、高耗时与角色工具画像
+          {tr('settingsOps.obs.insights.toolbarHint')}
         </span>
         <div className="obs-wb-toolbar-right">
           <button type="button" className="obs-wb-btn" onClick={() => void load()} disabled={loading}>
             <RefreshCw size={13} className={loading ? 'obs-wb-spin' : undefined} />
-            刷新
+            {tr('settingsOps.common.refresh')}
           </button>
         </div>
       </div>
@@ -1685,21 +1688,21 @@ function InsightsTab({
       {error && <ErrorBanner text={error} />}
 
       {!data && !loading && !error && (
-        <EmptyState icon={<Lightbulb size={28} />} text="洞察数据加载中" hint="" />
+        <EmptyState icon={<Lightbulb size={28} />} text={tr('settingsOps.obs.insights.loading')} hint="" />
       )}
 
       {data && !hasData && !loading && (
         <EmptyState
           icon={<Lightbulb size={28} />}
-          text="暂无足够调用数据"
-          hint="发起对话并触发几次工具调用后，运行洞察会自动分析工具健康度与角色画像。"
+          text={tr('settingsOps.obs.insights.emptyText')}
+          hint={tr('settingsOps.obs.insights.emptyHint')}
         />
       )}
 
       {data && hasData && (
         <>
           {/* 一体化健康总览条 */}
-          <section className={`obs-ins-hero tone-${heroTone}`} aria-label="运行健康总览">
+          <section className={`obs-ins-hero tone-${heroTone}`} aria-label={tr('settingsOps.obs.insights.heroAria')}>
             <div className="obs-ins-hero-main">
               <div className="obs-ins-hero-status">
                 <span className={`obs-ins-dot ${heroTone}`} aria-hidden="true" />
@@ -1709,18 +1712,18 @@ function InsightsTab({
                 <span className="obs-ins-hero-num">
                   <MetricNumber value={`${(successRate * 100).toFixed(1)}%`} />
                 </span>
-                <span className="obs-ins-hero-caption">整体成功率</span>
+                <span className="obs-ins-hero-caption">{tr('settingsOps.obs.tools.kpiSuccessRate')}</span>
               </div>
               <p className="obs-ins-hero-desc">{heroSummaryText}</p>
             </div>
 
             <div className="obs-ins-hero-metrics">
               <div className="obs-ins-metric">
-                <span className="obs-ins-metric-label">分析样本</span>
+                <span className="obs-ins-metric-label">{tr('settingsOps.obs.insights.samples')}</span>
                 <strong className="obs-ins-metric-val">
                   {data.summary.total_calls.toLocaleString()}
                 </strong>
-                <span className="obs-ins-metric-sub">覆盖 {data.summary.tools_observed} 个工具</span>
+                <span className="obs-ins-metric-sub">{tr('settingsOps.obs.insights.samplesSub', { count: data.summary.tools_observed })}</span>
               </div>
 
               <button
@@ -1728,7 +1731,7 @@ function InsightsTab({
                 className={`obs-ins-metric is-interactive ${issueScope === 'attention' ? 'is-selected' : ''}`}
                 onClick={() => setIssueScope('attention')}
               >
-                <span className="obs-ins-metric-label">待关注异常</span>
+                <span className="obs-ins-metric-label">{tr('settingsOps.obs.insights.attentionLabel')}</span>
                 <strong
                   className={`obs-ins-metric-val ${
                     criticalCount > 0 ? 'is-bad' : warningCount > 0 ? 'is-warn' : 'is-good'
@@ -1738,10 +1741,10 @@ function InsightsTab({
                 </strong>
                 <span className="obs-ins-metric-sub">
                   {attentionIssues.length === 0
-                    ? '全部正常'
+                    ? tr('settingsOps.obs.insights.attentionClear')
                     : [
-                        criticalCount > 0 ? `${criticalCount} 严重` : null,
-                        warningCount > 0 ? `${warningCount} 警告` : null,
+                        criticalCount > 0 ? tr('settingsOps.obs.insights.countCritical', { count: criticalCount }) : null,
+                        warningCount > 0 ? tr('settingsOps.obs.insights.countWarning', { count: warningCount }) : null,
                       ]
                         .filter(Boolean)
                         .join(' · ')}
@@ -1753,14 +1756,14 @@ function InsightsTab({
                 className={`obs-ins-metric is-interactive ${issueScope === 'info' ? 'is-selected' : ''}`}
                 onClick={() => setIssueScope('info')}
               >
-                <span className="obs-ins-metric-label">低频优化提示</span>
+                <span className="obs-ins-metric-label">{tr('settingsOps.obs.insights.infoLabel')}</span>
                 <strong className="obs-ins-metric-val is-muted">{infoTotalCount}</strong>
                 <span className="obs-ins-metric-sub">
                   {coldIssues.length > 0
-                    ? `含 ${coldIssues.length} 个冷门工具`
+                    ? tr('settingsOps.obs.insights.infoColdSub', { count: coldIssues.length })
                     : infoNonColdIssues.length > 0
-                      ? '轻微慢调用提示'
-                      : '暂无提示项'}
+                      ? tr('settingsOps.obs.insights.infoSlowSub')
+                      : tr('settingsOps.obs.insights.infoEmptySub')}
                 </span>
               </button>
             </div>
@@ -1770,19 +1773,19 @@ function InsightsTab({
           <section className="obs-ins-panel">
             <div className="obs-ins-panel-head">
               <div className="obs-ins-panel-title-wrap">
-                <h2 className="obs-wb-card-title">诊断问题清单</h2>
+                <h2 className="obs-wb-card-title">{tr('settingsOps.obs.insights.diagTitle')}</h2>
                 {currentListKeys.length > 0 && (
                   <button
                     type="button"
                     className="obs-ins-ghost-btn"
                     onClick={toggleExpandAll}
                   >
-                    {allCurrentExpanded ? '收起建议' : '展开建议'}
+                    {allCurrentExpanded ? tr('settingsOps.obs.insights.collapseTips') : tr('settingsOps.obs.insights.expandTips')}
                   </button>
                 )}
               </div>
 
-              <div className="obs-wb-seg is-sm" role="tablist" aria-label="诊断级别切换">
+              <div className="obs-wb-seg is-sm" role="tablist" aria-label={tr('settingsOps.obs.insights.scopeAria')}>
                 <button
                   type="button"
                   role="tab"
@@ -1790,7 +1793,7 @@ function InsightsTab({
                   className={`obs-wb-seg-btn ${issueScope === 'attention' ? 'active' : ''}`}
                   onClick={() => setIssueScope('attention')}
                 >
-                  需关注
+                  {tr('settingsOps.obs.insights.scopeAttention')}
                   <span
                     className={`obs-ins-seg-count ${
                       criticalCount > 0 ? 'is-bad' : warningCount > 0 ? 'is-warn' : ''
@@ -1806,7 +1809,7 @@ function InsightsTab({
                   className={`obs-wb-seg-btn ${issueScope === 'info' ? 'active' : ''}`}
                   onClick={() => setIssueScope('info')}
                 >
-                  优化提示
+                  {tr('settingsOps.obs.insights.scopeInfo')}
                   <span className="obs-ins-seg-count">{infoTotalCount}</span>
                 </button>
               </div>
@@ -1816,14 +1819,14 @@ function InsightsTab({
               attentionIssues.length === 0 ? (
                 <div className="obs-ins-all-clear">
                   <CheckCircle2 size={16} />
-                  <span>当前没有严重或警告级异常</span>
+                  <span>{tr('settingsOps.obs.insights.allClear')}</span>
                   {infoTotalCount > 0 && (
                     <button
                       type="button"
                       className="obs-wb-link-btn"
                       onClick={() => setIssueScope('info')}
                     >
-                      查看 {infoTotalCount} 项优化提示 →
+                      {tr('settingsOps.obs.insights.viewInfoTips', { count: infoTotalCount })}
                     </button>
                   )}
                 </div>
@@ -1869,7 +1872,7 @@ function InsightsTab({
                     <div className="obs-ins-cold-head">
                       <div className="obs-ins-cold-lead">
                         <span className="obs-ins-dot info" aria-hidden="true" />
-                        <span className="obs-ins-cold-title">冷门与未调用工具</span>
+                        <span className="obs-ins-cold-title">{tr('settingsOps.obs.insights.coldTitle')}</span>
                         <span className="obs-ins-cold-count">{coldIssues.length}</span>
                       </div>
                       <div className="obs-ins-cold-actions">
@@ -1879,8 +1882,8 @@ function InsightsTab({
                             type="text"
                             value={coldQuery}
                             onChange={(e) => setColdQuery(e.target.value)}
-                            placeholder="筛选冷门工具…"
-                            aria-label="筛选冷门工具"
+                            placeholder={tr('settingsOps.obs.insights.coldSearchPlaceholder')}
+                            aria-label={tr('settingsOps.obs.insights.coldSearchAria')}
                           />
                         </label>
                         <button
@@ -1888,7 +1891,7 @@ function InsightsTab({
                           className="obs-wb-link-btn obs-ins-ext-link"
                           onClick={() => jumpToSettingsTab('tools')}
                         >
-                          前往「工具」管理
+                          {tr('settingsOps.obs.insights.goManageTools')}
                           <ArrowUpRight size={12} />
                         </button>
                       </div>
@@ -1900,7 +1903,7 @@ function InsightsTab({
                     </p>
 
                     {filteredColdIssues.length === 0 ? (
-                      <div className="obs-ins-cold-empty">没有匹配「{coldQuery}」的冷门工具</div>
+                      <div className="obs-ins-cold-empty">{tr('settingsOps.obs.insights.coldNoMatch', { query: coldQuery })}</div>
                     ) : (
                       <>
                         <div className="obs-ins-cold-grid">
@@ -1917,7 +1920,7 @@ function InsightsTab({
                               >
                                 <span className="obs-ins-cold-name">{issue.tool}</span>
                                 {cnt !== null && (
-                                  <span className="obs-ins-cold-cnt">{cnt} 次</span>
+                                  <span className="obs-ins-cold-cnt">{tr('settingsOps.obs.insights.metricCalls', { count: cnt })}</span>
                                 )}
                               </div>
                             )
@@ -1932,8 +1935,8 @@ function InsightsTab({
                               onClick={() => setShowAllCold((v) => !v)}
                             >
                               {showAllCold
-                                ? '收起至前 36 项'
-                                : `展开全部 ${filteredColdIssues.length} 个冷门工具`}
+                                ? tr('settingsOps.obs.insights.coldCollapse')
+                                : tr('settingsOps.obs.insights.coldExpandAll', { count: filteredColdIssues.length })}
                             </button>
                           </div>
                         )}
@@ -1945,7 +1948,7 @@ function InsightsTab({
                 {infoTotalCount === 0 && (
                   <div className="obs-ins-all-clear">
                     <CheckCircle2 size={16} />
-                    <span>当前没有额外的优化提示</span>
+                    <span>{tr('settingsOps.obs.insights.noExtraTips')}</span>
                   </div>
                 )}
               </>
@@ -1957,9 +1960,9 @@ function InsightsTab({
             <section className="obs-ins-panel">
               <div className="obs-ins-panel-head">
                 <h2 className="obs-wb-card-title">
-                  <Users size={14} /> 按角色工具画像
+                  <Users size={14} /> {tr('settingsOps.obs.insights.agentProfileTitle')}
                 </h2>
-                <span className="obs-ins-panel-meta">{perAgentEntries.length} 个活跃角色</span>
+                <span className="obs-ins-panel-meta">{tr('settingsOps.obs.insights.activeAgents', { count: perAgentEntries.length })}</span>
               </div>
 
               <div
@@ -1968,7 +1971,7 @@ function InsightsTab({
                 {perAgentEntries.map(([agentId, info], idx) => {
                   const displayName =
                     agentId === '_unknown'
-                      ? '早期历史（未标角色）'
+                      ? tr('settingsOps.obs.insights.unknownAgent')
                       : agentNameMap[agentId] || agentId
                   const srPct = info.success_rate * 100
                   const rateTone = srPct >= 95 ? 'good' : srPct >= 80 ? 'warn' : 'bad'
@@ -1987,7 +1990,7 @@ function InsightsTab({
                             {displayName}
                           </span>
                           <span className="obs-ins-agent-calls">
-                            {info.total_calls.toLocaleString()} 次调用
+                            {tr('settingsOps.obs.tokens.readoutCalls', { calls: info.total_calls.toLocaleString() })}
                           </span>
                         </div>
                         <span className={`obs-ins-rate-num ${rateTone}`}>
@@ -1997,7 +2000,7 @@ function InsightsTab({
 
                       {info.top_tools.length > 0 && (
                         <div className="obs-ins-agent-row">
-                          <span className="obs-ins-agent-row-label">高频</span>
+                          <span className="obs-ins-agent-row-label">{tr('settingsOps.obs.insights.agentTopTools')}</span>
                           <div className="obs-wb-tag-list">
                             {info.top_tools.map((t) => (
                               <span key={t.tool} className="obs-ins-mini-tag">
@@ -2011,7 +2014,7 @@ function InsightsTab({
 
                       {info.top_errors.length > 0 && (
                         <div className="obs-ins-agent-row">
-                          <span className="obs-ins-agent-row-label">报错</span>
+                          <span className="obs-ins-agent-row-label">{tr('settingsOps.obs.insights.agentTopErrors')}</span>
                           <div className="obs-wb-tag-list">
                             {info.top_errors.map((e) => (
                               <span key={e.error_type} className="obs-ins-mini-tag is-bad">
@@ -2034,8 +2037,8 @@ function InsightsTab({
             <section className="obs-ins-panel">
               <div className="obs-ins-panel-head">
                 <div className="obs-ins-panel-title-wrap">
-                  <h2 className="obs-wb-card-title">工具健康分排行</h2>
-                  <span className="obs-ins-panel-meta">最差在前 · 综合成功率与样本量</span>
+                  <h2 className="obs-wb-card-title">{tr('settingsOps.obs.insights.healthTitle')}</h2>
+                  <span className="obs-ins-panel-meta">{tr('settingsOps.obs.insights.healthMeta')}</span>
                 </div>
                 {data.health.length > 12 && (
                   <button
@@ -2043,17 +2046,17 @@ function InsightsTab({
                     className="obs-wb-link-btn"
                     onClick={() => setShowAllHealth((v) => !v)}
                   >
-                    {showAllHealth ? '收起至前 12 项' : `展开全部 ${data.health.length} 项`}
+                    {showAllHealth ? tr('settingsOps.obs.insights.healthCollapse') : tr('settingsOps.obs.insights.healthExpandAll', { count: data.health.length })}
                   </button>
                 )}
               </div>
 
               <div className="obs-ins-health-table">
                 <div className="obs-ins-health-head" aria-hidden="true">
-                  <span>工具</span>
-                  <span>健康指数</span>
-                  <span className="right">得分</span>
-                  <span className="right">调用 · 成功率 · P95</span>
+                  <span>{tr('settingsOps.obs.insights.healthColTool')}</span>
+                  <span>{tr('settingsOps.obs.insights.healthColIndex')}</span>
+                  <span className="right">{tr('settingsOps.obs.insights.healthColScore')}</span>
+                  <span className="right">{tr('settingsOps.obs.insights.healthColMeta')}</span>
                 </div>
                 {healthRows.map((h) => {
                   const cls = h.health_score < 50 ? 'bad' : h.health_score < 75 ? 'warn' : 'good'
@@ -2096,6 +2099,7 @@ function InsightIssueRow({
   expanded: boolean
   onToggle: () => void
 }) {
+  const { t: tr } = useI18n()
   const metricText = formatIssueMetric(issue)
   const hasToolPrefix = Boolean(issue.tool && issue.title.startsWith(`${issue.tool} `))
 
@@ -2148,7 +2152,7 @@ function InsightIssueRow({
                   className="obs-wb-link-btn obs-ins-ext-link"
                   onClick={() => jumpToSettingsTab('tools')}
                 >
-                  前往「工具」查看
+                  {tr('settingsOps.obs.insights.goViewTools')}
                   <ArrowUpRight size={12} />
                 </button>
               )}
@@ -2165,6 +2169,7 @@ function InsightIssueRow({
    ======================================================================== */
 
 function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
+  const { t: tr } = useI18n()
   const [sampleSize, setSampleSize] = useState<number>(1000)
   const [summary, setSummary] = useState<PromptCacheSummary | null>(null)
   const [loading, setLoading] = useState(false)
@@ -2177,7 +2182,7 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
       const resp = await fetchPromptCacheStats(limit, false)
       setSummary(resp.summary)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '未知错误')
+      setError(e instanceof Error ? e.message : tr('settingsOps.common.unknownError'))
     } finally {
       setLoading(false)
     }
@@ -2199,7 +2204,7 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
   return (
     <div className="obs-wb-pane">
       <div className="obs-wb-toolbar">
-        <div className="obs-wb-seg is-sm" role="group" aria-label="缓存采样窗口">
+        <div className="obs-wb-seg is-sm" role="group" aria-label={tr('settingsOps.obs.cache.windowAria')}>
           {[200, 1000, 5000].map((n) => (
             <button
               key={n}
@@ -2207,7 +2212,7 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
               className={`obs-wb-seg-btn ${sampleSize === n ? 'active' : ''}`}
               onClick={() => setSampleSize(n)}
             >
-              最近 {n} 次调用
+              {tr('settingsOps.obs.cache.windowCalls', { count: n })}
             </button>
           ))}
         </div>
@@ -2219,7 +2224,7 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
             disabled={loading}
           >
             <RefreshCw size={13} className={loading ? 'obs-wb-spin' : undefined} />
-            刷新
+            {tr('settingsOps.common.refresh')}
           </button>
         </div>
       </div>
@@ -2229,69 +2234,69 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
       {!summary && !loading && !error && (
         <EmptyState
           icon={<Gauge size={28} />}
-          text="还没有缓存统计数据"
-          hint="发起几次对话后回来看 Prompt Cache 命中情况。"
+          text={tr('settingsOps.obs.cache.emptyStats')}
+          hint={tr('settingsOps.obs.cache.emptyStatsHint')}
         />
       )}
 
       {summary && summary.call_count === 0 && (
         <EmptyState
           icon={<Gauge size={28} />}
-          text="还没有调用记录"
-          hint="发起对话后，模型返回的缓存读/写指标会自动统计在这里。"
+          text={tr('settingsOps.obs.cache.emptyCalls')}
+          hint={tr('settingsOps.obs.cache.emptyCallsHint')}
         />
       )}
 
       {summary && summary.call_count > 0 && (
         <>
-          <section className={`obs-ins-hero tone-${hitRatioTone}`} aria-label="Prompt Cache 命中概览">
+          <section className={`obs-ins-hero tone-${hitRatioTone}`} aria-label={tr('settingsOps.obs.cache.heroAria')}>
             <div className="obs-ins-hero-main">
               <div className="obs-ins-hero-status">
                 <span className={`obs-ins-dot ${hitRatioTone === 'neutral' ? 'info' : hitRatioTone}`} aria-hidden="true" />
                 <span>
                   {hitRatioTone === 'good'
-                    ? '缓存命中健康'
+                    ? tr('settingsOps.obs.cache.statusGood')
                     : hitRatioTone === 'warn'
-                      ? '命中率偏低'
-                      : '需排查前缀变动'}
+                      ? tr('settingsOps.obs.cache.statusWarn')
+                      : tr('settingsOps.obs.cache.statusBad')}
                 </span>
               </div>
               <div className="obs-ins-hero-score">
                 <span className="obs-ins-hero-num">
                   <MetricNumber value={`${(summary.hit_ratio * 100).toFixed(1)}%`} />
                 </span>
-                <span className="obs-ins-hero-caption">Prompt Cache 整体命中率</span>
+                <span className="obs-ins-hero-caption">{tr('settingsOps.obs.cache.overallCaption')}</span>
               </div>
               <p className="obs-ins-hero-desc">
-                {hitRatioTone === 'good' && '提示词前缀稳定，重复上下文正在稳定命中服务端缓存。'}
-                {hitRatioTone === 'warn' && '近期可能修改过角色提示词、切换工具档位，或单轮间隔超过了服务端缓存有效期。'}
-                {hitRatioTone === 'bad' && '部分模型或中转接口可能未开启缓存统计，或对话前缀频繁变动；可在下方切片排查具体模型。'}
+                {hitRatioTone === 'good' && tr('settingsOps.obs.cache.descGood')}
+                {hitRatioTone === 'warn' && tr('settingsOps.obs.cache.descWarn')}
+                {hitRatioTone === 'bad' && tr('settingsOps.obs.cache.descBad')}
               </p>
             </div>
 
             <div className="obs-ins-hero-metrics is-two">
               <div className="obs-ins-metric">
-                <span className="obs-ins-metric-label">采样调用</span>
+                <span className="obs-ins-metric-label">{tr('settingsOps.obs.cache.sampledCalls')}</span>
                 <strong className="obs-ins-metric-val">
                   {summary.call_count.toLocaleString()}
                 </strong>
-                <span className="obs-ins-metric-sub">最近 {sampleSize} 次窗口</span>
+                <span className="obs-ins-metric-sub">{tr('settingsOps.obs.cache.sampledWindow', { count: sampleSize })}</span>
               </div>
 
               <div className="obs-ins-metric">
-                <span className="obs-ins-metric-label">估算节省</span>
+                <span className="obs-ins-metric-label">{tr('settingsOps.obs.cache.estSavings')}</span>
                 <strong className="obs-ins-metric-val is-good">
                   <MetricNumber value={`~${formatTokenCount(summary.estimated_savings_tokens)}`} />
                 </strong>
-                <span className="obs-ins-metric-sub">按缓存读 90% 折减估算</span>
+                <span className="obs-ins-metric-sub">{tr('settingsOps.obs.cache.estSavingsSub')}</span>
               </div>
             </div>
           </section>
 
-          <section className="obs-kpi-strip is-three" aria-label="缓存构成统计">
+          <section className="obs-kpi-strip is-three" aria-label={tr('settingsOps.obs.cache.kpiAria')}>
             <div className="obs-kpi-cell">
               <div className="obs-kpi-head">
-                <span className="obs-kpi-label"><Database size={13} strokeWidth={1.85} /> 缓存命中</span>
+                <span className="obs-kpi-label"><Database size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tab.cache')}</span>
               </div>
               <div className="obs-kpi-figure-row">
                 <span className="obs-kpi-val is-good">
@@ -2303,26 +2308,26 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
 
             <div className="obs-kpi-cell">
               <div className="obs-kpi-head">
-                <span className="obs-kpi-label"><Zap size={13} strokeWidth={1.85} /> 缓存写入</span>
+                <span className="obs-kpi-label"><Zap size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tokens.legCacheCreate')}</span>
               </div>
               <div className="obs-kpi-figure-row">
                 <span className="obs-kpi-val">
                   <MetricNumber value={formatTokenCount(summary.total_cache_create)} />
                 </span>
               </div>
-              <div className="obs-kpi-sub">首次建立缓存块消耗</div>
+              <div className="obs-kpi-sub">{tr('settingsOps.obs.cache.kpiWriteSub')}</div>
             </div>
 
             <div className="obs-kpi-cell">
               <div className="obs-kpi-head">
-                <span className="obs-kpi-label"><Coins size={13} strokeWidth={1.85} /> 未缓存输入</span>
+                <span className="obs-kpi-label"><Coins size={13} strokeWidth={1.85} /> {tr('settingsOps.obs.tokens.legInput')}</span>
               </div>
               <div className="obs-kpi-figure-row">
                 <span className="obs-kpi-val">
                   <MetricNumber value={formatTokenCount(summary.total_input)} />
                 </span>
               </div>
-              <div className="obs-kpi-sub">全额计费的新增输入 tokens</div>
+              <div className="obs-kpi-sub">{tr('settingsOps.obs.cache.kpiInputSub')}</div>
             </div>
           </section>
 
@@ -2330,20 +2335,20 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
             <section className="obs-ins-panel">
               <div className="obs-ins-panel-head">
                 <div className="obs-ins-panel-title-wrap">
-                  <h2 className="obs-wb-card-title">按 Agent × Model 切片</h2>
-                  <span className="obs-ins-panel-meta">按缓存命中量排序</span>
+                  <h2 className="obs-wb-card-title">{tr('settingsOps.obs.cache.sliceTitle')}</h2>
+                  <span className="obs-ins-panel-meta">{tr('settingsOps.obs.cache.sliceMeta')}</span>
                 </div>
               </div>
               <div className="obs-wb-table-wrap">
                 <table className="obs-wb-table">
                   <thead>
                     <tr>
-                      <th className="obs-wb-th">角色</th>
-                      <th className="obs-wb-th">模型</th>
-                      <th className="obs-wb-th right">次数</th>
-                      <th className="obs-wb-th right">命中率</th>
-                      <th className="obs-wb-th right">缓存命中</th>
-                      <th className="obs-wb-th right">估算节省</th>
+                      <th className="obs-wb-th">{tr('settingsOps.obs.tokens.colAgent')}</th>
+                      <th className="obs-wb-th">{tr('settingsOps.obs.tokens.colModel')}</th>
+                      <th className="obs-wb-th right">{tr('settingsOps.obs.cache.colCalls')}</th>
+                      <th className="obs-wb-th right">{tr('settingsOps.obs.tokens.colHitRate')}</th>
+                      <th className="obs-wb-th right">{tr('settingsOps.obs.tab.cache')}</th>
+                      <th className="obs-wb-th right">{tr('settingsOps.obs.cache.estSavings')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2359,7 +2364,7 @@ function CacheTab({ agentNameMap }: { agentNameMap: Record<string, string> }) {
           )}
 
           <div className="obs-wb-footnote">
-            基于最近 {sampleSize} 次 LLM 调用统计；估算节省按 Anthropic 缓存读折减（<code>cache_read × 0.9</code>）口径参考。
+            {tr('settingsOps.obs.cache.footnoteLead', { count: sampleSize })}<code>cache_read × 0.9</code>{tr('settingsOps.obs.cache.footnoteTail')}
           </div>
         </>
       )}
@@ -2376,15 +2381,16 @@ function SliceRow({
   slot: PromptCacheSummarySlot
   agentNameMap: Record<string, string>
 }) {
+  const { t: tr } = useI18n()
   const [agentId, model] = agentModel.split('|')
   const tone = slot.hit_ratio >= 0.7 ? 'good' : slot.hit_ratio >= 0.45 ? 'warn' : 'bad'
   const agentDisplay = agentNameMap[agentId] || agentId
   return (
     <tr>
       <td className="obs-wb-td name" title={agentId !== agentDisplay ? `agent_id: ${agentId}` : undefined}>
-        {agentDisplay || <span className="obs-wb-muted">(未知)</span>}
+        {agentDisplay || <span className="obs-wb-muted">{tr('settingsOps.obs.cache.unknown')}</span>}
       </td>
-      <td className="obs-wb-td mono">{model || <span className="obs-wb-muted">(未知)</span>}</td>
+      <td className="obs-wb-td mono">{model || <span className="obs-wb-muted">{tr('settingsOps.obs.cache.unknown')}</span>}</td>
       <td className="obs-wb-td num">{slot.call_count.toLocaleString()}</td>
       <td className="obs-wb-td num">
         <span className={`obs-wb-pill ${tone}`}>{(slot.hit_ratio * 100).toFixed(1)}%</span>
